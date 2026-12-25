@@ -9,37 +9,17 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from nx_engine.contracts.training import BaseModelRef, Environment, file_digest, write_atomic
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
-SEAL = "nx_checkpoint.json"
-
-
-class CheckpointState(BaseModel):
-    """What the worker needs to go on, beside the files of the training software."""
-
-    model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
-
-    schema_: str = Field(default="nx.checkpoint/v1", alias="schema")
-    run_id: str
-    run_file_digest: str
-    base_model: BaseModelRef
-    weights_bits: int
-    adapter: Mapping[str, Any]
-    """The `adapter` part of the run file. Rank and layers must be the same on a resume."""
-    stage: int
-    step: int
-    tokens: int
-    forward_tokens: int
-    """Tokens that were only read and not learned from, in validation and by a reference."""
-    tracker: Mapping[str, float | int | None]
-    environment: Environment
-    files: Mapping[str, str]
+from nx_engine.contracts.training import (
+    CHECKPOINT_FILE,
+    CheckpointState,
+    file_digest,
+    read_checkpoint,
+    write_atomic,
+)
 
 
 def folder_bytes(folder: Path) -> int:
@@ -51,23 +31,11 @@ def seal(folder: Path, **state: Any) -> CheckpointState:
     files = {
         path.relative_to(folder).as_posix(): file_digest(path)
         for path in sorted(folder.rglob("*"))
-        if path.is_file() and path.name != SEAL
+        if path.is_file() and path.name != CHECKPOINT_FILE
     }
     new = CheckpointState(files=files, **state)
-    write_atomic(folder / SEAL, new.model_dump_json(by_alias=True, indent=2) + "\n")
+    write_atomic(folder / CHECKPOINT_FILE, new.model_dump_json(by_alias=True, indent=2) + "\n")
     return new
-
-
-def verify(folder: Path) -> CheckpointState | None:
-    """None when the checkpoint is not complete or was damaged."""
-    try:
-        state = CheckpointState.model_validate_json((folder / SEAL).read_bytes())
-        for name, digest in state.files.items():
-            if file_digest(folder / name) != digest:
-                return None
-    except (OSError, ValidationError):
-        return None
-    return state
 
 
 def step_of(folder: Path) -> int:
@@ -99,7 +67,7 @@ def newest_good(stage: Path) -> Found:
     """The checkpoint to resume from. Passes over damaged ones."""
     found = Found()
     for path in all_checkpoints(stage):
-        state = verify(path)
+        state = read_checkpoint(path)
         if state is not None:
             found.path, found.state = path, state
             break
@@ -111,7 +79,7 @@ def remove_unusable(stage: Path) -> None:
     """Delete folders of a save that never ended. A damaged one keeps its place, because its
     seal says that it was good once, and somebody may want to look at it."""
     for path in all_checkpoints(stage):
-        if not (path / SEAL).exists():
+        if not (path / CHECKPOINT_FILE).exists():
             shutil.rmtree(path, ignore_errors=True)
 
 

@@ -30,9 +30,17 @@ class BestTracker:
     """The loss that the next one has to beat by `min_change`."""
     without_improvement: int = 0
     checks: int = 0
+    first_step: int | None = None
+    """The step of the first check."""
+
+    @property
+    def is_over(self) -> bool:
+        return self.enabled and self.without_improvement >= self.patience
 
     def add(self, step: int, loss: float) -> Check:
         self.checks += 1
+        if self.first_step is None:
+            self.first_step = step
         best = math.isfinite(loss) and loss < self.best_loss
         if best:
             self.best_loss, self.best_step = loss, step
@@ -41,8 +49,17 @@ class BestTracker:
             self.without_improvement = 0
         else:
             self.without_improvement += 1
-        stop = self.enabled and self.without_improvement >= self.patience
-        return Check(best, self.without_improvement, stop)
+        return Check(best, self.without_improvement, self.is_over)
+
+    def forget_best(self) -> None:
+        """Its checkpoint is gone, so the next check is the best one again."""
+        self.best_loss, self.best_step = math.inf, None
+
+    def begin_again(self) -> None:
+        """For a fork: its settings are new, so it gets all of its patience."""
+        self.reference = self.best_loss
+        self.without_improvement = self.checks = 0
+        self.first_step = None
 
     def state(self) -> dict[str, float | int | None]:
         """Goes into each checkpoint, so that patience goes on after a resume."""
@@ -52,6 +69,7 @@ class BestTracker:
             "reference": self.reference if math.isfinite(self.reference) else None,
             "without_improvement": self.without_improvement,
             "checks": self.checks,
+            "first_step": self.first_step,
         }
 
     def restore(self, state: dict[str, float | int | None]) -> None:
@@ -61,3 +79,5 @@ class BestTracker:
         self.best_step = None if step is None else int(step)
         self.without_improvement = int(state["without_improvement"] or 0)
         self.checks = int(state["checks"] or 0)
+        first = state.get("first_step")
+        self.first_step = None if first is None else int(first)

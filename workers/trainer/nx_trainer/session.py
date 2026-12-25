@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from nx_engine.contracts.training import (
     AdapterResult,
+    CheckpointState,
     ComputeFormat,
     ControlCommand,
     DeviceInfo,
@@ -103,6 +104,8 @@ class Session:
         self.stage = 0
         self.step = 0
         self.best_step: int | None = None
+        self.software_changed = False
+        """The app, a package or the GPU is another one than when the checkpoint was written."""
         self._writer = writer
         self._cancelled = False
 
@@ -149,11 +152,46 @@ class Session:
     def relative(self, path: Path) -> str:
         return path.relative_to(self.folder.path).as_posix()
 
+    def newest_checkpoint(self, stage: int) -> Found:
+        """Refuses one that was made with choices that a checkpoint cannot leave."""
+        found = newest_good(self.stage_checkpoints(stage))
+        start = self.inputs.start_checkpoint
+        if found.state:
+            self._check_fit(found.state)
+        elif start and self.folder.resolve(start).parent == self.stage_checkpoints(stage):
+            raise WorkerFailure(
+                "fork_checkpoint_missing",
+                "The checkpoint that this run should go on from is damaged or gone.",
+                "Fork the first run again, from this checkpoint or from an older one.",
+            )
+        return found
+
+    def _check_fit(self, state: CheckpointState) -> None:
+        """The app looks at this before it makes a fork. Here nobody can pass it by."""
+        spec = self.spec
+        adapter = spec.adapter.model_dump(mode="json")
+        fixed = ("type", "rank", "alpha", "target_modules")
+        wrong = [
+            f"{name.replace('_', ' ')} {state.adapter.get(name)} and not {adapter[name]}"
+            for name in fixed
+            if state.adapter.get(name) != adapter[name]
+        ]
+        if state.weights_bits != spec.precision.weights_bits:
+            wrong.append(f"base weights in {state.weights_bits} bits")
+        if state.base_model != spec.base_model:
+            wrong.append(f"the base model {state.base_model.id}")
+        if wrong:
+            raise WorkerFailure(
+                "checkpoint_does_not_fit",
+                f"The checkpoint of step {state.step} has {', '.join(wrong)}, so this run cannot "
+                "go on from it.",
+                "Keep these settings, or start a new run without the checkpoint.",
+            )
+
     def find_checkpoint(self, stage: int) -> Found:
         """Where to resume. Says so when a newer checkpoint cannot be used."""
-        checkpoints = self.stage_checkpoints(stage)
-        remove_unusable(checkpoints)
-        found = newest_good(checkpoints)
+        remove_unusable(self.stage_checkpoints(stage))
+        found = self.newest_checkpoint(stage)
         for path in found.damaged:
             instead = (
                 f"The run goes on from {found.path.name}."
@@ -223,7 +261,7 @@ def run_worker(
         if changed:
             session.warn("other_number_format", changed)
         if environment_then:
-            _warn_about_changes(session, environment_then, now)
+            session.software_changed = _warn_about_changes(session, environment_then, now)
         session.stage = resume_stage
         result = backend.train(session)
         state, code, message = EndState.SUCCEEDED, result.code, result.message
@@ -303,11 +341,11 @@ def _resume_point(session: Session) -> tuple[int, Found]:
     """The stage to work on, and its checkpoint if there is one."""
     for stage in range(len(session.spec.stages)):
         if not session.is_done(stage):
-            return stage, newest_good(session.stage_checkpoints(stage))
+            return stage, session.newest_checkpoint(stage)
     return len(session.spec.stages) - 1, Found()
 
 
-def _warn_about_changes(session: Session, then: Environment, now: Environment) -> None:
+def _warn_about_changes(session: Session, then: Environment, now: Environment) -> bool:
     changes = compare_environments(then, now)
     if changes:
         listed = "; ".join(f"{c.name}: {c.then}, now {c.now}" for c in changes[:5])
@@ -317,6 +355,7 @@ def _warn_about_changes(session: Session, then: Environment, now: Environment) -
             f"Something changed since the last part of this run, so the numbers can differ a "
             f"little. {listed}{more}.",
         )
+    return bool(changes)
 
 
 def _finished_adapter(session: Session | None) -> str | None:

@@ -9,16 +9,19 @@ from __future__ import annotations
 import math
 import shutil
 import time
+import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
 from nx_engine.contracts.training import (
+    CHECKPOINT_FILE,
     AdapterFormat,
     AdapterResult,
     CheckpointEvent,
     CheckpointReason,
+    CheckpointState,
     ComputeFormat,
     ControlCommand,
     GpuUse,
@@ -30,10 +33,19 @@ from nx_engine.contracts.training import (
     ValidationEvent,
     file_digest,
     finite,
+    read_checkpoint,
     write_atomic,
 )
 
-from nx_trainer.checkpoints import SEAL, Found, folder_bytes, read_json, rotate, seal
+from nx_trainer.checkpoints import (
+    Found,
+    all_checkpoints,
+    folder_bytes,
+    read_json,
+    rotate,
+    seal,
+    step_of,
+)
 from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
 from nx_trainer.pace import Pace
 from nx_trainer.rows import (
@@ -223,11 +235,16 @@ class StageRun:
         self.paused: RunPaused | None = None
         self.cancelled = False
         self.save_reason = CheckpointReason.SCHEDULE
+        self.checkpoint_bytes = 0
+        """About how large one is: the adapter, and two numbers of AdamW for each weight. The
+        backend sets it."""
         self._saves_anyway = False
         self._pace = Pace()
         self._step_started = self._step_ended = 0.0
         self._tokens_before = 0
         self._last_save = time.monotonic()
+        self.forked_at: int | None = None
+        """For a fork: the step of the checkpoint that it began with."""
 
     # For the backend
 
@@ -240,13 +257,10 @@ class StageRun:
         session = self.session
         found = session.find_checkpoint(self.number)
         if found.state:
-            self.tracker.restore(dict(found.state.tracker))
-            session.tokens = max(session.tokens, found.state.tokens)
-            session.forward_tokens = found.state.forward_tokens
-            session.step = found.state.step
-            session.best_step = self.tracker.best_step
-        session.phase(PhaseName.LOADING_MODEL, self.number)
-        self.train(found)
+            self._go_on(found.state)
+        if found.state is None or not self._has_ended():
+            session.phase(PhaseName.LOADING_MODEL, self.number)
+            self._train(found)
         if self.failure:
             raise self.failure
         if self.cancelled:
@@ -255,6 +269,54 @@ class StageRun:
             raise self.paused
         session.phase(PhaseName.SAVING, self.number)
         return self.finish()
+
+    def _go_on(self, state: CheckpointState) -> None:
+        session, tracker = self.session, self.tracker
+        tracker.restore(dict(state.tracker))
+        session.tokens = max(session.tokens, state.tokens)
+        session.forward_tokens = state.forward_tokens
+        session.parameters = state.parameters
+        session.step = state.step
+        if tracker.best_step is not None:
+            best = self.checkpoint_folder(tracker.best_step)
+            if not best.is_dir() or read_checkpoint(best) is None:
+                tracker.forget_best()
+        if state.run_id != session.inputs.run_id:
+            self.forked_at = state.step
+            tracker.begin_again()
+            if state.step >= self.rows.total_steps:
+                raise WorkerFailure(
+                    "nothing_left_to_train",
+                    f"This run would end at step {self.rows.total_steps}, and it goes on from "
+                    f"step {state.step}.",
+                    "Fork the first run again with more epochs, or from an older checkpoint.",
+                )
+        session.best_step = tracker.best_step
+
+    def _has_ended(self) -> bool:
+        """The worker was stopped after its last checkpoint and before it wrote the result."""
+        self.stopped_early = self.tracker.is_over and self.session.step < self.rows.total_steps
+        return self.stopped_early or self.session.step >= self.rows.total_steps
+
+    def _train(self, found: Found) -> None:
+        """Say it clearly when an old checkpoint cannot be read after an update."""
+        first = self.session.step
+        try:
+            self.train(found)
+        except (WorkerFailure, RunPaused, RunCancelled):
+            raise
+        except Exception as error:
+            no_memory = isinstance(error, MemoryError) or "out of memory" in str(error).lower()
+            begun = self.session.step != first
+            if not found.path or not self.session.software_changed or begun or no_memory:
+                raise
+            traceback.print_exc()
+            raise WorkerFailure(
+                "checkpoint_not_read_after_update",
+                f"The checkpoint of step {first} was written before the app or its training "
+                f"software was updated, and cannot be used now: {type(error).__name__}.",
+                "Start this run again from its first step.",
+            ) from None
 
     # The adapter to go on from
 
@@ -407,6 +469,8 @@ class StageRun:
         session = self.session
         stage_folder = session.stage_checkpoints(self.number)
         folder = self.checkpoint_folder(step)
+        if not self._has_room(stage_folder):
+            raise self._disk_full(stage_folder)
         try:
             write(folder)
             seal(
@@ -416,6 +480,7 @@ class StageRun:
                 base_model=session.spec.base_model,
                 weights_bits=session.spec.precision.weights_bits,
                 adapter=session.spec.adapter.model_dump(mode="json"),
+                parameters=session.parameters,
                 stage=self.number,
                 step=step,
                 tokens=session.tokens,
@@ -424,10 +489,11 @@ class StageRun:
                 environment=session.environment,
             )
         except Exception as error:
-            if not is_disk_full(error):
+            # PyTorch only says "iostream error", so look at the disk too.
+            if not is_disk_full(error) and self._has_room(stage_folder):
                 raise
             shutil.rmtree(folder, ignore_errors=True)
-            raise _disk_full(stage_folder) from None
+            raise self._disk_full(stage_folder) from None
         rotate(stage_folder, session.spec.checkpoints.keep, self.tracker.best_step)
 
     def report_save(self, step: int) -> None:
@@ -451,7 +517,7 @@ class StageRun:
         """Copy the best checkpoint into the folder of the result."""
         session, step = self.session, self.session.step
         best = self.tracker.best_step
-        used = best if best is not None else step
+        used = self._good_checkpoint(best if best is not None else step)
         source = self.checkpoint_folder(used)
         target = session.adapter_folder(self.number)
         shutil.rmtree(target, ignore_errors=True)
@@ -469,7 +535,16 @@ class StageRun:
         )
         write_atomic(target / STAGE_DONE, adapter.model_dump_json(by_alias=True, indent=2) + "\n")
         session.best_step = best
-        if best is not None and self.tracker.checks > 1 and best == self._first_check():
+        if best is not None and best == self.forked_at and self.tracker.checks:
+            session.warn(
+                "fork_did_not_help",
+                f"The validation loss was never lower than at step {best}, where this run began, "
+                "so the result is the checkpoint that it began with.",
+                "Use the first run, or fork it from an older checkpoint.",
+                stage=self.number,
+                step=step,
+            )
+        elif best is not None and self.tracker.checks > 1 and best == self.tracker.first_step:
             session.warn(
                 "best_at_first_check",
                 "The validation loss was lowest at the first check, so the later training did "
@@ -490,9 +565,52 @@ class StageRun:
             message = f"The run is finished. The result is the checkpoint of step {used}."
         return Result(code, message, self.number, step, best, adapter)
 
-    def _first_check(self) -> int | None:
-        every = self.rows.check_every
-        return None if every is None else min(every, self.rows.total_steps)
+    def _good_checkpoint(self, wanted: int) -> int:
+        """The step to take the result from. The files are read once more before they become the
+        result, because nobody looks at them after that."""
+        folder = self.checkpoint_folder(wanted)
+        if folder.is_dir() and read_checkpoint(folder) is not None:
+            return wanted
+        for path in all_checkpoints(self.session.stage_checkpoints(self.number)):
+            if (state := read_checkpoint(path)) is not None:
+                self.session.warn(
+                    "best_checkpoint_damaged",
+                    f"The checkpoint of step {wanted} is damaged, so the result is that of step "
+                    f"{state.step}.",
+                    "Check the disk of this computer.",
+                    stage=self.number,
+                )
+                return state.step
+        raise WorkerFailure(
+            "no_good_checkpoint",
+            "No checkpoint of this run can be read, so there is no result.",
+            "Check the disk of this computer, then start the run again.",
+        )
+
+    def _room_needed(self, checkpoints: Path) -> int:
+        return max([self.checkpoint_bytes, *map(folder_bytes, self._complete(checkpoints))])
+
+    def _has_room(self, checkpoints: Path) -> bool:
+        checkpoints.mkdir(parents=True, exist_ok=True)
+        return shutil.disk_usage(checkpoints).free >= self._room_needed(checkpoints)
+
+    @staticmethod
+    def _complete(checkpoints: Path) -> list[Path]:
+        return [path for path in all_checkpoints(checkpoints) if (path / CHECKPOINT_FILE).exists()]
+
+    def _disk_full(self, checkpoints: Path) -> RunPaused:
+        good, needed = self._complete(checkpoints), self._room_needed(checkpoints)
+        kept = (
+            f"The checkpoint of step {step_of(good[0])} is kept, and the run is paused."
+            if good
+            else "The run is paused. It has no older checkpoint, so it will begin again."
+        )
+        return RunPaused(
+            "disk_full",
+            f"The disk is full, so the checkpoint could not be saved. {kept}",
+            f"Free about {max(1, math.ceil(needed / 1024**2))} MB of space on the disk of the "
+            "workspace, then resume the run.",
+        )
 
     def not_a_number(self, step: int) -> WorkerFailure:
         best = self.tracker.best_step
@@ -532,21 +650,6 @@ def _finished(session: Session, number: int) -> Result:
     session.step = session.best_step = adapter.step
     return Result(
         "finished", "The run was finished before.", number, adapter.step, adapter.step, adapter
-    )
-
-
-def _disk_full(checkpoints: Path) -> RunPaused:
-    good = [path for path in checkpoints.iterdir() if (path / SEAL).exists()]
-    if good:
-        needed = max(folder_bytes(path) for path in good)
-        text = f"about {max(1, math.ceil(needed / 1024**2))} MB"
-    else:
-        text = "more"
-    return RunPaused(
-        "disk_full",
-        "The disk is full, so the checkpoint could not be saved. The older checkpoint is kept, "
-        "and the run is paused.",
-        f"Free {text} of space on the disk of the workspace, then resume the run.",
     )
 
 

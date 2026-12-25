@@ -247,6 +247,9 @@ class TorchStage(StageRun):
         # Quantised layers store two weights in one number, so ask the model and do not count.
         self.session.parameters = int(model.num_parameters())
         trainer = self._trainer(model)
+        self.checkpoint_bytes = 3 * sum(
+            value.nbytes for value in trainer.model.parameters() if value.requires_grad
+        )
         self.session.phase(PhaseName.TRAINING, self.number)
         trainer.train(resume_from_checkpoint=str(found.path) if found.path else None)
 
@@ -352,6 +355,22 @@ class _Watched:
 
     def create_model_card(self, *args: Any, **kwargs: Any) -> None:
         """TRL would write a web page about the model with paths of this computer in it."""
+
+    def _load_optimizer_and_scheduler(self, checkpoint: str | None) -> None:
+        """A checkpoint also brings the learning rate and the weight decay that it was made
+        with. A fork can have others. For a resumed run these are the same numbers."""
+        optimizer, scheduler = self.optimizer, self.lr_scheduler  # type: ignore[attr-defined]
+        rates = [group["initial_lr"] for group in optimizer.param_groups]
+        decays = [group["weight_decay"] for group in optimizer.param_groups]
+        super()._load_optimizer_and_scheduler(checkpoint)  # type: ignore[misc]
+        if checkpoint is None:
+            return
+        scheduler.base_lrs = rates
+        for group, rate, decay in zip(optimizer.param_groups, rates, decays, strict=True):
+            group["initial_lr"], group["weight_decay"] = rate, decay
+        for group, now in zip(optimizer.param_groups, scheduler.get_lr(), strict=True):
+            group["lr"] = now
+        scheduler._last_lr = [group["lr"] for group in optimizer.param_groups]
 
     def _save_checkpoint(self, model: Any, trial: Any) -> None:
         run, step = self.stage_run, self.state.global_step  # type: ignore[attr-defined]

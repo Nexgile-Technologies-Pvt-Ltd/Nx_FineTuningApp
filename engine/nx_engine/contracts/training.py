@@ -1,13 +1,14 @@
 """What the `training` module offers the other modules.
 
-Four things live here, and each has its own section below:
+Five things live here, and each has its own section below:
 
 1. The run file, `nx.run/v1`. It holds the choices for one run and nothing else, so
    the same choices always give the same bytes. It never holds a run ID, a time, a
    path on somebody's computer or a secret.
 2. The run folder: which file a worker reads and which it writes.
 3. The events a worker writes, one JSON object per line, and how to read them safely.
-4. The run record: what really happened, for TRN-9.
+4. What a checkpoint says about itself. Workers write it, and the engine reads it for a fork.
+5. The run record: what really happened, for TRN-9.
 
 A worker is a separate process. It gets a run folder, writes `events.jsonl` and
 `record.json` into it, and never opens the database:
@@ -659,7 +660,8 @@ class RunInputs(_Report):
     start_adapter: RelativePath | None = None
     """The folder with the adapter that `start_from` names."""
     start_checkpoint: RelativePath | None = None
-    """For a fork: the checkpoint folder to begin with."""
+    """For a fork: the checkpoint folder to begin with, a copy of the one of the parent. It is
+    where the worker looks for its own checkpoints, so it goes on from there."""
     parent: Parent | None = None
     code_version: str = "unknown"
     """The version of the app, with its git commit where that is known."""
@@ -1103,7 +1105,69 @@ def finite(**values: float | None) -> tuple[dict[str, float | None], tuple[str, 
 
 
 # --------------------------------------------------------------------------------------
-# 4. The run record
+# 4. Checkpoints
+# --------------------------------------------------------------------------------------
+
+CHECKPOINT_FILE = "nx_checkpoint.json"
+"""Written last into each checkpoint folder. A folder without it is not complete."""
+
+
+class CheckpointState(_Report):
+    """What a checkpoint says about itself, beside the files of the training software."""
+
+    schema_: Literal["nx.checkpoint/v1"] = Field(default="nx.checkpoint/v1", alias="schema")
+    run_id: str
+    """The run that wrote it. A fork begins with a copy of a checkpoint of its parent."""
+    run_file_digest: Digest
+    base_model: BaseModelRef
+    weights_bits: int
+    adapter: Mapping[str, Any]
+    """The `adapter` part of the run file."""
+    parameters: int = 0
+    """Of the base model."""
+    stage: int
+    step: int
+    tokens: int
+    forward_tokens: int
+    """Tokens that were only read and not learned from, in validation and by a reference."""
+    tracker: Mapping[str, float | int | None]
+    """The best step so far, and how many checks were not better."""
+    environment: Environment
+    files: Mapping[str, Digest]
+    """Every other file of the folder with its digest."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
+
+
+class CheckpointVersionError(TrainingError):
+    """The checkpoint is good, but another version of the app wrote it."""
+
+    code = "checkpoint_of_another_version"
+    next_step = "Update the app, or start this run again from its first step."
+
+
+def read_checkpoint(folder: Path) -> CheckpointState | None:
+    """Compares every file with its digest. None when something is missing or was damaged.
+    Raises `CheckpointVersionError`."""
+    try:
+        data = json.loads((folder / CHECKPOINT_FILE).read_bytes())
+        written_as = data["schema"]
+        if written_as != "nx.checkpoint/v1":
+            raise CheckpointVersionError(
+                f"{folder.name} was written by another version of the app, as {written_as}, "
+                "and this version cannot read it."
+            )
+        state = CheckpointState.model_validate(data)
+        for name, digest in state.files.items():
+            if file_digest(folder / name) != digest:
+                return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return state
+
+
+# --------------------------------------------------------------------------------------
+# 5. The run record
 # --------------------------------------------------------------------------------------
 
 

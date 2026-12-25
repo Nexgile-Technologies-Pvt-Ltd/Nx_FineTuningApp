@@ -31,6 +31,7 @@ from nx_engine.contracts.training import (
     ValidationEvent,
     WarningEvent,
     file_digest,
+    read_checkpoint,
     read_record,
 )
 from nx_trainer.testing import chat, of, sample_rows
@@ -347,9 +348,7 @@ def test_a_loss_that_is_not_a_number_stops_the_run_and_keeps_the_last_good_check
     assert "loss" in broken.not_finite
     kept = of(CheckpointEvent, events)[-1]
     assert kept.step == 6
-    from nx_trainer.checkpoints import verify
-
-    assert verify(folder.resolve(kept.path)) is not None
+    assert read_checkpoint(folder.resolve(kept.path)) is not None
 
 
 def test_weights_that_broke_are_never_saved(

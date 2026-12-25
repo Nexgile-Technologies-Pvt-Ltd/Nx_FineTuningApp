@@ -234,6 +234,7 @@ class MlxStage(StageRun):
             learning_rate=0.0, weight_decay=settings.weight_decay, bias_correction=True
         )
         self.optimizer.init(self.model.trainable_parameters())
+        self.checkpoint_bytes = 3 * _bytes(self.model.trainable_parameters())
         if found.path:
             self._restore(found.path)
         mx.eval(self.model.trainable_parameters(), self.optimizer.state)

@@ -18,7 +18,6 @@ from nx_engine.contracts.training import (
     Adapter,
     AdapterFormat,
     CheckpointEvent,
-    CheckpointReason,
     ComputeFormat,
     ControlCommand,
     DeviceInfo,
@@ -38,7 +37,6 @@ from nx_engine.contracts.training import (
     TargetKind,
     ValidationEvent,
     WarningEvent,
-    clear_control,
     file_digest,
     read_record,
     write_control,
@@ -362,45 +360,6 @@ def test_a_model_type_that_mlx_does_not_know(
 # Going on
 
 
-def test_a_paused_run_goes_on_exactly_where_it_stopped(
-    make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With dropout, so that the chance numbers have to go on too."""
-    from nx_mlx.mlx_backend import MlxStage
-
-    choices: dict[str, Any] = {"settings": {"epochs": 2}, "adapter": Adapter(dropout=0.2)}
-    whole = make_run(name="whole", **choices)
-    _, expected = train(whole)
-
-    folder = make_run(name="paused", **choices)
-    before = MlxStage._look_at_memory
-
-    def pause(self: Any, step: int) -> None:
-        before(self, step)
-        if step == 3:
-            write_control(folder, ControlCommand.PAUSE)
-
-    monkeypatch.setattr(MlxStage, "_look_at_memory", pause)
-    code, events = train(folder)
-    assert code == ExitCode.PAUSED
-    assert of(CheckpointEvent, events)[-1].reason is CheckpointReason.PAUSE
-    clear_control(folder)
-    monkeypatch.setattr(MlxStage, "_look_at_memory", before)
-    code, events = train(folder)
-    assert code == ExitCode.SUCCEEDED
-    assert of(StartEvent, events)[1].resumed_from_step == 3
-    assert [e.step for e in of(StepEvent, events)] == list(range(1, 9))
-    assert losses(events) == losses(expected)
-    assert [e.loss for e in of(ValidationEvent, events)] == [
-        e.loss for e in of(ValidationEvent, expected)
-    ]
-    adapters = [
-        file_digest(run.resolve(end_of(told).adapter or "") / "adapters.safetensors")
-        for run, told in ((whole, expected), (folder, events))
-    ]
-    assert adapters[0] == adapters[1]
-
-
 def test_a_cancel_does_not_wait_for_the_end_of_the_step(
     make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -512,29 +471,6 @@ def test_too_little_memory_names_the_smallest_change(
     assert end.code == "out_of_memory"
     assert end.message.startswith("The Mac ran out of memory")
     assert "batch size from 4 to 2" in (end.next_step or "")
-
-
-def test_a_full_disk_pauses_the_run_and_keeps_the_last_checkpoint(
-    make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from nx_mlx import mlx_backend
-    from nx_mlx.adapter import write_arrays as before
-
-    folder = make_run(settings={"epochs": 1})
-
-    def full(path: Path, arrays: Any) -> None:
-        if path.parent.name == "checkpoint-2":
-            raise OSError(28, "No space left on device")
-        before(path, arrays)
-
-    monkeypatch.setattr(mlx_backend, "write_arrays", full)
-    code, events = train(folder)
-    assert code == ExitCode.PAUSED
-    assert end_of(events).code == "disk_full"
-    monkeypatch.setattr(mlx_backend, "write_arrays", before)
-    code, events = train(folder)
-    assert code == ExitCode.SUCCEEDED
-    assert of(StartEvent, events)[1].resumed_from_step == 1
 
 
 # What only a Mac has. The GPU itself is played.

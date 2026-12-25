@@ -27,6 +27,7 @@ from nx_engine.contracts.training import (
     StageInputs,
     Target,
     TargetKind,
+    Validation,
     dump_run_file,
     file_digest,
     write_atomic,
@@ -110,12 +111,13 @@ def make_run_folder(
     *,
     name: str = "run 1 ä",
     settings: dict[str, Any] | None = None,
+    checks: dict[str, Any] | None = None,
     stages: Sequence[tuple[Method, Any, Any, dict[str, Any]]] | None = None,
     inputs: dict[str, Any] | None = None,
     **spec: Any,
 ) -> RunFolder:
     """Prepares a run folder as the engine does. Each stage is (method, rows, validation rows,
-    settings)."""
+    settings). `checks` is the part `validation` of the run file."""
     folder = RunFolder(place / name)
     rows = sample_rows() if rows is None else rows
     validation = rows if validation is None else validation
@@ -132,6 +134,7 @@ def make_run_folder(
             "name": "Sample",
             "base_model": BASE,
             "target": Target(kind=TargetKind.LOCAL_CPU),
+            "validation": Validation(**(checks or {})),
             "stages": tuple(
                 Stage(
                     method=method,

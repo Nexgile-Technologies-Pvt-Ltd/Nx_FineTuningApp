@@ -21,6 +21,8 @@ from nx_trainer.testing import make_run_folder, sample_texts
 
 from .mini_model import build
 
+pytest.register_assert_rewrite("nx_trainer.testing.checkpoints")
+
 
 @pytest.fixture(scope="session")
 def mini(tmp_path_factory: pytest.TempPathFactory) -> Path:
