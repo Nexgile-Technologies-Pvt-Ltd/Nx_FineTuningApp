@@ -29,6 +29,7 @@ from nx_engine.contracts.training import (
     Stage,
     StartFrom,
     Target,
+    ToolsRef,
     TrainingError,
     Validation,
     field_problems,
@@ -55,6 +56,8 @@ class StageChoice(Choices):
     """Reinforcement tuning: the graders, from a test that they passed (`POST /graders/tests`)."""
     reinforcement: Reinforcement | None = None
     """Reinforcement tuning: left out, the defaults."""
+    tools: ToolsRef | None = None
+    """Reinforcement tuning of a tool-using agent: simulated tools (`POST /tool-sets`)."""
 
 
 class CandidateChoice(Choices):
@@ -221,6 +224,7 @@ def build_spec(
                 dataset=DatasetRef(version_id=version.id, digest=version.digest),
                 settings=settings,
                 grader=stage.grader,
+                tools=stage.tools,
                 reinforcement=stage.reinforcement
                 or (Reinforcement() if stage.method is Method.GRPO else None),
             )

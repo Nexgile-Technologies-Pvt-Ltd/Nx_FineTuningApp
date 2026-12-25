@@ -422,6 +422,17 @@
             "beta": null
           }
         },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolsRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "grader": {
           "anyOf": [
             {
@@ -511,6 +522,35 @@
       ],
       "title": "TargetKind",
       "type": "string"
+    },
+    "ToolsRef": {
+      "additionalProperties": false,
+      "description": "Simulated tools for a tool-using agent (TRN-14). The model calls them over several turns,\nand they answer from `nx.tools/v1`, never from a real system.",
+      "properties": {
+        "tool_set_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Tool Set Id",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "max_turns": {
+          "default": 6,
+          "maximum": 32,
+          "minimum": 1,
+          "title": "Max Turns",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tool_set_id",
+        "digest"
+      ],
+      "title": "ToolsRef",
+      "type": "object"
     },
     "Validation": {
       "additionalProperties": false,

@@ -222,3 +222,23 @@ class GraderTestRow(Base):
     judge_models: Mapped[list[str]] = mapped_column(default=list)
     made_by: Mapped[str]
     made_at: Mapped[datetime]
+
+
+class ToolSetRow(Base):
+    """Simulated tools for tool-using agents (TRN-14), as `nx.tools/v1`. A run file names one by
+    its ID and digest. Recorded answers hold text of the customer's conversations."""
+
+    __tablename__ = "training_tool_sets"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    digest: Mapped[str]
+    body: Mapped[str]
+    """The canonical JSON of the tool set, from which the digest was taken."""
+    dataset_version_id: Mapped[str | None]
+    hidden_secrets: Mapped[int]
+    notes: Mapped[list[str]] = mapped_column(default=list)
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]

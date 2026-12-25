@@ -11,8 +11,9 @@ from __future__ import annotations
 import math
 import statistics
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from nx_engine.contracts.training import (
     REWARDS_FOLDER,
@@ -25,11 +26,13 @@ from nx_engine.contracts.training import (
     Reinforcement,
     RewardEvent,
     RewardSample,
+    SampleMessage,
     grade_reply_path,
     grade_request_path,
     write_atomically,
 )
 
+from nx_trainer.agents import Simulator, Talk, sample_messages, talk_of
 from nx_trainer.failures import WorkerFailure
 from nx_trainer.rows import QuestionRow
 from nx_trainer.session import Session
@@ -142,19 +145,44 @@ class Answer:
     cut: bool
     repeats: bool = False
     grade: Grade | None = None
+    talk: Talk | None = None
+    """Tool-using agents: the whole conversation after the question."""
+
+    @property
+    def unfinished(self) -> bool:
+        return self.talk is not None and self.talk.unfinished
+
+    @property
+    def wanted(self) -> bool:
+        """Graded. The others get no reward anyway, so nobody pays to grade them."""
+        return not self.cut and not self.repeats and not self.unfinished
 
     @property
     def reward(self) -> float:
         # Cut answers do not count in the loss, but they are compared with the others: an
         # answer that ends in time is worth more.
-        return 1.0 if self.grade and self.grade.passed is True and not self.repeats else 0.0
+        if self.grade is None or self.grade.passed is not True:
+            return 0.0
+        return 1.0 if self.wanted else 0.0
 
-    def sample(self, stage: int, step: int) -> RewardSample:
+    def sample(
+        self,
+        stage: int,
+        step: int,
+        purpose: GradePurpose,
+        simulator: Simulator | None,
+        max_turns: int,
+    ) -> RewardSample:
         reason = self.grade.reason if self.grade else ""
         if self.cut:
             reason = "Cut at the longest answer, so it gets no reward and does not count."
         elif self.repeats:
             reason = "It repeats itself, so it gets no reward."
+        elif self.unfinished:
+            reason = f"It still called a tool after {max_turns} turns, so it gets no reward."
+        conversation: tuple[SampleMessage, ...] = ()
+        if self.talk is not None and simulator is not None:
+            conversation = sample_messages(self.row.messages, self.talk, simulator, LONGEST_SAMPLE)
         return RewardSample(
             stage=stage,
             step=step,
@@ -166,6 +194,9 @@ class Answer:
             tokens=self.tokens,
             cut=self.cut,
             repeats=self.repeats,
+            purpose=purpose,
+            conversation=conversation,
+            unfinished=self.unfinished,
         )
 
 
@@ -194,6 +225,18 @@ class StepRewards:
             "undecided": sum(one.grade.passed is None for one in graded if one.grade) / count
             if count
             else 0.0,
+            **self._tool_fields(),
+        }
+
+    def _tool_fields(self) -> dict[str, float | None]:
+        talks = [one.talk for one in self.answers if one.talk is not None]
+        if not talks:
+            return {}
+        calls = sum(one.calls for one in talks)
+        return {
+            "tool_calls": calls / len(talks),
+            "tool_errors": sum(one.refused for one in talks) / calls if calls else 0.0,
+            "unfinished": sum(one.unfinished for one in talks) / len(talks),
         }
 
 
@@ -208,12 +251,18 @@ class Rewards:
         settings: Reinforcement,
         desk: GraderDesk,
         rows: Sequence[QuestionRow],
+        simulators: tuple[Simulator, Simulator] | None = None,
+        max_turns: int = 0,
     ) -> None:
         self.session = session
         self.stage = stage
         self.settings = settings
         self.desk = desk
         self.rows = rows
+        self.simulators = simulators
+        """Tool-using agents: the one of training, and the one of the test, which also gives
+        the answers that training never sees."""
+        self.max_turns = max_turns
         self.end_tokens: Collection[int] = ()
         """The backend sets them: the tokens with which the model ends an answer."""
         self.done: dict[int, StepRewards] = {}
@@ -226,8 +275,8 @@ class Rewards:
 
     def __call__(
         self,
-        prompts: Sequence[str],
-        completions: Sequence[str],
+        prompts: Sequence[object],
+        completions: Sequence[str | Sequence[Mapping[str, Any]]],
         completion_ids: Sequence[Sequence[int]],
         trainer_state: object,
         question: Sequence[int],
@@ -243,20 +292,32 @@ class Rewards:
         rewards = [one.reward for one in answers]
         self.done[step] = StepRewards(rewards, answers, self.settings.answers_per_question)
         self.since_check += rewards
-        self._keep_samples(step, answers)
+        self._keep_samples(step, answers, GradePurpose.TRAIN)
         return rewards
 
-    def answer_of(self, row: QuestionRow, text: str, ids: Sequence[int]) -> Answer:
+    def answer_of(
+        self,
+        row: QuestionRow,
+        said: str | Sequence[Mapping[str, Any]],
+        ids: Sequence[int],
+        simulator: Simulator | None = None,
+    ) -> Answer:
+        """`said` is the answer, or with tools the messages after the question."""
         # Generation stops after the end token, which then is the last one. Otherwise the answer
         # reached the longest length and was cut.
         ends = bool(ids) and ids[-1] in self.end_tokens
         cut = len(ids) >= self.settings.max_answer_tokens and not ends
-        return Answer(row, text, len(ids), cut, repeats_itself(text))
+        talk = None
+        if not isinstance(said, str):
+            assert self.simulators is not None
+            talk = talk_of(said, simulator or self.simulators[0])
+            said = talk.last
+        return Answer(row, said, len(ids), cut, repeats_itself(said), talk=talk)
 
     def _grade(self, step: int, purpose: GradePurpose, answers: Sequence[Answer]) -> None:
         """Cut answers and those that repeat themselves get no reward anyway, so nobody pays to
         grade them."""
-        wanted = [one for one in answers if not one.cut and not one.repeats]
+        wanted = [one for one in answers if one.wanted]
         grades = self.desk.grade(
             step,
             purpose,
@@ -270,15 +331,19 @@ class Rewards:
         for answer, grade in zip(wanted, grades, strict=True):
             answer.grade = grade
 
-    def _keep_samples(self, step: int, answers: Sequence[Answer]) -> None:
+    def _keep_samples(self, step: int, answers: Sequence[Answer], purpose: GradePurpose) -> None:
         passed = [one for one in answers if one.reward > 0]
         failed = [one for one in answers if one.reward == 0]
         chosen = (passed[:1] + failed[:1]) or list(answers[:SAMPLES_PER_STEP])
         path = self.session.folder.samples
         path.parent.mkdir(parents=True, exist_ok=True)
+        simulator = None
+        if self.simulators is not None:
+            simulator = self.simulators[purpose is GradePurpose.CHECK]
         with path.open("a", encoding="utf-8") as out:
             for one in chosen[:SAMPLES_PER_STEP]:
-                out.write(one.sample(self.stage, step).model_dump_json() + "\n")
+                sample = one.sample(self.stage, step, purpose, simulator, self.max_turns)
+                out.write(sample.model_dump_json() + "\n")
 
     def step_event(self, step: int) -> None:
         """After the step is logged, so that the reward comes after the step in the events."""
@@ -292,16 +357,25 @@ class Rewards:
         self,
         step: int,
         questions: Sequence[QuestionRow],
-        write: Callable[[Sequence[QuestionRow]], Sequence[tuple[str, Sequence[int]]]],
+        write: Callable[
+            [Sequence[QuestionRow]],
+            Sequence[tuple[str | Sequence[Mapping[str, Any]], Sequence[int]]],
+        ],
     ) -> tuple[float | None, bool]:
-        """`write` answers the first validation questions without chance. Returns the test score,
-        and whether the run has to stop because the model learns a trick of the graders."""
+        """`write` answers the first validation questions without chance, with the simulator of
+        the test for an agent. Returns the test score, and whether the run has to stop because
+        the model learns a trick of the graders."""
         asked = list(questions[: self.settings.check_questions])
+        test = self.simulators[1] if self.simulators else None
+        if test is not None:
+            test.unseen = 0
         answers = [
-            self.answer_of(row, text, ids)
-            for row, (text, ids) in zip(asked, write(asked), strict=True)
+            self.answer_of(row, said, ids, test)
+            for row, (said, ids) in zip(asked, write(asked), strict=True)
         ]
         self._grade(step, GradePurpose.CHECK, answers)
+        if test is not None:
+            self._keep_samples(step, answers, GradePurpose.CHECK)
         decided = [one for one in answers if one.grade is None or one.grade.passed is not None]
         score = sum(one.reward for one in decided) / len(decided) if decided else None
         reward = statistics.fmean(self.since_check) if self.since_check else None
@@ -319,6 +393,7 @@ class Rewards:
             test_score=score,
             reward=reward,
             falls=self.falls,
+            unseen_tool_answers=test.unseen if test is not None else None,
         )
         return score, self.falls >= self.settings.stop_after_falls
 

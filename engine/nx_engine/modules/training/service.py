@@ -125,6 +125,7 @@ from .scripts import Scripts
 from .searches import Searches
 from .starts import FOLDER as START_FOLDER
 from .starts import StartAdapter, bring, check_start, find, finished_adapters
+from .tools import ToolSets
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +209,7 @@ class TrainingService:
             lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
         )
         self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
+        self.tools = ToolSets(lambda: self._datasets, lambda: self._security)
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -356,8 +358,11 @@ class TrainingService:
         return problems
 
     def graders_passed(self, spec: RunSpec, project_id: str, line_id: str) -> None:
-        """Reinforcement tuning starts only after its graders passed their own test (TRN-13)."""
+        """Reinforcement tuning starts only after its graders passed their own test (TRN-13), and
+        an agent only with tools of its own line, as they were kept (TRN-14)."""
         for number, stage in enumerate(spec.stages):
+            if stage.tools is not None:
+                self.tools.require(stage.tools, project_id=project_id, line_id=line_id)
             if stage.method is Method.GRPO and stage.grader is None:
                 raise TrainingError(
                     f"Part {number + 1} learns from graders, and none are chosen.",
@@ -796,6 +801,9 @@ class TrainingService:
             start_checkpoint=start,
             base_weights_digest=model.weights_digest,
             max_seconds=how.max_seconds,
+            tools=lambda ref: self.tools.require(
+                ref, project_id=row.project_id, line_id=row.line_id
+            ),
         )
         for stage in spec.stages:
             self._datasets.record_use(

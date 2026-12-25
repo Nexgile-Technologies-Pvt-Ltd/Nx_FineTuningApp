@@ -37,7 +37,7 @@ from datetime import UTC, datetime
 from enum import IntEnum, StrEnum
 from pathlib import Path, PurePosixPath
 from types import TracebackType
-from typing import Annotated, Any, Literal, Protocol, Self, runtime_checkable
+from typing import Annotated, Any, Literal, Protocol, Self, cast, runtime_checkable
 
 import yaml
 from pydantic import (
@@ -46,6 +46,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    JsonValue,
     StrictBool,
     StrictInt,
     TypeAdapter,
@@ -400,10 +401,24 @@ class Reinforcement(_Choices):
     """Checks in a row in which the reward rose and the test score fell. Then the run stops."""
 
 
+class ToolsRef(_Choices):
+    """Simulated tools for a tool-using agent (TRN-14). The model calls them over several turns,
+    and they answer from `nx.tools/v1`, never from a real system."""
+
+    tool_set_id: Text
+    digest: Digest
+    """Of the tool set, as the engine keeps it. Other tools make another run."""
+    max_turns: Annotated[StrictInt, Field(ge=1, le=32)] = 6
+    """Answers with tool calls in one conversation. A conversation that still calls a tool then
+    ends unfinished and gets no reward."""
+
+
 class Stage(_Choices):
     method: Method
     dataset: DatasetRef
     settings: Settings = Settings()
+    tools: ToolsRef | None = None
+    """Only for reinforcement tuning: the model learns to use these simulated tools."""
     grader: GraderRef | None = None
     """Only for reinforcement tuning. A run starts only with graders that passed their test, so
     the engine refuses one without them (`training.no_graders`). The run file itself may leave
@@ -421,7 +436,11 @@ class Stage(_Choices):
     @model_validator(mode="after")
     def _graders_belong_to_reinforcement(self) -> Self:
         if self.method is not Method.GRPO:
-            for name, value in (("grader", self.grader), ("reinforcement", self.reinforcement)):
+            for name, value in (
+                ("grader", self.grader),
+                ("reinforcement", self.reinforcement),
+                ("tools", self.tools),
+            ):
                 if value is not None:
                     raise ValueError(f"{name} is only for the method 'grpo'. Leave it out")
         if (reinforcement := self.reinforcement_settings) is not None:
@@ -738,7 +757,7 @@ def dump_run_file(spec: RunSpec) -> str:
     if data["script"] is None:
         del data["script"]
     for stage in data["stages"]:
-        for name in ("grader", "reinforcement"):
+        for name in ("grader", "reinforcement", "tools"):
             if stage[name] is None:
                 del stage[name]
     return yaml.safe_dump(
@@ -841,9 +860,20 @@ class RowsFile(_Report):
     rows: Annotated[int, Field(ge=0)]
 
 
+class ToolsFile(_Report):
+    """The simulated tools of a stage, as `nx.tools/v1`."""
+
+    path: RelativePath
+    sha256: Digest
+    """Of the file as it is on disk. The worker checks it before it reads a tool."""
+    tools: Annotated[int, Field(ge=1)]
+    answers: Annotated[int, Field(ge=0)]
+
+
 class StageInputs(_Report):
     train: RowsFile
     validation: RowsFile | None = None
+    tools: ToolsFile | None = None
 
 
 class Parent(_Report):
@@ -1212,6 +1242,13 @@ class RewardEvent(_Event):
     """Repeat themselves. They get no reward, whatever the graders say."""
     undecided: float
     """The graders could not decide. They get no reward."""
+    tool_calls: float | None = None
+    """Tool-using agents: the mean number of tool calls in one conversation."""
+    tool_errors: float | None = None
+    """The share of tool calls that the simulator answered with an error: a tool that does not
+    exist, or wrong values."""
+    unfinished: float | None = None
+    """Conversations that still called a tool after `max_turns`. They get no reward."""
 
 
 class GraderCheckEvent(_Event):
@@ -1227,6 +1264,8 @@ class GraderCheckEvent(_Event):
     """The mean reward since the check before."""
     falls: int
     """Checks in a row in which the reward rose and the test score fell."""
+    unseen_tool_answers: int | None = None
+    """Tool-using agents: tool answers of this check that never came in training."""
 
 
 Event = (
@@ -1970,3 +2009,238 @@ class RewardSample(_Report):
     tokens: int
     cut: bool = False
     repeats: bool = False
+    purpose: GradePurpose = GradePurpose.TRAIN
+    conversation: tuple[SampleMessage, ...] = ()
+    """Tool-using agents: the whole conversation, with each tool call and its simulated answer.
+    `answer` is then its last message."""
+    unfinished: bool = False
+    """It still called a tool after the last turn."""
+
+
+class SampleCall(_Report):
+    name: str
+    arguments: str
+    """As JSON text."""
+
+
+class SampleMessage(_Report):
+    role: str
+    """system, user, assistant or tool."""
+    content: str = ""
+    name: str | None = None
+    """The tool that answered."""
+    tool_calls: tuple[SampleCall, ...] = ()
+    simulated: ToolAnswerKind | None = None
+    """Only for a tool answer: where the simulator took it from."""
+
+
+# --------------------------------------------------------------------------------------
+# 9. Simulated tools for tool-using agents (TRN-14)
+# --------------------------------------------------------------------------------------
+
+TOOLS_SCHEMA = "nx.tools/v1"
+MAX_TOOLS = 64
+MAX_TOOL_ANSWERS = 20_000
+MAX_TOOL_SET_BYTES = 16 * 1024 * 1024
+NO_ANSWER = "The simulator has no answer for these values."
+SECRET_MARK = "[secret]"
+_TOOL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
+_JSON_TYPES = frozenset({"string", "number", "integer", "boolean", "array", "object", "null"})
+_SCHEMA_WORDS = frozenset(
+    {"type", "description", "enum", "items", "properties", "required", "default", "title"}
+)
+_SECRET_KEY = re.compile(
+    r"pass(word|wd)?$|secret|token|api[_-]?key|authori[sz]ation|credential|private[_-]?key|cookie",
+    re.IGNORECASE,
+)
+"""Names of values that hold a secret whatever they look like, such as `password`."""
+
+
+class ToolAnswerKind(StrEnum):
+    """Where an answer of the simulator comes from."""
+
+    RECORDED = "recorded"
+    """A real tool gave it, in a conversation of the dataset."""
+    MADE_UP = "made_up"
+    """A person wrote it."""
+    TEST_ONLY = "test_only"
+    """Recorded, and given only in the test, so the model never saw it in training."""
+    ERROR = "error"
+    """The simulator refused the call: a tool that does not exist, wrong values, or no answer."""
+
+
+class ToolAnswer(_Choices):
+    """What a simulated tool answers for exactly these values."""
+
+    when: Mapping[str, JsonValue] = Field(default_factory=dict)
+    """The values of the call. Leave it empty for a tool without values."""
+    result: JsonValue = None
+    """The answer, as the real tool would give it."""
+    error: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
+    """Or the error that the real tool would give."""
+    test_only: StrictBool = False
+    """Given only in the test, so that the model is tested on tool answers it has not seen."""
+    made_up: StrictBool = True
+    """Nobody recorded it: a person wrote it. Answers that the engine takes from recorded
+    conversations say False."""
+
+    @model_validator(mode="after")
+    def _one_answer(self) -> Self:
+        if self.error is not None and self.result is not None:
+            raise ValueError("an answer has a result or an error, not both")
+        return self
+
+    @property
+    def kind(self) -> ToolAnswerKind:
+        if self.made_up:
+            return ToolAnswerKind.MADE_UP
+        return ToolAnswerKind.TEST_ONLY if self.test_only else ToolAnswerKind.RECORDED
+
+
+def _parameters_problem(schema: Mapping[str, Any]) -> str | None:
+    properties = schema.get("properties", {})
+    if schema.get("type") != "object" or not isinstance(properties, Mapping):
+        return "parameters must be a JSON schema of the type 'object' with properties"
+    for key, one in properties.items():
+        if not isinstance(one, Mapping):
+            return f"the parameter '{key}' must be a JSON schema"
+        if unknown := set(one) - _SCHEMA_WORDS:
+            return (
+                f"the parameter '{key}' uses {', '.join(sorted(unknown))}, which the simulator "
+                f"does not check. It knows {', '.join(sorted(_SCHEMA_WORDS))}"
+            )
+        kinds = one.get("type", "string")
+        for kind in kinds if isinstance(kinds, list) else [kinds]:
+            if kind not in _JSON_TYPES:
+                return f"the parameter '{key}' has the type '{kind}', which JSON does not have"
+    required = schema.get("required", [])
+    if not isinstance(required, list) or not set(required) <= set(properties):
+        return "'required' must list names of its properties"
+    return None
+
+
+def _no_parameters() -> dict[str, JsonValue]:
+    return {"type": "object", "properties": {}}
+
+
+class SimulatedTool(_Choices):
+    name: str
+    description: Annotated[str, Field(min_length=1, max_length=4000)]
+    parameters: Mapping[str, JsonValue] = Field(default_factory=lambda: _no_parameters())
+    """A JSON schema of the type `object`, as chat templates take the values of a tool."""
+    answers: tuple[ToolAnswer, ...] = ()
+    otherwise: ToolAnswer | None = None
+    """For values that have no answer above. Left out: the error `NO_ANSWER`."""
+
+    @model_validator(mode="after")
+    def _a_tool_that_can_be_simulated(self) -> Self:
+        if not _TOOL_NAME.fullmatch(self.name):
+            raise ValueError(
+                f"the tool name '{self.name}' must start with a letter or '_' and hold at most 64 "
+                "letters, digits, '_' and '-'"
+            )
+        if problem := _parameters_problem(self.parameters):
+            raise ValueError(f"tool '{self.name}': {problem}")
+        known = set(self.properties)
+        for number, answer in enumerate(self.answers):
+            if unknown := set(answer.when) - known:
+                raise ValueError(
+                    f"tool '{self.name}': answers[{number}] has values that the tool does not "
+                    f"take: {', '.join(sorted(unknown))}"
+                )
+        return self
+
+    @property
+    def properties(self) -> Mapping[str, Mapping[str, Any]]:
+        properties = self.parameters.get("properties", {})
+        return (
+            cast(Mapping[str, Mapping[str, Any]], properties)
+            if isinstance(properties, Mapping)
+            else {}
+        )
+
+    def for_template(self) -> dict[str, Any]:
+        """As chat templates take a tool."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": dict(self.parameters),
+            },
+        }
+
+
+class ToolSet(_Choices):
+    """`nx.tools/v1`: tools with their descriptions and the answers of a simulator. It names no
+    address and no command, so a run cannot reach a real tool."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    schema_: Literal["nx.tools/v1"] = Field(default="nx.tools/v1", alias="schema")
+    tools: Annotated[tuple[SimulatedTool, ...], Field(min_length=1, max_length=MAX_TOOLS)]
+
+    @model_validator(mode="after")
+    def _a_set_that_can_be_used(self) -> Self:
+        names = [tool.name for tool in self.tools]
+        if twice := sorted({name for name in names if names.count(name) > 1}):
+            raise ValueError(f"each tool needs its own name: {', '.join(twice)}")
+        if (total := self.answer_count) > MAX_TOOL_ANSWERS:
+            raise ValueError(f"{total} answers are more than {MAX_TOOL_ANSWERS}")
+        for field, text in _texts(self.model_dump(mode="json", by_alias=True)):
+            if _SECRETS.search(text):
+                raise ValueError(
+                    f"{field} looks like a password or a key. Remove it: a model would learn it"
+                )
+        return self
+
+    def text(self) -> str:
+        """The canonical JSON: the same tools always give the same text and the same digest."""
+        data = self.model_dump(mode="json", by_alias=True)
+        return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    @property
+    def digest(self) -> str:
+        return "sha256:" + hashlib.sha256(self.text().encode("utf-8")).hexdigest()
+
+    @property
+    def answer_count(self) -> int:
+        return sum(len(tool.answers) for tool in self.tools)
+
+
+def read_tool_set(text: str) -> ToolSet:
+    """Raises `ValueError` with a sentence for each mistake."""
+    if len(text.encode("utf-8")) > MAX_TOOL_SET_BYTES:
+        raise ValueError(f"A tool set holds at most {MAX_TOOL_SET_BYTES // 1024 // 1024} MB.")
+    try:
+        return ToolSet.model_validate_json(text)
+    except ValidationError as error:
+        raise ValueError(
+            "; ".join(
+                f"{'.'.join(str(part) for part in one['loc']) or 'the file'}: {one['msg']}"
+                for one in error.errors()
+            )
+        ) from None
+
+
+def hide_secrets(value: JsonValue) -> tuple[JsonValue, int]:
+    """Recorded calls can hold keys and passwords. Each one becomes `[secret]` before a simulator
+    or a model sees it. Returns the cleaned value and how many were replaced."""
+    count = 0
+
+    def clean(item: JsonValue, key: str = "") -> JsonValue:
+        nonlocal count
+        if isinstance(item, str):
+            if item and _SECRET_KEY.search(key):
+                count += 1
+                return SECRET_MARK
+            cleaned, found = _SECRETS.subn(SECRET_MARK, item)
+            count += found
+            return cleaned
+        if isinstance(item, Mapping):
+            return {name: clean(one, name) for name, one in item.items()}
+        if isinstance(item, list):
+            return [clean(one, key) for one in item]
+        return item
+
+    return clean(value), count

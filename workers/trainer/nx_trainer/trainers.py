@@ -33,6 +33,7 @@ from trl.trainer.sft_config import SFTConfig
 from trl.trainer.sft_trainer import SFTTrainer
 from trl.trainer.utils import add_fused_lm_head
 
+from nx_trainer.agents import Simulator
 from nx_trainer.rows import IGNORED, ChatRow, PreferenceRow, QuestionRow, RatedRow
 from nx_trainer.stage import KTO_BALANCE, copy_tokenizer
 
@@ -376,9 +377,15 @@ class WatchedGRPOTrainer(_Watched, GRPOTrainer):
         session.forward_tokens += int(inputs["prompt_mask"].sum())
         return super()._compute_loss(model, inputs)
 
-    def _tokenize_prompts(self, prompts: list[Any]) -> tuple[list[list[int]], None, dict[str, Any]]:
+    def _tokenize_prompts(self, prompts: list[Any]) -> tuple[list[list[int]], Any, dict[str, Any]]:
         """rows.py wrote each question with the chat template already. TRL would add the first
-        token of the model once more."""
+        token of the model once more. An agent's questions are messages, which TRL writes itself
+        with the tools."""
+        if prompts and not isinstance(prompts[0], str):
+            written: tuple[list[list[int]], Any, dict[str, Any]] = super()._tokenize_prompts(
+                prompts
+            )
+            return written
         ids = self.processing_class(text=list(prompts), add_special_tokens=False)["input_ids"]
         return [list(one) for one in ids], None, {}
 
@@ -438,11 +445,83 @@ class WatchedGRPOTrainer(_Watched, GRPOTrainer):
             model.train(was_training)
         return answers
 
+    def converse(
+        self, rows: Sequence[QuestionRow], simulator: Simulator, max_turns: int, max_tokens: int
+    ) -> list[tuple[list[dict[str, Any]], list[int]]]:
+        """Tool-using agents: one conversation for each question, always with the most likely
+        answer, for the test score. As in TRL's tool loop, the calls of an answer after
+        `max_turns` rounds of calls are not carried out, and all answers together have at most
+        `max_tokens`. Returns the messages after the question, and the tokens of the model."""
+        from transformers import GenerationConfig
+        from trl.chat_template_utils import parse_response
+
+        model, tokenizer = self.model, cast(Any, self.processing_class)
+        reader = getattr(self, "_tokenizer", tokenizer)
+        template = getattr(self, "chat_template", None)
+        tools = simulator.tools()
+        ends = set(self.eos_token_ids)
+        device = next(model.parameters()).device
+        was_training, out = model.training, []
+        model.eval()
+        try:
+            with torch.no_grad():
+                for row in rows:
+                    messages: list[dict[str, Any]] = [dict(one) for one in row.messages]
+                    said: list[dict[str, Any]] = []
+                    written: list[int] = []
+                    for turn in range(max_turns + 1):
+                        left = max_tokens - len(written)
+                        if left <= 0:
+                            break
+                        prefix = list(
+                            tokenizer.apply_chat_template(
+                                messages + said,
+                                tools=tools,
+                                chat_template=template,
+                                add_generation_prompt=True,
+                                tokenize=True,
+                                return_dict=True,
+                            )["input_ids"]
+                        )
+                        config = GenerationConfig(
+                            max_new_tokens=left,
+                            do_sample=False,
+                            pad_token_id=int(tokenizer.pad_token_id),
+                            eos_token_id=sorted(ends),
+                            use_cache=True,
+                        )
+                        made = model.generate(
+                            input_ids=torch.tensor([prefix], device=device),
+                            attention_mask=torch.ones(1, len(prefix), device=device),
+                            generation_config=config,
+                        )[0, len(prefix) :].tolist()
+                        end = next((at + 1 for at, one in enumerate(made) if one in ends), None)
+                        answer_ids = made[:end] if end else made
+                        written += answer_ids
+                        answer = parse_response(reader, answer_ids, prefix=prefix, tools=tools)
+                        said.append(answer)
+                        calls = answer.get("tool_calls") or []
+                        if not calls or turn == max_turns or end is None:
+                            break
+                        for call in calls:
+                            function = call.get("function", {})
+                            name = function.get("name")
+                            text, _ = simulator.answer(name, function.get("arguments"))
+                            said.append({"role": "tool", "name": name, "content": text})
+                    out.append((said, written))
+        finally:
+            model.train(was_training)
+        return out
+
 
 def question_rows(rows: Sequence[QuestionRow]) -> Dataset:
-    """TRL passes every other column to the reward function, so `question` names the row."""
+    """TRL passes every other column to the reward function, so `question` names the row. An
+    agent's questions are messages."""
     return Dataset.from_dict(
-        {"prompt": [row.prompt for row in rows], "question": list(range(len(rows)))}
+        {
+            "prompt": [list(row.messages) if row.messages else row.prompt for row in rows],
+            "question": list(range(len(rows))),
+        }
     )
 
 
@@ -477,6 +556,8 @@ def tools_for(
     validation: Any,
     reinforcement: Reinforcement | None = None,
     rewards: Callable[..., list[float]] | None = None,
+    simulator: Simulator | None = None,
+    max_turns: int | None = None,
 ) -> Tools:
     """`train` and `validation` are the rows as tokens. Reinforcement tuning needs its settings
     and the function that gives the rewards."""
@@ -485,10 +566,17 @@ def tools_for(
     kind: tuple[type, type]
     if method is Method.GRPO:
         assert reinforcement is not None and rewards is not None
+        made_with: dict[str, Any] = {"reward_funcs": [rewards]}
+        agent: dict[str, Any] = {}
+        if simulator is not None:
+            # TRL renders the tools into each question and calls them in its tool loop.
+            made_with["tools"] = simulator.tools()
+            agent = {"max_tool_calling_iterations": max_turns}
         return Tools(
             WatchedGRPOTrainer,
             GRPOConfig,
             {
+                **agent,
                 "num_generations": reinforcement.answers_per_question,
                 "max_completion_length": reinforcement.max_answer_tokens,
                 "temperature": reinforcement.temperature,
@@ -502,7 +590,7 @@ def tools_for(
             question_rows(train),
             # The test score asks the graders, without TRL. See `answer_questions`.
             None,
-            made_with={"reward_funcs": [rewards]},
+            made_with=made_with,
             unknown=("max_length",),
         )
     if method is Method.DPO:
