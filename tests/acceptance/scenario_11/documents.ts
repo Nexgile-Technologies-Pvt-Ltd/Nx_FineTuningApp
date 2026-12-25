@@ -157,7 +157,7 @@ async function sync(engine: EngineClient, source_id: string): Promise<void> {
 
 /** Somebody deletes the file in the folder, and the app looks at the folder again. */
 export async function deleteAtTheSource(engine: EngineClient, folder: Folder, file: string) {
-  rmSync(path.join(folder.path, file));
+  rmSync(path.join(folder.path, file), { force: true });
   await sync(engine, folder.sourceId);
 }
 

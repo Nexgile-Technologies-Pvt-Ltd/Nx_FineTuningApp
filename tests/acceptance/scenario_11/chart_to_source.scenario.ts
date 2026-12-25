@@ -1,8 +1,16 @@
 /** Scenario 11: from a mark in a chart to the passage in the document behind it, and back (#214). */
+import type { EngineClient } from '../../../packages/api-client/src/index';
 import { expect, unwrap } from '../support/app';
 import { withEngine } from '../support/own-engine';
 import type { Locator, Page } from '../support/playwright.mjs';
-import { BLIND, IMPORTED, type Prepared, prepare } from './documents';
+import {
+  BLIND,
+  deleteAtTheSource,
+  documentsOf,
+  IMPORTED,
+  type Prepared,
+  prepare,
+} from './documents';
 
 const test = withEngine(new URL('engine.py', import.meta.url), {
   models: 'they answer with the sentence of the document, except where a version should be wrong',
@@ -12,11 +20,11 @@ const test = withEngine(new URL('engine.py', import.meta.url), {
     ? {}
     : { 'document reader': 'a small one takes the lines out of the made-up PDFs' }),
 });
-test.describe.configure({ mode: 'serial', timeout: 90_000 });
+test.describe.configure({ mode: 'serial', timeout: 45_000 });
 
 let made: Prepared;
-/** A category whose cases came from the documents, and where each version gets one case wrong. */
-let category = '';
+/** The departments whose documents gave the test cases. In each, a version gets some cases wrong. */
+let categories: string[] = [];
 
 test('documents become a dataset, tests, and two versions with results', async ({
   engine,
@@ -28,11 +36,11 @@ test('documents become a dataset, tests, and two versions with results', async (
   );
   const names = run.slices.map((slice) => slice.name);
   expect(names).toEqual(expect.arrayContaining([BLIND, IMPORTED]));
-  category = names.find((name) => ![BLIND, IMPORTED].includes(name)) ?? '';
-  expect(category).not.toBe('');
+  categories = names.filter((name) => ![BLIND, IMPORTED].includes(name));
+  expect(categories.length).toBeGreaterThan(1);
 });
 
-// --- Three charts, with the mouse and with the keyboard -------------------------------------------
+// --- From charts to the passage and back, with the mouse and with the keyboard -----------------------
 
 /** A chart, and what a user opens on the way from it to the passage. */
 interface Trail {
@@ -43,63 +51,221 @@ interface Trail {
   mark: () => RegExp;
   /** After the mark: each thing that the user opens, in this order. */
   open: Array<(screens: Page) => Locator>;
+  /** Where the passage stands as text, one step before the document. */
+  stored?: string;
+  /** What the user sees at the end. */
+  arrives: (screens: Page, stored: string, engine: EngineClient) => Promise<void>;
+  /** How often "Back" leads to the chart again. */
+  back: number;
 }
 
+const behind = (screens: Page) =>
+  screens.getByRole('dialog', { name: 'The rows behind this mark' });
 const inDocument = (screens: Page) =>
   screens.getByRole('button', { name: 'Show it in the document' });
+const casesOf = (screens: Page, slice: string) =>
+  screens.getByRole('grid', { name: `Cases of “${slice}”` }).getByRole('row');
 const failed = (screens: Page) =>
-  screens
-    .getByRole('grid', { name: `Cases of “${category}”` })
-    .getByRole('row')
+  casesOf(screens, categories[0] ?? '')
     .filter({ hasText: 'Failed' })
     .first();
 
-const FROM_TESTS: Trail[] = [
+/** The newest version is wrong about a share on the second page, see `engine.py`. */
+async function seesTheMarkedPassage(screens: Page, stored: string): Promise<void> {
+  const panel = screens.getByRole('dialog', { name: /\.pdf$/ });
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible();
+  const marked = panel.locator('mark');
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toBeInViewport();
+  await expect(marked).toContainText(`${await subjectOf(screens)} is `);
+  expect(words(await marked.innerText())).toBe(words(stored));
+}
+
+const TRAILS: Trail[] = [
   {
     chart: 'slice-scores',
     path: () => `/evaluation/runs/${made.runId}`,
-    mark: () => new RegExp(`^${category}, `),
+    mark: () => new RegExp(`^${categories[0]}, `),
     open: [failed, inDocument],
+    stored: '.ev-passage .ev-text',
+    arrives: seesTheMarkedPassage,
+    back: 1,
   },
   {
     chart: 'case-changes',
     path: () => `/evaluation/runs/${made.runId}?tab=cases`,
-    mark: () => new RegExp(`^${category}, Broken: `),
+    mark: () => new RegExp(`^${categories[0]}, Broken: `),
     open: [failed, inDocument],
+    stored: '.ev-passage .ev-text',
+    arrives: seesTheMarkedPassage,
+    back: 1,
+  },
+  {
+    chart: 'chunk-sizes',
+    path: () => `/curation?tab=chunks&project=${made.line.projectId}`,
+    mark: () => /, Chunks: [1-9]/,
+    open: [
+      (screens) => behind(screens).getByRole('grid', { name: 'Chunks' }).getByRole('row').nth(1),
+    ],
+    arrives: async (screens, _, engine) => {
+      const panel = screens.getByRole('dialog', { name: /^Chunk \d+ of .*\.pdf$/ });
+      const marked = panel.locator('mark');
+      await expect(marked).toBeInViewport();
+      const [, file = '', number = ''] =
+        /, (.*\.pdf)\s+Place\s+page (\d)/.exec(await panel.innerText()) ?? [];
+      const page = await textOfPage(engine, file, Number(number));
+      const passage = words(await marked.innerText());
+      expect(passage.length).toBeGreaterThan(100);
+      expect(page).toContain(passage);
+    },
+    back: 0,
+  },
+  {
+    chart: 'row-lengths',
+    path: () =>
+      `/projects/lines/${made.line.id}?view=data&version=${made.line.datasetId}&model=${made.modelId}&limit=20`,
+    mark: () => /: [1-9]\d*$/,
+    open: [
+      (screens) => screens.getByRole('link', { name: /^Row \d+$/ }).first(),
+      (screens) => screens.getByRole('link', { name: 'Open the document at this place' }).first(),
+    ],
+    stored: 'li:has(a:text("Open the document at this place")) blockquote',
+    // The screen of the document has the page and the passage, but no mark yet (dev24, #11).
+    arrives: async (screens, stored) => {
+      await expect(screens).toHaveURL(/#\/sources\/documents\//);
+      const number = new URL(screens.url().replace('#/', '')).searchParams.get('page');
+      await expect(screens.getByRole('img', { name: `Page ${number} of ` })).toBeVisible();
+      const text = screens.getByRole('region', { name: `Text of page ${number}` });
+      const sentences = words(stored).split(/(?<=\.) /);
+      expect(sentences.length).toBeGreaterThan(3);
+      await expect(text).toContainText(sentences.at(-1) ?? '');
+    },
+    back: 2,
   },
 ];
 
 for (const how of ['mouse', 'keyboard'] as const) {
-  for (const trail of FROM_TESTS) {
+  for (const trail of TRAILS) {
     test(`from “${trail.chart}” to the passage and back, with the ${how}`, async ({
+      engine,
       screens,
       goTo,
     }) => {
       await goTo(trail.path());
       const before = await stateOf(screens, trail.chart);
       await openMark(screens, trail.chart, trail.mark(), how);
-      for (const next of trail.open) await open(screens, next(screens), how);
+      let stored = '';
+      for (const next of trail.open) {
+        const isLast = next === trail.open.at(-1);
+        if (isLast && trail.stored)
+          stored = await screens.locator(trail.stored).first().innerText();
+        await open(screens, next(screens), how);
+      }
       // The mark and what followed: that is all the user did.
       expect(1 + trail.open.length).toBeLessThanOrEqual(3);
+      await trail.arrives(screens, stored, engine);
 
-      // The newest version is wrong about a share on the second page, see `engine.py`.
-      const panel = screens.getByRole('dialog', { name: /\.pdf$/ });
-      await expect(panel.getByText('Page 2', { exact: true })).toBeVisible();
-      const marked = panel.locator('mark');
-      await expect(marked).toHaveCount(1);
-      await expect(marked).toBeInViewport();
-      const question = await questionOf(screens);
-      await expect(marked).toContainText(`${question} is `);
-
-      await screens.keyboard.press('Escape');
-      await expect(panel).toBeHidden();
-      await screens.goBack();
+      await goBack(screens, trail.back);
       expect(await stateOf(screens, trail.chart)).toEqual(before);
     });
   }
 }
 
+// --- Marks without a way to a passage --------------------------------------------------------------
+
+test('a mark of the blind part opens no case', async ({ screens, goTo }) => {
+  await goTo(`/evaluation/runs/${made.runId}`);
+  await openMark(screens, 'slice-scores', new RegExp(`^${BLIND}, `), 'keyboard');
+  const panel = behind(screens);
+  await expect(panel).toContainText(
+    '3 of these 3 cases are blind. They count, and nobody can open them.',
+  );
+  await expect(panel).toContainText('All of them are blind.');
+  await expect(casesOf(screens, BLIND)).toHaveCount(0);
+  await expect(panel).not.toContainText('What is ');
+});
+
+test('the way ends at a case without a passage, and says so', async ({ screens, goTo }) => {
+  await goTo(`/evaluation/runs/${made.runId}`);
+  await openMark(screens, 'slice-scores', new RegExp(`^${IMPORTED}, `), 'keyboard');
+  await open(screens, casesOf(screens, IMPORTED).nth(1), 'keyboard');
+  await expect(screens.getByRole('heading', { name: 'Answers side by side' })).toBeVisible();
+  await expect(screens.getByText('No source passage is stored with this case.')).toBeVisible();
+  await expect(inDocument(screens)).toHaveCount(0);
+});
+
+test('a case keeps its passage when the document is deleted', async ({ engine, screens, goTo }) => {
+  const openCase = async (slice: string) => {
+    await goTo(`/evaluation/runs/${made.runId}`);
+    await openMark(screens, 'slice-scores', new RegExp(`^${slice}, `), 'mouse');
+    await casesOf(screens, slice).nth(1).click();
+    const file = (await screens.locator('.ev-passage .nx-hint').innerText()).split(',')[0] ?? '';
+    return {
+      document: await documentNamed(engine, file),
+      passage: await screens.locator('.ev-passage .ev-text').innerText(),
+      panel: screens.getByRole('dialog', { name: file }),
+    };
+  };
+
+  // Somebody deletes the file in the folder. The app keeps the versions that it has read.
+  const { document, passage, panel } = await openCase(categories[0] ?? '');
+  await deleteAtTheSource(engine, made.folder, document.name);
+  expect((await documentNamed(engine, document.name)).state).toBe('deleted');
+  await inDocument(screens).click();
+  await expect(panel.locator('mark')).toHaveText(passage, { useInnerText: true });
+  await screens.keyboard.press('Escape');
+
+  // Somebody deletes for good what the app has read of another document.
+  const other = await openCase(categories[1] ?? '');
+  await unwrap(
+    engine.DELETE('/api/v1/curation/privacy/documents/{document_id}/original', {
+      params: { path: { document_id: other.document.id } },
+    }),
+  );
+  await inDocument(screens).click();
+  await expect(other.panel.getByText('The document cannot be opened now')).toBeVisible();
+  await expect(other.panel).toContainText('The passage was copied when the test case was made');
+  await expect(other.panel.locator('.ev-text')).toHaveText(other.passage, { useInnerText: true });
+});
+
+test('a row says that its document was deleted, and still shows the passage', async ({
+  engine,
+  screens,
+  goTo,
+}) => {
+  const { path, chart, mark, open: way } = TRAILS.find((it) => it.chart === 'row-lengths') as Trail;
+  await goTo(path());
+  await openMark(screens, chart, mark(), 'mouse');
+  await open(screens, (way[0] as Trail['open'][number])(screens), 'mouse');
+  const step = screens.locator('li', { has: screens.locator('blockquote') }).first();
+  const file = /[\w ]+\.pdf/.exec(await step.innerText())?.[0]?.trim() ?? '';
+  const passage = await step.locator('blockquote').innerText();
+  await deleteAtTheSource(engine, made.folder, file);
+  await screens.reload();
+  await expect(step).toContainText('This document was deleted at its source.');
+  await expect(step.locator('blockquote')).toHaveText(passage, { useInnerText: true });
+});
+
 // --- Helpers ----------------------------------------------------------------------------------------
+
+/** The words alone, because lines may break at other places. */
+const words = (text: string) => text.split(/\s+/).join(' ').trim();
+
+async function documentNamed(engine: EngineClient, name: string) {
+  const found = (await documentsOf(engine, made.line.projectId)).find((it) => it.name === name);
+  if (!found) throw new Error(`No document ${name}`);
+  return found;
+}
+
+async function textOfPage(engine: EngineClient, name: string, number: number): Promise<string> {
+  const { id: document_id } = await documentNamed(engine, name);
+  const { text } = await unwrap(
+    engine.GET('/api/v1/sources/documents/{document_id}/pages/{number}', {
+      params: { path: { document_id, number } },
+    }),
+  );
+  return words(text);
+}
 
 /** What a user recognises a chart by: its place, its words, and its marks. */
 async function stateOf(screens: Page, chart: string) {
@@ -139,7 +305,7 @@ async function openMark(screens: Page, chart: string, mark: RegExp, how: 'mouse'
     if (!place) throw new Error('The mark has no place.');
     await screens.mouse.click(place.x + place.width / 2, place.y + place.height / 2);
   }
-  await expect(screens.getByRole('dialog', { name: 'The rows behind this mark' })).toBeVisible();
+  await expect(behind(screens)).toBeVisible();
 }
 
 async function reach(
@@ -193,8 +359,20 @@ async function open(screens: Page, wanted: Locator, how: 'mouse' | 'keyboard'): 
   await screens.keyboard.press('Enter');
 }
 
-/** "What is the indigo garden share in the archive procedure 03b?" without the question. */
-async function questionOf(screens: Page): Promise<string> {
+/** Closes the panel, and goes back like the user of a browser or of the window. */
+async function goBack(screens: Page, times: number): Promise<void> {
+  const panels = screens.getByRole('dialog');
+  for (let left = await panels.count(); left > 0; left -= 1) {
+    await screens.keyboard.press('Escape');
+    await expect(panels).toHaveCount(left - 1);
+  }
+  for (let time = 0; time < times; time += 1) {
+    await screens.goBack();
+  }
+}
+
+/** What the open case asks about, for example "The indigo garden share in the archive procedure 03b". */
+async function subjectOf(screens: Page): Promise<string> {
   const text = await screens
     .locator('.ev-text', { hasText: /^What is the / })
     .first()
