@@ -19,8 +19,11 @@ from docling_core.types.doc import (
     ContentLayer,
     CoordOrigin,
     DocItemLabel,
+    GroupItem,
+    InlineGroup,
     PictureItem,
     TableItem,
+    TextItem,
 )
 from ocr import docling_options
 from pages import Box, PageCheck, back
@@ -169,9 +172,28 @@ def _document(converter: DocumentConverter, path: Path) -> Any:
 
 def _items(document: Any) -> list[dict[str, Any]]:
     found = document.iterate_items(
-        included_content_layers=set(ContentLayer), with_groups=False, traverse_pictures=True
+        included_content_layers=set(ContentLayer), with_groups=True, traverse_pictures=True
     )
-    return [made for item, _ in found if (made := _item(item, document)) is not None]
+    items = []
+    done: set[str] = set()
+    for item, _ in found:
+        parent = item.parent.resolve(document) if item.parent else None
+        if parent is not None and parent.self_ref in done:
+            done.add(item.self_ref)
+        elif isinstance(item, InlineGroup):
+            # Docling cuts a line at each bold word and each link. The spaces are in the pieces.
+            done.add(item.self_ref)
+            pieces = [piece.resolve(document) for piece in item.children]
+            text = _plain(item, document)
+            # A heading or a point of a list has no text of its own then, and only holds the line.
+            holds = isinstance(parent, TextItem) and not parent.text
+            items.append(_item(parent if holds else pieces[0], document, text, is_whole=holds))
+        elif isinstance(item, GroupItem):
+            if isinstance(parent, TableItem):
+                done.add(item.self_ref)  # The text of a cell, which is in the table too.
+        else:
+            items.append(_item(item, document, getattr(item, "text", "") or ""))
+    return [item for item in items if item is not None]
 
 
 def _lines(page: Any) -> list[Line]:
@@ -223,21 +245,31 @@ def _page(check: PageCheck, lines: Sequence[Line]) -> dict[str, Any]:
     }
 
 
-def _item(item: Any, document: Any) -> dict[str, Any] | None:
+def _plain(node: Any, document: Any) -> str:
+    """The text in a node and in all that is in it."""
+    if isinstance(node, TableItem):
+        return " ".join(cell["text"] for cell in _table(node, document)["cells"])
+    inside = [_plain(child.resolve(document), document) for child in node.children]
+    between = "" if isinstance(node, InlineGroup) else " "
+    return between.join(text for text in (getattr(node, "text", ""), *inside) if text)
+
+
+def _item(item: Any, document: Any, text: str, *, is_whole: bool = True) -> dict[str, Any] | None:
+    """``is_whole`` is false for a piece that stands for its paragraph."""
     level = table = None
-    text = (getattr(item, "text", "") or "").strip()
+    text = text.strip()
     if isinstance(item, TableItem):
         kind, table = "table", _table(item, document)
         text = ""
     elif not text:
         return None
     else:
-        kind = KINDS.get(item.label, "paragraph")
+        kind = KINDS.get(item.label, "paragraph") if is_whole else "paragraph"
         if kind == "heading":
             level = getattr(item, "level", 1)
         if kind == "list_item" and getattr(item, "enumerated", False) and item.marker:
             text = f"{item.marker} {text}"
-        text = MARKS.get(item.label, "") + text
+        text = (MARKS.get(item.label, "") if is_whole else "") + text
     parts, joiner = _parts(item, text, document)
     return {
         "kind": kind,
@@ -293,7 +325,9 @@ def _table(item: TableItem, document: Any) -> dict[str, Any]:
         if place in taken:
             continue
         taken.add(place)
-        text = cell._get_text(doc=document) if hasattr(cell, "_get_text") else cell.text
+        # Docling has the text of a cell with bold words or links as Markdown.
+        inside = getattr(cell, "ref", None)
+        text = _plain(inside.resolve(document), document) if inside else cell.text
         cells.append(
             {
                 "row": place[0],

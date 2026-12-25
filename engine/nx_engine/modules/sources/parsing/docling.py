@@ -35,7 +35,7 @@ from nx_engine.modules.sources.reading import Reading
 
 log = logging.getLogger(__name__)
 
-RULES = 1
+RULES = 2
 """Goes up when the rules in this module give another text for the same file."""
 READER = Path(__file__).with_name("reader") / "worker.py"
 READER_LOG = "reader.log"

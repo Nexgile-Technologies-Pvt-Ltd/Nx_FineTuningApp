@@ -81,7 +81,7 @@ def test_reads_many_files_with_one_program(setup: Setup) -> None:
     assert second.text == f"{pid} md two"
     assert first.notes == ("from the reader",)
     assert (
-        first.parser == "Document reader 0.0.0-sample, rules 1" == setup.parser.name(filetypes.PDF)
+        first.parser == "Document reader 0.0.0-sample, rules 2" == setup.parser.name(filetypes.PDF)
     )
     assert len(setup.reader.programs) == 1
 
