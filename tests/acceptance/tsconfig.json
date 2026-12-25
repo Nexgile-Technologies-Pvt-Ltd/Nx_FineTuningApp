@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "typeRoots": ["../../apps/desktop/node_modules/@types"],
+    "types": ["node"],
+    "paths": {
+      "@playwright/test": ["../../node_modules/.pnpm/node_modules/@playwright/test"],
+      "@playwright/test/reporter": [
+        "../../node_modules/.pnpm/node_modules/@playwright/test/reporter"
+      ],
+      "playwright/test": ["../../node_modules/.pnpm/node_modules/playwright/test"]
+    }
+  },
+  "include": ["**/*.ts"]
+}
