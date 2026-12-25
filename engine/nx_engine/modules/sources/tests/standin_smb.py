@@ -8,8 +8,10 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from nx_engine.contracts.security import EgressPurpose, EgressRefusedError
 from nx_engine.modules.sources.connectors.base import Access
 from nx_engine.modules.sources.connectors.smb import Entry, LineBrokenError, RefusedError, Status
+from nx_engine.modules.sources.connectors.web import refused
 
 SETTINGS: dict[str, Any] = {"address": r"\\files\claims", "user": r"COMPANY\reader"}
 PASSWORD = "made-up"
@@ -34,6 +36,8 @@ class StandInSmb:
     this folder. Then the place is -1."""
     before_connecting: list[Exception | None] = field(default_factory=list)
     """What happens at the next attempts to connect."""
+    changes: dict[str, bytes] = field(default_factory=dict)
+    """Somebody writes this into the file just before the app opens it."""
     is_down: bool = False
     asked: list[str] = field(default_factory=list)
     """``connect``, ``list <folder>``, ``open <path>`` and ``read <path> <offset>``."""
@@ -68,6 +72,11 @@ class StandInSmb:
     def connect(self, access: Access, **values: Any) -> StandInShare:
         self.asked.append("connect")
         values["password"]()
+        address = f"smb://{values['host']}:{values['port']}"
+        try:
+            access.security.egress.check(address, EgressPurpose.SOURCE_SYNC)
+        except EgressRefusedError as error:
+            raise refused(error) from None
         self.encrypted.append(values["must_encrypt"])
         trouble = self.before_connecting.pop(0) if self.before_connecting else None
         if trouble is not None:
@@ -113,6 +122,8 @@ class StandInShare:
 
     def open(self, path: str, *, to_read: bool) -> StandInFile:
         self._server.asked.append(f"open {path}" if to_read else f"look at {path}")
+        if to_read and path in self._server.changes:
+            self._server.put(path, self._server.changes.pop(path))
         with self._connected(path if to_read else "", 0):
             if path not in self._server.files:
                 raise RefusedError(Status.OBJECT_NAME_NOT_FOUND)

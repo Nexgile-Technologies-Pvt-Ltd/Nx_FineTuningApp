@@ -279,16 +279,17 @@ def _drive_app(settings: GoogleDriveSettings) -> GoogleApp | None:
 
 def _open_google_drive(settings: GoogleDriveSettings, access: Access) -> Connector:
     app = _drive_app(settings)
-    reader: str | None = None
-    if app is None:
-        key = secret_name(access.source_id, KEY_FILE)
-        reader = service_account(access.security, key).email
+    key = secret_name(access.source_id, KEY_FILE)
+
+    def reader() -> str:
+        return service_account(access.security, key).email
+
     return GoogleDriveConnector(
         access,
         _google_tokens(access, app, google_drive.SCOPES),
         drive=settings.drive,
         folder=settings.folder,
-        reader=reader,
+        reader=reader if app is None else None,
     )
 
 

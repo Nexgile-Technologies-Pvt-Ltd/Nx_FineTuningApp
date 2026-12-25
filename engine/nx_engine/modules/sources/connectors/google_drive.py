@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, ClassVar
@@ -101,7 +101,7 @@ class GoogleDriveConnector:
         *,
         drive: str = "",
         folder: str = "",
-        reader: str | None = None,
+        reader: Callable[[], str] | None = None,
     ) -> None:
         """``reader`` is the email address of the service account, for the advice to share a
         folder with it. A person has their own drive, and no address is needed."""
@@ -375,7 +375,7 @@ class GoogleDriveConnector:
         )
 
     def _to_ask_for(self) -> str:
-        return f"the role “Viewer” for {self._reader}" if self._reader else "the role “Viewer”"
+        return f"the role “Viewer” for {self._reader()}" if self._reader else "the role “Viewer”"
 
     def _key_for(self, file: str) -> dict[str, str]:
         key = self._keys.get(file)

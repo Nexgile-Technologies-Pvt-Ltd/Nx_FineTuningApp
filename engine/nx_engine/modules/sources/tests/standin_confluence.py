@@ -41,6 +41,8 @@ class Entry:
     is_hidden: bool = False
     attachments: dict[str, list[bytes]] = field(default_factory=dict)
     """Every version of each file."""
+    numbers: dict[str, int] = field(default_factory=dict)
+    """A file keeps its number, also when it gets another name."""
 
 
 class StandInConfluence(ABC):
@@ -69,7 +71,14 @@ class StandInConfluence(ABC):
         self.entries[page].version += 1
 
     def attach(self, page: str, name: str, content: bytes) -> None:
-        self.entries[page].attachments.setdefault(name, []).append(content)
+        entry = self.entries[page]
+        entry.attachments.setdefault(name, []).append(content)
+        entry.numbers.setdefault(name, max(entry.numbers.values(), default=-1) + 1)
+
+    def rename(self, page: str, old: str, new: str) -> None:
+        entry = self.entries[page]
+        entry.attachments[new] = entry.attachments.pop(old)
+        entry.numbers[new] = entry.numbers.pop(old)
 
     # What Confluence answers
 
@@ -111,13 +120,12 @@ class StandInConfluence(ABC):
     def _attachment(self, attachment: str) -> tuple[Entry, str] | None:
         page, _, number = attachment.removeprefix("att").partition("0000")
         entry = self._there(page)
-        if entry is None or int(number) >= len(entry.attachments):
-            return None
-        return entry, list(entry.attachments)[int(number)]
+        names = {} if entry is None else {entry.numbers[name]: name for name in entry.attachments}
+        return (entry, names[int(number)]) if entry and int(number) in names else None
 
     @staticmethod
     def _attachment_id(entry: Entry, name: str) -> str:
-        return f"att{entry.id}0000{list(entry.attachments).index(name)}"
+        return f"att{entry.id}0000{entry.numbers[name]}"
 
 
 class StandInCloud(StandInConfluence):

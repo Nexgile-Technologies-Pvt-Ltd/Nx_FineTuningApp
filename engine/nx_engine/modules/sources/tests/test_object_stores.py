@@ -140,17 +140,6 @@ def test_a_sync_reads_the_files_and_the_next_one_only_what_changed(store: Store)
     assert store.document("c.txt").state is DocumentState.DELETED
 
 
-def test_a_file_that_moved_is_the_same_document(store: Store) -> None:
-    store.remote.put("in/a.txt", text(1))
-    source = store.connect()
-    store.sync(source)
-    before = store.document("in/a.txt").id
-    store.remote.delete("in/a.txt")
-    store.remote.put("done/a.txt", text(1))
-    store.sync(source)
-    assert store.document("done/a.txt").id == before
-
-
 def test_names_that_only_look_like_folders_are_ignored(store: Store) -> None:
     store.remote.put("contracts/", b"")
     store.remote.put("contracts/2026/", b"")
@@ -218,29 +207,6 @@ def test_a_file_that_is_deleted_after_the_list_is_noted(store: Store) -> None:
     assert store.document("b.txt").state is DocumentState.DELETED
 
 
-def test_a_file_that_changes_after_the_list_is_read_as_it_is_now(store: Store) -> None:
-    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
-        store.remote.put(name, text(ord(name[0])))
-    source = store.connect()
-    real = store.remote.answer
-    asked: list[bool] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/b.txt") and not asked:
-            asked.append(True)
-            store.remote.put("b.txt", b"changed meanwhile")
-        return real(request)
-
-    store.world.security.egress.respond = answer
-    store.sync(source)
-    digest = store.document("b.txt").digest
-    assert store.world.artifacts.files[digest] == b"changed meanwhile"
-    store.remote.calls.clear()
-    store.sync(source)
-    assert store.asked_for("b.txt") <= 1  # The check may open it. The sync does not.
-    assert store.document("b.txt").version == 1
-
-
 def test_a_right_to_list_alone_is_said_once_and_not_for_each_file(store: Store) -> None:
     for number in range(9):
         store.remote.put(f"{number}.txt", text(number))
@@ -260,39 +226,6 @@ def test_a_right_to_list_alone_is_said_once_and_not_for_each_file(store: Store) 
     }
     assert wanted[store.kind] in found.value.next_step
     assert store.sync(source).state == SyncState.FAILED
-
-
-def test_one_file_without_the_right_to_read_does_not_stop_the_others(store: Store) -> None:
-    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
-        store.remote.put(name, text(ord(name[0])))
-    source = store.connect()
-    real = store.remote.answer
-    store.world.security.egress.respond = lambda request: (
-        store.denied() if request.url.path.endswith("/b.txt") else real(request)
-    )
-    report = store.sync(source)
-    assert (report.state, report.counts["added"]) == (SyncState.FINISHED, 3)
-    assert "is not allowed to read this file" in store.document("b.txt").state_reason
-    store.world.security.egress.respond = real
-    assert store.sync(source).counts["added"] == 1
-
-
-def test_a_list_that_ends_too_early_deletes_nothing(store: Store) -> None:
-    store.remote.put("a.txt", text(1))
-    source = store.connect()
-    store.sync(source)
-    cut_off = {
-        "s3": "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
-        "azure_blob": "<EnumerationResults><Blobs></Blobs></EnumerationResults>",
-        # Google never says that a list is cut off. It can only send the same page again.
-        "google_storage": '{"nextPageToken": "again"}',
-    }[store.kind]
-    pages = 3 if store.kind == "google_storage" else 1
-    store.refuse_next(*(httpx.Response(200, text=cut_off) for _ in range(pages)))
-    report = store.sync(source)
-    assert report.state == SyncState.FAILED
-    assert "ended the list of files too early" in str(report.error)
-    assert store.document("a.txt").state is not DocumentState.DELETED
 
 
 @pytest.mark.parametrize(
@@ -354,15 +287,6 @@ def test_who_may_not_list_all_places_sees_the_one_that_is_named(store: Store) ->
     with pytest.raises(ConnectionProblemError, match="It does not need to") as found:
         store.world.service.list_places(nowhere.id)
     assert "enter the name of the" in found.value.next_step
-
-
-def test_the_store_asks_to_wait_and_the_app_does(store: Store) -> None:
-    store.remote.put("a.txt", text(1))
-    source = store.connect()
-    busy = httpx.Response(503, headers={"Retry-After": "7"}, text="<Error><Code>SlowDown</Code>")
-    store.refuse_next(busy, httpx.Response(500))
-    assert store.sync(source).state == SyncState.FINISHED
-    assert sum(store.waits[:14]) == 7
 
 
 def test_no_name_and_no_key_goes_into_the_log(

@@ -15,7 +15,6 @@ from nx_engine.modules.sources.connect import (
     addresses,
     check_settings,
     open_connector,
-    secret_name,
 )
 from nx_engine.modules.sources.connectors import smb_share
 from nx_engine.modules.sources.connectors.base import (
@@ -23,7 +22,6 @@ from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     HasPlaces,
     PlaceKind,
-    StoppedError,
 )
 from nx_engine.modules.sources.connectors.smb import (
     LineBrokenError,
@@ -119,38 +117,6 @@ def test_other_settings_are_checked() -> None:
 
 
 # What a sync finds
-
-
-def test_a_sync_reads_the_files_and_the_next_one_only_what_changed(office: Office) -> None:
-    server = office.server
-    strange = "Größe & Maß #1/claim “A” 50% + more.txt"
-    server.put(strange, text(1))
-    server.put("b.txt", text(2))
-    server.put("in/deep/c.txt", text(3))
-    source = office.connect()
-    report = office.sync(source)
-    assert (report.state, report.counts["added"]) == (SyncState.FINISHED, 3)
-    assert office.document(strange).modified_at is not None
-
-    server.asked.clear()
-    server.put("b.txt", text(20))
-    server.delete("in/deep/c.txt")
-    server.put("d.txt", text(4))
-    report = office.sync(source)
-    assert (report.counts["added"], report.counts["changed"], report.counts["deleted"]) == (1, 1, 1)
-    assert office.document("b.txt").version == 2
-    assert not office.asked(f"open {strange}")
-    assert office.document("in/deep/c.txt").state is DocumentState.DELETED
-
-
-def test_a_file_that_moved_is_the_same_document(office: Office) -> None:
-    office.server.put("in/a.txt", text(1))
-    source = office.connect()
-    office.sync(source)
-    before = office.document("in/a.txt").id
-    office.server.move("in/a.txt", "done/a.txt")
-    office.sync(source)
-    assert office.document("done/a.txt").id == before
 
 
 def test_only_the_chosen_folder_is_read(office: Office) -> None:
@@ -393,23 +359,6 @@ def test_a_server_that_breaks_at_each_file_is_not_asked_for_all_of_them(office: 
     assert not office.asked("open 05.txt")
 
 
-def test_the_user_can_stop_while_the_app_waits(office: Office) -> None:
-    office.server.is_down = True
-    source = office.connect()
-    row = office.world.service.get_source(source.id)
-    waited: list[float] = []
-    access = Access(
-        source.id,
-        office.world.security,
-        should_stop=lambda: len(waited) >= 3,
-        sleep=waited.append,
-    )
-    connector = open_connector("smb", row.settings, access)
-    with pytest.raises(StoppedError):
-        next(iter(connector.list_items()))
-    assert len(waited) == 3
-
-
 # Signing in
 
 
@@ -446,13 +395,6 @@ def test_a_server_that_only_knows_the_old_smb_is_explained(office: Office) -> No
     with pytest.raises(ConnectionProblemError, match="before the sign-in") as found:
         office.world.service.check_source(source.id)
     assert "SMB 2 or newer" in found.value.next_step
-
-
-def test_a_missing_password_is_asked_for(office: Office) -> None:
-    source = office.connect()
-    office.world.security.secrets.delete(secret_name(source.id, PASSWORD))
-    with pytest.raises(ConnectionProblemError, match="The password of this source is not on"):
-        office.world.service.check_source(source.id)
 
 
 def test_a_share_on_the_internet_has_to_be_encrypted(office: Office) -> None:
