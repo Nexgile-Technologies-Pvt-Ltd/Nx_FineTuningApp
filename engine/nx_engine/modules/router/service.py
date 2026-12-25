@@ -26,7 +26,7 @@ from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.llm import CancelToken
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import ModelLine, Projects
-from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.registry import GateKind, Gates, Registry
 from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
     DEFAULT_STEPS,
@@ -68,6 +68,7 @@ from nx_engine.contracts.traces import Traces
 from nx_engine.core import db, events, gateways, host
 from nx_engine.core import registry as modules
 from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, KeyValues, as_agent
+from nx_engine.modules.router.approval import Approval
 from nx_engine.modules.router.asking import Asking
 from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.confidence import ConfidenceChecks
@@ -107,7 +108,7 @@ from nx_engine.modules.router.shadows import Shadows
 from nx_engine.modules.router.share_alerts import ShareAlerts
 from nx_engine.modules.router.share_watch import ShareWatch
 from nx_engine.modules.router.snapshot import Snapshot
-from nx_engine.modules.router.targets import Targets
+from nx_engine.modules.router.targets import Targets, checked_spec
 
 # The jobs have to be known before one of them can start.
 from nx_engine.modules.router import tasks as tasks  # isort: skip
@@ -136,6 +137,7 @@ def create() -> Router:
             projects=later(lambda: modules.get(Projects)),
             serving=later(lambda: modules.get(Serving)),
             registry=later(lambda: modules.get(Registry)),
+            gates=later(lambda: modules.get(Gates)),
             catalogue=later(lambda: modules.get(Catalogue)),
             pricing=later(lambda: modules.get(Pricing)),
             evaluation=later(lambda: modules.get(Evaluation)),
@@ -162,6 +164,7 @@ def start() -> None:
     """Start the gateway if it has agents. Called when the workspace opens."""
     router = current()
     modules.get(Security).retention.register(router.log_keeper)
+    modules.get(Gates).provide_owner(GateKind.ROUTING, router.approval)
     router.start_if_used()
 
 
@@ -204,6 +207,8 @@ class RouterService:
             self.learned_store,
         )
         rollout_watch = RolloutWatch(parts)
+        self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
+        self.approval = Approval(parts, self.agents, self.targets, self.routing, self.replays)
         self.rollouts = Rollouts(
             parts,
             self.rollout_store,
@@ -211,6 +216,7 @@ class RouterService:
             self.routing,
             self.servers,
             rollout_watch,
+            self.approval,
             changed=self.changed,
             log_problem=self._log_problem,
         )
@@ -239,9 +245,13 @@ class RouterService:
         self.asking = Asking(parts, self.targets, self._ask)
         self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
         self.learned = LearnedModels(
-            parts, self.learned_store, self.routing, self.targets, changed=self.changed
+            parts,
+            self.learned_store,
+            self.routing,
+            self.targets,
+            self.approval,
+            changed=self.changed,
         )
-        self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
         self._stopping = threading.Event()
         self._new_entries = threading.Event()
         self._cancel_scores = CancelToken()
@@ -545,7 +555,10 @@ class RouterService:
     # The policy
 
     def activate_draft(self, *, revision: int, reason: str) -> PolicyVersion:
-        """The gateway uses it for each new request when this returns."""
+        """The gateway uses it for each new request when this returns. Raises GateOpenError while
+        a decision about this draft is missing."""
+        self.routing.check_draft(revision)
+        self.approval.of_draft(revision)
         return self._activated(self.routing.activate_draft(revision=revision, reason=reason))
 
     def return_to(self, version_id: str, *, reason: str = "") -> PolicyVersion:
@@ -578,6 +591,7 @@ class RouterService:
 
     def change_agent(self, agent_id: str, values: AgentValues) -> Agent:
         self._check_model(values.model)
+        self.approval.of_usual_model(self.agents.get(agent_id), values.model)
         row = self.agents.change(agent_id, values)
         self.changed()
         return as_agent(row, self._address())
@@ -635,6 +649,9 @@ class RouterService:
     # The contract: models
 
     def register_target(self, spec: TargetSpec, *, target_id: str | None = None) -> Target:
+        now = self.targets.row(target_id) if target_id is not None else None
+        if now is not None and self.snapshot().gets_requests(now.id):
+            self.approval.of_model(now, checked_spec(spec))
         target = self.targets.register(spec, target_id)
         self.changed()
         return target

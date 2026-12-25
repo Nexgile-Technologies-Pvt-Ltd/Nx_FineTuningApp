@@ -22,6 +22,7 @@ from nx_gateway.settings import Learned, Settings
 
 from nx_engine.contracts.evaluation import CaseResult, EvaluationRun, Performance, Subject
 from nx_engine.contracts.pricing import Money, TokenRates
+from nx_engine.contracts.registry import GateOpenError, GateState
 from nx_engine.contracts.router import (
     DecisionFilter,
     ModelKind,
@@ -443,6 +444,28 @@ def test_a_new_router_model_replaces_the_old_one_when_it_is_turned_on(stage: Sta
 
 
 # Too few results
+
+
+def test_it_waits_for_a_decision_and_the_way_back_does_not(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It changes where requests go, as a new policy does (REG-4)."""
+    trained = stage.train()
+    gates = stage.world.gates
+    monkeypatch.setattr(gates, "_on", True)
+    with pytest.raises(GateOpenError):
+        stage.learned.turn_on(trained.id)
+    assert not stage.learned.get(trained.id).is_on and not stage.settings().learned
+    [gate] = gates.list_gates(states=(GateState.OPEN,)).items
+    assert gate.request.screen_path == "/router/router-model"
+    [change], [exam] = gate.request.changes, gate.request.evidence
+    assert change.before == "By the rule: 100% to “Sample: Small”"
+    assert change.after is not None and "to “Sample: Large”" in change.after
+    assert "good answers" in exam.value
+    gates.approve_all()
+    assert stage.learned.turn_on(trained.id).is_on
+    assert not stage.learned.turn_off(trained.id).is_on
+    assert not gates.list_gates(states=(GateState.OPEN,)).items
 
 
 def test_too_few_cases_say_how_many_are_missing(stage: Stage) -> None:

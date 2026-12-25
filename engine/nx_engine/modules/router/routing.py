@@ -423,10 +423,14 @@ class Routing:
             line=self._targets.line_name,
         )
 
-    def activate_draft(self, *, revision: int, reason: str) -> PolicyVersion:
+    def check_draft(self, revision: int) -> None:
+        """Another draft than this one is refused when it should become active."""
         draft = self.policies.draft()
         if draft is not None and draft.revision == revision:
             self._require_no_problem(draft)
+
+    def activate_draft(self, *, revision: int, reason: str) -> PolicyVersion:
+        self.check_draft(revision)
         return self.policies.activate_draft(revision=revision, reason=reason)
 
     def _require_no_problem(self, draft: PolicyDraft) -> None:
