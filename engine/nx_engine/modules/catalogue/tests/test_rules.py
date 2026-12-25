@@ -126,6 +126,18 @@ def test_a_refused_job_gets_no_permit(world: World) -> None:
     assert world.catalogue.licence_check(SMALL, Purpose.BASE, job_id="job-1").allowed
 
 
+def test_a_model_that_was_only_shown_in_a_list_is_not_in_use(world: World) -> None:
+    line = world.line_ids[0]
+    rule = world.catalogue.draft_rule(
+        RuleEffect.BLOCK, RuleField.MODEL, SMALL, "A sample reason.", Scope.workspace()
+    )
+    looked = world.catalogue.licence_check(SMALL, Purpose.BASE, line_id=line, only_look=True)
+    assert looked.allowed
+    assert not world.catalogue.preview_rule(rule).affected
+    world.catalogue.licence_check(SMALL, Purpose.BASE, line_id=line)
+    assert len(world.catalogue.preview_rule(rule).affected) == 1
+
+
 def test_a_changed_rule_is_logged_and_names_the_lines_it_affects(world: World) -> None:
     line = world.line_ids[0]
     world.catalogue.licence_check(SMALL, Purpose.BASE, line_id=line)

@@ -301,9 +301,11 @@ class FakeCatalogue:
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        only_look: bool = False,
     ) -> LicenceDecision:
         decision = self._decide(model_id, Purpose(purpose), line_id)
-        self.checks.append(decision)
+        if not only_look:
+            self.checks.append(decision)
         return decision
 
     def _decide(self, model_id: str, purpose: Purpose, line_id: str | None) -> LicenceDecision:

@@ -243,7 +243,7 @@ class FakeLlm:
             return ModelRoute(
                 place=Place.CONNECTION,
                 detail="The connection “Sample service” answers.",
-                price_path="direct_api:sample",
+                price_path="direct:sample-provider",
                 parallel=4,
             )
         return ModelRoute(

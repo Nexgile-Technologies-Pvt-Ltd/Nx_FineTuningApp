@@ -56,6 +56,9 @@ KNOWN = {
         "passes on what the customer's own agents ask. No feature of the app calls it"
     ),
     "gateway/nx_gateway/public.py": "tells such an agent which paths it can use",
+    "engine/nx_engine/modules/serving/tools/serve_vllm.py": (
+        "is the model server itself, and closes the routes that nobody needs"
+    ),
 }
 """Files that somebody looked at, with the reason."""
 

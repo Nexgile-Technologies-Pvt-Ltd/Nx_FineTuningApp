@@ -184,8 +184,11 @@ class CatalogueService:
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        only_look: bool = False,
     ) -> LicenceDecision:
         purpose = Purpose(purpose)
+        if only_look:
+            return self.preview_check(model_id, purpose, project_id=project_id, line_id=line_id)
         project_id = self._project_of(project_id, line_id)
         entry = self._find(model_id)
         model = entry.id if entry else model_id

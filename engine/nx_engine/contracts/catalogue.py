@@ -413,6 +413,7 @@ class Catalogue(Protocol):
         project_id: str | None = None,
         line_id: str | None = None,
         job_id: str | None = None,
+        only_look: bool = False,
     ) -> LicenceDecision:
         """Say whether this model may be used for this purpose. Never raises for an unknown model.
 
@@ -422,6 +423,10 @@ class Catalogue(Protocol):
         Ask before each download, start of a run and start of a server. A job that asks more
         than once passes its `job_id`: when a new rule blocks the model in between, the job may
         finish and every other use is refused. An approval that ends stops the job as well.
+
+        A list on a screen or a plan passes `only_look=True`. Otherwise every model in the list
+        counts as used by the model line, and the user is warned about each of them when a rule
+        changes.
 
         Ask before you open a database transaction of your own: the catalogue notes who uses
         which model, and SQLite has one writer at a time.
