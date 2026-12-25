@@ -19,15 +19,19 @@ import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 from mlx_lm.models.switch_layers import QuantizedSwitchLinear, SwitchLinear
 from mlx_lm.tuner.utils import linear_to_lora_layers
-from nx_engine.contracts.training import Adapter, BaseModelRef, write_atomic
+from nx_engine.contracts.training import Adapter, AdapterType, BaseModelRef, write_atomic
 from nx_trainer.checkpoints import read_json
 from nx_trainer.failures import WorkerFailure
+from nx_trainer.weights import write_tensors
 from safetensors import safe_open
-from safetensors.numpy import save_file
 
 WEIGHTS = "adapters.safetensors"
 CONFIG = "adapter_config.json"
-_LINEAR = (nn.Linear, nn.QuantizedLinear, SwitchLinear, QuantizedSwitchLinear)
+_KINDS = {mx.float32: "F32", mx.float16: "F16", mx.uint32: "U32", mx.uint64: "U64"}
+"""The types of what is trained and of the optimiser, by their names in the safetensors format."""
+_TYPES = (AdapterType.LORA.value, AdapterType.DORA.value)
+_FOR_DORA = (nn.Linear, nn.QuantizedLinear)
+_LINEAR = (*_FOR_DORA, SwitchLinear, QuantizedSwitchLinear)
 
 
 def new_settings(model: Any, adapter: Adapter) -> dict[str, Any]:
@@ -36,21 +40,25 @@ def new_settings(model: Any, adapter: Adapter) -> dict[str, Any]:
         "rank": adapter.rank,
         "scale": adapter.alpha / adapter.rank,
         "dropout": adapter.dropout,
-        "keys": _layers_to_tune(model, adapter.target_modules),
+        "keys": _layers_to_tune(model, adapter.target_modules, adapter.type),
     }
 
 
-def _layers_to_tune(model: Any, wanted: str | tuple[str, ...]) -> list[str]:
+def _layers_to_tune(model: Any, wanted: str | tuple[str, ...], kind: AdapterType) -> list[str]:
     """Their names inside one block of the model, such as `self_attn.q_proj`.
 
     "all-linear" means what it means for PEFT: every linear layer except the output layer, which
-    is not in a block.
+    is not in a block. MLX-LM has no DoRA for the layers of a mixture of experts.
     """
     names = {
         name
         for block in model.layers
         for name, layer in block.named_modules()
-        if isinstance(layer, _LINEAR) or hasattr(layer, "to_lora")
+        if isinstance(layer, _FOR_DORA)
+        or (
+            kind is not AdapterType.DORA
+            and (isinstance(layer, _LINEAR) or hasattr(layer, "to_lora"))
+        )
     }
     if isinstance(wanted, str):
         found = names
@@ -73,18 +81,24 @@ def _layers_to_tune(model: Any, wanted: str | tuple[str, ...]) -> list[str]:
     return sorted(found)
 
 
-def add_adapter(model: Any, settings: dict[str, Any]) -> None:
+def add_adapter(model: Any, settings: dict[str, Any], kind: AdapterType) -> None:
     """Afterwards only the adapter can be trained."""
     model.freeze()
-    linear_to_lora_layers(model, len(model.layers), settings)
+    is_dora = kind is AdapterType.DORA
+    linear_to_lora_layers(model, len(model.layers), settings, use_dora=is_dora)
 
 
 def write_adapter(
-    folder: Path, model: Any, settings: dict[str, Any], base: BaseModelRef, weights_bits: int
+    folder: Path,
+    model: Any,
+    settings: dict[str, Any],
+    kind: AdapterType,
+    base: BaseModelRef,
+    weights_bits: int,
 ) -> None:
     write_arrays(folder / WEIGHTS, dict(tree_flatten(model.trainable_parameters())))
     config = {
-        "fine_tune_type": "lora",
+        "fine_tune_type": kind.value,
         "num_layers": len(model.layers),
         "lora_parameters": settings,
         # MLX-LM does not read these. They say what the adapter belongs to.
@@ -97,7 +111,7 @@ def write_adapter(
 def read_settings(folder: Path) -> dict[str, Any]:
     """The whole settings file of an existing adapter."""
     config = read_json(folder / CONFIG)
-    if config is None or config.get("fine_tune_type") != "lora":
+    if config is None or config.get("fine_tune_type") not in _TYPES:
         raise WorkerFailure(
             "adapter_not_for_mlx",
             "The adapter to start from was not made by MLX, so a Mac cannot go on from it.",
@@ -106,9 +120,9 @@ def read_settings(folder: Path) -> dict[str, Any]:
     return config
 
 
-def read_weights(folder: Path, model: Any) -> None:
+def read_weights(path: Path, model: Any) -> None:
     """Every trained value must be there, and fit."""
-    there = read_arrays(folder / WEIGHTS)
+    there = read_arrays(path)
     wanted = dict(tree_flatten(model.trainable_parameters()))
     if {name: value.shape for name, value in there.items()} != {
         name: value.shape for name, value in wanted.items()
@@ -122,9 +136,10 @@ def read_weights(folder: Path, model: Any) -> None:
 
 
 def write_arrays(path: Path, arrays: dict[str, Any]) -> None:
-    """With the library of safetensors itself, because it says so when the disk is full."""
+    """Not with MLX itself, because it does not say so when the disk is full."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_file({name: np.array(value) for name, value in arrays.items()}, path)
+    parts = {name: (_KINDS[value.dtype], tuple(value.shape)) for name, value in arrays.items()}
+    write_tensors(path, parts, lambda name: np.array(arrays[name]), "mlx")
 
 
 def read_arrays(path: Path) -> dict[str, Any]:

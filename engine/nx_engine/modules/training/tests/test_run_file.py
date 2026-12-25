@@ -140,6 +140,55 @@ def test_beta_belongs_to_preference_tuning_only() -> None:
     assert "is needed" in problems(data)["stages[0]"]
 
 
+def with_stage(method: str, settings: dict[str, object], **others: object) -> dict[str, object]:
+    data = choices() | others
+    data["stages"] = [{**data["stages"][0], "method": method, "settings": settings}]  # type: ignore[index]
+    return data
+
+
+def test_every_method_has_a_run_file_that_can_be_read_again() -> None:
+    for method in Method:
+        settings: dict[str, object] = {"beta": 0.1, "batch_size": 4} if method.compares else {}
+        spec = parse_run_spec(with_stage(method.value, settings))
+        assert load_run_file(dump_run_file(spec)) == spec
+
+
+def test_kto_needs_two_rows_in_a_batch() -> None:
+    found = problems(with_stage("kto", {"beta": 0.1, "batch_size": 1}))
+    assert "at least 2" in found["stages[0]"]
+
+
+def test_what_a_whole_model_cannot_do_is_refused() -> None:
+    whole = {"adapter": {"type": "none"}, "precision": {"weights_bits": 16}}
+    good = parse_run_spec(with_stage("orpo", {"beta": 0.1}, **whole))
+    assert good.tuning_name == "Full tuning"
+    cases: list[tuple[dict[str, object], str]] = [
+        (with_stage("sft", {}, adapter={"type": "none"}, precision={"weights_bits": 4}), "16"),
+        (with_stage("dpo", {"beta": 0.1}, **whole), "frozen copy"),
+        (with_stage("kto", {"beta": 0.1}, **whole), "frozen copy"),
+        (
+            with_stage(
+                "sft",
+                {},
+                start_from={"run_id": "r", "adapter_digest": "sha256:" + "0" * 64},
+                **whole,
+            ),
+            "start_from",
+        ),
+    ]
+    for data, word in cases:
+        assert word in " ".join(problems(data).values())
+
+
+@pytest.mark.parametrize(
+    ("kind", "bits", "name"),
+    [("lora", 16, "LoRA"), ("lora", 4, "QLoRA"), ("dora", 16, "DoRA"), ("dora", 8, "QDoRA")],
+)
+def test_the_name_of_what_is_trained(kind: str, bits: int, name: str) -> None:
+    data = choices() | {"adapter": {"type": kind}, "precision": {"weights_bits": bits}}
+    assert parse_run_spec(data).tuning_name == name
+
+
 # Corner case: the file comes from an older version
 
 

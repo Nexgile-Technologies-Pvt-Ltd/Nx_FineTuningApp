@@ -12,17 +12,15 @@ which parts of them it relies on.
 from __future__ import annotations
 
 import math
-import shutil
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import torch
-from datasets import Dataset
 from nx_engine.contracts.training import (
     AdapterFormat,
+    AdapterType,
     ComputeFormat,
     DeviceInfo,
     GpuUse,
@@ -31,20 +29,16 @@ from nx_engine.contracts.training import (
     PhaseName,
     RunSpec,
     TargetKind,
+    tuning_name,
 )
-from peft import LoraConfig, PeftConfig, PeftModel
+from peft import LoraConfig, PeftConfig, PeftModel, get_peft_model
 from transformers import AutoModelForCausalLM, BitsAndBytesConfig, TrainerCallback, set_seed
 from transformers.trainer_callback import PrinterCallback, ProgressCallback
 from trl.chat_template_utils import get_training_chat_template
-from trl.trainer.dpo_config import DPOConfig
-from trl.trainer.dpo_trainer import DPOTrainer
-from trl.trainer.sft_config import SFTConfig
-from trl.trainer.sft_trainer import SFTTrainer
 
 from nx_trainer import __version__
 from nx_trainer.checkpoints import Found
 from nx_trainer.failures import WorkerFailure, out_of_memory
-from nx_trainer.rows import IGNORED, ChatRow, PreferenceRow
 from nx_trainer.session import Result, Session
 from nx_trainer.stage import (
     Prepared,
@@ -54,15 +48,11 @@ from nx_trainer.stage import (
     run_stages,
     split_memory,
 )
+from nx_trainer.trainers import REFERENCE, Checked, available_methods, tools_for
 
 # PEFT looks for the base model under its ID to see whether somebody changed its vocabulary.
 # Nobody did: the worker never adds a token.
 warnings.filterwarnings("ignore", message="Could not find a config file in")
-
-METHODS = (Method.SFT, Method.DPO)
-
-REFERENCE = "ref"
-"""The name that TRL gives to its frozen copy of the adapter in preference tuning."""
 
 FORMATS = {ComputeFormat.BF16: torch.bfloat16, ComputeFormat.FP16: torch.float16}
 
@@ -150,8 +140,9 @@ class TorchBackend:
         template = marked_template(tokenizer)
         # Read all rows first. A problem in the second stage then shows now, and not after a
         # night of the first one.
+        methods = available_methods()
         prepared = [
-            prepare_stage(session, tokenizer, number, template, METHODS)
+            prepare_stage(session, tokenizer, number, template, methods)
             for number in range(len(session.spec.stages))
         ]
 
@@ -176,7 +167,9 @@ class TorchBackend:
     def _check_output_layer(spec: RunSpec, method: Method) -> None:
         """TRL takes the probabilities from the output layer itself, without its adapter."""
         names = spec.adapter.target_modules
-        if method is Method.DPO and not isinstance(names, str) and "lm_head" in names:
+        if spec.adapter.type is AdapterType.NONE or isinstance(names, str):
+            return
+        if method.compares and "lm_head" in names:
             raise WorkerFailure(
                 "adapter_on_the_output_layer",
                 "Preference tuning cannot train an adapter on the output layer (lm_head).",
@@ -188,13 +181,17 @@ class TorchBackend:
         device = "The GPU" if self.cuda else "The computer"
         return out_of_memory(stage, session.spec.precision.weights_bits, device)
 
-    def load_model(self, session: Session) -> Any:
-        """The base model, with its weights in 16, 8 or 4 bits."""
+    def load_model(self, session: Session, folder: Path, *, whole: bool = False) -> Any:
+        """The model of a folder, with its weights in 16, 8 or 4 bits. With `whole` they are in
+        32 bits, because every weight is trained. In 16 bits, most steps are too small to change a
+        weight."""
         bits = session.spec.precision.weights_bits
         dtype = FORMATS.get(session.compute, torch.bfloat16)
         if self.cuda and session.compute is ComputeFormat.FP32:
             has_bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
             dtype = torch.bfloat16 if has_bf16 else torch.float16
+        if whole:
+            dtype = torch.float32
         quantization = None
         if bits == 8:
             quantization = BitsAndBytesConfig(load_in_8bit=True)  # type: ignore[no-untyped-call]
@@ -207,7 +204,7 @@ class TorchBackend:
             )
         try:
             model = AutoModelForCausalLM.from_pretrained(
-                session.model_dir,
+                folder,
                 dtype=dtype,
                 quantization_config=quantization,
                 device_map={"": 0 if self.cuda else "cpu"},
@@ -239,37 +236,8 @@ def quantization_problem() -> str | None:
     return None
 
 
-def _dataset(rows: Sequence[ChatRow] | Sequence[PreferenceRow]) -> Dataset:
-    names: tuple[str, ...] = ("input_ids", "labels")
-    if rows and isinstance(rows[0], PreferenceRow):
-        names = ("prompt_ids", "chosen_ids", "rejected_ids")
-    return Dataset.from_dict({name: [getattr(row, name) for row in rows] for name in names})
-
-
-@dataclass(slots=True)
-class Checked:
-    """The validation check that is running. TRL gives the mean of a batch, and the last batch
-    can be smaller than the others, so each one counts with its size."""
-
-    loss: float = 0.0
-    margin: float = 0.0
-    size: int = 0
-    """Answer tokens, or pairs in preference tuning."""
-
-    def add(self, size: int, loss: float, margin: float = 0.0) -> None:
-        self.loss += loss * size
-        self.margin += margin * size
-        self.size += size
-
-    def mean(self, total: float) -> float | None:
-        return total / self.size if self.size else None
-
-
 class TorchStage(StageRun):
     """One stage with TRL."""
-
-    weights_file = "adapter_model.safetensors"
-    adapter_format = AdapterFormat.PEFT
 
     def __init__(
         self,
@@ -283,10 +251,15 @@ class TorchStage(StageRun):
         self.backend = backend
         self.tokenizer = tokenizer
         self.checked = Checked()
+        self.weights_file, self.adapter_format = "adapter_model.safetensors", AdapterFormat.PEFT
+        if self.is_whole:
+            self.weights_file, self.adapter_format = "model.safetensors", AdapterFormat.MODEL
 
     def train(self, found: Found) -> None:
         set_seed(self.session.spec.seed)
-        model = self.backend.load_model(self.session)
+        # With full tuning, a second stage goes on from the whole model of the first one.
+        folder = (self.start_adapter() if self.is_whole else None) or self.session.model_dir
+        model = self.backend.load_model(self.session, folder, whole=self.is_whole)
         # Quantised layers store two weights in one number, so ask the model and do not count.
         self.session.parameters = int(model.num_parameters())
         trainer = self._trainer(model)
@@ -296,11 +269,19 @@ class TorchStage(StageRun):
             for name, value in trainer.model.named_parameters()
             if value.requires_grad or f".{REFERENCE}." in name
         )
+        if self.is_whole:
+            self.result_bytes = (
+                self.checkpoint_bytes // 6
+            )  # Of three numbers in 32 bits, one in 16.
+            self.require_room()
         self.session.phase(PhaseName.TRAINING, self.number)
         trainer.train(resume_from_checkpoint=str(found.path) if found.path else None)
 
     def _model_with_adapter(self, model: Any) -> tuple[Any, LoraConfig | None]:
         """The model with an existing adapter, or the settings for a new one."""
+        if self.is_whole:
+            model.requires_grad_(True)
+            return model, None
         start = self.start_adapter()
         if start is not None:
             config = PeftConfig.from_pretrained(str(start))
@@ -316,24 +297,40 @@ class TorchStage(StageRun):
             lora_alpha=adapter.alpha,
             lora_dropout=adapter.dropout,
             target_modules=modules if isinstance(modules, str) else list(modules),
+            use_dora=adapter.type is AdapterType.DORA,
             task_type="CAUSAL_LM",
         )
+
+    def _put_on(self, model: Any, new_adapter: LoraConfig) -> Any:
+        """A new adapter, made as TRL makes it for its other methods."""
+        model = get_peft_model(model, new_adapter)
+        if self.session.spec.precision.weights_bits != 16 and (
+            self.session.compute is ComputeFormat.BF16
+        ):
+            for name, value in model.named_parameters():
+                # The steps of a magnitude can be too small for 16 bits.
+                if value.requires_grad and "lora_magnitude_vector" not in name:
+                    value.data = value.data.to(torch.bfloat16)
+        return model
 
     def _check_shape(self, config: Any) -> None:
         """The adapter keeps its own shape, so the run file has to say the same."""
         adapter = self.session.spec.adapter
-        if (config.r, config.lora_alpha) != (adapter.rank, adapter.alpha):
+        kind = AdapterType.DORA if config.use_dora else AdapterType.LORA
+        if (kind, config.r, config.lora_alpha) != (adapter.type, adapter.rank, adapter.alpha):
             raise WorkerFailure(
                 "adapter_does_not_fit",
-                f"The adapter to start from has rank {config.r} and alpha {config.lora_alpha}, "
-                f"and this run asks for rank {adapter.rank} and alpha {adapter.alpha}.",
-                "Use the rank and the alpha of the adapter.",
+                f"The adapter to start from is a {tuning_name(kind, 16)} adapter with rank "
+                f"{config.r} and alpha {config.lora_alpha}, and this run asks for "
+                f"{tuning_name(adapter.type, 16)} with rank {adapter.rank} and alpha "
+                f"{adapter.alpha}.",
+                "Use the type, the rank and the alpha of the adapter.",
             )
 
     def _trainer(self, model: Any) -> Any:
         settings, spec = self.stage.settings, self.session.spec
         model, new_adapter = self._model_with_adapter(model)
-        # Everything the two methods share.
+        # Everything the methods share.
         shared: dict[str, Any] = {
             "output_dir": str(self.session.stage_checkpoints(self.number)),
             "num_train_epochs": settings.epochs,
@@ -366,20 +363,23 @@ class TorchStage(StageRun):
             "report_to": "none",
             "push_to_hub": False,
         }
-        is_dpo = self.stage.method is Method.DPO
-        # TRL switches the dropout off in preference tuning, because the reference has none.
-        args = (
-            DPOConfig(**shared, beta=settings.beta)
-            if is_dpo
-            else SFTConfig(**shared, dataset_kwargs={"skip_prepare_dataset": True})
+        tools = tools_for(
+            self.stage.method,
+            beta=settings.beta,
+            batch_size=settings.batch_size,
+            seed=spec.seed,
+            train=self.rows.train,
+            validation=self.rows.validation,
         )
-        # With an adapter to start from, DPOTrainer keeps a frozen copy of it as the reference.
-        # Without one, the reference is the base model.
-        trainer = (WatchedDPOTrainer if is_dpo else WatchedSFTTrainer)(
+        if new_adapter is not None and not tools.makes_the_adapter:
+            model, new_adapter = self._put_on(model, new_adapter), None
+        # With an adapter to start from, TRL keeps a frozen copy of it as the reference. Without
+        # one, the reference is the base model.
+        trainer = tools.trainer(
             model=model,
-            args=args,
-            train_dataset=_dataset(self.rows.train),
-            eval_dataset=_dataset(self.rows.validation) if self.rows.validation else None,
+            args=tools.settings(**shared, **tools.extra),
+            train_dataset=tools.train,
+            eval_dataset=tools.validation,
             processing_class=self.tokenizer,
             peft_config=new_adapter,
         )
@@ -395,94 +395,19 @@ class TorchStage(StageRun):
     def _name_the_base(self, model: Any) -> None:
         """The adapter's own settings file names the base model by its ID and commit, and not
         by a folder on this computer."""
+        base = self.session.spec.base_model
+        if self.is_whole:
+            model.config._name_or_path = base.id
+            return
         for config in model.peft_config.values():
-            config.base_model_name_or_path = self.session.spec.base_model.id
-            config.revision = self.session.spec.base_model.commit
+            config.base_model_name_or_path, config.revision = base.id, base.commit
 
-
-class _Watched:
-    """Goes in front of a TRL trainer. Counts tokens, and makes each save safe."""
-
-    stage_run: TorchStage
-    reads_twice: ClassVar[bool] = False
-    """The reference reads each row too."""
-
-    def training_step(self, model: Any, inputs: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        tokens = int(inputs["attention_mask"].sum())
-        self.stage_run.session.tokens += tokens
-        if self.reads_twice:
-            self.stage_run.session.forward_tokens += tokens
-        return super().training_step(model, inputs, *args, **kwargs)  # type: ignore[misc]
-
-    def prediction_step(self, model: Any, inputs: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        run = self.stage_run
-        tokens = int(inputs["attention_mask"].sum())
-        run.session.forward_tokens += 2 * tokens if self.reads_twice else tokens
-        out = super().prediction_step(model, inputs, *args, **kwargs)  # type: ignore[misc]
-        self.count_check(run.checked, inputs, float(out[0]))
-        return out
-
-    def count_check(self, checked: Checked, inputs: dict[str, Any], loss: float) -> None:
-        raise NotImplementedError
-
-    def create_model_card(self, *args: Any, **kwargs: Any) -> None:
-        """TRL would write a web page about the model with paths of this computer in it."""
-
-    def _load_optimizer_and_scheduler(self, checkpoint: str | None) -> None:
-        """A checkpoint also brings the learning rate and the weight decay that it was made
-        with. A fork can have others. For a resumed run these are the same numbers."""
-        optimizer, scheduler = self.optimizer, self.lr_scheduler  # type: ignore[attr-defined]
-        rates = [group["initial_lr"] for group in optimizer.param_groups]
-        decays = [group["weight_decay"] for group in optimizer.param_groups]
-        super()._load_optimizer_and_scheduler(checkpoint)  # type: ignore[misc]
-        if checkpoint is None:
+    def write_result(self, source: Path, target: Path) -> None:
+        if not self.is_whole:
+            super().write_result(source, target)
             return
-        scheduler.base_lrs = rates
-        for group, rate, decay in zip(optimizer.param_groups, rates, decays, strict=True):
-            group["initial_lr"], group["weight_decay"] = rate, decay
-        for group, now in zip(optimizer.param_groups, scheduler.get_lr(), strict=True):
-            group["lr"] = now
-        scheduler._last_lr = [group["lr"] for group in optimizer.param_groups]
-
-    def _save_checkpoint(self, model: Any, trial: Any) -> None:
-        run, step = self.stage_run, self.state.global_step  # type: ignore[attr-defined]
-        broken = [
-            name
-            for name, value in self.model.named_parameters()  # type: ignore[attr-defined]
-            if value.requires_grad and not bool(torch.isfinite(value).all())
-        ]
-        if broken:
-            run.failure = run.failure or run.not_a_number(step)
-            self.control.should_training_stop = True  # type: ignore[attr-defined]
-            return
-
-        def write(folder: Path) -> None:
-            # Hugging Face chooses the same folder, `checkpoint-<step>`.
-            super(_Watched, self)._save_checkpoint(model, trial)  # type: ignore[misc]
-            # The reference never changes. A resume takes it from where the stage began.
-            shutil.rmtree(folder / REFERENCE, ignore_errors=True)
-
-        run.save(step, write)
-
-
-class WatchedSFTTrainer(_Watched, SFTTrainer):
-    def count_check(self, checked: Checked, inputs: dict[str, Any], loss: float) -> None:
-        # Transformers takes the mean of the batches. Then a short answer counts more in a batch
-        # of short ones, and two candidates with other batch sizes cannot be compared.
-        checked.add(int((inputs["labels"][:, 1:] != IGNORED).sum()), loss)
-
-
-class WatchedDPOTrainer(_Watched, DPOTrainer):
-    reads_twice = True
-
-    def _prepare_dataset(self, dataset: Any, *_: Any, **__: Any) -> Any:
-        """The rows are tokens already, cut and checked in rows.py."""
-        return dataset
-
-    def count_check(self, checked: Checked, inputs: dict[str, Any], loss: float) -> None:
-        # The first half of a batch are the better answers, and the second half the worse ones.
-        margin = self._metrics["eval"]["rewards/margins"][-1]
-        checked.add(len(inputs["input_ids"]) // 2, loss, margin)
+        half = "float16" if self.session.compute is ComputeFormat.FP16 else "bfloat16"
+        self.write_whole_model(source, target, half)
 
 
 class Watcher(TrainerCallback):
@@ -533,8 +458,7 @@ class Watcher(TrainerCallback):
     def on_evaluate(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         run, checked = self.run, self.run.checked
         run.checked = Checked()
-        margin = checked.mean(checked.margin) if run.stage.method is Method.DPO else None
-        after = run.report_check(state.global_step, checked.mean(checked.loss), margin)
+        after = run.report_check(state.global_step, checked.loss.value, checked.margin)
         control.should_save = control.should_save or after.save
         control.should_training_stop = control.should_training_stop or after.stop
 
@@ -570,6 +494,7 @@ class Watcher(TrainerCallback):
             **memory_parts(
                 self.trainer.model,
                 self.trainer.optimizer,
+                whole=self.run.is_whole,
                 highest=torch.cuda.max_memory_allocated(0),
                 reserved=torch.cuda.memory_reserved(0),
                 used=limit - free,
@@ -584,6 +509,8 @@ def marked_template(tokenizer: Any) -> str | None:
     TRL ships such copies for the templates it knows. For any other template it raises, and
     the encoder then looks for the answers in the text instead.
     """
+    if not getattr(tokenizer, "chat_template", None):
+        return None
     try:
         found: str | None = get_training_chat_template(tokenizer, require_prefix_preservation=False)
     except ValueError:
@@ -592,13 +519,14 @@ def marked_template(tokenizer: Any) -> str | None:
 
 
 def memory_parts(
-    model: Any, optimizer: Any, *, highest: int, reserved: int, used: int
+    model: Any, optimizer: Any, *, whole: bool = False, highest: int, reserved: int, used: int
 ) -> dict[str, int]:
     """The measured memory, in the parts of the memory chart."""
     states = optimizer.state_dict()["state"].values() if optimizer is not None else ()
     return split_memory(
-        weights=sum(p.nbytes for p in model.parameters() if not p.requires_grad),
-        adapter=sum(p.nbytes for p in model.parameters() if p.requires_grad),
+        frozen=sum(p.nbytes for p in model.parameters() if not p.requires_grad),
+        trained=sum(p.nbytes for p in model.parameters() if p.requires_grad),
+        whole=whole,
         optimizer=sum(
             value.nbytes
             for state in states

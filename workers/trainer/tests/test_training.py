@@ -301,7 +301,7 @@ def test_out_of_memory_stops_once_and_names_the_setting(
     make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     import torch
-    from nx_trainer import torch_backend
+    from nx_trainer import trainers
 
     tries = []
 
@@ -311,7 +311,7 @@ def test_out_of_memory_stops_once_and_names_the_setting(
             raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
         raise RuntimeError("[enforce fail] DefaultCPUAllocator: out of memory")
 
-    monkeypatch.setattr(torch_backend.WatchedSFTTrainer, "compute_loss", full)
+    monkeypatch.setattr(trainers.WatchedSFTTrainer, "compute_loss", full)
     folder = make_run(settings={"batch_size": 4, "gradient_accumulation": 2})
     code, events = train(folder)
     end = events[-1]
@@ -326,15 +326,15 @@ def test_out_of_memory_stops_once_and_names_the_setting(
 def test_a_loss_that_is_not_a_number_stops_the_run_and_keeps_the_last_good_checkpoint(
     make_run: Callable[..., RunFolder], train: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from nx_trainer import torch_backend
+    from nx_trainer import trainers
 
-    calculate = torch_backend.WatchedSFTTrainer.compute_loss
+    calculate = trainers.WatchedSFTTrainer.compute_loss
 
     def break_later(self: Any, *arguments: Any, **options: Any) -> Any:
         loss = calculate(self, *arguments, **options)
         return loss * float("nan") if self.model.training and self.state.global_step == 6 else loss
 
-    monkeypatch.setattr(torch_backend.WatchedSFTTrainer, "compute_loss", break_later)
+    monkeypatch.setattr(trainers.WatchedSFTTrainer, "compute_loss", break_later)
     folder = make_run(settings={"epochs": 5})
     folder_events = train(folder)
     code, events = folder_events

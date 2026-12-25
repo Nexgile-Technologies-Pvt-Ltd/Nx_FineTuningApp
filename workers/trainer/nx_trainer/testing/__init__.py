@@ -78,6 +78,32 @@ def sample_pairs(count: int = 16) -> list[dict[str, Any]]:
     ]
 
 
+def sample_ratings(count: int = 16, bad: int | None = None) -> list[dict[str, Any]]:
+    """The same made-up forms, each with one answer that is good or bad. The last `bad` ones are
+    bad. Without it, every second one is."""
+    out = []
+    for i in range(count):
+        good = i % 2 == 0 if bad is None else i < count - bad
+        colour = COLOURS[(i if good else i + 3) % 8]
+        out.append(
+            {
+                "row_id": f"rated-{i}",
+                "prompt": [{"role": "user", "content": f"Sample form {i}: which colour?"}],
+                "answer": [{"role": "assistant", "content": f"The colour is {colour}."}],
+                "good": good,
+            }
+        )
+    return out
+
+
+def sample_plain(count: int = 16) -> list[dict[str, Any]]:
+    """Made-up plain text without a question."""
+    return [
+        {"row_id": f"text-{i}", "text": f"Sample form {i} is {COLOURS[i % 8]}. Nobody uses it."}
+        for i in range(count)
+    ]
+
+
 def sample_texts() -> list[str]:
     return [message["content"] for row in sample_rows(64) for message in row["messages"]]
 

@@ -6,6 +6,7 @@ to check, to save and to stop, and says what happened.
 
 from __future__ import annotations
 
+import json
 import math
 import shutil
 import time
@@ -13,13 +14,14 @@ import traceback
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     SMALL_VALIDATION_SET,
     AdapterFormat,
     AdapterResult,
+    AdapterType,
     CheckpointEvent,
     CheckpointReason,
     CheckpointState,
@@ -29,6 +31,7 @@ from nx_engine.contracts.training import (
     Method,
     PhaseName,
     RowsEvent,
+    RowsFile,
     Stage,
     StageOutcome,
     StepEvent,
@@ -52,27 +55,39 @@ from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
 from nx_trainer.pace import Pace
 from nx_trainer.rows import (
     ChatEncoder,
-    ChatRow,
-    PreferenceRow,
+    RatedRow,
     RowReport,
+    Rows,
     encode_chat_rows,
     encode_preference_rows,
+    encode_rated_rows,
+    encode_text_rows,
     padding_token,
     read_rows,
 )
 from nx_trainer.session import OUT_OF_TIME, STAGE_DONE, Result, RunCancelled, Session
 from nx_trainer.stopping import BestTracker, RewardWatch
+from nx_trainer.weights import write_in_16_bits
 
 SPARE = 1.25
 """How much more time than so far the last steps could need, before a time limit (proposed)."""
+
+READ_ONLY = {Method.DPO: 1, Method.KTO: 3}
+"""How often a step reads each row without learning from it. DPO: once, by the reference. KTO: by
+the reference, and by both with the answers of other rows. Learning from a row takes about as long
+as three such passes, or four when it saves memory."""
+
+KTO_BALANCE = 4 / 3
+"""How many times more there may be of one kind of answer, from equation 8 of the KTO paper
+(https://arxiv.org/abs/2402.01306)."""
 
 
 @dataclass(slots=True)
 class Prepared:
     """The rows of one stage as tokens."""
 
-    train: list[ChatRow] | list[PreferenceRow]
-    validation: list[ChatRow] | list[PreferenceRow]
+    train: Rows
+    validation: Rows
     total_steps: int
     check_every: int | None
     work: float
@@ -109,28 +124,31 @@ def prepare_stage(
     session.phase(PhaseName.READING_ROWS, number)
     stage, files = session.spec.stages[number], session.inputs.stages[number]
     settings = stage.settings
-    encoder = ChatEncoder(tokenizer, marked_template)
     report = RowReport()
     if stage.method not in methods:
         raise WorkerFailure(
             "method_not_available",
-            f"This worker cannot train with the method {stage.method.value} yet.",
+            f"This worker cannot train with the method {stage.method.value}.",
             "Update the training pack, or choose supervised tuning.",
         )
+    encoder: ChatEncoder | None = None
+    if stage.method is not Method.CONTINUED_PRETRAINING:
+        # Plain text has no turns, so it needs no chat template.
+        encoder = ChatEncoder(tokenizer, marked_template)
 
-    folder = session.folder.path
-    encode = encode_preference_rows if stage.method is Method.DPO else encode_chat_rows
-    train = encode(read_rows(folder, files.train), encoder, settings.max_length, report)
-    train_tokens = report.total_tokens
-    if stage.method is Method.DPO:
-        # The reference reads each row too, without learning. A step takes three such passes,
-        # and a fourth when it saves memory.
-        train_tokens = math.ceil(train_tokens * 1.25)
-    validation: list[ChatRow] | list[PreferenceRow] = []
-    if files.validation:
-        validation = encode(
-            read_rows(folder, files.validation), encoder, settings.max_length, report
-        )
+    def encode(file: RowsFile) -> Rows:
+        rows, longest = read_rows(session.folder.path, file), settings.max_length
+        if encoder is None:
+            return encode_text_rows(rows, tokenizer, longest, report)
+        if stage.method is Method.KTO:
+            return encode_rated_rows(rows, encoder, longest, report)
+        if stage.method.compares:
+            return encode_preference_rows(rows, encoder, longest, report)
+        return encode_chat_rows(rows, encoder, longest, report)
+
+    train = encode(files.train)
+    train_tokens = math.ceil(report.total_tokens * (1 + READ_ONLY.get(stage.method, 0) / 4))
+    validation = encode(files.validation) if files.validation else []
     batches = math.ceil(len(train) / settings.batch_size)
     steps_per_epoch = max(1, math.ceil(batches / settings.gradient_accumulation))
     total = math.ceil(settings.epochs * steps_per_epoch)
@@ -149,14 +167,23 @@ def prepare_stage(
         answer_tokens=report.answer_tokens,
         total_steps=total,
     )
-    if encoder.only_last_answer:
+    if encoder is not None and encoder.only_last_answer:
         session.warn(
             "only_last_answer",
             f"In {encoder.only_last_answer} conversations only the last answer counts, "
             "because the chat template of this model writes earlier answers differently.",
             stage=number,
         )
+    if report.split_rows:
+        session.warn(
+            "texts_were_split",
+            f"{report.split_rows} texts are longer than {settings.max_length} tokens, so each of "
+            f"them became several rows. {len(train)} rows train and {len(validation)} validate.",
+            stage=number,
+        )
     _check_row_count(session, stage, number, len(train), report)
+    if stage.method is Method.KTO:
+        _check_ratings(session, number, [row.good for row in train if isinstance(row, RatedRow)])
     return Prepared(
         train=train,
         validation=validation,
@@ -216,6 +243,29 @@ def _check_row_count(
         )
 
 
+def _check_ratings(session: Session, number: int, ratings: Sequence[bool]) -> None:
+    good, bad = sum(ratings), len(ratings) - sum(ratings)
+    if not good or not bad:
+        there, missing = ("good", "bad") if good else ("bad", "good")
+        raise WorkerFailure(
+            f"only_{there}_answers",
+            f"Stage {number + 1} has only {there} answers. This method (KTO) learns the difference "
+            f"between good and bad ones, and no {missing} one is left.",
+            f"Add {missing} answers to the dataset, or choose supervised tuning."
+            if good
+            else "Add good answers to the dataset.",
+        )
+    more, fewer = max(good, bad), min(good, bad)
+    if more > fewer * KTO_BALANCE:
+        rare = "bad" if good > bad else "good"
+        session.warn(
+            "answers_not_balanced",
+            f"There are {good} good and {bad} bad answers. Each {rare} one counts "
+            f"{more / fewer:.1f} times, so that both kinds count the same.",
+            stage=number,
+        )
+
+
 @dataclass(slots=True)
 class Next:
     """What to do after a step."""
@@ -228,9 +278,9 @@ class Next:
 class StageRun:
     """One stage, from the model to its adapter. A backend adds `train`."""
 
-    weights_file: ClassVar[str]
-    """Name of the file with the weights of the adapter. In a checkpoint and in the result."""
-    adapter_format: ClassVar[AdapterFormat]
+    weights_file: str
+    """Name of the file with the trained weights. In a checkpoint and in the result."""
+    adapter_format: AdapterFormat
 
     def __init__(self, session: Session, prepared: Sequence[Prepared], number: int) -> None:
         self.session = session
@@ -244,16 +294,24 @@ class StageRun:
             validation.min_change,
             validation.early_stopping and bool(self.rows.validation),
         )
+        self.is_whole = session.spec.adapter.type is AdapterType.NONE
+        """The whole model is trained, and not an adapter."""
         beta = self.stage.settings.beta
-        self._rewards = RewardWatch(max(5, self.rows.total_steps // 10), beta) if beta else None
+        # Only with a reference does a reward say how much more likely an answer has become.
+        watched = beta if self.stage.method.needs_reference else None
+        self._rewards = (
+            RewardWatch(max(5, self.rows.total_steps // 10), watched) if watched else None
+        )
         self.stopped_early = False
         self.failure: WorkerFailure | None = None
         self.paused: RunPaused | None = None
         self.cancelled = False
         self.save_reason = CheckpointReason.SCHEDULE
         self.checkpoint_bytes = 0
-        """About how large one is: the adapter, and two numbers of AdamW for each weight. The
-        backend sets it."""
+        """About how large one is: the trained weights, and two numbers of AdamW for each of them.
+        The backend sets it."""
+        self.result_bytes = 0
+        """The same for the result of full tuning."""
         self._saves_anyway = False
         self._pace = Pace()
         self._slowest_step = self._slowest_check = 0.0
@@ -345,10 +403,11 @@ class StageRun:
                 "Start this run again from its first step.",
             ) from None
 
-    # The adapter to go on from
+    # What it goes on from
 
     def start_adapter(self) -> Path | None:
-        """That of the stage before, or an older run's."""
+        """The adapter of the stage before, or an older run's. With full tuning it is the whole
+        model of the stage before."""
         if self.number > 0:
             return self.session.adapter_folder(self.number - 1)
         if self.session.inputs.start_adapter:
@@ -554,6 +613,24 @@ class StageRun:
             raise self._disk_full(stage_folder) from None
         rotate(stage_folder, session.spec.checkpoints.keep, self.tracker.best_step)
 
+    def require_room(self) -> None:
+        """A whole model makes large files. Say it before hours of training, and not after."""
+        stage_folder = self.session.stage_checkpoints(self.number)
+        stage_folder.mkdir(parents=True, exist_ok=True)
+        # One complete checkpoint, the next one while it is written, and the result.
+        needed = 2 * self.checkpoint_bytes + self.result_bytes
+        free = shutil.disk_usage(stage_folder).free
+        if self._complete(stage_folder) or free >= needed:
+            return
+        raise RunPaused(
+            "disk_too_small",
+            f"The disk of the workspace has {free / 1e9:.1f} GB free. This run trains the whole "
+            f"model, and each checkpoint takes about {self.checkpoint_bytes / 1e9:.1f} GB. So it "
+            f"needs at least {needed / 1e9:.1f} GB. Nothing was trained yet.",
+            f"Free about {(needed - free) / 1e9:.1f} GB, then resume the run. Or train an adapter, "
+            "which is much smaller.",
+        )
+
     def report_save(self, step: int) -> None:
         if self._step_ended:
             seconds = time.monotonic() - self._step_ended
@@ -585,8 +662,9 @@ class StageRun:
         target = session.adapter_folder(self.number)
         shutil.rmtree(target, ignore_errors=True)
         target.mkdir(parents=True)
-        for name in (self.weights_file, "adapter_config.json"):
-            shutil.copyfile(source / name, target / name)
+        if self.is_whole and shutil.disk_usage(target).free < self.result_bytes:
+            raise self._disk_full(session.stage_checkpoints(self.number))
+        self.write_result(source, target)
         start = self.start_adapter()
         adapter = AdapterResult(
             path=session.relative(target),
@@ -647,6 +725,20 @@ class StageRun:
         )
         write_atomic(target / STAGE_DONE, adapter.model_dump_json(by_alias=True, indent=2) + "\n")
         return Result(code, message, self.number, step, best, adapter)
+
+    def write_result(self, source: Path, target: Path) -> None:
+        """From the best checkpoint into the folder of the result."""
+        for name in (self.weights_file, "adapter_config.json"):
+            shutil.copyfile(source / name, target / name)
+
+    def write_whole_model(self, source: Path, target: Path, dtype: str) -> None:
+        """Training needs 32 bits for each weight, and using the model only 16, as the base has."""
+        write_in_16_bits(source / self.weights_file, target / self.weights_file, dtype)
+        config = read_json(source / "config.json") or {}
+        write_atomic(target / "config.json", json.dumps(config | {"dtype": dtype}, indent=2) + "\n")
+        if (source / "generation_config.json").is_file():
+            shutil.copyfile(source / "generation_config.json", target / "generation_config.json")
+        copy_tokenizer(self.session.model_dir, target)
 
     def _good_checkpoint(self, wanted: int) -> int:
         """The step to take the result from. The files are read once more before they become the
@@ -746,16 +838,44 @@ def _finished(session: Session, number: int) -> Result:
     return Result(outcome.code, outcome.message, number, outcome.steps, outcome.best_step, adapter)
 
 
+TOKENIZER_FILES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "chat_template.jinja",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+)
+
+
+def copy_tokenizer(model_dir: Path, folder: Path) -> None:
+    """A whole model needs its tokenizer beside it. It never changes in a run."""
+    for name in TOKENIZER_FILES:
+        if (model_dir / name).is_file():
+            shutil.copyfile(model_dir / name, folder / name)
+
+
 def split_memory(
-    *, weights: int, adapter: int, optimizer: int, highest: int, reserved: int, used: int
+    *,
+    frozen: int,
+    trained: int,
+    whole: bool,
+    optimizer: int,
+    highest: int,
+    reserved: int,
+    used: int,
 ) -> dict[str, int]:
     """Split the measured memory into the parts of the memory chart (VIS-3).
 
     The sizes of weights, adapter, gradients and optimiser are known. What is left of the
-    highest use in a step are the activations and other passing values.
+    highest use in a step are the activations and other passing values. `whole` says that the
+    weights themselves are trained, and that there is no adapter.
     """
     # Gradients exist only during a step. Each is as large as its weight.
-    gradients = adapter
+    gradients = trained
+    weights, adapter = (frozen + trained, 0) if whole else (frozen, trained)
     known = weights + adapter + gradients + optimizer
     activations = max(0, highest - known)
     cache = max(0, reserved - known - activations)

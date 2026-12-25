@@ -62,7 +62,8 @@ class RunView(ContractModel):
     model_id: str
     model_name: str
     method_name: str
-    """LoRA or QLoRA, with DPO when the run has such a stage."""
+    """What is trained and how, such as "QLoRA + DPO". Answers (SFT) are not named, because most
+    runs learn from them."""
     weights_bits: int
     dataset_version_ids: list[str]
     dataset_names: list[str]
@@ -556,9 +557,8 @@ def _name_of(version: DatasetVersion) -> str:
 
 def _run_view(row: RunRow) -> RunView:
     spec = load_run_file(row.run_file)
-    methods = [spec.precision.method_name]
-    if any(stage.method is Method.DPO for stage in spec.stages):
-        methods.append("DPO")
+    others = [stage.method.short_name for stage in spec.stages if stage.method is not Method.SFT]
+    methods = dict.fromkeys([spec.tuning_name, *others])
     return RunView(
         id=row.id,
         launch_id=row.launch_id,

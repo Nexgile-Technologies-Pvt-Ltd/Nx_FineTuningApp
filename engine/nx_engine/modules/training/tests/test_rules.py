@@ -15,7 +15,8 @@ from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OTHER_STUDENT_ID
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from ..rules import DataShape, ModelShape, Recommendation, recommend, tokens_of
+from ..data import tokens_of
+from ..rules import DataShape, ModelShape, Recommendation, recommend
 from .conftest import Lab
 from .worker_compute import TINY_ID, mac
 

@@ -25,6 +25,7 @@ pytest.register_assert_rewrite(
     "nx_trainer.testing.checkpoints",
     "nx_trainer.testing.early_stop",
     "nx_trainer.testing.time_limit",
+    "nx_trainer.testing.tuning",
 )
 
 

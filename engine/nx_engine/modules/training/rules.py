@@ -7,14 +7,13 @@ reason, and the guide that it comes from. No guide means that it is our own choi
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from nx_engine.contracts.datasets import DatasetRow, RowKind
+from nx_engine.contracts.datasets import RowKind
 from nx_engine.contracts.training import (
     Adapter,
     Checkpoints,
@@ -98,21 +97,6 @@ class ModelShape:
     context_length: int | None
     weights_bytes: int | None
     """In 16 bits."""
-
-
-def tokens_of(row: DatasetRow) -> int:
-    """A careful guess, because each model cuts text in its own way: 3 plain characters or 1
-    other character for a token, and 8 tokens around each message (proposed)."""
-    sides = [[*row.messages, *side] for side in (row.chosen, row.rejected) if side]
-    most = 0
-    for messages in sides or [list(row.messages)]:
-        text = "".join(
-            (message.content or "") + "".join(call.arguments for call in message.tool_calls)
-            for message in messages
-        )
-        plain = sum(character < "\x80" for character in text)
-        most = max(most, math.ceil(plain / 3) + len(text) - plain + 8 * len(messages))
-    return most + math.ceil(len(row.tools or "") / 3)
 
 
 @dataclass(frozen=True, slots=True)

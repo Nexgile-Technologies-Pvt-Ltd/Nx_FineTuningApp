@@ -87,7 +87,7 @@ def _words(answer: Sequence[Message]) -> list[str]:
     return _WORD.findall(" ".join(parts).casefold())
 
 
-def require_different(name: str, report: PairsReport) -> None:
+def require_different(name: str, report: PairsReport, fewest: int = FEWEST_PAIRS) -> None:
     """Raises when the pairs are too few, or teach only layout and length."""
     good = report.pairs - report.alike
     if report.pairs and report.alike / report.pairs > MOST_ALIKE:
@@ -98,10 +98,10 @@ def require_different(name: str, report: PairsReport) -> None:
             next_step="Replace these pairs with ones in which the worse answer has a mistake, "
             "for example a wrong fact or a missing step.",
         )
-    if good < FEWEST_PAIRS:
+    if good < fewest:
         raise TrainingError(
             f"“{name}” has {good} pairs to train on whose answers really differ. That is too few "
-            f"to learn from. It needs at least {FEWEST_PAIRS}.",
+            f"to learn from. It needs at least {fewest}.",
             code="training.too_few_pairs",
             next_step="Add more pairs of a better and a worse answer, and freeze a new version.",
         )

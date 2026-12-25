@@ -11,7 +11,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from nx_engine.contracts.datasets import DatasetRow, Datasets, Message, RowKind, Split
+from nx_engine.contracts.datasets import Datasets, RowKind, Split
 from nx_engine.contracts.training import (
     DatasetChangedError,
     Method,
@@ -27,84 +27,69 @@ from nx_engine.contracts.training import (
     write_atomic,
 )
 
+from .data import Contents, Form, contents_of, lines_of, name_of
 from .pairs import report_of, require_different
 
-ROW_KINDS: Mapping[Method, RowKind] = {
-    Method.SFT: RowKind.CHAT,
-    Method.DPO: RowKind.PREFERENCE,
+_NEEDS: Mapping[Method, tuple[RowKind, str]] = {
+    Method.SFT: (RowKind.CHAT, "conversations with an answer"),
+    Method.CONTINUED_PRETRAINING: (RowKind.CHAT, "plain text without a question"),
+    Method.DPO: (RowKind.PREFERENCE, "pairs of a better and a worse answer"),
+    Method.ORPO: (RowKind.PREFERENCE, "pairs of a better and a worse answer"),
 }
-
-
-def message_json(message: Message) -> dict[str, Any]:
-    """The shape that chat templates read."""
-    out: dict[str, Any] = {"role": message.role, "content": message.content or ""}
-    if message.name is not None:
-        out["name"] = message.name
-    if message.tool_calls:
-        out["tool_calls"] = [
-            {
-                "id": call.id,
-                "type": "function",
-                "function": {"name": call.name, "arguments": call.arguments},
-            }
-            for call in message.tool_calls
-        ]
-    if message.tool_call_id is not None:
-        out["tool_call_id"] = message.tool_call_id
-    if message.role == "assistant" and not message.learn:
-        out["learn"] = False
-    return out
-
-
-def row_json(row: DatasetRow) -> dict[str, Any]:
-    """Only what a model learns from. The trail and the names of people stay here."""
-    out: dict[str, Any] = {"row_id": row.row_id}
-    messages = [message_json(message) for message in row.messages]
-    if row.kind is RowKind.PREFERENCE:
-        out["prompt"] = messages
-        out["chosen"] = [message_json(message) for message in row.chosen]
-        out["rejected"] = [message_json(message) for message in row.rejected]
-    else:
-        out["messages"] = messages
-    if row.tools is not None:
-        out["tools"] = json.loads(row.tools)
-    return out
 
 
 def check_dataset(stage: Stage, number: int, datasets: Datasets) -> None:
     """Raises `TrainingError` when the dataset is not exactly the one that was chosen."""
     version = datasets.require_trainable(stage.dataset.version_id)
-    name = f"{version.dataset_name}, version {version.number}"
+    name = name_of(version)
     if version.digest is None or version.digest.removeprefix(
         "sha256:"
     ) != stage.dataset.digest.removeprefix("sha256:"):
         raise DatasetChangedError(
             f"“{name}” does not have the content that this run file names. The digests differ."
         )
-    kind = ROW_KINDS[stage.method]
-    if version.kinds and kind not in version.kinds:
-        needs = (
-            "pairs of a better and a worse answer"
-            if kind is RowKind.PREFERENCE
-            else "conversations with an answer"
-        )
+    contents = contents_of(version, datasets)
+    if stage.method is Method.KTO:
+        require_both_kinds(name, contents)
+        require_different(name, report_of(version, datasets), fewest=1)
+        return
+    kind, needs = _NEEDS[stage.method]
+    is_missing = bool(version.kinds) and kind not in version.kinds
+    if is_missing or (contents.rows and not contents.rows_for(stage.method)):
+        texts = contents.of(Form.TEXT) and stage.method is Method.SFT
         raise TrainingError(
-            f"Stage {number + 1} needs {needs}, and “{name}” has none.",
+            f"Stage {number + 1} needs {needs}, and “{name}” has "
+            f"{'only plain text without a question' if texts else 'none'}.",
             code="training.dataset_wrong_kind",
-            next_step="Choose another dataset version, or another method.",
+            next_step="Choose the method for plain text (continued pretraining), or another "
+            "dataset version."
+            if texts
+            else "Choose another dataset version, or another method.",
         )
-    if stage.method is Method.DPO:
+    if kind is RowKind.PREFERENCE:
         require_different(name, report_of(version, datasets))
 
 
-def _write_rows(folder: RunFolder, name: str, rows: Iterable[DatasetRow]) -> RowsFile | None:
+def require_both_kinds(name: str, contents: Contents) -> None:
+    """KTO learns the difference between good and bad answers, and needs both."""
+    if contents.rows and not contents.of(Form.PAIR):
+        raise TrainingError(
+            f"“{name}” has only good answers, and no bad ones. This method (KTO) learns the "
+            "difference between them.",
+            code="training.only_good_answers",
+            next_step="Add pairs of a better and a worse answer to the dataset, or choose the "
+            "method that learns from good answers alone (SFT).",
+        )
+
+
+def _write_rows(folder: RunFolder, name: str, rows: Iterable[dict[str, Any]]) -> RowsFile | None:
     path = folder.data / name
     path.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     count = 0
     with path.open("wb") as file:
         for row in rows:
-            line = json.dumps(row_json(row), ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+            line = json.dumps(row, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
             digest.update(line)
             file.write(line)
             count += 1
@@ -142,10 +127,11 @@ def prepare_run_folder(
     for number, stage in enumerate(spec.stages):
         version = datasets.get_version(stage.dataset.version_id)
         sample = sample or version.sample_data
-        kind = ROW_KINDS[stage.method]
+        method = stage.method
 
-        def rows(split: Split, version_id: str = version.id, kind: RowKind = kind) -> Any:
-            return (r for r in datasets.iter_rows(version_id, split=split) if r.kind is kind)
+        def rows(split: Split, version_id: str = version.id, method: Method = method) -> Any:
+            for row in datasets.iter_rows(version_id, split=split):
+                yield from lines_of(method, row)
 
         train = _write_rows(folder, f"stage-{number}/train.jsonl", rows(Split.TRAIN))
         if train is None:

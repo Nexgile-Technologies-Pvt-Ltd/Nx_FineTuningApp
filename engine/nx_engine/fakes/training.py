@@ -38,6 +38,7 @@ from uuid import uuid4
 from nx_engine.contracts.training import (
     AdapterFormat,
     AdapterResult,
+    AdapterType,
     BaseModelRef,
     CheckpointEvent,
     CheckpointReason,
@@ -153,9 +154,11 @@ def sample_events(
     seconds_per_step: float = 5.0,
     seed: int = 0,
     worse_by: float = 0.0,
+    compares: bool = False,
 ) -> list[Event]:
     """All events of a made-up run. The same arguments always give the same events. `worse_by`
-    is added to each validation loss of the first stage."""
+    is added to each validation loss of the first stage. `compares` says that the first stage
+    learns from good and bad answers."""
     noise = random.Random(seed)
     events: list[Event] = []
     elapsed = 0.0
@@ -201,7 +204,7 @@ def sample_events(
     stages = 2 if scenario is Scenario.WITH_PREFERENCES else 1
     tokens = 0
     for stage in range(stages):
-        preference = stage == 1
+        preference = compares or stage == 1
         add(PhaseEvent, phase=PhaseName.READING_ROWS, stage=stage)
         elapsed += 3
         add(
@@ -713,8 +716,16 @@ class _CheckpointFiles:
             return
         spec, run_id = self._spec, self._inputs.run_id
         is_mlx = spec.target.kind is TargetKind.LOCAL_APPLE
+        is_whole = spec.adapter.type is AdapterType.NONE
         folder = self._folder.adapter / f"stage-{stage}"
-        weights = folder / ("adapters.safetensors" if is_mlx else "adapter_model.safetensors")
+        if is_whole:
+            kind, name = AdapterFormat.MODEL, "model.safetensors"
+            kind = AdapterFormat.MLX_MODEL if is_mlx else kind
+        else:
+            kind, name = AdapterFormat.PEFT, "adapter_model.safetensors"
+            if is_mlx:
+                kind, name = AdapterFormat.MLX, "adapters.safetensors"
+        weights = folder / name
         note = {"sample": "Made up. It holds no weights.", "run": run_id, "stage": str(stage)}
         head = json.dumps({"__metadata__": note}).encode()
         folder.mkdir(parents=True, exist_ok=True)
@@ -726,11 +737,14 @@ class _CheckpointFiles:
             "base_model_name_or_path": spec.base_model.id,
             "revision": spec.base_model.commit,
         }
-        write_atomic(folder / "adapter_config.json", json.dumps(config, indent=2) + "\n")
+        if is_whole:
+            write_atomic(folder / "config.json", json.dumps(note, indent=2) + "\n")
+        else:
+            write_atomic(folder / "adapter_config.json", json.dumps(config, indent=2) + "\n")
         result = AdapterResult(
             path=f"adapter/stage-{stage}",
             digest=file_digest(weights),
-            format=AdapterFormat.MLX if is_mlx else AdapterFormat.PEFT,
+            format=kind,
             base_model=spec.base_model,
             weights_bits=spec.precision.weights_bits,
             stage=stage,
@@ -772,7 +786,11 @@ def _made_up_result(folder: RunFolder) -> dict[str, Any]:
     worse = 0.12 * (away**2 - usual**2) + 0.01 * abs(math.log2(spec.adapter.rank / 16))
     if spec.seed != RunSpec.model_fields["seed"].default:
         worse += random.Random(spec.seed).gauss(0, 0.004)
-    return {"steps": max(10, round(20 * settings.epochs)), "worse_by": worse}
+    return {
+        "steps": max(10, round(20 * settings.epochs)),
+        "worse_by": worse,
+        "compares": spec.stages[0].method.compares,
+    }
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

@@ -42,6 +42,19 @@ class PreferenceRow:
     rejected_ids: list[int]
 
 
+@dataclass(frozen=True, slots=True)
+class RatedRow:
+    """One answer that is good or bad, without the other one."""
+
+    row_id: str
+    prompt_ids: list[int]
+    answer_ids: list[int]
+    good: bool
+
+
+type Rows = list[ChatRow] | list[PreferenceRow] | list[RatedRow]
+
+
 @dataclass(slots=True)
 class RowReport:
     """What the `rows` event says."""
@@ -52,6 +65,8 @@ class RowReport:
     longest_tokens: int = 0
     total_tokens: int = 0
     answer_tokens: int = 0
+    split_rows: int = 0
+    """Texts that were longer than one row may be, and became several."""
 
     def drop(self, row_id: str, reason: str) -> None:
         self.dropped_rows += 1
@@ -304,6 +319,61 @@ def encode_preference_rows(
         report.total_tokens += 2 * len(new.prompt_ids) + answers
         report.answer_tokens += answers
         out.append(new)
+    return out
+
+
+def encode_rated_rows(
+    rows: Iterator[dict[str, Any]], encoder: ChatEncoder, max_length: int, report: RowReport
+) -> list[RatedRow]:
+    """Encode the answer after its prompt."""
+    out = []
+    for row in rows:
+        row_id = str(row["row_id"])
+        try:
+            ids, labels = encoder.encode([*row["prompt"], *row["answer"]], row.get("tools"))
+        except CannotEncode as error:
+            report.drop(row_id, str(error))
+            continue
+        start = _answer_start(encoder, row, ids, labels)
+        report.longest_tokens = max(report.longest_tokens, len(ids))
+        if start >= max_length:
+            report.drop(
+                row_id,
+                f"The question alone is longer than {max_length} tokens, so nothing of the "
+                "answer is left.",
+            )
+            continue
+        report.cut_rows += len(ids) > max_length
+        new = RatedRow(row_id, ids[:start], ids[start:max_length], bool(row["good"]))
+        report.total_tokens += len(new.prompt_ids) + len(new.answer_ids)
+        report.answer_tokens += len(new.answer_ids)
+        out.append(new)
+    return out
+
+
+def encode_text_rows(
+    rows: Iterator[dict[str, Any]], tokenizer: Any, max_length: int, report: RowReport
+) -> list[ChatRow]:
+    """Plain text without a chat template. Every token counts, and the end token says that a text
+    is over. A long text is split into pieces, so that nothing of it is lost."""
+    out = []
+    for row in rows:
+        row_id = str(row["row_id"])
+        ids = list(tokenizer(row["text"])["input_ids"])
+        if not ids:
+            report.drop(row_id, "The text is empty.")
+            continue
+        if tokenizer.eos_token_id is not None and ids[-1] != tokenizer.eos_token_id:
+            ids.append(int(tokenizer.eos_token_id))
+        report.longest_tokens = max(report.longest_tokens, len(ids))
+        report.split_rows += len(ids) > max_length
+        for start in range(0, len(ids), max_length):
+            piece = ids[start : start + max_length]
+            if len(piece) < 2:
+                break  # The first token is never predicted, so one alone teaches nothing.
+            out.append(ChatRow(row_id, piece, list(piece)))
+            report.total_tokens += len(piece)
+            report.answer_tokens += len(piece)
     return out
 
 

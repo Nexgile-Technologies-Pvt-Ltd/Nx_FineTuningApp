@@ -12,7 +12,8 @@ from nx_trainer.testing.time_limit import *  # noqa: F403
 
 @pytest.fixture
 def worker(mini: Any) -> Worker:
-    from nx_trainer.torch_backend import TorchStage, WatchedSFTTrainer
+    from nx_trainer.torch_backend import TorchStage
+    from nx_trainer.trainers import WatchedSFTTrainer
 
     def record_rows(patch: pytest.MonkeyPatch, rows: Rows) -> None:
         before = WatchedSFTTrainer.training_step

@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from nx_engine.contracts.datasets import OverlapOpenError, Split, VersionNotReadyError
+from nx_engine.contracts.datasets import (
+    DatasetVersion,
+    Message,
+    NewRow,
+    OverlapOpenError,
+    RowKind,
+    RowOrigin,
+    Split,
+    VersionNotReadyError,
+)
 from nx_engine.contracts.training import (
     DatasetChangedError,
     DatasetRef,
@@ -23,6 +33,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.training import sample_spec
+from nx_engine.modules.training.data import contents_of
 from nx_engine.modules.training.prepare import prepare_run_folder
 
 
@@ -122,3 +133,102 @@ def test_rows_of_the_wrong_kind_are_refused(tmp_path: Path) -> None:
     spec = sample_spec().model_copy(update={"stages": (stage,)})
     with pytest.raises(TrainingError, match="better and a worse answer"):
         prepare_run_folder(RunFolder(tmp_path / "run"), spec, datasets, code_version="x")
+
+
+# The other methods: docs/decisions/E14.9.md
+
+
+def said(role: str, text: str, *, learn: bool = True) -> Message:
+    return Message(role=role, content=text, learn=learn)
+
+
+def new_row(
+    *messages: Message, chosen: tuple[Message, ...] = (), rejected: tuple[Message, ...] = ()
+) -> NewRow:
+    return NewRow(
+        kind=RowKind.PREFERENCE if chosen else RowKind.CHAT,
+        messages=messages,
+        origin=RowOrigin.IMPORT,
+        chosen=chosen,
+        rejected=rejected,
+    )
+
+
+QUESTION = said("user", "Sample question?")
+TALK = new_row(QUESTION, said("assistant", "First."), QUESTION, said("assistant", "Good answer."))
+PLAIN = new_row(said("assistant", "Sample text without a question."))
+PAIR = new_row(
+    QUESTION,
+    chosen=(said("assistant", "Good answer."),),
+    rejected=(said("assistant", "Bad reply."),),
+)
+
+
+def version_of(datasets: FakeDatasets, *rows: NewRow) -> DatasetVersion:
+    draft = datasets.create_draft(project_id="p", name="Sample rows")
+    datasets.add_rows(draft.id, list(rows))
+    return datasets.freeze(draft.id)
+
+
+def lines_for(method: Method, version: DatasetVersion, datasets: FakeDatasets, place: Path) -> Any:
+    settings = Settings(beta=0.1 if method.compares else None)
+    dataset = DatasetRef(version_id=version.id, digest=version.digest or "")
+    stage = Stage(method=method, dataset=dataset, settings=settings)
+    spec = sample_spec().model_copy(update={"stages": (stage,)})
+    folder = RunFolder(place / f"{method.value} {version.id}")
+    inputs = prepare_run_folder(folder, spec, datasets, code_version="t")
+    text = folder.resolve(inputs.stages[0].train.path).read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def test_each_method_gets_the_rows_that_it_can_use(tmp_path: Path) -> None:
+    datasets = FakeDatasets()
+    mixed = version_of(datasets, TALK, PLAIN, *[PAIR] * 10)
+    rows = {method: lines_for(method, mixed, datasets, tmp_path) for method in Method}
+    question = {"role": "user", "content": "Sample question?"}
+    good = [{"role": "assistant", "content": "Good answer."}]
+    bad = [{"role": "assistant", "content": "Bad reply."}]
+    assert [len(one["messages"]) for one in rows[Method.SFT]] == [4], "text is no answer"
+    assert [one["text"] for one in rows[Method.CONTINUED_PRETRAINING]] == [
+        "Sample text without a question."
+    ]
+    assert rows[Method.ORPO] == rows[Method.DPO]
+    assert len(rows[Method.DPO]) == 10
+    talk, first, second, *others = rows[Method.KTO]
+    assert len(others) == 18
+    assert (talk["answer"], talk["good"]) == (good, True)
+    assert len(talk["prompt"]) == 3, "only the last answer is judged"
+    assert (first["prompt"], first["answer"], first["good"]) == ([question], good, True)
+    assert (second["prompt"], second["answer"], second["good"]) == ([question], bad, False)
+    assert first["row_id"] == second["row_id"]
+    contents = contents_of(mixed, datasets)
+    assert {method: contents.rows_for(method) for method in Method} == {
+        method: len(lines) for method, lines in rows.items()
+    }
+
+
+def test_data_that_does_not_fit_a_method_is_refused(tmp_path: Path) -> None:
+    datasets = FakeDatasets()
+    only_good = version_of(datasets, *[TALK] * 12)
+    only_text = version_of(datasets, *[PLAIN] * 12)
+    cases = [
+        (Method.KTO, only_good, "training.only_good_answers"),
+        (Method.CONTINUED_PRETRAINING, only_good, "training.dataset_wrong_kind"),
+        (Method.ORPO, only_good, "training.dataset_wrong_kind"),
+        (Method.SFT, only_text, "training.dataset_wrong_kind"),
+        (Method.ORPO, version_of(datasets, *[PAIR] * 9), "training.too_few_pairs"),
+    ]
+    for method, version, code in cases:
+        with pytest.raises(TrainingError) as caught:
+            lines_for(method, version, datasets, tmp_path)
+        assert caught.value.code == code, method
+        assert caught.value.next_step
+
+
+def test_an_answer_that_is_only_context_is_not_a_good_one(tmp_path: Path) -> None:
+    datasets = FakeDatasets()
+    context = new_row(
+        QUESTION, said("assistant", "A"), QUESTION, said("assistant", "B", learn=False)
+    )
+    version = version_of(datasets, context, *[PAIR] * 5)
+    assert len(lines_for(Method.KTO, version, datasets, tmp_path)) == 10

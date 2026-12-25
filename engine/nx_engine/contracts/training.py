@@ -248,10 +248,52 @@ class Method(StrEnum):
     """Supervised tuning: learn to give the answers in the dataset."""
     DPO = "dpo"
     """Preference tuning: learn which of two answers is better."""
+    KTO = "kto"
+    """Preference tuning from single answers that are good or bad, without pairs."""
+    ORPO = "orpo"
+    """Learn the better answer, and its difference from the worse one, in one go."""
+    CONTINUED_PRETRAINING = "continued_pretraining"
+    """Learn plain text, every word of it, and not only answers."""
+
+    @property
+    def short_name(self) -> str:
+        """As people write it in a sentence."""
+        plain = self is Method.CONTINUED_PRETRAINING
+        return "continued pretraining" if plain else self.value.upper()
+
+    @property
+    def compares(self) -> bool:
+        """Learns from good and bad answers. Its strength is `settings.beta`."""
+        return self in (Method.DPO, Method.KTO, Method.ORPO)
+
+    @property
+    def needs_reference(self) -> bool:
+        """Compares the model with a frozen copy of how it was at the start."""
+        return self in (Method.DPO, Method.KTO)
+
+
+EXPERIMENTAL = frozenset({Method.ORPO})
+"""Methods that TRL 1.20.0 keeps in `trl.experimental`, which "may change (or be removed) in any
+release without deprecation". A test of the worker compares this with the installed version. When
+a method is gone one day it stays in `Method`, so that old runs can still be read."""
 
 
 class AdapterType(StrEnum):
+    """What is trained."""
+
     LORA = "lora"
+    DORA = "dora"
+    """LoRA that also learns how large each weight is."""
+    NONE = "none"
+    """No adapter: every weight of the model is trained. The result is a whole model, and rank,
+    alpha, dropout and layers have no meaning."""
+
+
+def tuning_name(kind: AdapterType, weights_bits: int) -> str:
+    """The name people use, such as QLoRA for an adapter on weights in 8 or 4 bits."""
+    if kind is AdapterType.NONE:
+        return "Full tuning"
+    return ("" if weights_bits == 16 else "Q") + ("DoRA" if kind is AdapterType.DORA else "LoRA")
 
 
 class ComputeFormat(StrEnum):
@@ -318,7 +360,8 @@ class Settings(_Choices):
     gradient_checkpointing: StrictBool = True
     """Saves memory by calculating some values twice."""
     beta: Annotated[Number, Field(gt=0, le=10)] | None = None
-    """Only for preference tuning: how close the model stays to where it started."""
+    """Only for methods that compare answers. DPO and KTO: how close the model stays to where it
+    started. ORPO: how much the difference counts beside the better answer."""
 
 
 class Stage(_Choices):
@@ -327,11 +370,19 @@ class Stage(_Choices):
     settings: Settings = Settings()
 
     @model_validator(mode="after")
-    def _beta_belongs_to_dpo(self) -> Self:
-        if self.method is Method.DPO and self.settings.beta is None:
-            raise ValueError("settings.beta is needed for the method 'dpo'")
-        if self.method is Method.SFT and self.settings.beta is not None:
-            raise ValueError("settings.beta has no meaning for the method 'sft'. Leave it out")
+    def _settings_belong_to_the_method(self) -> Self:
+        method, settings = self.method, self.settings
+        if method.compares and settings.beta is None:
+            raise ValueError(f"settings.beta is needed for the method '{method.value}'")
+        if not method.compares and settings.beta is not None:
+            raise ValueError(
+                f"settings.beta has no meaning for the method '{method.value}'. Leave it out"
+            )
+        if method is Method.KTO and settings.batch_size < 2:
+            raise ValueError(
+                "settings.batch_size must be at least 2 for the method 'kto', because it compares "
+                "the answers of one batch with each other"
+            )
         return self
 
 
@@ -346,11 +397,6 @@ class Precision(_Choices):
     weights_bits: Literal[16, 8, 4] = 16
     """8 and 4 need bitsandbytes on NVIDIA, or a quantised MLX model on a Mac."""
     compute: ComputeFormat = ComputeFormat.AUTO
-
-    @property
-    def method_name(self) -> str:
-        """The name people use: LoRA in 16 bits, QLoRA in 8 or 4 bits."""
-        return "LoRA" if self.weights_bits == 16 else "QLoRA"
 
 
 SMALL_VALIDATION_SET = 50
@@ -418,6 +464,34 @@ class RunSpec(_Choices):
                     f"{field} is a path on one computer. A run file must work on every computer"
                 )
         return self
+
+    @model_validator(mode="after")
+    def _a_whole_model_can_be_trained(self) -> Self:
+        if self.adapter.type is not AdapterType.NONE:
+            return self
+        if self.precision.weights_bits != 16:
+            raise ValueError(
+                "precision.weights_bits must be 16 when adapter.type is 'none', because weights in "
+                f"{self.precision.weights_bits} bits cannot be trained themselves"
+            )
+        if self.start_from is not None:
+            raise ValueError(
+                "start_from names an adapter, and with adapter.type 'none' there is none. Leave it "
+                "out, or train an adapter"
+            )
+        for number, stage in enumerate(self.stages):
+            if stage.method.needs_reference:
+                raise ValueError(
+                    f"stages[{number}].method '{stage.method.value}' compares the model with a "
+                    "frozen copy of itself, and with adapter.type 'none' that would be a second "
+                    "whole model. Train an adapter, or use the method 'orpo'"
+                )
+        return self
+
+    @property
+    def tuning_name(self) -> str:
+        """What is trained, in the words that people use."""
+        return tuning_name(self.adapter.type, self.precision.weights_bits)
 
     @property
     def digest(self) -> str:
@@ -1254,6 +1328,14 @@ class AdapterFormat(StrEnum):
     PEFT = "peft"
     MLX = "mlx"
     """Works only with MLX on Apple Silicon. Other servers need a conversion first."""
+    MODEL = "model"
+    """A whole model, after full tuning: `model.safetensors`, its settings and its tokenizer."""
+    MLX_MODEL = "mlx_model"
+    """The same, written by MLX."""
+
+    @property
+    def is_whole_model(self) -> bool:
+        return self in (AdapterFormat.MODEL, AdapterFormat.MLX_MODEL)
 
 
 class AdapterResult(_Report):

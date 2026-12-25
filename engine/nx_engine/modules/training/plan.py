@@ -10,9 +10,8 @@ from __future__ import annotations
 import heapq
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -49,17 +48,20 @@ from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
     SMALL_VALIDATION_SET,
+    AdapterType,
     Method,
     RunSpec,
     Target,
     TargetKind,
     TrainingError,
     dump_run_file,
+    tuning_name,
 )
 from nx_engine.core.types import BigInt
 
 from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
+from .data import contents_of, name_of
 from .downloads import with_downloads
 from .pairs import report_of, warnings_of
 from .prepare import check_dataset
@@ -70,7 +72,6 @@ from .rules import (
     Recommendation,
     UnusualSetting,
     recommend,
-    tokens_of,
     unusual,
 )
 from .starts import FindStart, StartAdapter, check_start
@@ -228,47 +229,16 @@ class Options:
         return None
 
 
-class Shapes:
-    """Looks at the rows of a dataset once. A frozen version never changes."""
-
-    MOST = 2_000
-    """Rows to look at for the longest one."""
-    _known: ClassVar[dict[tuple[str, RowKind], DataShape]] = {}
-
-    def __init__(self, datasets: Datasets) -> None:
-        self._datasets = datasets
-
-    def of(self, version: DatasetVersion, kind: RowKind) -> DataShape:
-        key = (f"{version.id} {version.digest}", kind)
-        if version.digest is None or key not in self._known:
-            shape = self._look(version, kind)
-            if version.digest is None:
-                return shape
-            while len(self._known) >= 100:
-                self._known.pop(next(iter(self._known)), None)
-            self._known[key] = shape
-        return self._known[key]
-
-    def _look(self, version: DatasetVersion, kind: RowKind) -> DataShape:
-        count, longest = version.rows_by_split.get(Split.TRAIN, 0), 0
-        mixed = len(version.kinds) > 1
-        if kind in version.kinds:
-            rows = self._datasets.iter_rows(version.id, split=Split.TRAIN)
-            wanted = (row for row in rows if row.kind is kind)
-            for row in islice(wanted, self.MOST):
-                longest = max(longest, tokens_of(row))
-            if mixed:
-                every = self._datasets.iter_rows(version.id, split=Split.TRAIN)
-                count = sum(row.kind is kind for row in every)
-        else:
-            count = 0
-        return DataShape(
-            version_id=version.id,
-            name=f"{version.dataset_name}, version {version.number}",
-            kinds=tuple(version.kinds),
-            train_rows=count,
-            longest_tokens=longest,
-        )
+def shape_of(version: DatasetVersion, method: Method, datasets: Datasets) -> DataShape:
+    """What the rules look at in a version, for one method."""
+    contents = contents_of(version, datasets)
+    return DataShape(
+        version_id=version.id,
+        name=name_of(version),
+        kinds=tuple(version.kinds),
+        train_rows=contents.rows_for(method),
+        longest_tokens=contents.longest_for(method),
+    )
 
 
 class Planner:
@@ -288,7 +258,6 @@ class Planner:
         self._datasets = datasets
         self._fit = fit
         self._find_start = find_start
-        self._shapes = Shapes(datasets)
 
     def plan(self, choices: LaunchChoices) -> LaunchPlan:
         """Raises only for what stops every candidate, such as a dataset that is a draft."""
@@ -430,8 +399,8 @@ class Planner:
             )
         gpu = _best(target.gpus)
         return recommend(
-            self._shapes.of(chat, RowKind.CHAT) if chat else None,
-            self._shapes.of(pairs, RowKind.PREFERENCE) if pairs else None,
+            shape_of(chat, Method.SFT, self._datasets) if chat else None,
+            shape_of(pairs, Method.DPO, self._datasets) if pairs else None,
             models,
             # Not the free memory, because that is another one every minute.
             gpu_bytes=(gpu.memory_total_bytes or 0) if gpu else None,
@@ -803,7 +772,7 @@ def weights_choices(model: ModelEntry | None, target: ComputeTarget) -> list[Wei
         choices.append(
             WeightsChoice(
                 bits=bits,
-                method_name="LoRA" if bits == 16 else "QLoRA",
+                method_name=tuning_name(AdapterType.LORA, bits),
                 weights_bytes=here,
                 saved_bytes=None if here is None or full is None else full - here,
                 available=bits == 16 or gpu is not None,

@@ -12,6 +12,7 @@ Written against mlx 0.33.0 and mlx-lm 0.32.2. docs/decisions/E14.8.md says what 
 from __future__ import annotations
 
 import platform
+import shutil
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -24,6 +25,7 @@ from mlx.utils import tree_flatten, tree_map, tree_map_with_path, tree_unflatten
 from mlx_lm.utils import get_total_parameters, load_config, load_model, quantize_model
 from nx_engine.contracts.training import (
     AdapterFormat,
+    AdapterType,
     ComputeFormat,
     DeviceInfo,
     GpuUse,
@@ -32,6 +34,7 @@ from nx_engine.contracts.training import (
     PhaseName,
     RunSpec,
     TargetKind,
+    tuning_name,
 )
 from nx_trainer.checkpoints import Found
 from nx_trainer.failures import RunPaused, WorkerFailure, out_of_memory
@@ -40,6 +43,7 @@ from nx_trainer.session import Result, Session
 from nx_trainer.stage import (
     Prepared,
     StageRun,
+    copy_tokenizer,
     prepare_stage,
     read_tokenizer,
     run_stages,
@@ -59,6 +63,9 @@ from nx_mlx.adapter import (
 )
 from nx_mlx.mac import Pressure, memory_pressure
 from nx_mlx.plan import Batch, filled, learning_rate, steps_of_epoch
+
+METHODS = (Method.SFT, Method.CONTINUED_PRETRAINING)
+"""What MLX-LM 0.32.2 can train. Everything else needs a GPU server."""
 
 GROUP_SIZE = 64
 """Weights that share one scale when they are quantised. The standard value of MLX-LM."""
@@ -114,14 +121,24 @@ class MlxBackend:
                 "This computer has no Apple Silicon GPU that MLX can use.",
                 "Use a Mac with an M1 or a later chip, or send the run to a GPU server.",
             )
-        if any(stage.method is not Method.SFT for stage in spec.stages):
+        missing = next((s.method for s in spec.stages if s.method not in METHODS), None)
+        if missing:
             raise WorkerFailure(
                 "method_needs_gpu_server",
-                "Preference tuning (DPO) does not work on Apple Silicon, because MLX-LM does not "
-                "have it.",
+                f"Preference tuning ({missing.short_name}) does not work on Apple Silicon, because "
+                "MLX-LM does not have it.",
                 "Choose a GPU server as the target, or train only the supervised part here.",
             )
         wanted = spec.precision.compute
+        if spec.adapter.type is AdapterType.NONE:
+            # MLX calculates in the type of the weights. In 16 bits, most steps of full tuning are
+            # too small to change a weight.
+            return ComputeFormat.FP32, (
+                None
+                if wanted in (ComputeFormat.AUTO, ComputeFormat.FP32)
+                else f"Full tuning on a Mac calculates in fp32, and not in {wanted.value}, because "
+                "small changes of a weight get lost in 16 bits."
+            )
         if wanted is ComputeFormat.FP16:
             return ComputeFormat.BF16, (
                 "MLX trains in bf16 and not in fp16, because small gradients become zero in fp16. "
@@ -134,7 +151,8 @@ class MlxBackend:
     def train(self, session: Session) -> Result:
         tokenizer = read_tokenizer(session.model_dir)
         prepared = [
-            prepare_stage(session, tokenizer, number) for number in range(len(session.spec.stages))
+            prepare_stage(session, tokenizer, number, methods=METHODS)
+            for number in range(len(session.spec.stages))
         ]
 
         def one_stage(number: int) -> Result:
@@ -152,9 +170,10 @@ class MlxBackend:
 
         return run_stages(session, one_stage)
 
-    def load_model(self, session: Session) -> Any:
-        """The base model, with its weights in 16, 8 or 4 bits."""
-        folder, bits = session.model_dir, session.spec.precision.weights_bits
+    def load_model(self, session: Session, folder: Path) -> Any:
+        """The model of a folder, with its weights in 16, 8 or 4 bits, or in 32 when all of them
+        are trained."""
+        bits = session.spec.precision.weights_bits
         try:
             config = load_config(folder)
             now = (config.get("quantization") or {}).get("bits", 16)
@@ -201,9 +220,6 @@ class MlxBackend:
 class MlxStage(StageRun):
     """One stage with MLX."""
 
-    weights_file = WEIGHTS
-    adapter_format = AdapterFormat.MLX
-
     model: Any
     optimizer: Any
     settings_of_adapter: dict[str, Any]
@@ -219,6 +235,9 @@ class MlxStage(StageRun):
         super().__init__(session, prepared, number)
         self.backend = backend
         self.padding = tokenizer.pad_token_id
+        self.weights_file, self.adapter_format = WEIGHTS, AdapterFormat.MLX
+        if self.is_whole:
+            self.weights_file, self.adapter_format = "model.safetensors", AdapterFormat.MLX_MODEL
         # MLX-LM has no preference tuning, and `prepare_stage` refuses it here.
         self.train_rows = [row for row in self.rows.train if isinstance(row, ChatRow)]
         self.check_rows = [row for row in self.rows.validation if isinstance(row, ChatRow)]
@@ -227,9 +246,12 @@ class MlxStage(StageRun):
     def train(self, found: Found) -> None:
         session, settings = self.session, self.stage.settings
         mx.random.seed(session.spec.seed)
-        self.model = self.backend.load_model(session)
+        # With full tuning, a second stage goes on from the whole model of the first one.
+        folder = (self.start_adapter() if self.is_whole else None) or session.model_dir
+        self.model = self.backend.load_model(session, folder)
         session.parameters = int(get_total_parameters(self.model))
-        self._add_adapter()
+        if not self.is_whole:
+            self._add_adapter()
         if settings.gradient_checkpointing:
             save_memory(self.model)
         # The numbers of PyTorch, so that a run file means the same on both.
@@ -238,6 +260,11 @@ class MlxStage(StageRun):
         )
         self.optimizer.init(self.model.trainable_parameters())
         self.checkpoint_bytes = 3 * _bytes(self.model.trainable_parameters())
+        if self.is_whole:
+            self.result_bytes = (
+                self.checkpoint_bytes // 6
+            )  # Of three numbers in 32 bits, one in 16.
+            self.require_room()
         if found.path:
             self._restore(found.path)
         mx.eval(self.model.trainable_parameters(), self.optimizer.state)
@@ -247,16 +274,24 @@ class MlxStage(StageRun):
         self._loop(steps)
 
     def _add_adapter(self) -> None:
-        start = self.start_adapter()
+        start, wanted = self.start_adapter(), self.session.spec.adapter
         if start is None:
-            self.settings_of_adapter = new_settings(self.model, self.session.spec.adapter)
-            add_adapter(self.model, self.settings_of_adapter)
+            self.settings_of_adapter = new_settings(self.model, wanted)
+            add_adapter(self.model, self.settings_of_adapter, wanted.type)
             return
         config = read_settings(start)
         self.check_adapter(start, config.get("base_model") or {})
+        kind = AdapterType(config["fine_tune_type"])
+        if kind is not wanted.type:
+            raise WorkerFailure(
+                "adapter_does_not_fit",
+                f"The adapter to start from is a {tuning_name(kind, 16)} adapter, and this run "
+                f"asks for {tuning_name(wanted.type, 16)}.",
+                f"Choose {tuning_name(kind, 16)}, or start without an adapter.",
+            )
         self.settings_of_adapter = config["lora_parameters"]
-        add_adapter(self.model, self.settings_of_adapter)
-        read_weights(start, self.model)
+        add_adapter(self.model, self.settings_of_adapter, kind)
+        read_weights(start / WEIGHTS, self.model)
 
     def _loop(self, steps: Steps) -> None:
         settings, total = self.stage.settings, self.rows.total_steps
@@ -340,18 +375,33 @@ class MlxStage(StageRun):
 
     def _write(self, folder: Path) -> None:
         spec = self.session.spec
-        write_adapter(
-            folder,
-            self.model,
-            self.settings_of_adapter,
-            spec.base_model,
-            spec.precision.weights_bits,
-        )
+        if self.is_whole:
+            write_arrays(folder / self.weights_file, dict(tree_flatten(self.model.parameters())))
+            for name in ("config.json", "generation_config.json"):
+                if (self.session.model_dir / name).is_file():
+                    shutil.copyfile(self.session.model_dir / name, folder / name)
+            # A run can end early, and then its best checkpoint is the model that people use.
+            copy_tokenizer(self.session.model_dir, folder)
+        else:
+            write_adapter(
+                folder,
+                self.model,
+                self.settings_of_adapter,
+                spec.adapter.type,
+                spec.base_model,
+                spec.precision.weights_bits,
+            )
         state = dict(tree_flatten(self.optimizer.state))
         write_arrays(folder / OPTIMIZER, state | {"random": mx.random.state[0]})
 
+    def write_result(self, source: Path, target: Path) -> None:
+        if self.is_whole:
+            self.write_whole_model(source, target, "bfloat16")
+        else:
+            super().write_result(source, target)
+
     def _restore(self, folder: Path) -> None:
-        read_weights(folder, self.model)
+        read_weights(folder / self.weights_file, self.model)
         saved = read_arrays(folder / OPTIMIZER)
         # The state of MLX is two numbers of 32 bits, and a seed is these two in one.
         high, low = saved.pop("random").tolist()
@@ -400,7 +450,7 @@ class MlxStage(StageRun):
             step=step,
             device=0,
             limit_bytes=self.backend.memory_limit,
-            **memory_parts(self.model, self.optimizer),
+            **memory_parts(self.model, self.optimizer, whole=self.is_whole),
         )
         mx.reset_peak_memory()
 
@@ -495,14 +545,15 @@ def _calculated_twice(call: Any) -> Any:
     return checkpointed
 
 
-def memory_parts(model: Any, optimizer: Any) -> dict[str, int]:
+def memory_parts(model: Any, optimizer: Any, *, whole: bool = False) -> dict[str, int]:
     """The measured memory, in the parts of the memory chart."""
-    adapter = _bytes(model.trainable_parameters())
+    trained = _bytes(model.trainable_parameters())
     active, cache = mx.get_active_memory(), mx.get_cache_memory()
     highest = max(mx.get_peak_memory(), active)
     return split_memory(
-        weights=_bytes(model.parameters()) - adapter,
-        adapter=adapter,
+        frozen=_bytes(model.parameters()) - trained,
+        trained=trained,
+        whole=whole,
         optimizer=_bytes(optimizer.state),
         highest=highest,
         reserved=active + cache,

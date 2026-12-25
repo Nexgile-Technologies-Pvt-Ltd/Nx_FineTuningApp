@@ -53,8 +53,11 @@
       "type": "object"
     },
     "AdapterType": {
+      "description": "What is trained.",
       "enum": [
-        "lora"
+        "lora",
+        "dora",
+        "none"
       ],
       "title": "AdapterType",
       "type": "string"
@@ -153,7 +156,10 @@
     "Method": {
       "enum": [
         "sft",
-        "dpo"
+        "dpo",
+        "kto",
+        "orpo",
+        "continued_pretraining"
       ],
       "title": "Method",
       "type": "string"
