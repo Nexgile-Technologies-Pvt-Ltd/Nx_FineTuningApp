@@ -16,7 +16,8 @@ ALLOWED = "not a secret"
 
 _FORMS = {
     "a private key": r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\r|\\n)+[\w+/=]{40}",
-    "a key of AWS": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+    # AWS uses keys that end in EXAMPLE in its documentation, and so do tests.
+    "a key of AWS": r"\b(?:AKIA|ASIA)[0-9A-Z]{9}(?!EXAMPLE\b)[0-9A-Z]{7}\b",
     "a token of GitHub": r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60})",
     "a token of Hugging Face": r"\bhf_[A-Za-z0-9]{30}",
     "a key of a model provider": r"\bsk-(?:[a-z]+[0-9]*-)*[A-Za-z0-9_]{32}",
