@@ -115,7 +115,7 @@ function ChooseDocuments(props: {
     onChange(next);
   };
   return (
-    <fieldset className="nx-field nx-fieldset nx-stack">
+    <fieldset className="nx-field nx-fieldset monitoring-documents">
       <legend className="nx-label">Documents</legend>
       <SearchField label="Part of the name" hideLabel={false} value={text} onChange={setText} />
       <Load state={state} loadingLabel="Looking for documents">

@@ -71,7 +71,7 @@ def test_from_a_withdrawn_document_to_the_report(client: TestClient, library: Li
     library.cut()
     client.post(f"{URL}/{id}/try-again")
     done = wait(client, id, "done")
-    assert done["report"]["is_clean"]
+    assert not done["report"]["is_clean"], "nobody can delete the passages in Curation yet"
     page = client.get(f"{URL}/{id}/report")
     assert page.headers["content-type"] == "text/html; charset=utf-8"
     assert "Removal “Request &lt;12&gt;”" in page.text

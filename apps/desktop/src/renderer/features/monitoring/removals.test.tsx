@@ -204,8 +204,8 @@ it('lists the removals with what each one waits for', async () => {
 it('starts nothing without a project', async () => {
   showList({}, null);
   expect(await screen.findByText('Nothing was removed yet')).toBeTruthy();
-  expect(button('Remove documents').getAttribute('aria-disabled')).toBe('true');
-  expect(screen.getAllByText(/Open a project first/).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('button', { name: 'Remove documents' })).toBeNull();
+  expect(screen.getByText('Open a project first')).toBeTruthy();
 });
 
 it('starts with the chosen documents, also when the search shows others', async () => {

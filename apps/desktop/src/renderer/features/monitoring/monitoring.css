@@ -101,6 +101,16 @@
   overflow-y: auto;
 }
 
+.monitoring-documents {
+  display: grid;
+  gap: var(--nx-3);
+}
+
+.monitoring-choices > legend,
+.monitoring-documents > legend {
+  margin-block-end: var(--nx-2);
+}
+
 .monitoring-example {
   display: block;
   color: var(--nx-text);

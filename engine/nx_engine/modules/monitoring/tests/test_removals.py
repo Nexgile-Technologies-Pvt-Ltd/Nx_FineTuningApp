@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from nx_engine.contracts.datasets import VersionInUseError, VersionState
 from nx_engine.contracts.monitoring import AlertKind, RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
-from nx_engine.contracts.security import LOCAL_USER
+from nx_engine.contracts.security import LOCAL_USER, StoredItem
 from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
@@ -25,6 +27,7 @@ from nx_engine.fakes.projects import (
 )
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.monitoring.alerts import Alerts
+from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.models import Base
 from nx_engine.modules.monitoring.names import SpellingKind
 from nx_engine.modules.monitoring.removal_data import TouchedKind
@@ -226,7 +229,7 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
     done = office.tick()
     assert done.about.state is S.DONE
     assert done.report is not None
-    assert done.report.is_clean
+    assert not done.report.is_clean, "nobody can delete the passages in Curation yet"
     found = estate.data.find(estate.subject(estate.letter))
     assert {it.kind for it in found.items if not it.is_gone} == {TouchedKind.COPY}
     for version in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2):
@@ -241,6 +244,35 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
         "removal_decided",
         "removal_ended",
     ]
+
+
+def test_everything_goes_with_the_deletion_of_security(office: Office) -> None:
+    """As it was asked for in #20. Several modules can answer for one thing."""
+    estate, asked = office.estate, set[tuple[str, bool]]()
+    eraser = Eraser(estate.security, estate.sources, estate.datasets, estate.registry)
+
+    def delete_now(items: Sequence[StoredItem], *, why: str, although_in_use: bool) -> Any:
+        asked.add((why, although_in_use))
+        for item in items:
+            eraser._directly(item, why)
+        done = [
+            SimpleNamespace(item=item, module=module, deleted=True, left=(), problem=None)
+            for item in items
+            for module in ("sources", "curation")
+        ]
+        return SimpleNamespace(certificate_id="c-1", items=tuple(done))
+
+    estate.security.retention.delete_now = delete_now  # type: ignore[attr-defined]
+    office.withdraw("letter")
+    office.tick()
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    done = office.tick()
+    assert done.report is not None
+    assert done.report.is_clean
+    assert asked == {("Removal “Request 12”", True)}
+    assert {it.certificate_id for it in done.items if it.outcome is RemovalOutcome.DELETED} == {
+        "c-1"
+    }
 
 
 def test_people_can_go_on_with_a_clean_dataset(office: Office) -> None:

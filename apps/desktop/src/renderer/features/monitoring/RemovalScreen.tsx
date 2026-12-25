@@ -32,6 +32,7 @@ import { CancelRemovalDialog, ChooseAgainDialog, EndWithRestDialog } from './Rem
 import {
   byKind,
   CHOICE,
+  layoutFor,
   OUTCOME,
   type Removal,
   type RemovalItem,
@@ -249,6 +250,8 @@ function Held({ items }: { items: readonly RemovalItem[] }) {
   );
 }
 
+const STILL_THERE: ReadonlySet<RemovalItem['outcome']> = new Set(['open', 'kept', 'left']);
+
 const COLUMNS: ReadonlyArray<Column<RemovalItem>> = [
   { id: 'kind', header: 'What', cell: (it) => TOUCHED[it.item.kind], minWidth: 8 },
   {
@@ -257,7 +260,9 @@ const COLUMNS: ReadonlyArray<Column<RemovalItem>> = [
     cell: (it) => (
       <>
         {it.item.name}
-        {it.item.is_in_service && <div className="monitoring-quiet">In service</div>}
+        {it.item.is_in_service && STILL_THERE.has(it.outcome) && (
+          <div className="monitoring-quiet">In service</div>
+        )}
       </>
     ),
     grow: 2,
@@ -298,8 +303,6 @@ function outcomeOf(it: RemovalItem) {
   );
 }
 
-const ONE_PAGE = 50;
-
 function Plan({ removal }: { removal: Removal }) {
   const items = [...removal.items].sort(byKind);
   return (
@@ -307,7 +310,7 @@ function Plan({ removal }: { removal: Removal }) {
       <p className="monitoring-quiet">Last search: {formatDateTime(removal.searched_at)}</p>
       <DataTable
         label="What is affected"
-        layout={items.length > ONE_PAGE ? 'scroll' : 'fit'}
+        layout={layoutFor(items)}
         columns={COLUMNS}
         rows={items}
         rowId={(it) => `${it.item.kind} ${it.item.id}`}
@@ -401,7 +404,7 @@ function Report({ report }: { report: RemovalReport }) {
         {report.is_clean ? (
           <StatusLabel tone="good">The last search found nothing more</StatusLabel>
         ) : (
-          <StatusLabel tone="bad">The last search still found something</StatusLabel>
+          <StatusLabel tone="bad">Not everything could be deleted</StatusLabel>
         )}{' '}
         {formatDateTime(report.searched_at)}
       </p>

@@ -91,3 +91,8 @@ export function wrongDay(day: string): string | null {
   if (end > Date.now() && end <= last) return null;
   return 'Choose a day from today on, within one year.';
 }
+
+const ONE_PAGE = 50;
+
+/** Short lists show their whole text. A long one scrolls, with one line in each row. */
+export const layoutFor = (rows: readonly unknown[]) => (rows.length > ONE_PAGE ? 'scroll' : 'fit');

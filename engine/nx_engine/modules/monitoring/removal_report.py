@@ -24,7 +24,6 @@ from nx_engine.modules.monitoring.removal_state import (
     RemovalReport,
     RemovalState,
     RemovalStay,
-    has_rest,
 )
 
 REPORT = TypeAdapter(RemovalReport)
@@ -54,7 +53,7 @@ def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser
         )
     report = RemovalReport(
         searched_at=searched_at,
-        is_clean=not has_rest(items),
+        is_clean=not any(it.left for it in items),
         deleted=deleted,
         stays=tuple(stays),
     )
@@ -148,7 +147,7 @@ def page_of(removal: Removal) -> str:
         "The last search found nothing any more in the active data, apart from what is listed under "
         "“What stays”."
         if report.is_clean
-        else "The last search still found something. It is listed under “What stays”."
+        else "Not everything could be deleted. What is left is listed under “What stays”."
     )
     facts = [
         ("Asked for by", f"{about.asked_by}, {_day(about.asked_at)}"),

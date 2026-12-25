@@ -7,6 +7,7 @@ import {
   EmptyState,
   formatDateTime,
   Load,
+  Notice,
   PageHeader,
   StatusLabel,
   useRequest,
@@ -18,7 +19,7 @@ import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
 import { useRights } from '../../app/rights';
 import { RemoveDocumentsDialog, RemovePersonDialog } from './RemovalStart';
-import { REMOVAL_KIND, type RemovalSummary, STATE } from './removals';
+import { layoutFor, REMOVAL_KIND, type RemovalSummary, STATE } from './removals';
 import { TOPICS } from './words';
 
 const columns: ReadonlyArray<Column<RemovalSummary>> = [
@@ -60,9 +61,7 @@ export function RemovalsScreen({ projectId }: Partial<ScreenProps>) {
     [projectId],
   );
   useLiveReload(TOPICS, state.reload);
-  let blocked: string | null = null;
-  if (!projectId) blocked = 'Open a project first. A removal belongs to one project.';
-  else if (!can('build', projectId)) blocked = 'Your role in this project does not allow this.';
+  const mayStart = Boolean(projectId) && can('build', projectId ?? null);
   const dialog = {
     projectId: projectId ?? '',
     onClose: () => setOpen(undefined),
@@ -74,32 +73,42 @@ export function RemovalsScreen({ projectId }: Partial<ScreenProps>) {
         title="Removals"
         trail={<Link to="/monitoring">Live checks</Link>}
         actions={
-          <>
-            <Button blockedReason={blocked} onClick={() => setOpen('person')}>
-              Remove a person
-            </Button>
-            <Button blockedReason={blocked} onClick={() => setOpen('documents')}>
-              Remove documents
-            </Button>
-          </>
+          mayStart && (
+            <>
+              <Button onClick={() => setOpen('person')}>Remove a person</Button>
+              <Button onClick={() => setOpen('documents')}>Remove documents</Button>
+            </>
+          )
         }
       >
         When a document is withdrawn, or a person wants to be forgotten, the app finds everything
         that was made from it: rows, datasets, models and test cases. You see the plan before
         anything is deleted.
       </PageHeader>
+      {!mayStart && (
+        <Notice
+          tone="info"
+          title={projectId ? 'Your role does not allow a new removal' : 'Open a project first'}
+        >
+          <p>
+            {projectId
+              ? 'Ask somebody who may build in this project.'
+              : 'A removal belongs to one project. Here are those of all projects.'}
+          </p>
+        </Notice>
+      )}
       <Load state={state} loadingLabel="Loading the removals">
         {(removals) => (
           <DataTable
             label="Removals"
+            layout={layoutFor(removals)}
             columns={columns}
             rows={removals}
             rowId={(row) => row.id}
             onOpenRow={(row) => navigate(`/monitoring/removals/${row.id}`)}
             whenEmpty={
               <EmptyState title="Nothing was removed yet">
-                Start with “Remove documents” or “Remove a person”. The search alone changes
-                nothing.
+                A removal begins with a search, and the search alone changes nothing.
               </EmptyState>
             }
           />
