@@ -15,14 +15,14 @@ MILLION = 1_000_000
 SECONDS_PER_HOUR = 3600
 
 
-class Outcome(StrEnum):
+class FitOutcome(StrEnum):
     PAYS = "pays"
     UNCERTAIN = "uncertain"  # only the best case pays, or nobody knows what one GPU can carry
     DOES_NOT_PAY = "does_not_pay"
     UNKNOWN = "unknown"  # a number is missing. The app asks for it and never guesses
 
 
-class Missing(StrEnum):
+class FitMissing(StrEnum):
     """A number that only the user can give."""
 
     VOLUME = "volume"
@@ -115,7 +115,7 @@ def break_even(
     return BreakEven(volume=(gpus * each + fixed) / price, gpus=gpus)
 
 
-class CaseName(StrEnum):
+class FitCaseName(StrEnum):
     LOW = "low"  # the least favourable: the lowest volume and the highest one-time cost
     EXPECTED = "expected"
     HIGH = "high"
@@ -123,14 +123,14 @@ class CaseName(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CaseInput:
-    name: CaseName
+    name: FitCaseName
     volume: int
     one_time: Fraction
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Case:
-    name: CaseName
+    name: FitCaseName
     volume: int
     one_time: Fraction
     gpus: int
@@ -167,16 +167,16 @@ def work_out(given: CaseInput, per_million: Fraction, serving: Serving, months: 
     )
 
 
-def judge(cases: dict[CaseName, Case], missing: set[Missing]) -> Outcome:
+def judge(cases: dict[FitCaseName, Case], missing: set[FitMissing]) -> FitOutcome:
     """A saving has to be above zero in the expected case. A "no" needs no measured speed, because
     more GPUs would only cost more."""
-    if missing - {Missing.SPEED} or len(cases) < len(CaseName):
-        return Outcome.UNKNOWN
-    if cases[CaseName.HIGH].net <= 0:
-        return Outcome.DOES_NOT_PAY
-    if cases[CaseName.EXPECTED].net <= 0 or Missing.SPEED in missing:
-        return Outcome.UNCERTAIN
-    return Outcome.PAYS
+    if missing - {FitMissing.SPEED} or len(cases) < len(FitCaseName):
+        return FitOutcome.UNKNOWN
+    if cases[FitCaseName.HIGH].net <= 0:
+        return FitOutcome.DOES_NOT_PAY
+    if cases[FitCaseName.EXPECTED].net <= 0 or FitMissing.SPEED in missing:
+        return FitOutcome.UNCERTAIN
+    return FitOutcome.PAYS
 
 
 def _ceil(value: Fraction | int) -> int:

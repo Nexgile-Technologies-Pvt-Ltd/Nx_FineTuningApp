@@ -6,14 +6,14 @@ from dataclasses import dataclass, replace
 
 from nx_engine.contracts.fit import Override, StartDecision, Verdict
 
-from .estimate.payback import Outcome
+from .estimate.payback import FitOutcome
 from .estimate.result import FitEstimate
 from .overrides import REASON_WORDS, Overrides
 
 _CODES = {
-    Outcome.UNKNOWN: "saving_unknown",
-    Outcome.UNCERTAIN: "saving_uncertain",
-    Outcome.DOES_NOT_PAY: "no_saving",
+    FitOutcome.UNKNOWN: "saving_unknown",
+    FitOutcome.UNCERTAIN: "saving_uncertain",
+    FitOutcome.DOES_NOT_PAY: "no_saving",
 }
 
 
@@ -36,7 +36,7 @@ def from_estimate(estimate: FitEstimate | None) -> StartDecision | No:
     result = estimate.result
     notes = ("The estimate is out of date.", *estimate.changed_since)
     decision = StartDecision(
-        allowed=result.outcome is Outcome.PAYS,
+        allowed=result.outcome is FitOutcome.PAYS,
         code="fits",
         reason=result.headline,
         estimate_id=estimate.id,
@@ -45,10 +45,10 @@ def from_estimate(estimate: FitEstimate | None) -> StartDecision | No:
     if decision.allowed:
         return decision
     reason = f"{result.headline} {result.detail}".strip()
-    if result.outcome is Outcome.UNKNOWN:
+    if result.outcome is FitOutcome.UNKNOWN:
         reason = f"It is not known whether tuning pays back. {reason}"
     no = replace(decision, code=_CODES[result.outcome], reason=reason, next_step=result.next_step)
-    verdict = Verdict.NOT_YET if result.outcome is Outcome.UNKNOWN else Verdict.NO_PAYBACK
+    verdict = Verdict.NOT_YET if result.outcome is FitOutcome.UNKNOWN else Verdict.NO_PAYBACK
     return No(verdict, no)
 
 

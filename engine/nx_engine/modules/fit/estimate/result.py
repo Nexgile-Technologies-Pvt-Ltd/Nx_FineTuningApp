@@ -9,13 +9,13 @@ from pydantic import Field
 from nx_engine.core.types import BigInt, ContractModel, Id, Money, UtcDatetime
 
 from .inputs import FitEstimateInputs
-from .payback import CaseName, Missing, Outcome
+from .payback import FitCaseName, FitMissing, FitOutcome
 
 
 class FitQuestion(ContractModel):
     """A number that is missing."""
 
-    about: Missing
+    about: FitMissing
     text: str
     next_step: str
 
@@ -41,7 +41,7 @@ class FitTrainingCost(ContractModel):
 
 
 class FitCase(ContractModel):
-    name: CaseName
+    name: FitCaseName
     volume: BigInt
     gpus: int
     busy_percent: float | None = Field(description="Of the paid GPU time. Empty when not known.")
@@ -64,7 +64,7 @@ class FitBreakEven(ContractModel):
 class FitEstimateResult(ContractModel):
     """What the calculation found, in numbers and in words."""
 
-    outcome: Outcome
+    outcome: FitOutcome
     currency: str
     headline: str
     detail: str

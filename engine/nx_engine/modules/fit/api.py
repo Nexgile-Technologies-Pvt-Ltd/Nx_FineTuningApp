@@ -6,7 +6,7 @@ from datetime import date
 from typing import Annotated, cast
 
 from fastapi import APIRouter
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, WithJsonSchema
 
 from nx_engine.contracts.fit import Fit, Override, OverrideReason, RunKind, Verdict
 from nx_engine.core import registry
@@ -20,6 +20,10 @@ router = APIRouter()
 router.include_router(usage_router, prefix="/usage")
 router.include_router(estimate_router, prefix="/estimates")
 
+#: Written out, because another module has a type with the name `Verdict` too.
+VerdictName = Annotated[
+    Verdict, WithJsonSchema({"type": "string", "enum": [verdict.value for verdict in Verdict]})
+]
 Sentence = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2_000)]
 
 
@@ -67,7 +71,7 @@ class FitOverrideView(ContractModel):
 
     id: Id
     line_id: Id
-    overrules: Verdict
+    overrules: VerdictName
     verdict_id: str | None
     estimate_id: str | None
     approver: str

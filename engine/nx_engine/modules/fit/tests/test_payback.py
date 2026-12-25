@@ -17,9 +17,9 @@ from nx_engine.modules.fit.estimate.payback import (
     BreakEven,
     Case,
     CaseInput,
-    CaseName,
-    Missing,
-    Outcome,
+    FitCaseName,
+    FitMissing,
+    FitOutcome,
     Serving,
     break_even,
     judge,
@@ -138,7 +138,7 @@ def test_a_free_gpu_pays_from_the_first_token_and_an_unknown_price_gives_no_numb
     assert break_even(Fraction(180_000), Serving(gpu_hour=None)) is None
 
 
-def one(name: CaseName, billions: int, one_time: int) -> Case:
+def one(name: FitCaseName, billions: int, one_time: int) -> Case:
     given = CaseInput(name=name, volume=billions * BILLION, one_time=Fraction(one_time * DOLLAR))
     case = work_out(given, Fraction(7_200_000), TWO_H100, months=12)
     assert case is not None
@@ -146,38 +146,38 @@ def one(name: CaseName, billions: int, one_time: int) -> Case:
 
 
 def test_payback_counts_the_one_time_cost() -> None:
-    case = one(CaseName.EXPECTED, 1, 1873)
+    case = one(FitCaseName.EXPECTED, 1, 1873)
     assert case.replaced_per_month == 7200 * DOLLAR
     assert case.saving_per_month == Fraction("936.60") * DOLLAR
     assert case.net == Fraction("936.60") * 12 * DOLLAR - 1873 * DOLLAR
     assert case.payback_months is not None
     assert round(case.payback_months, 2) == Decimal("2.00")
-    assert one(CaseName.EXPECTED, 0, 10).payback_months is None
+    assert one(FitCaseName.EXPECTED, 0, 10).payback_months is None
 
 
 @pytest.mark.parametrize(
     ("volumes", "one_time", "missing", "outcome"),
     [
-        ((1, 2, 3), 100, set(), Outcome.PAYS),
+        ((1, 2, 3), 100, set(), FitOutcome.PAYS),
         # the low case may lose. The expected one decides, and the page shows both
-        ((0, 1, 3), 100, set(), Outcome.PAYS),
-        ((0, 0, 3), 100, set(), Outcome.UNCERTAIN),
-        ((0, 0, 0), 100, set(), Outcome.DOES_NOT_PAY),
+        ((0, 1, 3), 100, set(), FitOutcome.PAYS),
+        ((0, 0, 3), 100, set(), FitOutcome.UNCERTAIN),
+        ((0, 0, 0), 100, set(), FitOutcome.DOES_NOT_PAY),
         # $936.60 a month never brings back $20,000 in 12 months
-        ((1, 1, 1), 20_000, set(), Outcome.DOES_NOT_PAY),
-        ((1, 2, 3), 100, {Missing.SPEED}, Outcome.UNCERTAIN),
-        ((0, 0, 0), 100, {Missing.SPEED}, Outcome.DOES_NOT_PAY),
-        ((1, 2, 3), 100, {Missing.TRAINING_COST}, Outcome.UNKNOWN),
+        ((1, 1, 1), 20_000, set(), FitOutcome.DOES_NOT_PAY),
+        ((1, 2, 3), 100, {FitMissing.SPEED}, FitOutcome.UNCERTAIN),
+        ((0, 0, 0), 100, {FitMissing.SPEED}, FitOutcome.DOES_NOT_PAY),
+        ((1, 2, 3), 100, {FitMissing.TRAINING_COST}, FitOutcome.UNKNOWN),
     ],
 )
 def test_the_outcome(
-    volumes: tuple[int, int, int], one_time: int, missing: set[Missing], outcome: Outcome
+    volumes: tuple[int, int, int], one_time: int, missing: set[FitMissing], outcome: FitOutcome
 ) -> None:
     cases = {
-        name: one(name, volume, one_time) for name, volume in zip(CaseName, volumes, strict=True)
+        name: one(name, volume, one_time) for name, volume in zip(FitCaseName, volumes, strict=True)
     }
     assert judge(cases, missing) is outcome
 
 
 def test_no_volume_is_unknown_and_not_no() -> None:
-    assert judge({}, {Missing.VOLUME}) is Outcome.UNKNOWN
+    assert judge({}, {FitMissing.VOLUME}) is FitOutcome.UNKNOWN

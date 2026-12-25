@@ -36,9 +36,9 @@ from .payback import (
     BreakEven,
     Case,
     CaseInput,
-    CaseName,
-    Missing,
-    Outcome,
+    FitCaseName,
+    FitMissing,
+    FitOutcome,
     Serving,
     break_even,
     judge,
@@ -65,11 +65,11 @@ class _Found:
     assumptions: list[str] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
 
-    def ask(self, about: Missing, text: str, next_step: str) -> None:
+    def ask(self, about: FitMissing, text: str, next_step: str) -> None:
         self.questions.append(FitQuestion(about=about, text=text, next_step=next_step))
 
     @property
-    def missing(self) -> set[Missing]:
+    def missing(self) -> set[FitMissing]:
         return {question.about for question in self.questions}
 
     def micros(self, amount: Money | None, what: str) -> Fraction:
@@ -102,7 +102,7 @@ class Calculator:
         found = _Found(currency=answer.price.currency if answer.price else _typed(given))
         if given.volume is None:
             found.ask(
-                Missing.VOLUME,
+                FitMissing.VOLUME,
                 "How many tokens does this task use in a month?",
                 "Import the token use of this task, or enter your best number.",
             )
@@ -112,13 +112,13 @@ class Calculator:
         one_time = self._one_time(given, version, found)
         self._explain(given, found)
 
-        cases: dict[CaseName, Case] = {}
+        cases: dict[FitCaseName, Case] = {}
         if given.volume is not None and per_million is not None and one_time is not None:
             low, high = given.volumes()
             for name, volume, cost in (
-                (CaseName.LOW, low, one_time[1]),
-                (CaseName.EXPECTED, given.volume, (one_time[0] + one_time[1]) / 2),
-                (CaseName.HIGH, high, one_time[0]),
+                (FitCaseName.LOW, low, one_time[1]),
+                (FitCaseName.EXPECTED, given.volume, (one_time[0] + one_time[1]) / 2),
+                (FitCaseName.HIGH, high, one_time[0]),
             ):
                 case = work_out(
                     CaseInput(name=name, volume=volume, one_time=cost),
@@ -184,7 +184,7 @@ class Calculator:
     ) -> tuple[Fraction | None, FitPrice | None]:
         price = answer.price
         if price is None:
-            found.ask(Missing.REPLACED_PRICE, answer.reason, answer.next_step)
+            found.ask(FitMissing.REPLACED_PRICE, answer.reason, answer.next_step)
             return None, None
         shares = given.input_share, 1 - given.input_share
         mix = TokenMix(*shares, given.cached_share_of_input, given.typical_input_tokens)
@@ -220,7 +220,7 @@ class Calculator:
             answer = self._pricing.gpu_price(chosen.gpu, chosen.path, now, found.currency)
             price: GpuPrice | None = answer.price
             if price is None:
-                found.ask(Missing.GPU_PRICE, answer.reason, answer.next_step)
+                found.ask(FitMissing.GPU_PRICE, answer.reason, answer.next_step)
             else:
                 hourly = Fraction(price.hourly_micros)
                 shown = FitPrice(
@@ -233,7 +233,7 @@ class Calculator:
                 )
         else:
             found.ask(
-                Missing.GPU_PRICE,
+                FitMissing.GPU_PRICE,
                 "What does one GPU cost in an hour?",
                 "Choose a GPU from the price book, or enter the internal rate of your own GPU. "
                 "Zero is allowed.",
@@ -250,7 +250,7 @@ class Calculator:
         )
         if serving.tokens_per_second is None:
             found.ask(
-                Missing.SPEED,
+                FitMissing.SPEED,
                 "How many tokens a second does one GPU process with this model?",
                 "Measure it with a model of the same size, and enter the number.",
             )
@@ -295,7 +295,7 @@ class Calculator:
             return low, high, f"The cost of one run was entered by hand. {source}"
         ask = "Choose a base model and a dataset, or enter the cost of one run. Zero is allowed."
         if training.model_id is None or version is None or training.average_tokens is None:
-            found.ask(Missing.TRAINING_COST, "What does one training run cost?", ask)
+            found.ask(FitMissing.TRAINING_COST, "What does one training run cost?", ask)
             return None
         try:
             estimate = self._compute.estimate(
@@ -309,7 +309,7 @@ class Calculator:
                 training.target_id,
             )
         except (ComputeError, CatalogueError, FitError) as error:
-            found.ask(Missing.TRAINING_COST, error.detail, ask)
+            found.ask(FitMissing.TRAINING_COST, error.detail, ask)
             return None
         cost = estimate.cost
         if cost.low_micros is None or cost.high_micros is None or cost.currency is None:
@@ -319,7 +319,9 @@ class Calculator:
                     Fraction(0),
                     "Training on this computer counts as free, because no price was entered.",
                 )
-            found.ask(Missing.TRAINING_COST, "The cost of a run on this server is not known.", ask)
+            found.ask(
+                FitMissing.TRAINING_COST, "The cost of a run on this server is not known.", ask
+            )
             return None
         low = found.micros(Money(amount_micros=cost.low_micros, currency=cost.currency), "A run")
         high = found.micros(Money(amount_micros=cost.high_micros, currency=cost.currency), "A run")
@@ -356,22 +358,22 @@ class _Story:
     given: FitEstimateInputs
     found: _Found
     serving: Serving
-    cases: dict[CaseName, Case]
+    cases: dict[FitCaseName, Case]
     needed: BreakEven | None
 
-    def tell(self, outcome: Outcome) -> tuple[str, str, str]:
+    def tell(self, outcome: FitOutcome) -> tuple[str, str, str]:
         """The headline, the numbers behind it, and the next step."""
-        if outcome is Outcome.UNKNOWN:
-            question = next(q for q in self.found.questions if q.about is not Missing.SPEED)
+        if outcome is FitOutcome.UNKNOWN:
+            question = next(q for q in self.found.questions if q.about is not FitMissing.SPEED)
             return question.text, self._needs(), question.next_step
-        expected, high = self.cases[CaseName.EXPECTED], self.cases[CaseName.HIGH]
-        if outcome is Outcome.PAYS:
+        expected, high = self.cases[FitCaseName.EXPECTED], self.cases[FitCaseName.HIGH]
+        if outcome is FitOutcome.PAYS:
             detail = self._saves(expected)
-            if self.cases[CaseName.LOW].net <= 0:
-                low = words.tokens(self.cases[CaseName.LOW].volume)
+            if self.cases[FitCaseName.LOW].net <= 0:
+                low = words.tokens(self.cases[FitCaseName.LOW].volume)
                 detail += f" In the low case, with {low} tokens a month, it does not pay back."
             return self._pays_back(expected), detail, "Go on with the fit check."
-        if outcome is Outcome.UNCERTAIN and expected.net > 0:
+        if outcome is FitOutcome.UNCERTAIN and expected.net > 0:
             peak = words.tokens(round_half_even(self.serving.peak_speed(expected.volume)))
             together = "it has" if expected.gpus == 1 else "together they have"
             return (
@@ -381,7 +383,7 @@ class _Story:
                 "Measure how many tokens a second one GPU processes with a model of this size, "
                 "and enter the number.",
             )
-        if outcome is Outcome.UNCERTAIN:
+        if outcome is FitOutcome.UNCERTAIN:
             return (
                 "It is uncertain whether tuning pays back.",
                 f"It pays back only in the high case, with {words.tokens(high.volume)} tokens a "

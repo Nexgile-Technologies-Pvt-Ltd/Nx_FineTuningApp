@@ -26,7 +26,7 @@ from nx_engine.core.types import utc_now
 
 from . import gate
 from .estimate.inputs import FitEstimateInputs
-from .estimate.payback import Outcome
+from .estimate.payback import FitOutcome
 from .estimate.result import FitEstimate
 from .estimate.service import EstimateService
 from .overrides import Overrides
@@ -87,7 +87,7 @@ class FitService:
 
     def save_estimate(self, line_id: str, inputs: FitEstimateInputs) -> FitEstimate:
         estimate = self.estimates.save(line_id, inputs)
-        if estimate.result.outcome is Outcome.PAYS:
+        if estimate.result.outcome is FitOutcome.PAYS:
             with db.session() as session:
                 self._overrides.close_all(
                     session, line_id, "The answer changed: the estimate now shows a saving."
