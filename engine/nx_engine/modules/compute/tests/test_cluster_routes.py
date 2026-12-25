@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts import training
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import (
+    LOCAL_TARGET_ID,
     Compute,
     InstalledPack,
     PackKind,
@@ -38,7 +39,7 @@ from nx_engine.modules.compute.cluster.service import TARGET_ID, Cluster
 from nx_engine.modules.compute.cluster.settings import VARIABLE
 from nx_engine.modules.compute.cluster.supply import Supply
 from nx_engine.modules.compute.runs.places import Job
-from nx_engine.modules.compute.service import ComputeService
+from nx_engine.modules.compute.service import ComputeService, _pack_for
 
 from .sample_cluster import SampleCluster
 from .sample_run import prepare
@@ -72,7 +73,7 @@ class App:
 
     def submit(self, run_id: str, **settings: Any) -> None:
         run_dir = self.folder / run_id
-        prepare(run_dir, kind=training.TargetKind.SSH, target_id=TARGET_ID)
+        prepare(run_dir, kind=training.TargetKind.CLUSTER, target_id=TARGET_ID)
         model = self.folder / "model"
         model.mkdir(exist_ok=True)
         (model / "config.json").write_text("{}")
@@ -246,7 +247,7 @@ def test_the_priority_of_a_run_that_nobody_knows(app: App, client: TestClient) -
 
 def test_the_run_file_has_to_name_the_cluster(app: App) -> None:
     spec = Desk().spec(CHAT_VERSION_ID)
-    with pytest.raises(RunSpecError, match="a GPU server or the cluster"):
+    with pytest.raises(RunSpecError, match="sent to the cluster"):
         app.service.submit(
             spec,
             target_id=TARGET_ID,
@@ -254,3 +255,24 @@ def test_the_run_file_has_to_name_the_cluster(app: App) -> None:
             run_dir=app.folder,
             model_dir=app.folder,
         )
+
+
+@pytest.mark.parametrize(
+    ("kind", "target_id", "fits"),
+    [
+        ("cluster", TARGET_ID, True),
+        ("ssh", TARGET_ID, True),  # Run files from before `cluster` existed.
+        ("cluster", "server-1", False),
+        ("cluster", LOCAL_TARGET_ID, False),
+        ("ssh", "server-1", True),
+        ("local_cpu", "server-1", False),
+    ],
+)
+def test_which_target_a_run_file_may_go_to(kind: str, target_id: str, fits: bool) -> None:
+    raw = Desk().spec(CHAT_VERSION_ID) | {"target": {"kind": kind, "id": target_id}}
+    spec = training.RunSpec.model_validate(raw)
+    if fits:
+        assert _pack_for(spec, target_id) is PackKind.TRAINER
+    else:
+        with pytest.raises(RunSpecError, match="was sent to"):
+            _pack_for(spec, target_id)

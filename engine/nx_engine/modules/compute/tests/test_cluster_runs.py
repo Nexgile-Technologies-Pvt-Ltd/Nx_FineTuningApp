@@ -179,7 +179,7 @@ class Bench:
             self.speed[run_id] = speed
         run_dir = self.folder / "Läufe" / run_id
         (run_dir / "data").mkdir(parents=True)
-        target = Target(kind=TargetKind.SSH, id=TARGET_ID)
+        target = Target(kind=TargetKind.CLUSTER, id=TARGET_ID)
         spec = sample_spec().model_copy(update={"target": target})
         (run_dir / "run.yaml").write_text(dump_run_file(spec), encoding="utf-8")
         rows = run_dir / "data" / "train.jsonl"

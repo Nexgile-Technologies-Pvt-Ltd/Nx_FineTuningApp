@@ -456,7 +456,7 @@ def train_a_tiny_model(bench: RealBench, kind: type[Cluster], folder: Path) -> N
     if kind is OnProcessors:
         spec = prepare(run_dir, kind=TargetKind.LOCAL_CPU)
     else:
-        spec = prepare(run_dir, kind=TargetKind.SSH, target_id="cluster")
+        spec = prepare(run_dir, kind=TargetKind.CLUSTER, target_id="cluster")
     cluster.load_software()
     pack = cluster.pack()
     runs.submit(
