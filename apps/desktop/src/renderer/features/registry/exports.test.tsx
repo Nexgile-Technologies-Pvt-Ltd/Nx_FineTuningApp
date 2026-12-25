@@ -28,7 +28,7 @@ const choice: Schemas['ExportChoice'] = {
     { name: 'Sample claims, version 2', size_bytes: null, reason: null },
     { name: 'Old claims', size_bytes: null, reason: 'It was deleted.' },
   ],
-  tests: [{ name: 'Sample tests', version: 1, open_cases: 80, blind_cases: 20, is_blind: true }],
+  tests: [{ name: 'Sample tests', version: 1, open_cases: 80, blind_cases: 20, can_open_blind: true }],
   tests_reason: null,
   licences: [licence],
 };

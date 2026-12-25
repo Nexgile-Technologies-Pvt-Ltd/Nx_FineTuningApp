@@ -293,6 +293,20 @@ def test_the_cases_are_missing_as_long_as_evaluation_cannot_give_them(setting: S
     assert any(it.reason == choice.tests_reason for it in export.content.left_out)
 
 
+def test_blind_cases_stay_as_long_as_evaluation_cannot_open_them(setting: Setting) -> None:
+    class OnlyOpenCases(FakeEvaluation):
+        def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+            yield "{}"
+
+    setting.evaluation = OnlyOpenCases()
+    version = setting.add(line_id=CLAIMS_LINE_ID)
+    assert setting.exporter().choice(version.id).can_open_blind is False
+    with pytest.raises(InvalidVersionError, match="cannot open its blind cases"):
+        setting.exporter().prepare(version.id, Wanted(blind_reason="We leave the app."))
+    export = setting.exporter().prepare(version.id, Wanted())
+    assert any(it.path is not None for it in export.content.tests)
+
+
 def test_the_size_is_known_before_the_file_is_sent(setting: Setting) -> None:
     version = setting.add()
     export = setting.exporter().prepare(version.id, Wanted(base=True))

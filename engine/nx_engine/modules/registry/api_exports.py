@@ -48,8 +48,8 @@ class TestSetChoice(ContractModel):
     version: int
     open_cases: int
     blind_cases: int
-    is_blind: bool
-    """Its blind cases were never seen. An export with them uses them up."""
+    can_open_blind: bool
+    """Its blind cases were never seen, and an export with them uses them up."""
 
 
 class ExportChoice(ContractModel):
@@ -137,7 +137,7 @@ def get_export_choice(version_id: Id) -> ExportChoice:
         model=[_part(part) for part in choice.model],
         base=_part(choice.base),
         datasets=[_part(part) for part in choice.datasets],
-        tests=[_test_set(test_set) for test_set in choice.tests],
+        tests=[_test_set(test_set, choice.can_open_blind) for test_set in choice.tests],
         tests_reason=choice.tests_reason,
         licences=list(choice.licences),
     )
@@ -295,13 +295,15 @@ def _part(part: Part) -> PartView:
     return PartView(name=part.name, size_bytes=part.size_bytes, reason=part.reason)
 
 
-def _test_set(test_set: TestSet) -> TestSetChoice:
+def _test_set(test_set: TestSet, can_open: bool) -> TestSetChoice:
     return TestSetChoice(
         name=test_set.name,
         version=test_set.version,
         open_cases=test_set.open_cases,
         blind_cases=test_set.blind_cases,
-        is_blind=test_set.blind_state is BlindState.BLIND,
+        can_open_blind=can_open
+        and test_set.blind_state is BlindState.BLIND
+        and test_set.blind_cases > 0,
     )
 
 

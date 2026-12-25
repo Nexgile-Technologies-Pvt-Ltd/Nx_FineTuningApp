@@ -70,7 +70,7 @@ function Choose(props: { id: string; choice: Choice; onMade: (made: Export) => v
   const { id, choice, onMade } = props;
   const datasets = choice.datasets.filter((it) => !it.reason);
   const tests = choice.tests_reason ? [] : choice.tests;
-  const blind = tests.filter((it) => it.is_blind && it.blind_cases > 0);
+  const blind = tests.filter((it) => it.can_open_blind);
   const form = useForm({
     initial: { base: false, datasets: true, tests: true, blind: false, reason: '' },
     validate: (values) => ({
