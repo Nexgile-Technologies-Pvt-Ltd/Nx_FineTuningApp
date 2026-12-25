@@ -54,6 +54,7 @@ from .prompts import (
     from_passage,
     from_row,
     same_category,
+    shipped,
     without_repeats,
 )
 
@@ -181,6 +182,24 @@ class PromptSets:
                 "category_ids": list(category_ids),
                 "document_ids": list(document_ids),
             },
+        )
+
+    def add_general(self, *, line_id: str) -> PromptSet:
+        """The general prompts that ship with the app, without those that a test set asks. A second
+        call gives the set that is there already, unless a test set or the app has changed."""
+        registry.get(Evaluation).add_general_set(line_id)  # Its questions are left out too.
+        found, file_digest = shipped()
+        prompts, _ = self._without_test_data(line_id, without_repeats(found.prompts)[0])
+        digest = digest_of(prompts)
+        for there in self.of_line(line_id):
+            if (there.source, there.digest, there.taken_out) == (PromptSource.GENERAL, digest, 0):
+                return there
+        return self._add(
+            found,
+            line_id=line_id,
+            name="General questions",
+            source=PromptSource.GENERAL,
+            details={"file_digest": file_digest},
         )
 
     def groups(self, project_id: str) -> list[PassageGroup]:

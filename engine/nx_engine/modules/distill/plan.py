@@ -33,7 +33,7 @@ from nx_engine.contracts.distill import (
     OwnTeacher,
     on_policy_is_there,
 )
-from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
+from nx_engine.contracts.evaluation import Evaluation, EvaluationError, TestSet, TestSetKind
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.llm import Llm, Place
 from nx_engine.contracts.pricing import Pricing
@@ -55,6 +55,9 @@ from .money import (
 from .ordinary import Labelled, LabelledData, OrdinaryError
 from .overrides import Overrides
 from .own import OwnVersions
+from .repair import FirstRun, first_run
+from .repair import problems_of as repair_problems
+from .repair import warnings_of as repair_warnings
 from .sets import PromptSet, PromptSets, Sizes
 from .vocabulary import INSTEAD, shared_problem
 
@@ -72,6 +75,12 @@ NO_TEST_SET = DistilProblem(
     detail="This model line has no test set. A distillation begins with a test of the teacher and "
     "the untuned student, before anything is paid for.",
     next_step="Add a test set under Evaluation.",
+)
+TEST_SET_GONE = DistilProblem(
+    code="distill.no_test_set",
+    detail="The test set of the first distillation is gone, so nobody could say whether a repair "
+    "harms the task.",
+    next_step="Distil again with the test set that the model line has now.",
 )
 
 
@@ -317,6 +326,9 @@ class Planner:
         own = self.own.made_of(teacher)
         if choices.is_on_policy:
             self._can_be_on_policy(teacher, own)
+        first = None
+        if choices.repairs_run_id is not None:
+            first = first_run(choices.repairs_run_id, self.own, choices.line_id)
         spec = build_spec(
             choices,
             teacher=teacher,
@@ -326,8 +338,9 @@ class Planner:
             experts=None
             if choices.expert_version_id is None
             else self.datasets.get_version(choices.expert_version_id),
-            ordinary=self._ordinary_choice(choices, prompts),
+            ordinary=None if first is not None else self._ordinary_choice(choices, prompts),
             own=own,
+            first=first,
         )
         return self.check(
             spec,
@@ -388,6 +401,9 @@ class Planner:
         """The plan of a run file, whether the screen made it or somebody brought it."""
         choice = spec.distillation
         teacher, student = self._model(choice.teacher.id), self._model(spec.run.base_model.id)
+        first = None
+        if choice.repairs is not None:
+            first = first_run(choice.repairs.run_id, self.own, line_id)
         prompts = self.prompts.find(choice.prompts, line_id)
         target = self._target(target_id_of(spec))
         sizes = self.prompts.sizes(
@@ -396,11 +412,13 @@ class Planner:
         shown = self._option(teacher, Purpose.TEACHER, project_id, line_id)
 
         problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
+        if first is not None:
+            problems = repair_problems(spec, first, teacher, self.own) or problems
         if choice.is_on_policy and not problems:
             problems = self._scoring_problems(teacher, student, spec)
         teacher_can_answer = not problems
         experts, wrong = self._experts(choice, project_id)
-        test_set = self.test_set(line_id)
+        test_set = self.test_set(line_id) if first is None else self._same_test_set(first)
         labelled, not_ordinary = self._ordinary(choice, project_id, line_id, test_set)
         problems += [*wrong, *not_ordinary, *self._judge_problems(choice, project_id, line_id)]
         training = training_estimate(
@@ -412,7 +430,7 @@ class Planner:
         if prompts.taken_out:
             problems.append(_texts_are_gone(prompts.taken_out))
         if test_set is None:
-            problems.append(NO_TEST_SET)
+            problems.append(NO_TEST_SET if first is None else TEST_SET_GONE)
         may_start = self.fit.may_start(line_id, RunKind.DISTIL)
         if not may_start.allowed:
             problems.append(
@@ -457,6 +475,8 @@ class Planner:
         warnings += self.own.about_its_documents(teacher)
         warnings += self._overruled(line_id, teacher, student)
         warnings += self._about_the_checks(choice, teacher, experts)
+        if first is not None:
+            warnings += repair_warnings(spec, first)
         warnings += _warnings(spec, teacher, student, sizes, training)
         if costs.hourly is not None and costs.hourly.total_picos and budget is None:
             most = left_for_the_teacher(choice.budget.money, estimate)
@@ -477,7 +497,7 @@ class Planner:
             teacher=shown,
             student=self._option(student, Purpose.BASE, project_id, line_id),
             alternatives=[]
-            if teacher_can_answer
+            if teacher_can_answer or first is not None
             else self._others(choice, teacher, student, project_id, line_id),
             prompt_set_id=prompts.id,
             test_set_id=test_set.id if test_set else None,
@@ -491,7 +511,7 @@ class Planner:
                 version_id=labelled.version_id, name=labelled.name, rows=labelled.rows
             ),
             why_no_ordinary=None
-            if choice.ordinary is not None
+            if choice.ordinary is not None or first is not None
             else self.labelled.suggest(
                 prompts,
                 None if choice.experts is None else choice.experts.version_id,
@@ -501,6 +521,17 @@ class Planner:
             or None,
             sample=teacher.sample_data or student.sample_data,
         )
+
+    def _same_test_set(self, first: FirstRun) -> TestSet | None:
+        """The one of the first distillation, so that before and after can be compared. A release
+        still needs the test that the model line uses at that time."""
+        assert first.row.test_set_id is not None
+        try:
+            return self.evaluation.get_test_set(
+                first.row.test_set_id, version=first.row.test_set_version
+            )
+        except EvaluationError:
+            return None
 
     def _model(self, model_id: str) -> ModelEntry:
         try:
@@ -805,7 +836,8 @@ def _warnings(
 ) -> list[str]:
     """What to know before a start, and what stops nobody."""
     choice = spec.distillation
-    warnings = _about_the_size(teacher, student)
+    # The teacher of a repair is the student itself, before any tuning.
+    warnings = _about_the_size(teacher, student) if choice.repairs is None else []
     if sizes.count < FEW_PROMPTS:
         warnings.append(
             f"{prompts_in_words(sizes.count)} {'is' if sizes.count == 1 else 'are'} few. With "

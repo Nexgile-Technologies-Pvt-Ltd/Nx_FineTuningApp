@@ -50,10 +50,12 @@ from .experts import ExpertsError
 from .filters import WhyRejected
 from .flow import tests_of
 from .gap import DistilTestResult
+from .general import DistilGeneral, DistilRepairReport
 from .models import RunRow
 from .money import DistilEstimate
 from .plan import DistilExperts, DistilModelOption, DistilPlan, experts_view
 from .prompts import MAX_FILE_BYTES, PromptsError, PromptSource, WhyLeftOut, as_line
+from .repair import DistilRepairOffer, offer_of
 from .report import DistilReport
 from .scoring import DistilScoring, scoring_of
 from .service import service
@@ -68,6 +70,10 @@ _MAX_BASE64 = MAX_FILE_BYTES * 4 // 3 + 8
 DistilMethod = Literal["written_answers", "on_policy"]
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class GeneralPrompts(Choices):
+    line_id: Id
 
 
 class DistilLine(ContractModel):
@@ -360,11 +366,29 @@ class DistilLostPrompts(ContractModel):
     next_after: int | None
 
 
+class DistilRepairRef(ContractModel):
+    """A later run that wins back general skills of this student."""
+
+    id: Id
+    name: str
+    state: DistilState
+    headline: str | None
+    """What its report says. None before it has ended."""
+
+
 class DistilReportView(ContractModel):
     """The four models side by side, and what the teacher cost."""
 
     report: DistilReport | None
-    """None before the student has been trained."""
+    """None before the student has been trained, and for a repair."""
+    repair: DistilRepairReport | None
+    """Only for a run that wins back general skills."""
+    general: DistilGeneral | None
+    """General skills before and after a distillation. None when nobody has tested them, and for
+    a repair, whose own report has them."""
+    can_repair: bool
+    repairs: list[DistilRepairRef]
+    """The newest first."""
     teacher_cost: DistilTeacherCost
     can_do_without_ordinary: bool
     """The run waits for the ordinary fine-tune, and can end without it."""
@@ -467,6 +491,13 @@ def add_prompts_from_dataset(body: NewPromptsFromDataset) -> PromptSetView:
             line_id=body.line_id, name=body.name, version_id=body.version_id
         )
     )
+
+
+@router.post("/prompt-sets/general", openapi_extra=_ADDED)
+def add_general_prompts(body: GeneralPrompts) -> PromptSetView:
+    """Take the general questions that ship with the app, to win back general skills. A second
+    call gives the same set."""
+    return _set_view(service().prompts.add_general(line_id=body.line_id))
 
 
 @router.post("/prompt-sets/from-passages", status_code=201, openapi_extra=_ADDED)
@@ -801,9 +832,30 @@ def get_distil_report(run_id: Id) -> DistilReportView:
     row = found.row(run_id)
     return DistilReportView(
         report=found.comparison.report(row),
+        repair=found.comparison.repair_report(row),
+        general=found.comparison.general(row),
+        can_repair=found.repair_offer_problem(row) is None,
+        repairs=[
+            DistilRepairRef(
+                id=one.id,
+                name=one.name,
+                state=DistilState(one.state),
+                headline=None if one.report is None else one.report["headline"],
+            )
+            for one in found.repairs_of(run_id)
+        ],
         teacher_cost=teacher_cost(row),
         can_do_without_ordinary=found.waits_for_the_ordinary_one(row),
     )
+
+
+@router.get("/runs/{run_id}/repair", openapi_extra={"x-right": "look"})
+def get_distil_repair_offer(run_id: Id) -> DistilRepairOffer:
+    """Say whether the general skills of this student can be won back, and with which choices the
+    form begins. Nothing is changed."""
+    found = service()
+    row = found.row(run_id)
+    return offer_of(row, found.repair_offer_problem(row))
 
 
 @router.post(

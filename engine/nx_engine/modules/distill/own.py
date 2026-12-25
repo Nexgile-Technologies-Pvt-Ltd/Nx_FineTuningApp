@@ -48,7 +48,7 @@ class OwnVersions:
         for line in self.projects.list_lines(project_id):
             newest = self.versions.list_versions(line.id, limit=NEWEST_OF_A_LINE).items
             for version in (*newest, self.versions.live(line.id)):
-                if version is not None and _out_of_use(version) is None:
+                if version is not None and out_of_use(version) is None:
                     found.setdefault(version.id, version)
         entries = []
         for version_id in found:
@@ -64,7 +64,7 @@ class OwnVersions:
         return OwnTeacher(
             name=model.name,
             base=BaseModelRef(id=version.base.model_id, commit=version.base.revision),
-            adapter=self._adapter_of(version),
+            adapter=self.adapter_of(version),
         )
 
     def base_of(self, model: ModelEntry) -> ModelEntry:
@@ -86,7 +86,7 @@ class OwnVersions:
                 "documents of that project.",
                 next_step="Choose a version of this project, or a model of the catalogue.",
             )
-        why = _out_of_use(version)
+        why = out_of_use(version)
         if why is None:
             return None
         return DistilProblem(
@@ -147,7 +147,7 @@ class OwnVersions:
         except RegistryError:
             return None
 
-    def _adapter_of(self, version: Version) -> StartFrom | None:
+    def adapter_of(self, version: Version) -> StartFrom | None:
         """None for a whole model, and when the training is not there any more."""
         if not version.is_adapter:
             return None
@@ -163,7 +163,7 @@ class OwnVersions:
         return StartFrom(run_id=version.run_id, adapter_digest=record.adapter.digest)
 
 
-def _out_of_use(version: Version) -> str | None:
+def out_of_use(version: Version) -> str | None:
     """The end of a sentence that begins with the name."""
     if version.health is Health.DELETED:
         return "has no files any more. Somebody deleted them, or a time limit did."

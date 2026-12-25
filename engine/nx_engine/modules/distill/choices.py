@@ -31,6 +31,7 @@ from nx_engine.contracts.distill import (
     OwnTeacher,
     PromptChoice,
     TeacherChoice,
+    load_distil_file,
 )
 from nx_engine.contracts.training import (
     Adapter,
@@ -42,6 +43,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.types import Id
 
+from .repair import FirstRun
 from .sets import PromptSet
 
 
@@ -100,6 +102,13 @@ class DistilChoices(Choices):
     """The frozen dataset version for that. None takes the one of the prompts or of the expert
     rows, when it has such answers."""
 
+    test_general_skills: bool = True
+    """Also test after the training whether the student lost general skills that it had before."""
+    repairs_run_id: Id | None = None
+    """Win back general skills that this earlier distillation cost. The student goes on from the
+    version that came out of it, with the same adapter settings, and is compared with itself. So
+    the choices about the adapter and about an ordinary fine-tune are not used."""
+
     adapter: Adapter = Adapter()
     precision: Precision = Precision()
     settings: Settings = Settings()
@@ -130,6 +139,7 @@ def build_spec(
     experts: DatasetVersion | None = None,
     ordinary: OrdinaryRun | None = None,
     own: OwnTeacher | None = None,
+    first: FirstRun | None = None,
 ) -> DistilSpec:
     if student.revision is None:
         raise DistillError(
@@ -139,6 +149,8 @@ def build_spec(
             next_step="Import the model again, or choose another student.",
         )
     use = min(choices.use_prompts or prompts.count, prompts.count)
+    if first is not None:
+        choices = choices.model_copy(update=_as_a_repair(first))
     return DistilSpec.build(
         Distillation(
             teacher=TeacherChoice(
@@ -151,10 +163,15 @@ def build_spec(
             longest_answer=choices.longest_answer,
             minimum_gap=choices.minimum_gap,
             ordinary=ordinary,
+            general_skills=choices.test_general_skills,
+            repairs=None if first is None else first.repair,
             **(_on_policy(choices) if choices.is_on_policy else _written_answers(choices, experts)),
         ),
         name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
         base_model={"id": student.id, "commit": student.revision},
+        start_from=None
+        if first is None or first.start_from is None
+        else first.start_from.model_dump(mode="json"),
         adapter=choices.adapter.model_dump(mode="json"),
         precision=choices.precision.model_dump(mode="json"),
         settings=choices.settings.model_dump(mode="json"),
@@ -163,6 +180,15 @@ def build_spec(
         seed=choices.seed,
         target=_target(target),
     )
+
+
+def _as_a_repair(first: FirstRun) -> dict[str, Any]:
+    """What nobody can choose for a repair."""
+    return {
+        "adapter": load_distil_file(first.row.run_file).run.adapter,
+        "test_general_skills": True,
+        "longer_than_experts": None,
+    }
 
 
 def _written_answers(choices: DistilChoices, experts: DatasetVersion | None) -> dict[str, Any]:

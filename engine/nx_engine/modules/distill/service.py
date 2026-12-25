@@ -59,11 +59,12 @@ from .experts import Experts
 from .flow import Flow, must_wait_for_a_decision
 from .line import DistillationsOfALine
 from .models import RunRow
-from .money import DistilEstimate, teacher_limit
+from .money import DistilEstimate, DistilProblem, teacher_limit
 from .ordinary import LabelledData
 from .overrides import Overrides
 from .own import OwnVersions
-from .plan import DistilPlan, Planner
+from .plan import DistilPlan, Planner, problem_of
+from .repair import first_run, values_of, why_not
 from .sets import PromptSets
 from .teacher import MANY_REJECTED, Teacher
 from .withdrawn import forget_texts
@@ -193,6 +194,10 @@ class DistillService:
             first = plan.problems[0]
             raise DistillError(first.detail, code=first.code, status=409, next_step=first.next_step)
         spec = load_distil_file(plan.run_file)
+        repairs = spec.distillation.repairs
+        repaired = None
+        if repairs is not None:
+            repaired = first_run(repairs.run_id, self.planner.own, line_id)
         run_id = new_id()
         with db.session() as session:
             twin = session.scalar(
@@ -226,7 +231,10 @@ class DistillService:
                     test_set_id=plan.test_set_id,
                     target_id=target_id_of(spec),
                     state=DistilState.QUEUED.value,
-                    step=DistilStep.TEST.value,
+                    # A repair begins with tests that were done in the first distillation.
+                    step=(DistilStep.TEST if repaired is None else DistilStep.ANSWERS).value,
+                    started_at=None if repaired is None else utc_now(),
+                    **({} if repaired is None else values_of(repaired)),
                     estimate=plan.estimate.model_dump(mode="json"),
                     override_reason=override_reason,
                     sample=plan.sample,
@@ -244,6 +252,7 @@ class DistillService:
                     "run_file_digest": plan.digest,
                     "budget": spec.distillation.budget.money.show(),
                     "override": override_reason is not None,
+                    **({} if repairs is None else {"repairs": repairs.run_id}),
                 },
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
@@ -257,7 +266,9 @@ class DistillService:
             line_id,
             run_id,
             Outcome.STARTED,
-            f"Distillation of {plan.student.name} from {plan.teacher.name} started.",
+            f"Distillation of {plan.student.name} from {plan.teacher.name} started."
+            if repaired is None
+            else f"Repair of the general skills of “{repaired.row.name}” started.",
         )
         self.flow.advance(run_id)
         return self.get_run(run_id)
@@ -299,6 +310,12 @@ class DistillService:
         with db.read_session() as session:
             return session.scalars(query).all()
 
+    def repairs_of(self, run_id: str) -> Sequence[RunRow]:
+        """Newest first."""
+        query = sa.select(RunRow).where(RunRow.repairs_run_id == run_id).order_by(RunRow.id.desc())
+        with db.read_session() as session:
+            return session.scalars(query).all()
+
     def unfinished(self) -> Sequence[RunRow]:
         """The oldest first."""
         query = sa.select(RunRow).where(RunRow.state.in_(ACTIVE)).order_by(RunRow.id)
@@ -324,6 +341,16 @@ class DistillService:
         actor: Actor | None = None,
     ) -> ForgottenTexts:
         return forget_texts(project_id, document_ids, name, reason=reason, actor=actor)
+
+    # --- the repair of general skills -------------------------------------------
+
+    def repair_offer_problem(self, row: RunRow) -> DistilProblem | None:
+        """Why the student of this run cannot be repaired. None when it can."""
+        planner = self.planner
+        try:
+            return why_not(first_run(row.id, planner.own, row.line_id), planner.own)
+        except DistillError as error:
+            return problem_of(error)
 
     # --- after the test ---------------------------------------------------------
 
@@ -547,9 +574,10 @@ class DistillService:
             with suppress(TrainingError):  # It has ended in the meantime.
                 registry.get(Training).cancel(row.training_run_id)
         if row.step == DistilStep.REPORT:
-            if row.final_test_id is not None:
-                with suppress(EvaluationError):
-                    registry.get(Evaluation).cancel_run(row.final_test_id)
+            for test_id in (row.final_test_id, row.general_test_id):
+                if test_id is not None:
+                    with suppress(EvaluationError):
+                        registry.get(Evaluation).cancel_run(test_id)
             self.comparison.stop_the_ordinary_one(row)
         self.log(row.line_id, run_id, Outcome.CANCELLED, "The distillation was cancelled.")
         return self.get_run(run_id)
@@ -644,6 +672,7 @@ def run_of(row: RunRow) -> DistilRun:
         student_test_id=row.student_test_id,
         version_id=row.version_id,
         final_test_id=row.final_test_id,
+        general_test_id=row.general_test_id,
         ordinary_run_id=row.ordinary_run_id,
         test_outcome=DistilTestOutcome(row.test_result["outcome"]) if row.test_result else None,
         created_at=row.created_at,

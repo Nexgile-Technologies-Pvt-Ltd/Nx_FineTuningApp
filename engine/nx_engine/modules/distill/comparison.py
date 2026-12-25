@@ -35,16 +35,24 @@ from nx_engine.contracts.training import RunState as TrainingState
 from nx_engine.core import registry
 from nx_engine.core.types import utc_now
 
+from .general import (
+    DistilColumnState,
+    DistilGeneral,
+    DistilRepairReport,
+    DistilRepairVerdict,
+    DistilWhen,
+    TestUsed,
+    not_there,
+)
 from .models import RunRow
 from .plan import about_the_judge, problem_of
+from .repair import general_test_of, report_of_the_repair, result_of
 from .report import (
-    DistilColumnState,
     DistilReport,
     DistilRole,
     DistilVerdict,
     Entry,
     Pairs,
-    TestUsed,
     report_of,
 )
 from .teacher import Stopped
@@ -53,6 +61,7 @@ if TYPE_CHECKING:
     from .service import DistillService
 
 TEST_FAILED = "final_test_failed"
+GENERAL_TEST_FAILED = "general_test_failed"
 _ENDED = (RunState.FAILED, RunState.CANCELLED)
 
 
@@ -79,10 +88,14 @@ class Comparison:
             )
         if test.state is not RunState.SUCCEEDED:
             return None
+        general = self._general_test(evaluation, self._service.row(row.id))
+        if isinstance(general, Stopped):
+            return general
         row = self._service.row(row.id)
         if row.ordinary_end is None and not self._ordinary_has_ended(evaluation, row):
             return None
-        self._finish(self._service.row(row.id))
+        if general:
+            self._finish(self._service.row(row.id))
         return None
 
     # --- the student ---------------------------------------------------------------
@@ -94,7 +107,7 @@ class Comparison:
         version = _version_of(row.training_run_id)
         if version is None:
             return None
-        test = self._test(evaluation, row, version, f"{row.student_name}, distilled", "student")
+        test = self._test(evaluation, row, version, _name_of_the_student(row), "student")
         self._service.change(
             row.id, state=DistilState.RUNNING, version_id=version.id, final_test_id=test.id
         )
@@ -114,6 +127,78 @@ class Comparison:
             trigger=f"Distillation “{row.name}”"[:200],
             idempotency_key=f"distill:{row.id}:final:{row.final_attempt}:{who}",
         )
+
+    # --- general skills --------------------------------------------------------------
+
+    def _general_test(self, evaluation: Evaluation, row: RunRow) -> bool | Stopped:
+        """Whether nothing is left to wait for. A distillation ends without this test when it goes
+        wrong, and says why. A repair says nothing without it, so a person is asked."""
+        if row.general_end is not None:
+            return True
+        if not load_distil_file(row.run_file).distillation.general_skills:
+            return True
+        try:
+            if row.general_test_id is None:
+                test = self._begin_the_general_test(evaluation, row)
+            else:
+                test = evaluation.get_run(row.general_test_id)
+        except Exception as error:
+            problem = problem_of(error)
+            if problem is None:
+                raise
+            return self._without_general(row, problem.detail, problem.next_step)
+        if test.state in _ENDED:
+            return self._without_general(
+                row,
+                f"The test of general skills did not finish. {test.failure_reason or ''}".strip(),
+                "Open the test run under Evaluation and look at the reason. Then test there again.",
+            )
+        return test.state is RunState.SUCCEEDED
+
+    def _begin_the_general_test(self, evaluation: Evaluation, row: RunRow) -> EvaluationRun:
+        assert row.version_id is not None
+        if row.general_before_id is not None:  # The same tests as before the repair.
+            before = evaluation.get_run(row.general_before_id)
+            set_id, version = before.test_set_id, before.test_set_version
+        else:
+            test_set = evaluation.add_general_set(row.line_id)
+            set_id, version = test_set.id, test_set.version
+        test = evaluation.run(
+            set_id,
+            Subject.version(row.version_id, label=_name_of_the_student(row)),
+            test_set_version=version,
+            trigger=f"Distillation “{row.name}”"[:200],
+            idempotency_key=f"distill:{row.id}:general:{row.final_attempt}",
+        )
+        self._service.change(row.id, state=DistilState.RUNNING, general_test_id=test.id)
+        return test
+
+    def _without_general(self, row: RunRow, reason: str, next_step: str) -> bool | Stopped:
+        why = Stopped(code=GENERAL_TEST_FAILED, reason=reason, next_step=next_step)
+        if row.repairs_run_id is not None:
+            return replace(why, next_step=f"{next_step} Then go on.")
+        self._service.change(
+            row.id, action="distill.general_test_left_out", general_end=why.as_data()
+        )
+        return True
+
+    def general(self, row: RunRow) -> DistilGeneral | None:
+        """What is known now about general skills, before and after. None when nobody asked for it
+        and nobody has tested it since."""
+        if row.step != DistilStep.REPORT or row.repairs_run_id is not None:
+            return None
+        if row.report is not None:
+            stored = DistilReport.model_validate(row.report).general
+            if stored is not None and stored.state is DistilColumnState.DONE:
+                return stored
+            later = general_test_of(row)  # Somebody can test it under Evaluation too.
+            return stored if later is None else result_of(later)
+        if not load_distil_file(row.run_file).distillation.general_skills:
+            return None
+        if row.general_end is not None:
+            why = Stopped(**row.general_end)
+            return not_there(DistilColumnState.NOT_DONE, why.reason, why.next_step or None)
+        return _general_so_far(registry.get(Evaluation), row.general_test_id)
 
     # --- the ordinary fine-tune ------------------------------------------------------
 
@@ -189,6 +274,9 @@ class Comparison:
     # --- the end -----------------------------------------------------------------------
 
     def _finish(self, row: RunRow) -> None:
+        if row.repairs_run_id is not None:
+            self._finish_the_repair(row)
+            return
         report = self.report(row)
         assert report is not None
         self._service.change(
@@ -214,10 +302,44 @@ class Comparison:
             report.detail,
         )
 
+    def _finish_the_repair(self, row: RunRow) -> None:
+        report = self.repair_report(row)
+        assert report is not None and report.verdict is not None
+        self._service.change(
+            row.id,
+            action="distill.run_finished",
+            details={"verdict": report.verdict, "repairs": row.repairs_run_id},
+            state=DistilState.SUCCEEDED,
+            code=None,
+            reason=None,
+            next_step=None,
+            report=report.model_dump(mode="json"),
+            ended_at=utc_now(),
+        )
+        good = report.verdict in (DistilRepairVerdict.WON_BACK, DistilRepairVerdict.PARTLY_WON_BACK)
+        self._service.log(
+            row.line_id,
+            row.id,
+            Outcome.SUCCEEDED if good else Outcome.INFO,
+            f"The repair has ended. {report.headline}",
+            report.detail,
+        )
+
     # --- the report ------------------------------------------------------------------------
+
+    def repair_report(self, row: RunRow) -> DistilRepairReport | None:
+        """The student before and after its repair. None before it has been trained, and for a
+        distillation that repairs nothing."""
+        if row.repairs_run_id is None or row.step != DistilStep.REPORT:
+            return None
+        if row.report is not None:
+            return DistilRepairReport.model_validate(row.report)
+        return report_of_the_repair(row)
 
     def report(self, row: RunRow) -> DistilReport | None:
         """What is known now. None before the student has been trained."""
+        if row.repairs_run_id is not None:
+            return None
         if row.report is not None:
             return DistilReport.model_validate(row.report)
         if row.step != DistilStep.REPORT or row.test_set_id is None:
@@ -248,13 +370,14 @@ class Comparison:
             Pairs(student=pairs, teacher=compared(DistilRole.TEACHER, DistilRole.UNTUNED)),
             TestUsed(id=test_set.id, name=test_set.name, version=test_set.version),
             notes=about_the_judge(test_set, row.teacher_id, row.teacher_name),
+            general=self.general(row),
         )
 
     def _student_entry(self, evaluation: Evaluation, row: RunRow) -> Entry:
         found = _tested(
             evaluation,
             DistilRole.STUDENT,
-            f"{row.student_name}, distilled",
+            _name_of_the_student(row),
             row.final_test_id,
             waits="The student is trained, and waits for its place in the model registry."
             if row.final_test_id is None
@@ -351,6 +474,31 @@ def _tested(
             test_run_id=test_id,
         )
     return Entry(role=role, name=name, state=DistilColumnState.DONE, run=run, test_run_id=test_id)
+
+
+def _name_of_the_student(row: RunRow) -> str:
+    return f"{row.student_name}, {'distilled' if row.repairs_run_id is None else 'repaired'}"
+
+
+def _general_so_far(evaluation: Evaluation, test_id: str | None) -> DistilGeneral:
+    working = DistilColumnState.WORKING
+    if test_id is None:
+        return not_there(working, "General skills are tested when the student has its test.")
+    runs = {DistilWhen.DISTILLED: test_id}
+    try:
+        run = evaluation.get_run(test_id)
+    except EvaluationError as error:  # Somebody deleted it.
+        return not_there(
+            DistilColumnState.NOT_DONE, error.detail, error.next_step or None, runs=runs
+        )
+    if run.state in _ENDED:
+        reason = f"The test of general skills did not finish. {run.failure_reason or ''}".strip()
+        return not_there(DistilColumnState.NOT_DONE, reason, runs=runs)
+    if not run.is_finished:
+        return not_there(
+            working, "General skills are tested now, before and after the training.", runs=runs
+        )
+    return result_of(run)
 
 
 def _version_of(run_id: str | None) -> Version | None:

@@ -135,8 +135,19 @@ class RunRow(Base):
     ordinary_test_id: Mapped[str | None]
     ordinary_end: Mapped[dict[str, Any] | None]
     """Why there is no result of it: a `teacher.Stopped`."""
+    general_test_id: Mapped[str | None]
+    """The run of `evaluation` about general skills, of the distilled student and of the model
+    before any tuning."""
+    general_end: Mapped[dict[str, Any] | None]
+    """Why there is no result of it: a `teacher.Stopped`."""
+    repairs_run_id: Mapped[str | None] = mapped_column(index=True)
+    """The earlier distillation whose student wins back general skills here. The tests of teacher
+    and student are then the ones of before the first and before this training."""
+    general_before_id: Mapped[str | None]
+    """The run of `evaluation` about general skills of the version that is repaired."""
     report: Mapped[dict[str, Any] | None]
-    """A `DistilReport`. None until everything has been tested."""
+    """A `DistilReport`, or a `DistilRepairReport` when `repairs_run_id` is set. None until
+    everything has been tested."""
     sample: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]

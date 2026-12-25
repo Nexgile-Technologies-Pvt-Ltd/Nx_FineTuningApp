@@ -222,6 +222,18 @@ class AnswerChecks(_Part):
     that 90 % of the expert rows are shorter. None sets no such limit."""
 
 
+class Repair(_Part):
+    """This run wins back general skills that an earlier distillation cost. The student goes on
+    from that version (`start_from` of the run file), and its teacher is the model that it was
+    before any tuning. The expert rows are then those of the task, so that it is not forgotten."""
+
+    run_id: Text
+    """The earlier distillation."""
+
+    version_id: Text
+    """The version that came out of it."""
+
+
 class OnPolicy(_Part):
     """How the student and its teacher are compared, word by word. docs/decisions/E13.5.md says
     where the defaults come from."""
@@ -282,9 +294,37 @@ class Distillation(_Part):
     """Only for `on_policy`. A file of the other method does not have it, so its digest stays what
     it was."""
 
+    general_skills: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    """Also test the general skills of the student against those that it had before any tuning. A
+    file without this has no such test, so its digest stays what it was."""
+
+    repairs: Repair | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Only for a run that wins back general skills."""
+
     @property
     def is_on_policy(self) -> bool:
         return self.method == ON_POLICY
+
+    @model_validator(mode="after")
+    def _repairs_something(self) -> Self:
+        if self.repairs is None:
+            return self
+        wrong = {
+            "method must be 'written_answers', because the student also learns rows of its task": (
+                self.is_on_policy
+            ),
+            "general_skills must be true, because the report compares them": (
+                not self.general_skills
+            ),
+            "ordinary must be empty, because the student is compared with itself": (
+                self.ordinary is not None
+            ),
+            "checks.longer_than_experts must be empty, because answers to general questions have "
+            "another length than those of the task": self.checks.longer_than_experts is not None,
+        }
+        if found := [problem for problem, is_wrong in wrong.items() if is_wrong]:
+            raise ValueError(f"for a run with 'repairs', {'; '.join(found)}")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -644,6 +684,9 @@ class DistilRun:
 
     ordinary_run_id: str | None = None
     """The training of the ordinary fine-tune that the student is compared with."""
+
+    general_test_id: str | None = None
+    """The run of `evaluation` that tested general skills of the version, before and after."""
 
     created_at: datetime
     ended_at: datetime | None = None

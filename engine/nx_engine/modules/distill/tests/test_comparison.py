@@ -327,6 +327,11 @@ def test_the_test_of_the_student_can_run_again(bench: Bench, choices: Make) -> N
     assert second not in (first, None)
     bench.evaluation.finish(second)
     events.publish(RUN_FINISHED_TOPIC, {"run_id": second})
+    wait(lambda: bench.row(run["id"]).general_test_id is not None)
+    general = bench.row(run["id"]).general_test_id or ""
+    assert report_of(bench, run)["general"]["state"] == "working"
+    bench.evaluation.finish(general)
+    events.publish(RUN_FINISHED_TOPIC, {"run_id": general})
     wait(lambda: bench.get(f"/runs/{run['id']}")["state"] == "succeeded")
 
 

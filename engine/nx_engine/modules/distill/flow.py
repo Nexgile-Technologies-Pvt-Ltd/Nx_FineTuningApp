@@ -53,7 +53,7 @@ from nx_engine.contracts.training import RunState as TrainingState
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.types import utc_now
 
-from .comparison import TEST_FAILED
+from .comparison import GENERAL_TEST_FAILED, TEST_FAILED
 from .dataset import CHECK_STOPPED
 from .gap import DistilTestResult, Side, decide
 from .models import RunRow
@@ -120,6 +120,7 @@ class Flow:
                     row.final_test_id,
                     row.ordinary_run_id,
                     row.ordinary_test_id,
+                    row.general_test_id,
                 }:
                     self.advance(row.id)
 
@@ -552,6 +553,8 @@ def _start_again(row: RunRow) -> dict[str, Any]:
             return {"training_run_id": None}
         case DistilStep.REPORT if row.code == TEST_FAILED:
             return {"final_test_id": None, "final_attempt": row.final_attempt + 1}
+        case DistilStep.REPORT if row.code == GENERAL_TEST_FAILED:
+            return {"general_test_id": None, "final_attempt": row.final_attempt + 1}
         case _:
             return {}
 

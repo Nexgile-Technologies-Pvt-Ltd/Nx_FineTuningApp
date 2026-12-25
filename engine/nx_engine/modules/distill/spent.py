@@ -75,7 +75,7 @@ def teacher_cost(row: RunRow) -> DistilTeacherCost:
         GroupBy.NOTHING, CostFilter(job_id=row.id, activity=Activity.GENERATION)
     ).total
     test = None
-    if row.teacher_test_id is not None:
+    if row.teacher_test_id is not None and row.repairs_run_id is None:  # The first run paid it.
         test = _of_the_teacher(
             cost.totals(GroupBy.MODEL, CostFilter(job_id=row.teacher_test_id)).rows, row.teacher_id
         )

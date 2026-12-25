@@ -344,7 +344,14 @@ class _Filling:
 
     def _of_experts(self, choice: ExpertRows) -> Iterator[NewRow]:
         for part in batched(rows_of(choice), _AT_ONCE):
-            rows = [as_new_row(row) for row in part]
+            # A repair shows the student the rows of its own task again, and most of them come
+            # from its first teacher.
+            rows = [
+                as_new_row(row)
+                if self._spec.distillation.repairs is None
+                else as_new_row(row, origin=row.origin)
+                for row in part
+            ]
             hits = self._test_data(rows)
             self._in_test_data += len(hits)
             clean = [row for place, row in enumerate(rows) if place not in hits]
