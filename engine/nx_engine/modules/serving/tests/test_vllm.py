@@ -32,7 +32,7 @@ from nx_engine.modules.serving.engines import Load, LoadedAdapter, LoadedModel
 from nx_engine.modules.serving.service import fits_vllm
 from nx_engine.modules.serving.tools import serve_vllm
 
-from .support import BASE, LORA, World
+from .support import BASE, LORA, World, eventually
 
 CHAT, LIVE = Purpose.TEST_CHAT, Purpose.PRODUCTION
 GB = 1024**3
@@ -126,6 +126,7 @@ def test_merged_weights_leave_no_copy_behind(world: World) -> None:
     world.controller.stop(merged.id)
     world.controller.stop(base.id)
     # The files of the base are links to the ones in the catalogue. They need no space.
+    eventually(lambda: len(list(folder.glob("model-*"))) == 1)
     (left,) = folder.glob("model-*")
     assert (left / "model.safetensors").stat().st_nlink > 1
 
@@ -155,11 +156,16 @@ def test_a_changed_file_is_not_loaded(world: World, monkeypatch: pytest.MonkeyPa
         world.ready(world.controller.start(ModelRef.base(BASE), CHAT))
 
 
-def test_a_changed_adapter_with_its_old_date_is_written_again(world: World) -> None:
+def test_an_adapter_is_written_for_each_server_and_goes_with_it(world: World) -> None:
+    """Weights of the user are readable only while a server needs them (DSK-12)."""
     ref = version(world, "first")
-    world.controller.stop(world.ready(world.controller.start(ref, CHAT)).id)
+    first = world.ready(world.controller.start(ref, CHAT))
     (file,) = (world.folder / "vllm").glob("adapter-*/files/adapter_model.safetensors")
     right, state = file.read_bytes(), file.stat()
+    world.controller.stop(first.id)
+    eventually(lambda: not list((world.folder / "vllm").glob("adapter-*")))
+    # A file that somebody else put there is not used, whatever its date is.
+    file.parent.mkdir(parents=True)
     file.write_bytes(right[:-1] + b"?")
     os.utime(file, ns=(state.st_atime_ns, state.st_mtime_ns))
     world.ready(world.controller.start(ref, CHAT))

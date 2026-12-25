@@ -25,14 +25,16 @@ from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import LocalModel
 from nx_engine.contracts.compute import Compute, ComputeError, InstalledPack, PackKind
+from nx_engine.contracts.security import SecurityError
 from nx_engine.contracts.serving import NotSupportedError, NotTrustedError, ServingError
 from nx_engine.modules.serving import from_mlx
 from nx_engine.modules.serving.models import ModelFileRow
+from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.tools import convert as tool
 
 log = logging.getLogger(__name__)
@@ -105,8 +107,10 @@ class TrainedModel(LocalModel):
     """Merged weights of a version. A base model can be loaded again by everybody, these cannot."""
 
 
+MODEL = "model.gguf"
 TRAINED = "trained"
-"""The folder for what holds weights of the user, so that it can go at once."""
+"""The folder for what holds weights of the user, so that it can go at once. Each file has a folder
+of its own there, which is locked while no model server uses it."""
 
 
 class Converter:
@@ -116,6 +120,7 @@ class Converter:
         session: Sessions,
         read_session: Sessions,
         folder: Path,
+        readable: Readable,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         look_every: float = 0.1,
@@ -124,6 +129,7 @@ class Converter:
         self._session = session
         self._read_session = read_session
         self.folder = folder
+        self._readable = readable
         self._clock = clock
         self._look_every = look_every
         self._lock = threading.Lock()
@@ -137,7 +143,8 @@ class Converter:
         *,
         is_cancelled: Callable[[], bool] = lambda: False,
     ) -> ModelFile:
-        """The GGUF file of a base model or of merged weights. Makes it when it is missing."""
+        """The GGUF file of a base model or of merged weights. Makes it when it is missing.
+        Call `let_go` with its path when no server uses it any more."""
         pack = self._pack()
         key = _key("model", source.weights_digest, None, precision, pack)
 
@@ -233,6 +240,16 @@ class Converter:
             is_cancelled,
         )
 
+    def let_go(self, path: Path) -> None:
+        """A server that needed this file has ended. Call it once for each time that a method
+        above gave the file."""
+        if path.is_relative_to(self.folder / TRAINED):
+            self._readable.close(path.parent)
+
+    def lock_unused(self) -> None:
+        """At the start, after the model servers from before have ended."""
+        self._readable.lock_unused(self.folder / TRAINED)
+
     def clean_up(self, exists: Callable[[str], bool] = lambda digest: True) -> None:
         """At the start: remove what a conversion left behind when it was cut off, and what was
         made from files that are not there any more."""
@@ -245,24 +262,32 @@ class Converter:
         self.forget({digest for digest in digests if not exists(digest)})
         with self._read_session() as session:
             known = {self._place(row) for row in session.scalars(select(ModelFileRow))}
-        for file in self.folder.rglob("*.gguf"):
+        for file in self.folder.glob("*.gguf"):
             if file not in known:
                 _remove(file)
+        for place in (self.folder / TRAINED).glob("*"):
+            if place / MODEL not in known:
+                _remove(place)
 
     def forget(self, digests: Collection[str]) -> None:
         """The files with these weights were deleted, so what was made from them goes as well."""
         if not digests:
             return
-        with self._lock, self._session() as session:
-            for row in session.scalars(select(ModelFileRow)).all():
-                # A file that a program still holds open on Windows goes at the next start.
-                if not set(digests).isdisjoint(row.trained) and _remove(self._place(row)):
-                    session.delete(row)
+        with self._lock:
+            with self._read_session() as session:
+                rows = session.scalars(select(ModelFileRow)).all()
+            rows = [row for row in rows if not set(digests).isdisjoint(row.trained)]
+            # A file that a program still holds open on Windows goes at the next start.
+            gone = [row.id for row in rows if self._delete(row)]
+            if gone:
+                with self._session() as session:
+                    session.execute(delete(ModelFileRow).where(ModelFileRow.id.in_(gone)))
 
     def forget_trained(self) -> None:
         """Nothing with weights of the user stays on the disk in a readable form. This also works
         when the database is closed. Each file is made again when somebody needs it."""
-        shutil.rmtree(self.folder / TRAINED, ignore_errors=True)
+        for place in (self.folder / TRAINED).glob("*"):
+            self._readable.delete(place)
 
     # --- files ---
 
@@ -285,17 +310,24 @@ class Converter:
                 make(work, result)
                 row.reads = _read_check(work / tool.CHECK_FILE)
                 target = self._place(row)
-                target.parent.mkdir(exist_ok=True)
+                if row.trained:
+                    self._readable.clear(target.parent)
                 _patiently(lambda: result.replace(target))
+                if row.trained:
+                    self._readable.open(target.parent)
             except OSError as error:
                 raise disk_error(error) from None
             finally:
                 shutil.rmtree(work, ignore_errors=True)
-            row.sha256, row.size_bytes = _sha256(target), target.stat().st_size
-            row.created_at = self._clock()
-            with self._session() as session:
-                session.merge(row)
-                self._remove_older(session, row)
+            try:
+                row.sha256, row.size_bytes = _sha256(target), target.stat().st_size
+                row.created_at = self._clock()
+                with self._session() as session:
+                    session.merge(row)
+                    self._remove_older(session, row)
+            except BaseException:
+                self.let_go(target)
+                raise
             return self._as_file(row)
         finally:
             self._lock.release()
@@ -311,7 +343,7 @@ class Converter:
             ModelFileRow.converter != new.converter,
         )
         for old in session.scalars(same).all():
-            if _remove(self._place(old)):
+            if self._delete(old):
                 session.delete(old)
 
     def _known(self, key: str, is_cancelled: Callable[[], bool]) -> ModelFile | None:
@@ -322,15 +354,21 @@ class Converter:
             row = session.get(ModelFileRow, key)
         if row is None:
             return None
+        place, is_ours = self._place(row), False
         try:
-            place = self._place(row)
-            if place.stat().st_size != row.size_bytes:
-                return None
-            if _sha256(place, is_cancelled) != row.sha256:
-                return None
+            if row.trained:
+                self._readable.open(place.parent)
+        except (OSError, SecurityError):
+            return None  # Changed or cut off. It is made again.
+        try:
+            same_size = place.stat().st_size == row.size_bytes
+            is_ours = same_size and _sha256(place, is_cancelled) == row.sha256
         except OSError:
-            return None
-        return self._as_file(row)
+            pass
+        finally:
+            if not is_ours:
+                self.let_go(place)
+        return self._as_file(row) if is_ours else None
 
     def _as_file(self, row: ModelFileRow) -> ModelFile:
         return ModelFile(
@@ -345,8 +383,12 @@ class Converter:
         )
 
     def _place(self, row: ModelFileRow) -> Path:
-        folder = self.folder / TRAINED if row.trained else self.folder
-        return folder / f"{row.id[:32]}.gguf"
+        name = row.id[:32]
+        return self.folder / TRAINED / name / MODEL if row.trained else self.folder / f"{name}.gguf"
+
+    def _delete(self, row: ModelFileRow) -> bool:
+        place = self._place(row)
+        return self._readable.delete(place.parent) if row.trained else _remove(place)
 
     def _need_space(self, needed: int) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -594,9 +636,13 @@ def tail(log: Path) -> bytes:
         return b""
 
 
-def _remove(file: Path) -> bool:
+def _remove(place: Path) -> bool:
+    """A file, or a folder with all that is in it."""
     try:
-        file.unlink(missing_ok=True)
+        if place.is_dir():
+            shutil.rmtree(place)
+        else:
+            place.unlink(missing_ok=True)
     except OSError:
         log.warning("A file of a model that was deleted is still in use.")
         return False

@@ -19,9 +19,11 @@ from types import SimpleNamespace
 import pytest
 from nx_engine.contracts.catalogue import LocalModel
 from nx_engine.contracts.registry import weights_digest
+from nx_engine.contracts.security import EncryptionMissingError
 from nx_engine.contracts.serving import NotSupportedError, NotTrustedError, ServingError
 from nx_engine.core.db import Database
 from nx_engine.fakes.compute import FakeCompute
+from nx_engine.fakes.security import FakeSecurity, FakeWorkspaceFiles
 from nx_engine.modules.serving.conversion import (
     AdapterSource,
     CancelledError,
@@ -31,6 +33,7 @@ from nx_engine.modules.serving.conversion import (
     explain,
     settings_for_llama_cpp,
 )
+from nx_engine.modules.serving.readable import Readable
 
 LORA = {"peft_type": "LORA", "r": 16, "lora_alpha": 32, "bias": "none"}
 
@@ -86,10 +89,16 @@ def setup(workspace: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     wishes = tools / "wish.txt"
     monkeypatch.setenv("NX_STAND_IN", str(wishes))
     folder = tmp_path / "Modelle ä"
+    security = FakeSecurity()
     log = tools / "calls.txt"
     return Setup(
         converter=Converter(
-            lambda: compute, workspace.session, workspace.read_session, folder, look_every=0.01
+            lambda: compute,
+            workspace.session,
+            workspace.read_session,
+            folder,
+            Readable(lambda: security.files),
+            look_every=0.01,
         ),
         source=local_model(tmp_path / "base model"),
         calls=lambda: log.read_text().splitlines() if log.exists() else [],
@@ -252,15 +261,79 @@ def test_nothing_is_left_of_weights_that_were_deleted(setup: Setup, tmp_path: Pa
     merged = TrainedModel(**{f.name: getattr(local, f.name) for f in fields(local)})
     kept, gone = adapter(b"kept"), adapter(b"gone")
     of_base, of_kept = make.model(setup.source), make.adapter(kept, setup.source)
+    make.let_go(of_kept.path)  # Its server has ended, so it is locked.
     deleted = [make.adapter(gone, setup.source), make.model(merged)]
     deleted.append(make.model(merged, Precision.Q8))
     make.forget({gone.digest, local.files["model.safetensors"], local.files["config.json"]})
-    assert of_base.path.exists() and of_kept.path.exists()
-    assert not any(file.path.exists() for file in deleted)
+    assert of_base.path.exists() and list(of_kept.path.parent.iterdir())
+    assert not any(file.path.parent.exists() for file in deleted)
     assert make.known_model(local.weights_digest, Precision.Q8) is None
     # The app was closed in the middle of a deletion.
     make.clean_up(lambda digest: digest != kept.digest)
-    assert of_base.path.exists() and not of_kept.path.exists()
+    assert of_base.path.exists() and not of_kept.path.parent.exists()
+
+
+def test_weights_of_the_user_are_readable_only_while_a_server_needs_them(setup: Setup) -> None:
+    """DSK-12. Two servers can use the same adapter."""
+    make, own = setup.converter, adapter()
+    base, made = make.model(setup.source), make.adapter(own, setup.source)
+    content, folder = made.path.read_bytes(), made.path.parent
+    assert make.adapter(own, setup.source) == made
+    make.let_go(made.path)
+    make.let_go(base.path)
+    assert made.path.read_bytes() == content
+    make.let_go(made.path)
+    assert base.path.exists()  # Everybody can load a base model again.
+    (locked,) = folder.iterdir()
+    assert locked != made.path and not locked.read_bytes().startswith(b"GGUF")
+    before = len(setup.calls())
+    assert make.adapter(own, setup.source) == made and made.path.read_bytes() == content
+    assert len(setup.calls()) == before
+
+
+def test_a_locked_file_that_was_changed_is_made_again(setup: Setup) -> None:
+    make, own = setup.converter, adapter()
+    made = make.adapter(own, setup.source)
+    content, folder = made.path.read_bytes(), made.path.parent
+    make.let_go(made.path)
+    (locked,) = folder.iterdir()
+    locked.write_bytes(locked.read_bytes()[:-3])
+    before = len(setup.calls())
+    assert make.adapter(own, setup.source).path.read_bytes() == content
+    assert len(setup.calls()) > before and list(folder.iterdir()) == [made.path]
+
+
+def test_after_a_power_cut_nothing_stays_readable(setup: Setup) -> None:
+    make = setup.converter
+    left, used = make.adapter(adapter(b"left"), setup.source), make.adapter(adapter(), setup.source)
+    make._readable._users.pop(left.path.parent)  # What a new start of the app knows.
+    make.lock_unused()
+    assert not left.path.exists() and list(left.path.parent.iterdir())
+    assert used.path.exists()
+
+
+def test_a_file_that_cannot_be_locked_does_not_stay(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(self: object, folder: Path) -> None:
+        raise OSError(28, "No space left on device")
+
+    made = setup.converter.adapter(adapter(), setup.source)
+    monkeypatch.setattr(FakeWorkspaceFiles, "lock_folder", full)
+    setup.converter.let_go(made.path)
+    assert not made.path.parent.exists()
+
+
+def test_a_server_without_a_key_keeps_its_files_as_they_are(setup: Setup) -> None:
+    """`security` tells the operator that nothing on this server is encrypted."""
+
+    def missing() -> FakeWorkspaceFiles:
+        raise EncryptionMissingError("Made up.")
+
+    setup.converter._readable = Readable(missing)
+    made = setup.converter.adapter(adapter(), setup.source)
+    setup.converter.let_go(made.path)
+    assert setup.converter.adapter(adapter(), setup.source) == made and made.path.exists()
 
 
 def test_a_locked_key_leaves_only_base_models(setup: Setup) -> None:

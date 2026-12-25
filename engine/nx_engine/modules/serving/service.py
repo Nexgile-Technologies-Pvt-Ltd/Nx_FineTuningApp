@@ -66,6 +66,7 @@ from nx_engine.modules.serving.outside import job as outside_job
 from nx_engine.modules.serving.outside.opening import open_place
 from nx_engine.modules.serving.outside.places import Places
 from nx_engine.modules.serving.outside.service import OutsideCopies
+from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.scale_rules import ScaleRules
 from nx_engine.modules.serving.sizes import Plan
 from nx_engine.modules.serving.sources import Sources
@@ -95,7 +96,9 @@ def create() -> ServingService:
         return security().egress.client(EgressPurpose.LOCAL_PROCESS)
 
     processes = SavedProcesses(database.session, database.read_session, compute)
-    converter = Converter(compute, database.session, database.read_session, folder / "models")
+    readable = Readable(lambda: security().files)
+    models = folder / "models"
+    converter = Converter(compute, database.session, database.read_session, models, readable)
     launcher = Launcher(compute, client, processes, folder / "logs", free_port)
     llama_cpp = LlamaCpp(compute, client, converter, launcher)
     vllm = Vllm(compute, client, launcher, folder / "vllm")
@@ -129,7 +132,7 @@ def create() -> ServingService:
         lambda: registry.get(Catalogue),
         lambda: registry.get(Registry),
         artifacts.open,
-        folder / "models",
+        models,
         forms.of,
     )
 
@@ -261,6 +264,7 @@ def create() -> ServingService:
         scale_rules=scale_rules,
         meter=meter,
         outside=outside,
+        lock_unused=converter.lock_unused,
     )
     made.append(service)
     return service
@@ -342,9 +346,12 @@ class ServingService:
         scale_rules: ScaleRules,
         meter: Meter,
         outside: OutsideCopies,
+        lock_unused: Callable[[], None],
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
+        self._lock_unused = lock_unused
+        """Weights of the user that no model server reads are not left readable."""
         self._forget = forget
         """Deletes what was made from these files of versions. None means: from all versions."""
         self._stop_listening: Callable[[], None] | None = None
@@ -385,6 +392,10 @@ class ServingService:
                 self._processes.end_forgotten(keys)
             except Exception:
                 log.exception("A model server from before could not be ended.")
+            try:
+                self._lock_unused()  # Those servers have read the files.
+            except Exception:
+                log.exception("Models from before could not be locked.")
             try:
                 self.lines.bring_back()  # Now the memory of the old servers is free.
             except Exception:

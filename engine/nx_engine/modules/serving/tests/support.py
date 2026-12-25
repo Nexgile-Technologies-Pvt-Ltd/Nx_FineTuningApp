@@ -27,6 +27,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
 from nx_engine.fakes.compute import FakeCompute, workstation
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
+from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving.controller import Controller
 from nx_engine.modules.serving.conversion import Converter
 from nx_engine.modules.serving.door import Door
@@ -34,6 +35,7 @@ from nx_engine.modules.serving.engines import Launcher, ServerEngine
 from nx_engine.modules.serving.forms import Forms
 from nx_engine.modules.serving.guard.keeper import Watch
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
+from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.service import SavedProcesses
 from nx_engine.modules.serving.sources import Sources
 from nx_engine.modules.serving.vllm import Vllm
@@ -106,11 +108,13 @@ class World:
         self.processes = SavedProcesses(
             database.session, database.read_session, lambda: self.compute
         )
+        self.security = FakeSecurity()
         self.converter = converter = Converter(
             lambda: self.compute,
             database.session,
             database.read_session,
             self.folder / "served",
+            Readable(lambda: self.security.files),
             look_every=0.01,
         )
         launcher = Launcher(

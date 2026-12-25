@@ -202,6 +202,7 @@ class Town(World):
             forms=self.forms,
             builds=self.builds,
             outside=outside,
+            lock_unused=self.converter.lock_unused,
         )
 
     def copies_elsewhere(self) -> OutsideCopies:
@@ -249,7 +250,7 @@ class Town(World):
 
     def trained(self) -> list[Path]:
         """The converted files that hold weights of the user."""
-        return list((self.converter.folder / TRAINED).glob("*.gguf"))
+        return list((self.converter.folder / TRAINED).glob("*/*"))
 
     def publish(self, topic: str, data: dict[str, object]) -> None:
         self.told.append(f"{topic} {data['line_id']}")
@@ -704,6 +705,22 @@ def test_the_files_of_the_live_version_are_deleted(town: Town) -> None:
     eventually(lambda: live.id not in {e.model.version_id for e in town.serving.endpoints()})
     assert town.serving.get(chat.id).reason == "The files of this version were deleted."
     assert len(town.trained()) == 1
+
+
+def test_the_files_of_a_model_are_locked_when_its_server_has_ended(town: Town) -> None:
+    """DSK-12: otherwise anybody with the disk could read the weights."""
+
+    def readable() -> list[Path]:
+        return [file for file in town.trained() if file.read_bytes().startswith(b"GGUF")]
+
+    town.live(town.released("I am v1"))
+    assert len(readable()) == 1 and "I am v1" in town.answer()
+    town.serving.take_down(LINE)
+    eventually(lambda: not readable() and len(town.trained()) == 1)
+    town.live(town.released("I am v2"))
+    assert "I am v2" in town.answer()
+    town.controller.close()
+    assert not readable() and len(town.trained()) == 2
 
 
 def test_the_key_of_the_server_is_locked(town: Town) -> None:

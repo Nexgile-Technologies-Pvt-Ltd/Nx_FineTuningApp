@@ -175,8 +175,8 @@ class ServerEngine(Protocol):
         self, source: AdapterSource, base: Weights, is_cancelled: IsCancelled
     ) -> LoadedAdapter: ...
 
-    def let_go(self, model: LoadedModel) -> None:
-        """No server uses this model any more."""
+    def let_go(self, prepared: Sequence[LoadedModel | LoadedAdapter]) -> None:
+        """No server uses these any more. Each one is there as often as it was prepared."""
         ...
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:

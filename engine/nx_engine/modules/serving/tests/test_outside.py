@@ -130,9 +130,9 @@ class _Visit:
         for file in files:
             if file.name not in copy.files:
                 folder[file.name] = b"".join(file.blocks(1000, is_cancelled))
-                self._there.sent += 1
                 copy.files[file.name] = SentFile(name=file.name, sha256=file.sha256, size=file.size)
                 copy.save()
+                self._there.sent += 1  # Last, because a test closes the app when it sees this.
             sent(file.size)
             while not self._there.gate.wait(0.01):
                 if is_cancelled():
