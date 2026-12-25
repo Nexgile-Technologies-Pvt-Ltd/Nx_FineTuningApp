@@ -93,6 +93,19 @@ NO_PROMPT_LEFT = DistilProblem(
 )
 
 
+def _texts_are_gone(count: int) -> DistilProblem:
+    some = (
+        "1 prompt of this set has no text"
+        if count == 1
+        else f"{count} prompts of this set have no text"
+    )
+    return DistilProblem(
+        code="distill.prompts_taken_out",
+        detail=f"{some} any more, because a document or a person was removed.",
+        next_step="Add the other prompts again, as a new set.",
+    )
+
+
 def about_the_judge(test_set: TestSet, teacher_id: str, teacher_name: str) -> list[str]:
     """A model that grades answers tends to like its own."""
     # TODO(#16): dev172 adds this field to the contract. Until then nobody can say it.
@@ -380,6 +393,8 @@ class Planner:
         problems += self._student_problems(spec, student, project_id, line_id, target)
         if sizes.count == 0:
             problems.append(NO_PROMPT_LEFT)
+        if prompts.taken_out:
+            problems.append(_texts_are_gone(prompts.taken_out))
         if test_set is None:
             problems.append(NO_TEST_SET)
         may_start = self.fit.may_start(line_id, RunKind.DISTIL)

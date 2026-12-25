@@ -59,6 +59,7 @@ from .scoring import DistilScoring, scoring_of
 from .service import service
 from .sets import PromptSet
 from .spent import DistilTeacherCost, teacher_cost
+from .withdrawn import TAKEN_OUT
 
 router = APIRouter()
 
@@ -742,7 +743,8 @@ def get_prompts_without_answer(run_id: Id) -> str:
     row = found.row(run_id)
     places = [place for place, _ in found.answers.without_answer(run_id)]
     prompts = found.prompts.at(row.prompt_set_id, places)
-    return "".join(as_line(prompts[place]) for place in places)
+    texts = [prompts[place] for place in places]
+    return "".join(as_line(it) for it in texts if it.messages[-1].content != TAKEN_OUT)
 
 
 @router.post("/runs/{run_id}/pause", openapi_extra={"x-audit": ["distill.run_paused"]})

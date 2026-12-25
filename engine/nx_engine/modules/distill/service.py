@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from datetime import date
@@ -28,6 +29,7 @@ from nx_engine.contracts.distill import (
     DistilState,
     DistilStep,
     DistilTestOutcome,
+    ForgottenTexts,
     load_distil_file,
 )
 from nx_engine.contracts.evaluation import Evaluation, EvaluationError
@@ -43,7 +45,7 @@ from nx_engine.contracts.projects import (
     TriggerKind,
 )
 from nx_engine.contracts.registry import Gates, RegistryError
-from nx_engine.contracts.security import LOCAL_USER, AuditCategory, AuditResult, Security
+from nx_engine.contracts.security import LOCAL_USER, Actor, AuditCategory, AuditResult, Security
 from nx_engine.contracts.training import Training, TrainingError
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.ids import new_id
@@ -63,6 +65,7 @@ from .overrides import Overrides
 from .plan import DistilPlan, Planner
 from .sets import PromptSets
 from .teacher import MANY_REJECTED, Teacher
+from .withdrawn import forget_texts
 
 ACTIVE = tuple(state.value for state in DistilState if not state.is_final)
 
@@ -302,6 +305,17 @@ class DistillService:
 
     def overrides(self, line_id: str) -> Sequence[DistilOverride]:
         return self.decisions.of_line(line_id)
+
+    def forget_texts(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        name: re.Pattern[str] | None = None,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> ForgottenTexts:
+        return forget_texts(project_id, document_ids, name, reason=reason, actor=actor)
 
     # --- after the test ---------------------------------------------------------
 

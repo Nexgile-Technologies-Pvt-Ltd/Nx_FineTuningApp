@@ -45,6 +45,9 @@ class PromptSetRow(Base):
     problems: Mapped[list[str]] = mapped_column(default=list)
     """The first lines of a file that could not be read."""
     passage_in_prompt: Mapped[bool]
+    taken_out: Mapped[int] = mapped_column(default=0, server_default="0")
+    """So many prompts lost their text, because a document or a person was removed."""
+
     created_at: Mapped[datetime]
 
 
@@ -66,6 +69,7 @@ class PromptRow(Base):
     tokens: Mapped[int]
     """A guess, for the estimate."""
     passage_tokens: Mapped[int]
+    taken_out: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
     """Of the cited passages that are not part of the prompt."""
 
 

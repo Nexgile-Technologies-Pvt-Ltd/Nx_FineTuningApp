@@ -11,7 +11,8 @@ No teacher is asked and nothing is trained. Every run carries `sample=True`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,9 +27,11 @@ from nx_engine.contracts.distill import (
     DistilSpec,
     DistilState,
     DistilStep,
+    ForgottenTexts,
     PromptChoice,
     TeacherChoice,
 )
+from nx_engine.contracts.security import Actor
 
 IS_FAKE = True
 
@@ -56,6 +59,7 @@ class FakeDistill:
     def __init__(self) -> None:
         self.runs: dict[str, DistilRun] = {}
         self.overruled: list[DistilOverride] = []
+        self.forgotten: list[tuple[str, tuple[str, ...], re.Pattern[str] | None]] = []
 
     def launch(self, spec: DistilSpec, *, project_id: str, line_id: str) -> DistilRun:
         number = len(self.runs) + 1
@@ -103,3 +107,16 @@ class FakeDistill:
 
     def overrides(self, line_id: str) -> Sequence[DistilOverride]:
         return [one for one in reversed(self.overruled) if one.line_id == line_id]
+
+    def forget_texts(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        name: re.Pattern[str] | None = None,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> ForgottenTexts:
+        """Only notes the call. The made-up runs have no texts."""
+        self.forgotten.append((project_id, tuple(document_ids), name))
+        return ForgottenTexts(prompts=0, answers=0)

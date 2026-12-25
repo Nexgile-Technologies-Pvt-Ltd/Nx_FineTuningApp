@@ -24,7 +24,8 @@ When the answers or the questions are a frozen dataset version, `DistilSpec.with
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -46,6 +47,7 @@ from pydantic import (
 from nx_engine.contracts.datasets import RowPurpose
 from nx_engine.contracts.fit import OverrideReason
 from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.security import Actor
 from nx_engine.contracts.training import (
     Commit,
     DatasetRef,
@@ -621,6 +623,12 @@ class DistilRun:
     sample: bool = False
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ForgottenTexts:
+    prompts: int
+    answers: int
+
+
 @runtime_checkable
 class Distill(Protocol):
     """The interface. `nx_engine.fakes.distill.FakeDistill` is a working stand-in."""
@@ -645,4 +653,22 @@ class Distill(Protocol):
     def overrides(self, line_id: str) -> Sequence[DistilOverride]:
         """Who overruled the test of a teacher in this model line, ended ones too, the newest
         first. For the evidence pack."""
+        ...
+
+    def forget_texts(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        name: re.Pattern[str] | None = None,
+        *,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> ForgottenTexts:
+        """Delete the text of every prompt that cites one of these documents or holds the name, of
+        every answer to such a prompt, and of every other answer that holds the name (MON-9).
+
+        Lengths, costs and digests stay, so the reports of old runs keep their numbers. Prompts
+        that lost a text cannot be used for a new run. Raises `DistillError` with the code
+        `distill.run_needs_texts` while a run is under way that needs one of them. Nothing is
+        deleted then."""
         ...

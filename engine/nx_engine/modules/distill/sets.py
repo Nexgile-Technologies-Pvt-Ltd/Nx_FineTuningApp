@@ -75,6 +75,8 @@ class PromptSet:
     problems: tuple[str, ...]
     passage_in_prompt: bool
     created_at: datetime
+    taken_out: int = 0
+    """So many lost their text, because a document or a person was removed."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -424,6 +426,7 @@ def _view(row: PromptSetRow) -> PromptSet:
         problems=tuple(row.problems),
         passage_in_prompt=row.passage_in_prompt,
         created_at=row.created_at,
+        taken_out=row.taken_out,
     )
 
 
