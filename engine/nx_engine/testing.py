@@ -169,6 +169,8 @@ def _sqlite_templates(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
             copies[wanted] = copy
         with closing(self.engine.raw_connection()) as connection:
             _copy_tables(copies[wanted], connection)
+            # It does not know the copied triggers, so nobody else may get it.
+            connection.invalidate()
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(db.Database, "migrate", from_copy)
