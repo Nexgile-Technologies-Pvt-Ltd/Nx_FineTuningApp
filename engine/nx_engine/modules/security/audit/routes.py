@@ -32,6 +32,10 @@ def leaves(*actions: str) -> dict[str, Any]:
     return {MARK: list(actions)}
 
 
+def leaves_none(why: str) -> dict[str, Any]:
+    return {MARK: why}
+
+
 def known_routes() -> dict[str, Sequence[str] | str]:
     """The routes from before this rule, by method and whole path."""
     modules = tomllib.loads((Path(__file__).parent / "known_routes.toml").read_text("utf-8"))

@@ -18,8 +18,19 @@ from nx_engine.contracts.security import (
     SecretStoreState,
     Security,
 )
-from nx_engine.fakes.security import FakeAudit, FakeEgress, FakeSecrets, FakeSecurity
-from nx_engine.modules.security.tests.contract_suite import AuditSuite, EgressSuite, SecretsSuite
+from nx_engine.fakes.security import (
+    FakeAudit,
+    FakeEgress,
+    FakeSecrets,
+    FakeSecurity,
+    FakeWorkspaceFiles,
+)
+from nx_engine.modules.security.tests.contract_suite import (
+    AuditSuite,
+    EgressSuite,
+    SecretsSuite,
+    WorkspaceFilesSuite,
+)
 
 
 def test_the_fake_is_a_whole_security_module() -> None:
@@ -113,3 +124,9 @@ class TestFakeEgress(EgressSuite):
         assert asyncio.run(call()) == b"HELLO"
         assert [c.state for c in egress.connections] == [EgressState.DONE, EgressState.DONE]
         assert [c.bytes_sent for c in egress.connections] == [5, 5]
+
+
+class TestFakeWorkspaceFiles(WorkspaceFilesSuite):
+    @pytest.fixture
+    def files(self) -> FakeWorkspaceFiles:
+        return FakeWorkspaceFiles()

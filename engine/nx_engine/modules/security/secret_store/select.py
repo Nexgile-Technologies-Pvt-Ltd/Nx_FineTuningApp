@@ -1,8 +1,9 @@
 """Which store this computer has.
 
 The choice depends on the operating system only. No setting, file or environment
-variable of the user can put a weaker store in its place. The one exception is the
-store for automatic checks, and only a source checkout has it.
+variable of the user can put a weaker store in its place. The one exception are the
+stores for developers and automatic checks, and only a source checkout has them:
+`NX_TEST_SECRET_STORE=memory` or `NX_TEST_SECRET_STORE=file:<full path>`.
 """
 
 from __future__ import annotations
@@ -29,10 +30,14 @@ def choose_store(
     environment: Mapping[str, str] = os.environ,
     code_folder: Path = _CODE_FOLDER,
 ) -> OsStore:
-    if environment.get(TEST_STORE_VARIABLE) == "memory" and is_source_checkout(code_folder):
-        from nx_engine.modules.security.secret_store.for_tests import MemoryStore
+    kind, _, file = environment.get(TEST_STORE_VARIABLE, "").partition(":")
+    if kind and is_source_checkout(code_folder):
+        from nx_engine.modules.security.secret_store import for_tests
 
-        return MemoryStore()
+        if kind == "memory":
+            return for_tests.MemoryStore()
+        if kind == "file" and Path(file).is_absolute():
+            return for_tests.ReadableFileStore(Path(file))
     if platform == "win32":
         from nx_engine.modules.security.secret_store.windows import WindowsStore
 

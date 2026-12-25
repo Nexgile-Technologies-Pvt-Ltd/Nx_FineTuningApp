@@ -25,14 +25,17 @@ Nothing here protects anything. Never save a real secret with it.
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import itertools
 import json
+import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, BinaryIO, Self
 from urllib.parse import urlsplit
 
 from nx_engine.contracts.security import (
@@ -55,6 +58,7 @@ from nx_engine.contracts.security import (
     EgressRefusedError,
     EgressRule,
     EgressState,
+    FileDamagedError,
     Secret,
     SecretInfo,
     SecretNeedsEntryError,
@@ -573,6 +577,64 @@ def _covers(rule: EgressRule, host: str, port: int, purpose: EgressPurpose) -> b
     return host == rule.host
 
 
+class FakeWorkspaceFiles:
+    """Keeps the content readable, with a mark at the start and the name at the end. It
+    finds the same mistakes as the real one: no `finish`, a cut file, another name."""
+
+    is_fake = True
+
+    def writer(self, target: BinaryIO) -> _FakeWriter:
+        return _FakeWriter(target)
+
+    def reader(self, source: BinaryIO, name: str) -> BinaryIO:
+        with source:
+            content = source.read()
+        end = _end(name)
+        if not content.startswith(_NOT_ENCRYPTED) or not content.endswith(end):
+            raise FileDamagedError(
+                "A stored file was changed, cut off or mixed up with another one."
+            )
+        return io.BytesIO(content[len(_NOT_ENCRYPTED) : -len(end)])
+
+    def private_folder(self) -> FakePrivateFolder:
+        return FakePrivateFolder()
+
+
+class _FakeWriter:
+    def __init__(self, target: BinaryIO) -> None:
+        self._target = target
+        target.write(_NOT_ENCRYPTED)
+
+    def write(self, data: Any, /) -> int:
+        self._target.write(data)
+        return memoryview(data).nbytes
+
+    def finish(self, name: str) -> None:
+        self._target.write(_end(name))
+
+
+class FakePrivateFolder:
+    def __init__(self) -> None:
+        self._folder = tempfile.TemporaryDirectory(prefix="nx-")
+        self.path = Path(self._folder.name)
+
+    def close(self) -> None:
+        self._folder.cleanup()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self.close()
+
+
+_NOT_ENCRYPTED = b"MADE-UP ENCRYPTION, READABLE\n"
+
+
+def _end(name: str) -> bytes:
+    return f"\nEND OF {name}".encode()
+
+
 class FakeSecurity:
     is_fake = True
 
@@ -580,6 +642,7 @@ class FakeSecurity:
         self.audit = FakeAudit()
         self.secrets = FakeSecrets()
         self.egress = FakeEgress()
+        self.files = FakeWorkspaceFiles()
 
 
 __all__ = [
@@ -587,6 +650,8 @@ __all__ = [
     "SAMPLE_ADDRESS",
     "FakeAudit",
     "FakeEgress",
+    "FakePrivateFolder",
     "FakeSecrets",
     "FakeSecurity",
+    "FakeWorkspaceFiles",
 ]

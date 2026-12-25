@@ -9,6 +9,7 @@ from __future__ import annotations
 import pickle
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -29,6 +30,8 @@ from nx_engine.contracts.security import (
     EgressPurpose,
     EgressRefusal,
     EgressRefusedError,
+    FileDamagedError,
+    PrivateFolder,
     Secret,
     SecretNameError,
     SecretNeedsEntryError,
@@ -39,6 +42,7 @@ from nx_engine.contracts.security import (
     SecretStoreUnavailableError,
     SecretTooLongError,
     SecurityError,
+    WorkspaceFiles,
 )
 
 MARKER = "marker-7f3a-do-not-find-me"
@@ -404,3 +408,67 @@ class EgressSuite:
         environment = egress.worker_environment()
         assert environment["HF_HUB_OFFLINE"] == "1"
         assert environment["HF_HUB_DISABLE_TELEMETRY"] == "1"
+
+
+class WorkspaceFilesSuite:
+    """Needs the fixture `files`."""
+
+    def test_satisfies_the_interface(self, files: WorkspaceFiles) -> None:
+        assert isinstance(files, WorkspaceFiles)
+
+    def test_what_was_written_comes_back(self, files: WorkspaceFiles, tmp_path: Path) -> None:
+        path = tmp_path / "file"
+        self.write(files, path, b"one two three" * 50_000)
+        with files.reader(path.open("rb"), "digest") as reader:
+            assert reader.read(3) == b"one"
+            assert reader.seek(13 * 40_000 + 4) == 520_004
+            assert reader.read(3) == b"two"
+            reader.seek(0)
+            assert reader.read() == b"one two three" * 50_000
+
+    def test_an_empty_file(self, files: WorkspaceFiles, tmp_path: Path) -> None:
+        self.write(files, tmp_path / "file")
+        with files.reader((tmp_path / "file").open("rb"), "digest") as reader:
+            assert reader.read() == b""
+
+    def test_another_name_a_cut_file_and_a_plain_file_are_refused(
+        self, files: WorkspaceFiles, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "file"
+        self.write(files, path, b"content")
+        whole = path.read_bytes()
+        for name, content in (
+            ("other digest", whole),
+            ("digest", whole[:-3]),
+            ("digest", b""),
+            ("digest", b"a file that nobody encrypted"),
+        ):
+            path.write_bytes(content)
+            with pytest.raises(FileDamagedError) as error:
+                files.reader(path.open("rb"), name).read()
+            assert says_what_to_do(error.value)
+
+    def test_a_file_without_an_end_is_refused(self, files: WorkspaceFiles, tmp_path: Path) -> None:
+        with (tmp_path / "file").open("wb") as target:
+            files.writer(target).write(b"a stop in the middle" * 50_000)
+        with pytest.raises(FileDamagedError):
+            files.reader((tmp_path / "file").open("rb"), "digest").read()
+
+    def test_a_private_folder_lasts_until_it_is_closed(self, files: WorkspaceFiles) -> None:
+        folder = files.private_folder()
+        assert isinstance(folder, PrivateFolder)
+        (folder.path / "weights").write_bytes(b"x")
+        folder.close()
+        assert not folder.path.exists()
+        with files.private_folder() as other:
+            assert other.path != folder.path
+            assert list(other.path.iterdir()) == []
+        assert not other.path.exists()
+
+    @staticmethod
+    def write(files: WorkspaceFiles, path: Path, *pieces: bytes) -> None:
+        with path.open("wb") as target:
+            writer = files.writer(target)
+            for piece in pieces:
+                writer.write(piece)
+            writer.finish("digest")

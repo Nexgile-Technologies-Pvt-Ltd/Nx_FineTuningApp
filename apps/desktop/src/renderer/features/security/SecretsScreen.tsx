@@ -21,6 +21,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import { SecurityFrame } from './SecurityFrame';
+import { WorkspaceKeyCard } from './WorkspaceKey';
 import { SECRET_STATES, type SecretItem } from './words';
 
 type Store = Schemas['SecretStoreView'];
@@ -46,6 +47,7 @@ export function SecretsScreen() {
           </>
         )}
       </Load>
+      <WorkspaceKeyCard />
     </SecurityFrame>
   );
 }

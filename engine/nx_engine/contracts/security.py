@@ -27,7 +27,8 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Final, Protocol, final, runtime_checkable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, BinaryIO, Final, Protocol, Self, final, runtime_checkable
 
 if TYPE_CHECKING:
     import httpx
@@ -679,6 +680,115 @@ class Egress(Protocol):
 
 
 # --------------------------------------------------------------------------- #
+# Encryption of the workspace
+# --------------------------------------------------------------------------- #
+
+
+class WorkspaceLock(StrEnum):
+    """Why the workspace cannot be opened yet."""
+
+    STORE_LOCKED = "store_locked"
+    """The user has to unlock the secret store of the computer."""
+    NEEDS_RECOVERY_KEY = "needs_recovery_key"
+    """The key is not on this computer. The recovery key opens the workspace."""
+    NO_STORE = "no_store"
+    """A new workspace on a computer without a secret store. The user gets a recovery
+    key and enters it at each start."""
+    KEY_LOST = "key_lost"
+    """The key is not on this computer, and nobody ever saved a recovery key."""
+
+
+class WorkspaceLockedError(SecurityError):
+    """The workspace is there, and nothing in it was changed."""
+
+    code = "security.workspace_locked"
+    next_step = "Enter the recovery key of this workspace."
+
+    def __init__(self, reason: WorkspaceLock, detail: str, *, next_step: str | None = None) -> None:
+        super().__init__(detail, next_step=next_step)
+        self.reason = reason
+
+
+class WrongRecoveryKeyError(SecurityError):
+    code = "security.wrong_recovery_key"
+    next_step = "Compare it with the copy that you saved, and enter it again."
+
+
+class WorkspaceDamagedError(SecurityError):
+    """The app changes nothing and makes no new workspace in its place."""
+
+    code = "security.workspace_damaged"
+    next_step = "Put the workspace back from a backup. The app has not changed any file."
+
+
+class KeyFileDamagedError(SecurityError):
+    code = "security.key_file_damaged"
+    next_step = (
+        "Put the file “workspace-key.json” back from a backup of the workspace folder. "
+        "The app has not changed any file."
+    )
+
+
+class EncryptionMissingError(SecurityError):
+    """The app never opens a workspace without encryption instead."""
+
+    code = "security.encryption_missing"
+    next_step = "Install the app again. Your workspace was not changed."
+
+
+class FileDamagedError(SecurityError, ValueError):
+    code = "security.file_damaged"
+    next_step = "Import the file again, or put it back from a backup."
+
+
+class FileWriter(Protocol):
+    def write(self, data: Any, /) -> int: ...
+
+    def finish(self, name: str) -> None:
+        """Write the end. Without it the file cannot be opened. `name` ties the content
+        to its place: use the digest that the file is stored under."""
+        ...
+
+
+@runtime_checkable
+class PrivateFolder(Protocol):
+    """A folder with readable copies for a worker, for as long as the worker needs them."""
+
+    @property
+    def path(self) -> Path: ...
+
+    def close(self) -> None:
+        """Delete the folder. What cannot be deleted now goes at the next start."""
+        ...
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(self, *_error: object) -> None: ...
+
+
+@runtime_checkable
+class WorkspaceFiles(Protocol):
+    """Every file that the app keeps goes through here (DSK-12)."""
+
+    def writer(self, target: BinaryIO) -> FileWriter:
+        """Encrypt what is written, into a file that was opened for writing in binary."""
+        ...
+
+    def reader(self, source: BinaryIO, name: str) -> BinaryIO:
+        """Read it back, from any place. Raises FileDamagedError as soon as a part that
+        was changed is read, and at once when the file was cut off or has another name.
+        Closing the reader closes `source`."""
+        ...
+
+    def private_folder(self) -> PrivateFolder:
+        """For a worker that can only read plain files, such as a model server. Only the
+        user of the computer can open the folder. Close it as soon as the worker is done."""
+        ...
+
+
+# --------------------------------------------------------------------------- #
+# The whole module
+# --------------------------------------------------------------------------- #
 
 
 @runtime_checkable
@@ -691,6 +801,9 @@ class Security(Protocol):
 
     @property
     def egress(self) -> Egress: ...
+
+    @property
+    def files(self) -> WorkspaceFiles: ...
 
 
 __all__ = [
@@ -719,7 +832,12 @@ __all__ = [
     "EgressRefusedError",
     "EgressRule",
     "EgressState",
+    "EncryptionMissingError",
+    "FileDamagedError",
+    "FileWriter",
+    "KeyFileDamagedError",
     "OpenConnection",
+    "PrivateFolder",
     "Secret",
     "SecretInfo",
     "SecretNameError",
@@ -734,6 +852,11 @@ __all__ = [
     "Secrets",
     "Security",
     "SecurityError",
+    "WorkspaceDamagedError",
+    "WorkspaceFiles",
+    "WorkspaceLock",
+    "WorkspaceLockedError",
+    "WrongRecoveryKeyError",
     "check_details",
     "check_object",
     "check_secret",

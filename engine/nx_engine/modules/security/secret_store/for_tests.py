@@ -1,10 +1,14 @@
-"""A store for automatic checks on a machine without a desktop.
+"""Stores for developers and automatic checks, on a machine without a desktop.
 
-It forgets everything when the process ends. `select.py` offers it only in a source
-checkout, so a release build cannot be told to use it.
+`MemoryStore` forgets everything when the process ends. `ReadableFileStore` keeps it in a
+file that everybody can read, so that `nx dev` finds its workspace again. `select.py` offers
+them only in a source checkout, so a release build cannot be told to use them.
 """
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 from nx_engine.contracts.security import (
     SecretStoreLockedError,
@@ -49,6 +53,40 @@ class MemoryStore:
             raise SecretStoreLockedError(f"{self.name} is locked.")
         if self.state is SecretStoreState.UNAVAILABLE:
             raise SecretStoreUnavailableError("This computer has no secret store.")
+
+
+class ReadableFileStore:
+    name = "Test store (a readable file, for developers only)"
+    max_length: int | None = None
+
+    def __init__(self, file: Path) -> None:
+        self._file = file
+
+    def status(self) -> SecretStoreStatus:
+        return SecretStoreStatus(state=SecretStoreState.READY, name=self.name)
+
+    def read(self, key: str) -> str | None:
+        return self._items().get(key)
+
+    def write(self, key: str, value: str) -> None:
+        self._save({**self._items(), key: value})
+
+    def remove(self, key: str) -> None:
+        self._save({name: value for name, value in self._items().items() if name != key})
+
+    def unlock(self) -> None:
+        pass
+
+    def _items(self) -> dict[str, str]:
+        try:
+            items: dict[str, str] = json.loads(self._file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        return items
+
+    def _save(self, items: dict[str, str]) -> None:
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        self._file.write_text(json.dumps(items, indent=2), encoding="utf-8")
 
 
 class MemoryList:

@@ -30,13 +30,16 @@ from nx_engine.contracts.security import (
     SecretState,
     SecretStoreState,
     SecretStoreStatus,
+    WorkspaceLock,
+    WorkspaceLockedError,
 )
+from nx_engine.core import db, host
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.security.audit import export
-from nx_engine.modules.security.audit.routes import leaves
+from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.egress.journal import Destination
-from nx_engine.modules.security.service import SecurityService, for_workspace
+from nx_engine.modules.security.service import SecurityService, for_workspace, keeper
 
 router = APIRouter()
 
@@ -444,3 +447,99 @@ def change_network_settings(body: NetworkSettingsChange) -> NetworkSettings:
     if body.certificate_file is not None:
         egress.set_certificate_file(body.certificate_file or None)
     return get_network_settings()
+
+
+# -- the key of the workspace ---------------------------------------------------------------- #
+#
+# These routes work while no workspace is open, because they are the way to open it.
+
+
+class WorkspaceKeyStatus(ContractModel):
+    is_open: bool
+    lock: WorkspaceLock | None
+    """Why the workspace cannot be opened, when the user can do something about it."""
+    detail: str | None
+    next_step: str | None
+    store: str
+    """The secret store of this computer, in words."""
+    key_is_saved: bool
+    """False when the user enters the recovery key at each start."""
+    recovery_key_made_at: UtcDatetime | None
+    """Empty until the user has saved a recovery key. Remind them."""
+
+
+class RecoveryKey(ContractModel):
+    """Shown once. The app does not keep it."""
+
+    recovery_key: str
+
+
+class RecoveryKeyEntry(ContractModel):
+    recovery_key: SecretStr = Field(max_length=200)
+
+
+class RecoveryKeyEnd(ContractModel):
+    last_group: str = Field(max_length=20)
+
+
+@router.get("/workspace-key")
+def read_workspace_key() -> WorkspaceKeyStatus:
+    """Say whether the workspace is open, and what it needs."""
+    kept = keeper()
+    problem = kept.problem
+    return WorkspaceKeyStatus(
+        is_open=kept.unlocked is not None,
+        lock=problem.reason if isinstance(problem, WorkspaceLockedError) else None,
+        detail=problem.detail if problem else None,
+        next_step=problem.next_step if problem else None,
+        store=kept.store.name,
+        key_is_saved=kept.unlocked is not None and kept.unlocked.key_is_saved,
+        recovery_key_made_at=kept.recovery_made_at,
+    )
+
+
+@router.post(
+    "/workspace-key/unlock-store",
+    openapi_extra=leaves_none("Opens the workspace and changes nothing in it."),
+)
+def unlock_store() -> WorkspaceKeyStatus:
+    """Ask the operating system to unlock its secret store, then open the workspace."""
+    keeper().unlock_store()
+    return _open_now()
+
+
+@router.post("/workspace-key/recover", openapi_extra=leaves("security.workspace_recovered"))
+def recover_workspace(body: RecoveryKeyEntry) -> WorkspaceKeyStatus:
+    """Open the workspace with its recovery key, and save the key on this computer."""
+    keeper().recover(body.recovery_key.get_secret_value())
+    return _open_now()
+
+
+@router.post(
+    "/workspace-key/recovery-key",
+    openapi_extra=leaves_none("The key counts only after it was confirmed."),
+)
+def make_recovery_key() -> RecoveryKey:
+    """Make a new recovery key and show it this once. The old one works until it is confirmed."""
+    return RecoveryKey(recovery_key=keeper().offer_recovery_key().reveal())
+
+
+@router.post(
+    "/workspace-key/recovery-key/confirm", openapi_extra=leaves("security.recovery_key_made")
+)
+def confirm_recovery_key(body: RecoveryKeyEnd) -> WorkspaceKeyStatus:
+    """The user typed the last group, so a copy exists. From now on the new key counts."""
+    kept = keeper()
+    if kept.unlocked is None:
+        kept.confirm_recovery_key(body.last_group)
+        return _open_now()
+    service = _service()
+    with db.session():  # no new key without its entry in the activity log
+        service.audit.record("security.recovery_key_made", "workspace", service.workspace_id)
+        kept.confirm_recovery_key(body.last_group)
+    return read_workspace_key()
+
+
+def _open_now() -> WorkspaceKeyStatus:
+    host.current().open(keeper().folder)
+    return read_workspace_key()
