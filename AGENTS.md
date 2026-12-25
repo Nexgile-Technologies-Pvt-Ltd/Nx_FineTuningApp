@@ -10,6 +10,7 @@ Read these before your first change: [docs/requirements.md](docs/requirements.md
 2. Read the whole issue, including the corner cases, and the requirement it quotes.
 3. Comment `Started` on the issue.
 4. If a task it depends on is not finished, build against that module's contract and fake. Do not wait.
+5. Until E01.1 is on `main`, start with plain files in your own folders: your contract in `engine/nx_engine/contracts/`, its fake in `engine/nx_engine/fakes/`, and their tests. Do not create root configuration files.
 
 ## Push to `main` often
 
@@ -66,3 +67,4 @@ Stop and ask only for these. Comment on the issue, add the label `needs-aryan`, 
 - Every change to data records an activity log entry.
 - Screens work with the keyboard, show loading, empty and error states, and never rely on colour alone.
 - The issue has a closing comment: what you built, the commands you ran, their results, and anything not run.
+- If a check needs a GPU, a system or an account that you do not have, leave its box open and the issue open. Add the label `needs-gpu` or `needs-aryan`, write "not run" with the reason, and take your next task.

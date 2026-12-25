@@ -63,6 +63,7 @@ Library versions are not listed here on purpose. Use the latest stable release w
 | `workers/trainer/`, `workers/mlx/` | Training workers | dev111 |
 | `server/` (R2) | Team server packaging | dev209 |
 | `sdk/` (R2) | Python SDK and command line | dev18 |
+| `docs/api/`, `tests/api/` | The API reference and its tests | dev18 |
 | `tests/acceptance/` | One folder for each acceptance scenario | See [ownership.md](ownership.md) |
 | `fixtures/` | Small made-up test data, always labelled as made up | Whoever adds it |
 
