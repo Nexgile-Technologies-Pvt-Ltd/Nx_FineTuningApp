@@ -196,17 +196,20 @@ def test_the_run_lets_go_of_the_files_that_the_registry_deleted(lab: Lab, choice
                 "digests": [f["digest"] for f in files],
             },
         )
-    until = time.monotonic() + 10
-    while service().row(run["id"]).result_files and time.monotonic() < until:
+    folder = service().folder(run["id"])
+    digests = [file["digest"].removeprefix("sha256:") for file in files]
+    until = time.monotonic() + 30
+    # The files go last, after the note about them, and in the copy of the run folder last of all.
+    while time.monotonic() < until and (
+        any(map(artifacts.exists, digests)) or list(folder.adapter.rglob("*.safetensors*"))
+    ):
         time.sleep(0.05)
     assert service().row(run["id"]).result_files == []
-    for file in files:
-        digest = file["digest"].removeprefix("sha256:")
+    for digest in digests:
         assert (RUN_FILES, run["id"]) not in [
             (u.object_type, u.object_id) for u in artifacts.users(digest)
         ]
         assert not artifacts.exists(digest), "nobody else used it"
-    folder = service().folder(run["id"])
     assert not list(folder.adapter.rglob("*.safetensors*"))
     assert folder.run_file.is_file() and folder.events.is_file(), "the run and its curves stay"
     assert lab.get(f"/runs/{run['id']}")["state"] == "succeeded"
