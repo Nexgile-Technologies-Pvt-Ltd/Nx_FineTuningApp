@@ -204,6 +204,7 @@ def test_what_to_know_about_the_terms_stands_beside_a_model_that_may_be_used(
     changed = "Sample: the terms changed, and this was there before, so it goes on."
 
     def warn(*args: Any, **options: Any) -> LicenceDecision:
+        assert options["route_id"] == model, "the gate knows which entry was there before"
         return replace(ask(*args, **options), warnings=(changed,))
 
     monkeypatch.setattr(world.catalogue, "licence_check", warn)

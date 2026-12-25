@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import random
+import threading
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
@@ -10,7 +12,7 @@ from typing import Any
 import pytest
 from nx_gateway.ids import new_id
 from nx_gateway.log import Result as GatewayResult
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from nx_engine.contracts.cost import GroupBy
 from nx_engine.contracts.router import DecisionFilter, Result, UsageGroup
@@ -18,6 +20,8 @@ from nx_engine.contracts.security import DataKind
 from nx_engine.fakes.pricing import SAMPLE_UNPRICED
 from nx_engine.modules.router import log_queries, log_sums
 from nx_engine.modules.router.log_history import DEFAULT_DAYS
+from nx_engine.modules.router.log_keeper import _Month
+from nx_engine.modules.router.log_sums import NAMES, locked, sums_of
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     DecisionRow,
@@ -201,6 +205,38 @@ def test_a_month_that_was_deleted_is_in_no_sum(world: World) -> None:
             keeper.delete(found)
             assert keeper.left_of(found) == []
     assert same_without_sums(world)
+
+
+def test_a_deletion_that_was_stopped_goes_on(world: World) -> None:
+    """The app ended when the entries were gone and their sums were not."""
+    fill(world, 60)
+    world.router.sums.catch_up()
+    keeper = world.router.log_keeper
+    [first, *_] = found = list(keeper.older_than(DataKind.LOG, NOW, project_id="project-0"))
+    with world.database.session() as session:
+        month = _Month.of(first)
+        session.execute(delete(DecisionRow).where(month.has(DecisionRow)))
+    again = list(keeper.older_than(DataKind.LOG, NOW, project_id="project-0"))
+    assert [it.id for it in again] == [it.id for it in found]
+    keeper.delete(first)
+    assert same_without_sums(world)
+
+
+def test_an_entry_that_goes_at_the_same_moment_counts_once(world: World) -> None:
+    fill(world, 40)
+    before = [world.router.usage(ALL, by=by) for by in ((), tuple(UsageGroup))]
+    adding = threading.Thread(target=world.router.sums.catch_up)
+    with world.database.session() as session:
+        locked(session)
+        adding.start()
+        time.sleep(0.3)
+        assert adding.is_alive(), "it waits until the entries have gone"
+        some = DecisionRow.position <= 5
+        session.execute(insert(LogHourRow).from_select(NAMES, sums_of(some)))
+        session.execute(delete(DecisionRow).where(some))
+    adding.join()
+    assert summed(world) == 40
+    assert [world.router.usage(ALL, by=by) for by in ((), tuple(UsageGroup))] == before
 
 
 def test_a_long_log_is_not_read_entry_by_entry(world: World) -> None:

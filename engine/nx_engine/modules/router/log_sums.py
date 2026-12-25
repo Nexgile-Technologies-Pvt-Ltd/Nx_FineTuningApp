@@ -71,9 +71,15 @@ def put_back(session: Session, which: ColumnElement[bool]) -> None:
 
 
 def _again(session: Session, which: ColumnElement[bool], sign: int) -> None:
-    done = session.get_one(GatewayRow, GATEWAY_ROW).summed_position
+    done = locked(session).summed_position
     if done:
         _add(session, which & (DecisionRow.position <= done), done, sign)
+
+
+def locked(session: Session) -> GatewayRow:
+    """Whoever adds up entries, changes them or takes them away holds this row until the end. On PostgreSQL, an
+    entry could otherwise go while it is being added up, and would count twice from then on."""
+    return session.get_one(GatewayRow, GATEWAY_ROW, with_for_update=True)
 
 
 class LogSums:
@@ -99,7 +105,7 @@ class LogSums:
         if last is None:
             return False
         with self._parts.session() as session:
-            gateway = session.get_one(GatewayRow, GATEWAY_ROW)
+            gateway = locked(session)
             new = DecisionRow.position.between(gateway.summed_position + 1, last)
             _add(session, new, last)
             gateway.summed_position = last

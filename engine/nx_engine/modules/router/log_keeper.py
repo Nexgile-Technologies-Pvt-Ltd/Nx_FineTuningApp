@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import AuditCategory, DataKind, StoredItem
 from nx_engine.modules.router.log_history import GROUP, forget_explanations
+from nx_engine.modules.router.log_sums import locked
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     DecisionRow,
@@ -103,6 +104,7 @@ class LogKeeper:
     def _delete_group(self, month: _Month) -> int:
         """Between two groups other writers get their turn."""
         with self._parts.session() as session:
+            locked(session)
             some = (
                 select(DecisionRow.position)
                 .where(month.has(DecisionRow), _has_ledger(session))
@@ -127,6 +129,7 @@ class LogKeeper:
 
     def _next(self, project_id: str, since: datetime) -> _Month | None:
         """The first month from this moment on in which something is stored."""
+        tables: tuple[_Table, ...] = (DecisionRow, LogHourRow, LogSumRow, ShadowAnswerRow)
         with self._parts.read_session() as session:
             first = [
                 session.scalar(
@@ -134,7 +137,7 @@ class LogKeeper:
                         table.project_id == project_id, table.at >= since
                     )
                 )
-                for table in (DecisionRow, LogHourRow, ShadowAnswerRow)
+                for table in tables
             ]
         found = [at for at in first if at is not None]
         return _Month(project_id, _start_of_month(min(found))) if found else None

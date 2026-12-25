@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import RouterError
 from nx_engine.contracts.security import AuditCategory
-from nx_engine.modules.router.log_sums import NAMES, sums_of, take_out
+from nx_engine.modules.router.log_sums import NAMES, locked, sums_of, take_out
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     DecisionRow,
@@ -117,7 +117,7 @@ class LogHistory:
 
     def _summarise_group(self, limit: datetime) -> int:
         with self._parts.session() as session:
-            handed_over = session.get_one(GatewayRow, GATEWAY_ROW).ledger_position
+            handed_over = locked(session).ledger_position
             # An entry waits until the ledger has it. Otherwise its cost would be lost.
             too_old = (DecisionRow.at < limit) & (DecisionRow.position <= handed_over)
             # The database refuses the whole group when one entry in it is under a legal hold.

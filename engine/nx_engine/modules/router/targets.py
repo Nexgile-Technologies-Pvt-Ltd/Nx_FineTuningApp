@@ -398,7 +398,8 @@ class Targets:
             else catalogue.Purpose.BASE
         )
         try:
-            decision = self._parts.catalogue.licence_check(row.model_id, purpose)
+            # A model that was here before its terms changed goes on, and a new one does not.
+            decision = self._parts.catalogue.licence_check(row.model_id, purpose, route_id=row.id)
         except Exception:
             log.exception("The licence check could not run")
             reason = "The licence of this model could not be checked, so it is not used."
