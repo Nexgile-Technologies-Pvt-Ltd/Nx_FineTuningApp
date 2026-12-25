@@ -1,6 +1,8 @@
 import { defineFeature } from '../../app/feature';
 import { CaptureScreen } from './CaptureScreen';
 import { ImportScreen } from './ImportScreen';
+import { SampleScreen } from './SampleScreen';
+import { SamplesScreen } from './SamplesScreen';
 import { TraceScreen } from './TraceScreen';
 import { TracesScreen } from './TracesScreen';
 
@@ -11,6 +13,8 @@ export default defineFeature({
     { path: '/traces', title: 'Agent traces', screen: TracesScreen },
     { path: '/traces/capture', title: 'Capture', screen: CaptureScreen },
     { path: '/traces/import', title: 'Import traces', screen: ImportScreen },
+    { path: '/traces/samples', title: 'Samples of traces', screen: SamplesScreen },
+    { path: '/traces/samples/:sampleId', title: 'Sample of traces', screen: SampleScreen },
     { path: '/traces/items/:traceId', title: 'Trace', screen: TraceScreen },
   ],
 });

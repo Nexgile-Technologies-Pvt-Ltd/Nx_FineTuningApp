@@ -1,7 +1,7 @@
 /** The words that the screens of traces share. */
 import type { Schemas } from '@nexgile/api-client';
-import { formatNumber, KeyValueList, StatusLabel } from '@nexgile/ui';
-import type { LeftOut, Message, Origin, State } from './requests';
+import { formatNumber, KeyValueList, plural, StatusLabel } from '@nexgile/ui';
+import type { Assigned, LeftOut, Message, Origin, Side, State } from './requests';
 
 /** The day in the time zone of this computer, such as "Dec 25, 2026". */
 export function formatDay(iso: string): string {
@@ -30,6 +30,39 @@ export const ORIGINS: Record<Origin, string> = {
   braintrust: 'Braintrust',
   opentelemetry: 'OpenTelemetry',
 };
+
+/** What a conversation may be used for. */
+export const SIDES: Record<Side, string> = {
+  free: 'Free',
+  training: 'For training',
+  testing: 'For testing',
+  kept_out: 'Kept out',
+};
+
+export function SideLabel({ side }: { side: Side }) {
+  const tone = side === 'kept_out' ? 'warn' : side === 'free' ? 'quiet' : 'info';
+  return <StatusLabel tone={tone}>{SIDES[side]}</StatusLabel>;
+}
+
+const conversations = (count: number) => plural(count, 'conversation', 'conversations');
+
+/** What happened after somebody chose cases for training or for testing. */
+export function assignedInWords(done: Assigned, side: 'training' | 'testing'): string {
+  const other = side === 'training' ? 'testing' : 'training';
+  const said = [];
+  if (done.assigned > 0) {
+    const copies =
+      done.copies > 0 ? `, and ${plural(done.copies, 'near copy', 'near copies')}` : '';
+    said.push(`${conversations(done.assigned)}${copies}: now for ${side}.`);
+  }
+  if (done.already > 0) said.push(`${conversations(done.already)}: for ${side} before.`);
+  if (done.taken > 0) {
+    said.push(
+      `${conversations(done.taken)}: left as they are, because they are for ${other} or kept out.`,
+    );
+  }
+  return said.join(' ') || 'Nothing was changed.';
+}
 
 export const CONSENT: Record<Schemas['ConsentBasis'], string> = {
   request: 'The request itself said yes',

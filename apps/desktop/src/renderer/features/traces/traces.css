@@ -36,3 +36,43 @@
   gap: var(--nx-4) var(--nx-5);
   align-items: end;
 }
+
+.traces-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+}
+
+.traces-views {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-views > li {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--nx-3);
+}
+
+.traces-scroll {
+  overflow-x: auto;
+}
+
+.traces-numbers {
+  border-collapse: collapse;
+}
+
+.traces-numbers :is(th, td) {
+  padding: var(--nx-1) var(--nx-4) var(--nx-1) 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.traces-numbers th[scope='row'] {
+  font-weight: inherit;
+  text-align: start;
+}

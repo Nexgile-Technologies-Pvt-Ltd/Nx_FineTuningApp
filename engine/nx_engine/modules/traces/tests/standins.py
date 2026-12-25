@@ -14,6 +14,7 @@ from nx_engine.contracts.traces import TracesError
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.fakes.projects import FakeProjects
+from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.router import FakeRouter
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.traces.capture import CaptureChoice
@@ -104,6 +105,7 @@ class World:
         self.security = FakeSecurity()
         self.projects = FakeProjects()
         self.router = FakeRouter()
+        self.versions = FakeRegistry()
         self.cleaner = SimpleCleaner()
         self.jobs = RecordedJobs()
         self.time = START + timedelta(minutes=5)
@@ -115,6 +117,7 @@ class World:
             security=self.security,
             projects=lambda: self.projects,
             router=lambda: self.router,
+            versions=lambda: self.versions,
             cleaner=self.cleaner,
             jobs=self.jobs,
             now=lambda: self.time,

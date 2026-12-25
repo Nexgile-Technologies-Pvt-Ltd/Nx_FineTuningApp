@@ -64,6 +64,67 @@ export const summary = (id: string, question: string, more: object = {}) => ({
   consent: 'request',
   keep_until: '2026-12-02T09:00:00Z',
   is_text_only: true,
+  case_id: `case-of-${id}`,
+  side: 'free',
+  ...more,
+});
+
+const NONE = { free: 0, training: 0, testing: 0, kept_out: 0 };
+export const counts = (more: object = {}) => ({ ...NONE, ...more });
+
+export const overview = (more: object = {}) => ({
+  here: NONE,
+  used: NONE,
+  gone: NONE,
+  agents: [],
+  not_compared: 0,
+  ...more,
+});
+
+export const oneCase = (more: object = {}) => ({
+  id: 'case-of-trace-1',
+  side: 'free',
+  side_at: null,
+  side_by: null,
+  used_at: null,
+  used_by: null,
+  copies: 0,
+  can_change: true,
+  ...more,
+});
+
+export const NO_CHOICES = { models: [], versions: [], lines: [], tasks: [] };
+
+const ANY = {
+  agent_id: null,
+  model: null,
+  version_id: null,
+  line_id: null,
+  task: null,
+  since: null,
+  until: null,
+  states: [],
+  origins: [],
+  sides: [],
+};
+export const filter = (more: object = {}) => ({ ...ANY, ...more });
+
+export const sample = (more: object = {}) => ({
+  id: 'sample-1',
+  filter: filter({ states: ['failed'] }),
+  size: 4,
+  count: 4,
+  balance_by: 'agent',
+  seed: 7,
+  available: 90,
+  copies: 3,
+  parts: [
+    { value: AGENT, name: 'Sample: Claims agent', available: 88, taken: 2 },
+    { value: 'agent-2', name: 'Sample: Travel agent', available: 2, taken: 2 },
+  ],
+  explanation: '“Sample: Claims agent” has 98% of the free cases, and 50% of the sample.',
+  made_by: 'Sample Person',
+  made_at: '2026-11-03T09:00:00Z',
   ...more,
 });
 

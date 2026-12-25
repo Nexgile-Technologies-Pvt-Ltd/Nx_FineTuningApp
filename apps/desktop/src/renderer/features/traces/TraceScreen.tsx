@@ -17,6 +17,7 @@ import { Link, useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
 import { address, NoProject, projectOf } from './project';
 import { deleteTrace, loadTrace, type TraceDetails } from './requests';
+import { SideCard } from './SideCard';
 import { CONSENT, formatDay, formatSeconds, ORIGINS, Said, StateLabel } from './words';
 import './traces.css';
 
@@ -89,6 +90,7 @@ function Trace({ trace, projectId }: { trace: TraceDetails; projectId: string })
           </ol>
         </Card>
       )}
+      <SideCard caseId={trace.case_id} projectId={projectId} />
       <Card title="About it">
         <KeyValueList
           items={[

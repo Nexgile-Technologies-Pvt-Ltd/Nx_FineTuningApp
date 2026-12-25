@@ -68,16 +68,17 @@ it('lists the traces, and says what was not stored', async () => {
   const row = (await screen.findByText('SAMPLE: Two?')).closest('[role="row"]') as HTMLElement;
   expect(within(row).getByText('No answer')).toBeTruthy();
   expect(screen.getAllByText('Called a tool')).toHaveLength(1);
-  expect(screen.getAllByText('Dec 2, 2026')).toHaveLength(3);
   expect(await screen.findByText('4 requests were not stored')).toBeTruthy();
   expect(screen.getByText('No consent').parentElement?.textContent).toContain('3');
 
   choose('State', 'failed');
+  press('More filters');
   choose('From', 'langfuse');
   choose('Agent', AGENT);
   await waitFor(() => {
     const last = calls.filter((it) => it.call === 'GET /items').at(-1);
-    expect(last?.query.toString()).toContain('state=failed&origin=langfuse');
+    expect(last?.query.getAll('state')).toEqual(['failed']);
+    expect(last?.query.getAll('origin')).toEqual(['langfuse']);
     expect(last?.query.get('agent_id')).toBe(AGENT);
   });
 });

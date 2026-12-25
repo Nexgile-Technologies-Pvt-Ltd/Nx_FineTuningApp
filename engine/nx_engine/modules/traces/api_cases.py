@@ -51,16 +51,21 @@ class CaseFilter(ContractModel):
     sides: list[TraceSide] = Limits(default_factory=list)
 
 
+class TraceChoice(ContractModel):
+    id: str
+    name: str
+
+
 class FilterChoices(ContractModel):
     """What the stored traces of a project have, the most frequent first."""
 
     models: list[str]
-    version_ids: list[str]
-    line_ids: list[str]
+    versions: list[TraceChoice]
+    lines: list[TraceChoice]
     tasks: list[str]
 
 
-class NewTraceView(ContractModel):
+class NewSavedTraceView(ContractModel):
     project_id: Id
     name: Annotated[str, Limits(min_length=1, max_length=LONGEST_NAME)]
     filter: CaseFilter
@@ -68,7 +73,7 @@ class NewTraceView(ContractModel):
     """The last so many days, counted from when somebody opens the view."""
 
 
-class TraceView(ContractModel):
+class SavedTraceView(ContractModel):
     id: str
     name: str
     filter: CaseFilter
@@ -189,23 +194,26 @@ class SampledCase(ContractModel):
 @router.get("/choices", openapi_extra=LOOK)
 def list_filter_choices(project_id: Id) -> FilterChoices:
     """The models, versions, lines and tasks to filter by."""
-    found = service().reading.choices(project_id)
+    here = service()
+    found = here.reading.choices(project_id)
+    versions = here.names.of_versions(project_id, found["version_id"])
+    lines = here.names.of_lines(project_id)
     return FilterChoices(
         models=found["model"],
-        version_ids=found["version_id"],
-        line_ids=found["line_id"],
+        versions=[TraceChoice(id=it, name=versions.get(it, it)) for it in found["version_id"]],
+        lines=[TraceChoice(id=it, name=lines.get(it, it)) for it in found["line_id"]],
         tasks=found["task"],
     )
 
 
 @router.get("/views", openapi_extra=LOOK)
-def list_trace_views(project_id: Id) -> list[TraceView]:
+def list_trace_views(project_id: Id) -> list[SavedTraceView]:
     """The saved filters of a project, by name."""
     return [_view(row) for row in service().views.rows(project_id)]
 
 
 @router.put("/views", openapi_extra={"x-right": "build", "x-audit": ["traces.view_saved"]})
-def save_trace_view(body: NewTraceView) -> TraceView:
+def save_trace_view(body: NewSavedTraceView) -> SavedTraceView:
     """Keep a filter for everybody in the project. The same name again changes that view."""
     choice = ViewChoice(name=body.name, where=_where(body.filter), last_days=body.last_days)
     return _view(service().views.save(body.project_id, choice))
@@ -229,7 +237,7 @@ def count_cases(project_id: Id) -> CaseOverview:
     """How many cases are free, for training and for testing."""
     here = service()
     found: CaseNumbers = here.cases.numbers(project_id)
-    names = _agent_names(project_id)
+    names = here.names.of_agents(project_id)
     return CaseOverview(
         here=_counts(found.here),
         used=_counts(found.used),
@@ -280,8 +288,7 @@ def change_side_of_case(case_id: Id, body: OtherSide) -> TraceCase:
 @router.get("/samples", openapi_extra=LOOK)
 def list_trace_samples(project_id: Id) -> list[TraceSample]:
     """The last 100 samples of a project, the newest first."""
-    names = _agent_names(project_id)
-    return [_sample(row, names) for row in service().samples.rows(project_id)]
+    return [_sample(row) for row in service().samples.rows(project_id)]
 
 
 @router.post("/samples", openapi_extra={"x-right": "build", "x-audit": ["traces.sample_made"]})
@@ -290,15 +297,13 @@ def make_trace_sample(body: NewTraceSample) -> TraceSample:
     wish = SampleWish(
         where=_where(body.filter), size=body.size, balance_by=body.balance_by, seed=body.seed
     )
-    row = service().samples.make(body.project_id, wish)
-    return _sample(row, _agent_names(body.project_id))
+    return _sample(service().samples.make(body.project_id, wish))
 
 
 @router.get("/samples/{sample_id}", openapi_extra=LOOK)
 def get_trace_sample(sample_id: Id) -> TraceSample:
     """How a sample was made, and what it took."""
-    row = service().samples.row(sample_id)
-    return _sample(row, _agent_names(row.project_id))
+    return _sample(service().samples.row(sample_id))
 
 
 @router.get("/samples/{sample_id}/cases", openapi_extra=READ)
@@ -353,8 +358,8 @@ def _filter(where: TraceFilter) -> CaseFilter:
     )
 
 
-def _view(row: ViewRow) -> TraceView:
-    return TraceView(
+def _view(row: ViewRow) -> SavedTraceView:
+    return SavedTraceView(
         id=row.id,
         name=row.name,
         filter=_filter(service().views.filter_of(row)),
@@ -382,11 +387,13 @@ def _case(found: CaseGroup) -> TraceCase:
     )
 
 
-def _sample(row: SampleRow, names: Mapping[str, str]) -> TraceSample:
+def _sample(row: SampleRow) -> TraceSample:
+    values = [part["value"] for part in row.parts]
+    names = service().names.of_parts(row.project_id, row.balance_by, values)
     parts = [
         TraceSamplePart(
             value=part["value"],
-            name=names.get(part["value"], part["value"]),
+            name=names[part["value"]],
             available=part["available"],
             taken=part["taken"],
         )
@@ -406,7 +413,3 @@ def _sample(row: SampleRow, names: Mapping[str, str]) -> TraceSample:
         made_by=row.made_by,
         made_at=row.made_at,
     )
-
-
-def _agent_names(project_id: str) -> dict[str, str]:
-    return {it.agent_id: it.agent_name for it in service().agents(project_id)}

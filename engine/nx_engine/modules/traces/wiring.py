@@ -8,6 +8,7 @@ from typing import Any, Protocol, cast
 
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.traces import Traces
@@ -89,6 +90,7 @@ def connect() -> TracesService:
             security=registry.get(Security),
             projects=lambda: registry.get(Projects),
             router=lambda: _router(),
+            versions=lambda: registry.get(Registry),
             cleaner=CurationCleaner(),
             jobs=_Jobs(),
             now=utc_now,

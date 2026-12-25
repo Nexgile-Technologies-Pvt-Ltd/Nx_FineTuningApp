@@ -22,6 +22,7 @@ from nx_engine.modules.traces.filters import Views
 from nx_engine.modules.traces.forgetting import Forgetting
 from nx_engine.modules.traces.imports.work import Imports
 from nx_engine.modules.traces.models import TraceRow
+from nx_engine.modules.traces.names import Names
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
 from nx_engine.modules.traces.reading import Reading
@@ -39,6 +40,7 @@ class TracesService:
         self.cases = Cases(ports)
         self.samples = Samples(ports, self.cases)
         self.views = Views(ports)
+        self.names = Names(ports, self.capture)
         self._taker = Taker(ports, self.capture, digests, self.forgetting)
         self.imports = Imports(ports, self.capture, digests)
         self.of_a_project = TracesOfAProject(self.reading, self.forgetting, self.imports)

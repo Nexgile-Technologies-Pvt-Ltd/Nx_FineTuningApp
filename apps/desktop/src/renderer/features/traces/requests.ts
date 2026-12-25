@@ -16,6 +16,17 @@ export type ImportFile = Schemas['ImportFile'];
 export type ImportSettings = Schemas['TraceImportSettings'];
 export type ImportTrial = Schemas['ImportTrial'];
 export type TraceImport = Schemas['TraceImport'];
+export type Side = Schemas['TraceSide'];
+export type Filter = Schemas['CaseFilter-Input'];
+export type Choices = Schemas['FilterChoices'];
+export type View = Schemas['SavedTraceView'];
+export type Overview = Schemas['CaseOverview'];
+export type SideCounts = Schemas['SideCounts'];
+export type Assigned = Schemas['CasesAssigned'];
+export type Case = Schemas['TraceCase'];
+export type Sample = Schemas['TraceSample'];
+export type SampledCase = Schemas['SampledCase'];
+export type BalanceBy = Schemas['BalanceBy'];
 
 export function loadAgents(projectId: string, signal: AbortSignal) {
   return unwrap(
@@ -44,28 +55,95 @@ export function loadNumbers(projectId: string, agentId: string | null, signal: A
   );
 }
 
-export interface Wanted {
-  projectId: string;
-  agentId: string | null;
-  state: State | null;
-  origin: Origin | null;
-}
+type At = { cursor: string | null; limit: number; signal: AbortSignal };
 
 export async function loadTraces(
-  wanted: Wanted,
-  at: { cursor: string | null; limit: number; signal: AbortSignal },
+  projectId: string,
+  filter: Filter,
+  at: At,
 ): Promise<Page<TraceSummary>> {
+  const { states, origins, sides, ...one } = filter;
+  const given = Object.fromEntries(Object.entries(one).filter(([, value]) => value));
   const { items, next_cursor } = await unwrap(
     engine.GET('/api/v1/traces/items', {
       params: {
         query: {
-          project_id: wanted.projectId,
+          project_id: projectId,
           limit: at.limit,
           ...(at.cursor ? { cursor: at.cursor } : {}),
-          ...(wanted.agentId ? { agent_id: wanted.agentId } : {}),
-          ...(wanted.state ? { state: [wanted.state] } : {}),
-          ...(wanted.origin ? { origin: [wanted.origin] } : {}),
+          ...given,
+          ...(states?.length ? { state: states } : {}),
+          ...(origins?.length ? { origin: origins } : {}),
+          ...(sides?.length ? { side: sides } : {}),
         },
+      },
+      signal: at.signal,
+    }),
+  );
+  return { items, nextCursor: next_cursor ?? null };
+}
+
+const inProject = (projectId: string) => ({ params: { query: { project_id: projectId } } });
+
+export function loadChoices(projectId: string, signal: AbortSignal) {
+  return unwrap(engine.GET('/api/v1/traces/choices', { ...inProject(projectId), signal }));
+}
+
+export function loadViews(projectId: string, signal: AbortSignal) {
+  return unwrap(engine.GET('/api/v1/traces/views', { ...inProject(projectId), signal }));
+}
+
+export function saveView(view: Schemas['NewSavedTraceView']) {
+  return unwrap(engine.PUT('/api/v1/traces/views', { body: view }));
+}
+
+export function deleteView(viewId: string) {
+  return unwrap(
+    engine.DELETE('/api/v1/traces/views/{view_id}', { params: { path: { view_id: viewId } } }),
+  );
+}
+
+export function loadOverview(projectId: string, signal: AbortSignal) {
+  return unwrap(engine.GET('/api/v1/traces/cases', { ...inProject(projectId), signal }));
+}
+
+export function assignCases(body: Schemas['SideForCases']) {
+  return unwrap(engine.POST('/api/v1/traces/cases/side', { body }));
+}
+
+const oneCase = (caseId: string) => ({ params: { path: { case_id: caseId } } });
+
+export function loadCase(caseId: string, signal: AbortSignal) {
+  return unwrap(engine.GET('/api/v1/traces/cases/{case_id}', { ...oneCase(caseId), signal }));
+}
+
+export function changeSide(caseId: string, body: Schemas['OtherSide']) {
+  return unwrap(engine.PUT('/api/v1/traces/cases/{case_id}/side', { ...oneCase(caseId), body }));
+}
+
+export function loadSamples(projectId: string, signal: AbortSignal) {
+  return unwrap(engine.GET('/api/v1/traces/samples', { ...inProject(projectId), signal }));
+}
+
+export function makeSample(body: Schemas['NewTraceSample']) {
+  return unwrap(engine.POST('/api/v1/traces/samples', { body }));
+}
+
+export function loadSample(sampleId: string, signal: AbortSignal) {
+  return unwrap(
+    engine.GET('/api/v1/traces/samples/{sample_id}', {
+      params: { path: { sample_id: sampleId } },
+      signal,
+    }),
+  );
+}
+
+export async function loadSampledCases(sampleId: string, at: At): Promise<Page<SampledCase>> {
+  const { items, next_cursor } = await unwrap(
+    engine.GET('/api/v1/traces/samples/{sample_id}/cases', {
+      params: {
+        path: { sample_id: sampleId },
+        query: { limit: at.limit, ...(at.cursor ? { cursor: at.cursor } : {}) },
       },
       signal: at.signal,
     }),
