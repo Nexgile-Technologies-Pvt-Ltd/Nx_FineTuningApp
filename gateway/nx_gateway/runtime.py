@@ -71,6 +71,9 @@ class Runtime:
         self.masker.know([token])
         self.is_leaving = False
         """Another gateway takes over. Each answer asks its caller to connect anew."""
+        self.waits_for_keys = False
+        """It started again with the settings of its file, and keys never get to the disk. The
+        engine sends them."""
         self._token = token
         self._knows_budgets = False
         self._secrets: dict[str, SecretStr] = {}
@@ -109,6 +112,7 @@ class Runtime:
         self._keys = {key.digest: key for key in settings.keys}
         self.limits.keep(settings.keys)
         self._secrets = dict(bundle.secrets)
+        self.waits_for_keys = False
         self.masker.know([self._token, *(s.get_secret_value() for s in self._secrets.values())])
         self.settings, self.book = settings, Book(settings)
 

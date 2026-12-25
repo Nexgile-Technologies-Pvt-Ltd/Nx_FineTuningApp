@@ -43,6 +43,7 @@ async def serve(token: str, folder: Path) -> None:
     file = SettingsFile(folder, token)
     if (settings := file.load()) is not None:
         runtime.apply(Bundle(settings=settings))
+        runtime.waits_for_keys = any(target.secret is not None for target in settings.targets)
         listener.want(settings.listen)
     await runtime.log.open(Journal(folder / "log", runtime.log.instance))
     runtime.recover()

@@ -73,6 +73,7 @@ class Control:
                 "pid": os.getpid(),
                 "instance": log.instance,
                 "settings_revision": self.runtime.settings.revision,
+                "waits_for_keys": self.runtime.waits_for_keys,
                 "waiting_entries": log.waiting,
                 "lost_entries": log.lost,
                 "log_problem": log.problem,

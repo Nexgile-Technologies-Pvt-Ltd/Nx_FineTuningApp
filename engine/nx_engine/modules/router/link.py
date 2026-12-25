@@ -185,10 +185,13 @@ class GatewayLink:
             )
         # It answers requests, and still something can be wrong with the latest settings.
         problem = self._problem
+        state, reason = GatewayState(found["state"]), problem or found["reason"]
+        if found.get("waits_for_keys") and state is GatewayState.RUNNING and problem is None:
+            state, reason = GatewayState.STARTING, "The gateway gets the keys of the models."
         return GatewayStatus(
-            state=GatewayState(found["state"]),
+            state=state,
             address=address,
-            reason=problem or found["reason"],
+            reason=reason,
             next_step=_KEEPS_TRYING if problem else found["next_step"],
             network_access=found["network_access"],
             added_ms_p50=found["added_ms_p50"],

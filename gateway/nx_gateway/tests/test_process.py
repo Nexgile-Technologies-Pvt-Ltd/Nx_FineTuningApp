@@ -181,6 +181,10 @@ def test_it_goes_on_without_the_engine_and_after_its_own_restart(
     assert again.until("running")["settings_revision"] == 7
     # The key of the service was only in memory, and the caller gets a clear answer.
     assert ask(port).json()["error"]["code"] == "router.model_key_missing"
+    assert again.status()["waits_for_keys"] is True
+    again.control.put("/control/settings", json=bundle(port, revision=7))
+    assert again.status()["waits_for_keys"] is False
+    assert ask(port).json()["error"]["code"] != "router.model_key_missing"
 
 
 def test_settings_changed_by_hand_are_not_used(start: Callable[[], Process]) -> None:

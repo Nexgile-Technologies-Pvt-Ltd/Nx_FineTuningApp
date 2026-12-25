@@ -73,7 +73,8 @@ def test_from_the_request_to_the_score(world: World, pair: Pair) -> None:
     assert all(f"first {ANSWERED}" in text and "second" not in text for text in answers)
 
     until(lambda: pair.results(shadow).scores.pairs == 3)
-    assert len(pair.second.asked) == 3
+    # More when one had to give way to the next real request and was asked again.
+    assert len(pair.second.asked) >= 3
     until(lambda: pair.results(shadow).without_cost == 0)
     results = pair.results(shadow)
     (costs,) = results.costs
