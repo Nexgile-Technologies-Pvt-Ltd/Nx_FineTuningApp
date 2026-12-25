@@ -1,0 +1,72 @@
+"""The real module and its stand-in keep the same promises."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from nx_engine.contracts.monitoring import (
+    CheckState,
+    LineNotWatchedError,
+    Monitoring,
+    NothingToCheckError,
+    WatchState,
+)
+from nx_engine.core.ids import new_id
+from nx_engine.fakes.monitoring import FakeMonitoring
+from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
+
+from .support import GOOD, World
+
+
+def _real(tmp_path: Path) -> Monitoring:
+    world = World(tmp_path / "test.db")
+    world.tick()
+    world.check(*GOOD)
+    return world.service
+
+
+def _fake(tmp_path: Path) -> Monitoring:
+    return FakeMonitoring()
+
+
+@pytest.fixture(params=[_real, _fake], ids=["real", "fake"])
+def monitoring(request: pytest.FixtureRequest, tmp_path: Path) -> Monitoring:
+    make: Callable[[Path], Monitoring] = request.param
+    return make(tmp_path)
+
+
+def test_it_is_the_contract(monitoring: Monitoring) -> None:
+    assert isinstance(monitoring, Monitoring)
+
+
+def test_a_line_that_was_checked_is_fine_and_shows_its_next_check(monitoring: Monitoring) -> None:
+    watch = monitoring.watch(CLAIMS_LINE_ID)
+    assert watch.state is WatchState.FINE
+    assert watch.next_check_at is not None
+    assert watch.last is not None and watch.last.state is CheckState.FINE
+    assert monitoring.checks(CLAIMS_LINE_ID)[0] == watch.last
+    assert list(monitoring.alerts(line_id=CLAIMS_LINE_ID)) == []
+
+
+def test_a_line_without_a_live_version(monitoring: Monitoring) -> None:
+    watch = monitoring.watch(FRAUD_LINE_ID)
+    assert (watch.state, watch.next_check_at) == (WatchState.NO_LIVE_VERSION, None)
+    with pytest.raises(NothingToCheckError):
+        monitoring.check_now(FRAUD_LINE_ID)
+
+
+def test_an_unknown_line(monitoring: Monitoring) -> None:
+    with pytest.raises(LineNotWatchedError):
+        monitoring.watch(new_id())
+
+
+def test_a_check_now_waits_and_is_not_added_twice(monitoring: Monitoring) -> None:
+    [first] = monitoring.check_now(CLAIMS_LINE_ID)
+    [second] = monitoring.check_now(CLAIMS_LINE_ID)
+    assert first.id == second.id
+    assert (first.state, first.by_hand) == (CheckState.WAITING, True)
+    running = monitoring.watch(CLAIMS_LINE_ID).running
+    assert running is not None and running.id == first.id
