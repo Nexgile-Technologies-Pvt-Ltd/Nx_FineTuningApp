@@ -13,10 +13,8 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import TracebackType
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from pydantic_monty import Monty, MontyError, ResourceLimits  # type: ignore[import-not-found]
+from pydantic_monty import CollectString, Monty, MontyError, ResourceLimits
 
 SECONDS = 5.0
 MEMORY = 128 * 1024 * 1024
@@ -54,12 +52,6 @@ class Sandbox:
 
     def run(self, code: str, inputs: Mapping[str, object]) -> SandboxResult:
         """The value of the last expression. Each run starts with an empty memory."""
-        try:
-            from pydantic_monty import CollectString, MontyError
-        except ImportError:
-            raise SandboxError(
-                "This version of the app has no closed-off place to run code."
-            ) from None
         printed = CollectString()
         try:
             with self._workers().checkout(limits=self._limits) as session:
@@ -99,8 +91,6 @@ class Sandbox:
         self.close()
 
     def _workers(self) -> Monty:
-        from pydantic_monty import Monty
-
         with self._lock:
             if self._pool is None:
                 # The second limit is for a process that does not answer at all.
