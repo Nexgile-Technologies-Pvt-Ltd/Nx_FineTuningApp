@@ -72,3 +72,47 @@ class LogRow(Base):
     reason: Mapped[str | None]
     details: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
     at: Mapped[datetime]
+
+
+class RunRow(Base):
+    """One line of the run log as a person reads it: a run from its start to its end, or one note.
+
+    The entries in `projects_log` are never changed. This row sums up those with the same `run_id`,
+    so that a log with 100,000 of them still opens and filters at once.
+    """
+
+    __tablename__ = "projects_runs"
+    __table_args__ = (
+        sa.UniqueConstraint("line_id", "run_id"),
+        sa.Index(None, "line_id", "id"),
+        sa.Index(None, "line_id", "stage", "id"),
+        sa.Index(None, "line_id", "outcome", "id"),
+        sa.Index(None, "outcome"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(sa.ForeignKey(LineRow.id, ondelete="CASCADE"))
+    run_id: Mapped[str | None]
+    stage: Mapped[str]
+    summary: Mapped[str]
+    trigger_kind: Mapped[str]
+    trigger_name: Mapped[str]
+    outcome: Mapped[str]
+    job_id: Mapped[str | None]
+    result_path: Mapped[str | None]
+    reason: Mapped[str | None]
+    started_at: Mapped[datetime]
+    changed_at: Mapped[datetime]
+    """When the entry happened that says how the run stands. Notes do not count."""
+    ended_at: Mapped[datetime | None]
+
+
+class SessionRow(Base):
+    """One time that the workspace was open. The log uses it to say when the app was closed."""
+
+    __tablename__ = "projects_sessions"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    opened_at: Mapped[datetime]
+    closed_at: Mapped[datetime | None]
+    """Empty after a crash."""

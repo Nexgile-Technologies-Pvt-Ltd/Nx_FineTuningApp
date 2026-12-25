@@ -37,18 +37,23 @@ from nx_engine.contracts.projects import (
     WrongNameError,
 )
 from nx_engine.contracts.security import Audit, AuditResult
-from nx_engine.core import db, registry
+from nx_engine.core import db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
-from . import names
-from .models import LineRow, LogRow, ProjectRow
+from . import names, pipeline, run_log
+from .models import LineRow, LogRow, ProjectRow, RunRow
 
 log = logging.getLogger(__name__)
 
 Participant = LineParticipant | ProjectParticipant
 
 STAGES = list(Stage)
+
+LOGGED = "projects.run_logged"
+"""Data: `line_id`, `project_id`, `stage`, `outcome`, `run_id`."""
+CHANGED = "projects.changed"
+"""A project or a line was added, changed, archived or deleted. Data: `project_id`, `line_id`, `action`."""
 
 
 class DataFolderError(ProjectsError):
@@ -94,6 +99,23 @@ def create() -> ProjectsService:
     return ProjectsService(audit=lambda: registry.get(Audit))
 
 
+_session: str | None = None
+
+
+def start() -> None:
+    """Runs when a workspace opens."""
+    global _session
+    _session = run_log.app_opened()
+
+
+def stop() -> None:
+    """Runs before a workspace closes."""
+    global _session
+    if _session is not None:
+        run_log.app_closes(_session)
+        _session = None
+
+
 class ProjectsService:
     """The class behind the contract `Projects`. The screens use the other methods too."""
 
@@ -136,30 +158,25 @@ class ProjectsService:
     def log(self, line_id: str, event: LineEvent) -> LogEntry:
         with db.session() as session:
             line = _line_row(session, line_id)
-            row = LogRow(
-                id=new_id(),
-                line_id=line.id,
-                project_id=line.project_id,
-                stage=event.stage.value,
-                summary=event.summary,
-                trigger_kind=event.trigger.kind.value,
-                trigger_name=event.trigger.name,
-                outcome=event.outcome.value,
-                run_id=event.run_id,
-                job_id=event.job_id,
-                result_path=event.result_path,
-                reason=event.reason,
-                details=dict(event.details),
-                at=event.at or utc_now(),
-            )
-            session.add(row)
+            row = run_log.add(session, line, event)
             # The line has reached a stage as soon as work in it has started. It never goes
             # back: training again does not undo that a version is live.
             works = event.outcome in (Outcome.STARTED, Outcome.SUCCEEDED)
             if works and STAGES.index(event.stage) > STAGES.index(Stage(line.stage)):
                 line.stage = event.stage.value
                 line.updated_at = utc_now()
-            return _entry(row)
+            entry = _entry(row)
+            events.publish(
+                LOGGED,
+                {
+                    "line_id": line.id,
+                    "project_id": line.project_id,
+                    "stage": event.stage.value,
+                    "outcome": event.outcome.value,
+                    "run_id": event.run_id,
+                },
+            )
+        return entry
 
     def register(self, participant: Participant) -> None:
         with self._lock:
@@ -391,6 +408,23 @@ class ProjectsService:
                 f"“{item.name}” is only partly deleted. The part “{module}” could not finish. {reason}"
             ) from error
 
+    # --- How far a line is ---------------------------------------------------------------------
+
+    def pipeline(self, line_id: str) -> list[pipeline.StageReport]:
+        """The eight stages, as their modules see them now."""
+        self.get_line(line_id)
+        return pipeline.report(line_id, self._of_lines())
+
+    def runs(self, line_id: str, page: PageRequest, wanted: run_log.RunFilter) -> Page[RunRow]:
+        """The run log, newest first."""
+        self.get_line(line_id)
+        return run_log.runs(line_id, page, wanted)
+
+    def run_entries(self, line_id: str, run: str) -> list[LogEntry]:
+        """Everything that was logged about one run, oldest first."""
+        self.get_line(line_id)
+        return [_entry(row) for row in run_log.entries(line_id, run)]
+
     # --- Helpers -------------------------------------------------------------------------------
 
     def participants(self) -> list[Participant]:
@@ -419,6 +453,9 @@ class ProjectsService:
             project_id=row.project_id if isinstance(row, LineRow) else row.id,
             session=session,
         )
+        project_id = row.project_id if isinstance(row, LineRow) else row.id
+        line_id = row.id if is_line else None
+        events.publish(CHANGED, {"project_id": project_id, "line_id": line_id, "action": action})
 
 
 # --- Rows to data ----------------------------------------------------------------------------------

@@ -2,25 +2,33 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 
 from nx_engine.contracts.projects import (
     Budget,
     LineAction,
+    LogEntry,
     ModelLine,
+    Outcome,
     Project,
     Projects,
     Stage,
+    StageState,
+    TriggerKind,
 )
 from nx_engine.core import registry
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import ContractModel, Id, Money, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
+from .models import RunRow
 from .names import MAX_LENGTH
+from .pipeline import StageReport
+from .run_log import CLOSED_AT, CLOSED_AT_IS_KNOWN, RunFilter
 from .service import LineDraft, Loss, ProjectDraft, ProjectsService
 
 router = APIRouter()
@@ -103,6 +111,76 @@ class LossView(ContractModel):
     kept: list[HoldingView]
 
 
+class ActiveRunView(ContractModel):
+    """Something that runs in a stage right now."""
+
+    run_id: str
+    name: str
+    job_id: str | None
+    started_at: UtcDatetime | None
+
+
+class StageView(ContractModel):
+    """One of the eight stages of a line."""
+
+    stage: Stage
+    number: int
+    title: str
+    state: StageState
+    reported_state: StageState
+    """What the module itself says. It differs only when an earlier stage has changed since."""
+    reason: str
+    next_step: str | None
+    screen_path: str | None
+    changed_at: UtcDatetime | None
+    active_runs: list[ActiveRunView]
+
+
+class PipelineView(ContractModel):
+    """How far a line is."""
+
+    line_id: Id
+    reached: Stage
+    """The furthest stage in which work has started."""
+    stages: list[StageView]
+
+
+class TriggerView(ContractModel):
+    """What started a run."""
+
+    kind: TriggerKind
+    name: str
+
+
+class LineRunView(ContractModel):
+    """One row of the run log: a run, or a note."""
+
+    id: Id
+    stage: Stage
+    summary: str
+    trigger: TriggerView
+    outcome: Outcome
+    job_id: str | None
+    result_path: str | None
+    reason: str | None
+    started_at: UtcDatetime
+    ended_at: UtcDatetime | None
+
+
+class RunEntryView(ContractModel):
+    """One entry about a run."""
+
+    id: Id
+    summary: str
+    outcome: Outcome
+    reason: str | None
+    at: UtcDatetime
+    closed_from: UtcDatetime | None = None
+    """Set when the entry says that the app was closed: since when."""
+    closed_from_is_known: bool = True
+    """False after a crash. Then `closed_from` is the last time that something is known of."""
+
+
 def _service() -> ProjectsService:
     service = registry.get(Projects)
     if not isinstance(service, ProjectsService):  # a stand-in in a test
@@ -151,6 +229,39 @@ def get_line_loss(line_id: Id, action: LineAction = LineAction.DELETE) -> LossVi
 def delete_line(line_id: Id, confirm_name: str) -> None:
     """Delete a line for good. `confirm_name` is the name that the user typed."""
     _service().delete_line(line_id, confirm_name=confirm_name)
+
+
+@router.get("/lines/{line_id}/pipeline")
+def get_pipeline(line_id: Id) -> PipelineView:
+    """Say how far a line is. Each stage is asked from its own module, at this moment."""
+    service = _service()
+    line = service.get_line(line_id)
+    stages = [_stage(number, one) for number, one in enumerate(service.pipeline(line_id), 1)]
+    return PipelineView(line_id=line.id, reached=line.stage, stages=stages)
+
+
+@router.get("/lines/{line_id}/runs")
+def list_runs(
+    line_id: Id,
+    page: PageQuery,
+    stage: Stage | None = None,
+    outcome: Annotated[list[Outcome] | None, Query(description="One or more results.")] = None,
+    trigger: TriggerKind | None = None,
+    since: Annotated[AwareDatetime | None, Query(description="Started at or after this.")] = None,
+    until: Annotated[AwareDatetime | None, Query(description="Started before this.")] = None,
+) -> Page[LineRunView]:
+    """List the run log of a line, newest first. A run is one row, from its start to its end."""
+    wanted = RunFilter(
+        stage=stage, outcomes=outcome or (), trigger=trigger, since=since, until=until
+    )
+    found = _service().runs(line_id, page, wanted)
+    return Page(items=[_run(one) for one in found.items], next_cursor=found.next_cursor)
+
+
+@router.get("/lines/{line_id}/runs/{run_id}/entries")
+def list_run_entries(line_id: Id, run_id: Id) -> list[RunEntryView]:
+    """List everything that was logged about one run, oldest first. `run_id` is the `id` in the list."""
+    return [_entry(one) for one in _service().run_entries(line_id, run_id)]
 
 
 # --- Projects --------------------------------------------------------------------------------------
@@ -286,6 +397,56 @@ def _line(line: ModelLine, project: Project | None = None) -> ModelLineView:
         updated_at=line.updated_at,
         archived_at=line.archived_at,
         read_only_reason=reason,
+    )
+
+
+def _stage(number: int, report: StageReport) -> StageView:
+    status = report.status
+    return StageView(
+        stage=status.stage,
+        number=number,
+        title=report.title,
+        state=status.state,
+        reported_state=report.reported,
+        reason=status.reason,
+        next_step=status.next_step,
+        screen_path=status.screen_path,
+        changed_at=status.changed_at,
+        active_runs=[
+            ActiveRunView(
+                run_id=run.run_id, name=run.name, job_id=run.job_id, started_at=run.started_at
+            )
+            for run in status.active_runs
+        ],
+    )
+
+
+def _run(row: RunRow) -> LineRunView:
+    return LineRunView(
+        id=row.id,
+        stage=Stage(row.stage),
+        summary=row.summary,
+        trigger=TriggerView(kind=TriggerKind(row.trigger_kind), name=row.trigger_name),
+        outcome=Outcome(row.outcome),
+        job_id=row.job_id,
+        result_path=row.result_path,
+        reason=row.reason,
+        started_at=row.started_at,
+        ended_at=row.ended_at,
+    )
+
+
+def _entry(entry: LogEntry) -> RunEntryView:
+    event = entry.event
+    closed = event.details.get(CLOSED_AT)
+    return RunEntryView(
+        id=entry.id,
+        summary=event.summary,
+        outcome=event.outcome,
+        reason=event.reason,
+        at=entry.at,
+        closed_from=datetime.fromisoformat(closed) if isinstance(closed, str) else None,
+        closed_from_is_known=event.details.get(CLOSED_AT_IS_KNOWN) is not False,
     )
 
 
