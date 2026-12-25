@@ -12,11 +12,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.security import AuditFilter, Security
-from nx_engine.contracts.traces import Delivery, Traces
+from nx_engine.contracts.traces import AnswerState, Delivery, LeftOut, Traces
 from nx_engine.core import registry
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
 from nx_engine.fakes.router import CLAIMS_AGENT_ID, FakeRouter
 from nx_engine.modules.traces import wiring
+from nx_engine.modules.traces.api import TraceLeftOut, TraceState
 from nx_engine.modules.traces.tests.contract_checks import request
 from nx_engine.modules.traces.tests.standins import SimpleCleaner
 
@@ -159,6 +160,11 @@ def test_a_form_without_a_file(client: TestClient, content_type: str, body: byte
         headers={"Content-Type": content_type},
     )
     assert (answer.status_code, answer.json()["detail"]) == (422, "The file arrived incomplete.")
+
+
+def test_the_api_has_every_value_of_the_contract() -> None:
+    assert {it.value for it in TraceState} == {it.value for it in AnswerState}
+    assert {it.value for it in TraceLeftOut} == {it.value for it in LeftOut}
 
 
 def _numbers(client: TestClient) -> Any:

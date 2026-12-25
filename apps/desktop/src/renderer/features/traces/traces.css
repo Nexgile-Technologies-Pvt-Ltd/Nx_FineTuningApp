@@ -1,0 +1,31 @@
+.traces-messages {
+  display: grid;
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.traces-message {
+  padding-inline-start: var(--nx-4);
+  border-inline-start: var(--nx-line-width) solid var(--nx-line);
+}
+
+.traces-text,
+.traces-data {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.traces-data {
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.traces-imports {
+  display: grid;
+  gap: var(--nx-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

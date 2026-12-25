@@ -1,0 +1,96 @@
+/** The words that the screens of traces share. */
+import type { Schemas } from '@nexgile/api-client';
+import { formatNumber, KeyValueList, StatusLabel } from '@nexgile/ui';
+import type { LeftOut, Message, Origin, State } from './requests';
+
+export const STATES: Record<State, string> = {
+  complete: 'Complete',
+  cut_off: 'Cut off',
+  failed: 'No answer',
+};
+
+export function StateLabel({ state }: { state: State }) {
+  const tone = state === 'complete' ? 'good' : 'warn';
+  return <StatusLabel tone={tone}>{STATES[state]}</StatusLabel>;
+}
+
+export const ORIGINS: Record<Origin, string> = {
+  gateway: 'Gateway',
+  langfuse: 'Langfuse',
+  braintrust: 'Braintrust',
+  opentelemetry: 'OpenTelemetry',
+};
+
+export const CONSENT: Record<Schemas['ConsentBasis'], string> = {
+  request: 'The request itself said yes',
+  agent: 'Everybody who uses this agent agreed',
+  file: 'Everybody in the imported file agreed',
+};
+
+export const LEFT_OUT: Record<LeftOut, string> = {
+  no_consent: 'No consent',
+  cleaning_failed: 'Personal data could not be removed',
+  held_back: 'Has data that your privacy rules hold back',
+  language_not_checked: 'In a language that the app cannot check for personal data',
+  too_large: 'Too large',
+  no_room: 'Too many came at once',
+  not_readable: 'Not readable',
+  time_is_over: 'Older than the time that traces are kept',
+};
+
+export function LeftOutList({ counts }: { counts: Partial<Record<LeftOut, number>> }) {
+  const items = (Object.keys(LEFT_OUT) as LeftOut[])
+    .filter((reason) => counts[reason])
+    .map((reason) => ({ label: LEFT_OUT[reason], value: formatNumber(counts[reason]) }));
+  return items.length > 0 ? <KeyValueList items={items} /> : null;
+}
+
+const ROLES: Record<string, string> = {
+  system: 'Instructions',
+  user: 'User',
+  assistant: 'Model',
+  tool: 'Result of a tool',
+};
+
+const NOT_KEPT = {
+  image: 'An image was here. The app keeps no images.',
+  audio: 'A sound was here. The app keeps no sounds.',
+  file: 'A file was here. The app keeps no files.',
+  other: 'Something was here that the app cannot keep.',
+} as const;
+
+/** What people and models wrote. It is shown as plain text, whatever is in it. */
+export function Said({ message }: { message: Message }) {
+  return (
+    <li className="traces-message">
+      <h3>{ROLES[message.role] ?? message.role}</h3>
+      {message.parts.length === 0 && <p className="nx-hint">Empty</p>}
+      {message.parts.map((part, index) => {
+        const key = `${index}-${part.kind}`;
+        if (part.kind === 'text') {
+          return (
+            <p key={key} className="traces-text" dir="auto">
+              {part.text}
+            </p>
+          );
+        }
+        if (part.kind === 'tool_call' || part.kind === 'tool_result') {
+          return (
+            <div key={key}>
+              <p className="nx-hint">
+                {part.kind === 'tool_call' ? 'Calls the tool ' : 'Result '}
+                <code>{part.name || part.call_id}</code>
+              </p>
+              <pre className="traces-data">{part.text}</pre>
+            </div>
+          );
+        }
+        return (
+          <p key={key} className="nx-hint">
+            {NOT_KEPT[part.kind]}
+          </p>
+        );
+      })}
+    </li>
+  );
+}

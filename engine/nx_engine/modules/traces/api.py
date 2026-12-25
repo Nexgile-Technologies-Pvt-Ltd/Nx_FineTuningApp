@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, cast
 
 import anyio.to_thread
@@ -52,6 +53,26 @@ def _service() -> TracesService:
 
 
 # What goes over the wire
+
+# The description of the API names a type by its class, and other modules have an ``AnswerState``
+# and a ``LeftOut`` too. So these two have names of their own, with the values of the contract.
+
+
+class TraceState(StrEnum):
+    COMPLETE = "complete"
+    CUT_OFF = "cut_off"
+    FAILED = "failed"
+
+
+class TraceLeftOut(StrEnum):
+    NO_CONSENT = "no_consent"
+    CLEANING_FAILED = "cleaning_failed"
+    HELD_BACK = "held_back"
+    LANGUAGE_NOT_CHECKED = "language_not_checked"
+    TOO_LARGE = "too_large"
+    NO_ROOM = "no_room"
+    NOT_READABLE = "not_readable"
+    TIME_IS_OVER = "time_is_over"
 
 
 class CaptureSettings(ContractModel):
@@ -102,7 +123,7 @@ class TraceSummary(ContractModel):
     """The start of it."""
     answer: str
     """The start of it. Empty when the model called a tool, or gave no answer."""
-    state: AnswerState
+    state: TraceState
     origin: Origin
     consent: ConsentBasis
     keep_until: UtcDatetime
@@ -136,12 +157,12 @@ class TraceDetails(TraceSummary):
 
 class TraceNumbers(ContractModel):
     stored: int
-    left_out: dict[LeftOut, int]
+    left_out: dict[TraceLeftOut, int]
     why_none: str | None
     """Why the project gets no new traces now."""
 
 
-class ImportSettings(ContractModel):
+class TraceImportSettings(ContractModel):
     unit: Unit
     paths: dict[Field, Annotated[str, Limits(max_length=300)]]
     """Where each field is, such as `/metadata/user`."""
@@ -165,19 +186,19 @@ class ImportFile(ContractModel):
     first_at: UtcDatetime
     last_at: UtcDatetime
     paths: list[str]
-    proposed: ImportSettings
+    proposed: TraceImportSettings
 
 
 class ImportExample(ContractModel):
     at: UtcDatetime
     messages: list[MessageView]
     answer: MessageView | None
-    state: AnswerState
+    state: TraceState
 
 
 class ImportTrial(ContractModel):
     total: int
-    left_out: dict[LeftOut, int]
+    left_out: dict[TraceLeftOut, int]
     examples: list[ImportExample]
     problem: str | None
 
@@ -195,7 +216,7 @@ class TraceImport(ContractModel):
     stored: int
     known: int
     """Those that were stored before."""
-    left_out: dict[LeftOut, int]
+    left_out: dict[TraceLeftOut, int]
     everybody_agreed: str
     made_by: str
     made_at: UtcDatetime
@@ -243,7 +264,7 @@ def count_traces(
         TraceFilter(project_id=project_id, agent_id=agent_id, since=since, until=until)
     )
     why = service.why_none(project_id) if project_id is not None else None
-    return TraceNumbers(stored=found.stored, left_out=dict(found.left_out), why_none=why)
+    return TraceNumbers(stored=found.stored, left_out=_left_out(found.left_out), why_none=why)
 
 
 @router.get("/items", openapi_extra=READ)
@@ -253,7 +274,7 @@ def list_traces(
     agent_id: str | None = None,
     since: UtcDatetime | None = None,
     until: UtcDatetime | None = None,
-    state: Annotated[list[AnswerState], Query()] = [],  # noqa: B006 - FastAPI copies it
+    state: Annotated[list[TraceState], Query()] = [],  # noqa: B006 - FastAPI copies it
     origin: Annotated[list[Origin], Query()] = [],  # noqa: B006
 ) -> Page[TraceSummary]:
     """The newest first, with the start of each question and answer."""
@@ -263,7 +284,7 @@ def list_traces(
             agent_id=agent_id,
             since=since,
             until=until,
-            states=frozenset(state),
+            states=frozenset(AnswerState(it) for it in state),
             origins=frozenset(origin),
         ),
         cursor=page.cursor,
@@ -359,18 +380,18 @@ def get_trace_import(import_id: Id) -> TraceImport:
         "x-audit": "Changes nothing: it shows what the import would do.",
     },
 )
-def try_trace_import(import_id: Id, body: ImportSettings) -> ImportTrial:
+def try_trace_import(import_id: Id, body: TraceImportSettings) -> ImportTrial:
     """Read the whole file with these fields, and show three entries without personal data."""
     trial = _service().imports.try_out(import_id, _choice(body))
     return ImportTrial(
         total=trial.total,
-        left_out=dict(trial.left_out),
+        left_out=_left_out(trial.left_out),
         examples=[
             ImportExample(
                 at=it.at,
                 messages=[_message(message) for message in it.messages],
                 answer=_message(it.answer) if it.answer is not None else None,
-                state=it.state,
+                state=TraceState(it.state),
             )
             for it in trial.examples
         ],
@@ -386,7 +407,7 @@ def try_trace_import(import_id: Id, body: ImportSettings) -> ImportTrial:
         "x-audit": ["traces.import_started", "traces.import_ended"],
     },
 )
-def start_trace_import(import_id: Id, body: ImportSettings) -> TraceImport:
+def start_trace_import(import_id: Id, body: TraceImportSettings) -> TraceImport:
     """Store the traces of the file, in the background."""
     imports = _service().imports
     imports.start(import_id, _choice(body))
@@ -427,6 +448,10 @@ def _agent(it: AgentCapture) -> CapturedAgent:
     )
 
 
+def _left_out(counts: Mapping[LeftOut, int]) -> dict[TraceLeftOut, int]:
+    return {TraceLeftOut(reason): count for reason, count in counts.items()}
+
+
 def _short(text: str) -> str:
     text = " ".join(text[: _SHORT * 3].split())
     return text if len(text) <= _SHORT else f"{text[: _SHORT - 1]}…"
@@ -440,7 +465,7 @@ def _summary(trace: AgentTrace) -> dict[str, Any]:
         "at": trace.at,
         "question": _short(trace.question),
         "answer": _short(trace.answer_text),
-        "state": trace.state,
+        "state": TraceState(trace.state),
         "origin": trace.origin,
         "consent": trace.consent,
         "keep_until": trace.keep_until,
@@ -480,7 +505,7 @@ def _part(part: Part) -> TracePart:
     return TracePart(kind=part.kind, text=part.text, name=part.name, call_id=part.call_id)
 
 
-def _choice(body: ImportSettings) -> ImportChoice:
+def _choice(body: TraceImportSettings) -> ImportChoice:
     return ImportChoice(
         unit=body.unit,
         paths={which: path for which, path in body.paths.items() if path},
@@ -505,7 +530,7 @@ def _file(row: ImportRow, look: Look) -> ImportFile:
         first_at=look.first_at,
         last_at=look.last_at,
         paths=list(look.paths),
-        proposed=ImportSettings(
+        proposed=TraceImportSettings(
             unit=proposed.unit,
             paths=dict(proposed.paths),
             yes_value=proposed.yes_value,
@@ -529,7 +554,7 @@ def _import(row: ImportRow) -> TraceImport:
         read=counts.get("read", 0),
         stored=counts.get("stored", 0),
         known=counts.get("known", 0),
-        left_out={reason: counts[reason] for reason in LeftOut if counts.get(reason)},
+        left_out={it: counts[it] for it in TraceLeftOut if counts.get(it)},
         everybody_agreed=row.settings.get("everybody_agreed", ""),
         made_by=row.made_by,
         made_at=row.made_at,
