@@ -58,7 +58,13 @@ from nx_engine.modules.sources.models import (
     UploadRow,
     VersionRow,
 )
-from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.ports import (
+    ARTIFACT_DOCUMENT,
+    JOB_READ,
+    JOB_SYNC,
+    JobNow,
+    Ports,
+)
 from nx_engine.modules.sources.preview import Scope
 from nx_engine.modules.sources.previews import Previews
 from nx_engine.modules.sources.problems import readable_size
@@ -451,13 +457,17 @@ class SourcesService:
                 if following is not None and due_at > following:
                     self._set_next_sync(source.id, following)
                 continue
-            if source.sync_job_id is not None and self._ports.jobs.is_active(source.sync_job_id):
+            if self.sync_now(source) is not None:
                 continue
             # The first sync of a source is always started by a person, who saw what comes in.
             if source.sync_job_id is not None:
                 started.append(self.start_sync(source.id, trigger="schedule"))
             self._set_next_sync(source.id, following)
         return started
+
+    def sync_now(self, source: SourceRow) -> JobNow | None:
+        """Whether the last sync that was asked for still waits or runs."""
+        return self._ports.jobs.state(source.sync_job_id) if source.sync_job_id else None
 
     def _set_next_sync(self, source_id: str, at: datetime | None) -> None:
         with self._ports.session() as session:

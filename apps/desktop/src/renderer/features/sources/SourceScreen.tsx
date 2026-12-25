@@ -28,9 +28,11 @@ import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { LanguagesForm } from './Languages';
+import { ManyMissing } from './ManyMissing';
 import { asPage, changeSource, startSync } from './requests';
+import { ScheduleCard } from './Schedule';
 import { FolderForm } from './SourceForm';
-import { useSyncWatch } from './useSyncWatch';
+import { isSyncing, useSyncWatch } from './useSyncWatch';
 import {
   DOCUMENT_STATES,
   EntryKindLabel,
@@ -71,18 +73,17 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
   const [removing, setRemoving] = useState(false);
   const [open, setOpen] = useState<SyncReport | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
-  const watch = useSyncWatch([source], reload);
-  const running = watch.isRunning(source);
+  useSyncWatch([source], reload);
+  const running = isSyncing(source);
   const canSync = source.kind !== 'uploads';
   const Change = canSync ? FolderForm : LanguagesForm;
   const project = `project=${encodeURIComponent(source.project_id)}`;
 
-  async function sync(change?: () => Promise<unknown>) {
+  async function sync(acceptGone?: number) {
     setProblem(null);
     try {
-      await change?.();
-      await startSync(source.id);
-      watch.expect(source.id);
+      await startSync(source.id, acceptGone);
+      reload();
     } catch (error) {
       setProblem(toProblem(error));
     }
@@ -114,18 +115,30 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
       {problem && <ErrorState problem={problem} compact />}
       <OnlineOnly
         source={source}
-        onDownload={() =>
-          sync(() =>
-            changeSource(source.id, {
+        onDownload={async () => {
+          try {
+            await changeSource(source.id, {
               settings: { ...source.settings, download_online_files: true },
-            }),
-          )
-        }
+            });
+          } catch (error) {
+            setProblem(toProblem(error));
+            return;
+          }
+          await sync();
+        }}
       />
+      {source.question && <ManyMissing question={source.question} busy={running} onSync={sync} />}
       <Card
         title="Documents"
         actions={
-          <Link to={`/sources/documents?${project}&source=${source.id}`}>Show the documents</Link>
+          <>
+            {canSync && (
+              <Link to={`/sources/connections/${source.id}/scope?${project}`}>
+                Choose the files
+              </Link>
+            )}
+            <Link to={`/sources/documents?${project}&source=${source.id}`}>Show the documents</Link>
+          </>
         }
       >
         <KeyValueList
@@ -143,6 +156,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           ]}
         />
       </Card>
+      {canSync && <ScheduleCard source={source} onSaved={reload} />}
       <Reports source={source} running={running} onOpen={setOpen} />
       <SidePanel
         open={open !== null}
@@ -188,7 +202,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
 }
 
 /** The app never downloads files from OneDrive or iCloud without asking. */
-function OnlineOnly(props: { source: Source; onDownload: () => void }) {
+function OnlineOnly(props: { source: Source; onDownload: () => Promise<void> }) {
   const { source } = props;
   const skipped = source.last_sync?.counts['skipped_by_reason'] as
     | Record<string, number>
@@ -199,7 +213,7 @@ function OnlineOnly(props: { source: Source; onDownload: () => void }) {
     <Notice
       tone="warn"
       title={`${plural(count, 'file is', 'files are')} only in OneDrive or iCloud, not on this computer.`}
-      action={<Button onClick={props.onDownload}>Download and read them</Button>}
+      action={<Button onClick={() => void props.onDownload()}>Download and read them</Button>}
     >
       The app left them out. To read them, it has to download them. That uses disk space and your
       connection.

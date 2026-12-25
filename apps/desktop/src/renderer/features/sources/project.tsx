@@ -1,12 +1,9 @@
 import { EmptyState } from '@nexgile/ui';
 import type { ScreenProps } from '../../app/feature';
 
-/**
- * The frame does not say yet which project is open, so the address can name it:
- * `/sources?project=<id>`. The frame's own answer comes first as soon as it gives one.
- */
-export function projectOf(props: ScreenProps & { projectId?: string | null }): string | null {
-  return props.projectId ?? props.query.get('project');
+/** The project that is open. */
+export function projectOf(props: ScreenProps): string | null {
+  return props.projectId ?? null;
 }
 
 export function NoProject() {

@@ -116,7 +116,7 @@ class Previews:
             row is not None
             and row.state == PreviewState.RUNNING
             and row.job_id is not None
-            and not self._ports.jobs.is_active(row.job_id)
+            and self._ports.jobs.state(row.job_id) is None
         ):
             # The job was ended before its work could say so. This row is only a copy.
             row.state = PreviewState.CANCELLED

@@ -17,16 +17,19 @@ export const DOCUMENT_STATES: Record<Schemas['DocumentState'], State> = {
   stored: { tone: 'info', words: 'Not read yet', icon: 'stateWaiting' },
   listed: { tone: 'quiet', words: 'Found, not stored yet' },
   skipped: { tone: 'warn', words: 'Skipped' },
-  excluded: { tone: 'quiet', words: 'Left out by you', icon: 'stateOff' },
+  excluded: { tone: 'quiet', words: 'Left out', icon: 'stateOff' },
   held: { tone: 'warn', words: 'Held back', icon: 'statePaused' },
   deleted: { tone: 'quiet', words: 'Gone from the source', icon: 'stateOff' },
 };
 
 const SYNC_STATES: Record<string, State> = {
+  queued: { tone: 'info', words: 'Waits for its turn', icon: 'stateWaiting' },
   running: { tone: 'info', words: 'Running', icon: 'stateRunning' },
+  paused: { tone: 'warn', words: 'Paused', icon: 'statePaused' },
   finished: { tone: 'good', words: 'Finished' },
   failed: { tone: 'bad', words: 'Failed' },
   cancelled: { tone: 'quiet', words: 'Stopped', icon: 'stateOff' },
+  waiting: { tone: 'warn', words: 'Waits for your answer', icon: 'stateWaiting' },
 };
 
 const ENTRY_KINDS: Record<string, State> = {

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NxBridge } from '../../../preload/contract';
 import type { ScreenProps } from '../../app/feature';
@@ -32,16 +32,20 @@ const source = {
   settings: { folder: '/made up/share', download_online_files: false },
   rules: { include: [], exclude: ['drafts/**'], media_types: [] },
   reading: { languages: ['en'] },
+  schedule: { every: 'never', at: '02:00', weekday: 0 },
+  next_sync_at: null,
+  question: null,
   created_at: '2026-12-25T08:00:00Z',
   updated_at: '2026-12-25T08:00:00Z',
   documents_by_state: { ready: 980, skipped: 20 },
   last_sync: report as object | null,
+  sync_now: null as string | null,
 };
 
 function open(Screen: (props: ScreenProps) => React.ReactNode, params = {}, query = '') {
   render(
     <MemoryRouter>
-      <Screen params={params} query={new URLSearchParams(`project=${PROJECT}${query}`)} />
+      <Screen params={params} query={new URLSearchParams(query)} projectId={PROJECT} />
     </MemoryRouter>,
   );
 }
@@ -76,43 +80,70 @@ const languages = [
   { code: 'en', name: 'English' },
 ];
 
-it('connects a folder, then syncs it at once', async () => {
-  const saved: unknown[] = [];
+it('connects a folder, then shows what is in it before anything is stored', async () => {
   const { calls } = play({
     'GET /languages': () => [200, languages],
-    'GET /connections': () => [200, list(...saved)],
-    'POST /connections': () => {
-      saved.push({ ...source, last_sync: null });
-      return [201, source];
-    },
-    [`POST /connections/${SOURCE}/syncs`]: () => [202, { job_id: 'job-1' }],
+    'GET /connections': () => [200, list()],
+    'POST /connections': () => [201, source],
   });
-  open(SourcesScreen);
+  render(
+    <MemoryRouter>
+      <Routes>
+        <Route
+          path="/"
+          element={<SourcesScreen params={{}} query={new URLSearchParams()} projectId={PROJECT} />}
+        />
+        <Route path="/sources/connections/:id/scope" element={<p>The files of the source</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
   await screen.findByText('No sources yet');
   fireEvent.click(screen.getAllByRole('button', { name: 'Connect a folder' })[0] as HTMLElement);
-  fireEvent.click(screen.getByRole('button', { name: 'Connect folder' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await screen.findByText('Enter the path of the folder.');
 
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sample share' } });
   fireEvent.change(screen.getByLabelText('Folder'), { target: { value: ' /made up/share ' } });
-  fireEvent.change(screen.getByLabelText(/Leave these files out/), {
-    target: { value: 'drafts/**\n\n*.tmp\n' },
-  });
   await screen.findAllByRole('option', { name: 'Arabic' });
   fireEvent.change(screen.getByLabelText('Language of scanned pages'), { target: { value: 'ar' } });
   fireEvent.change(screen.getByLabelText(/Second language/), { target: { value: 'en' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Connect folder' }));
-  await screen.findByRole('grid', { name: 'Sources' });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
+  await screen.findByText('The files of the source');
   expect(calls.find(({ call }) => call === 'POST /connections')?.body).toMatchObject({
     project_id: PROJECT,
     kind: 'local_folder',
     settings: { folder: '/made up/share', download_online_files: false },
-    rules: { include: [], exclude: ['drafts/**', '*.tmp'] },
     reading: { languages: ['ar', 'en'] },
   });
+  expect(calls.some(({ call }) => call.endsWith('/syncs'))).toBe(false);
+});
+
+it('chooses a folder in the desktop app without learning where it is', async () => {
+  const { bridge, calls } = play({
+    'GET /languages': () => [200, languages],
+    'GET /connections': () => [200, list()],
+    'POST /connections': () => [201, source],
+  });
+  const release = vi.fn(async () => {});
+  bridge.api = {} as NxBridge['api'];
+  bridge.files = {
+    choose: async () => [{ id: 'h9', kind: 'folder', name: 'Claims' }],
+    release,
+  } as unknown as NxBridge['files'];
+  open(SourcesScreen);
+  const [connect] = await screen.findAllByRole('button', { name: 'Connect a folder' });
+  fireEvent.click(connect as HTMLElement);
+  fireEvent.click(screen.getByRole('button', { name: 'Choose a folder' }));
+  await screen.findByText(/The folder that you chose/);
+  expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Claims');
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await waitFor(() =>
-    expect(calls.some(({ call }) => call === `POST /connections/${SOURCE}/syncs`)).toBe(true),
+    expect(calls.find(({ call }) => call === 'POST /connections')?.body).toMatchObject({
+      name: 'Claims',
+      settings: { folder: { $handle: 'h9' } },
+    }),
   );
+  await waitFor(() => expect(release).toHaveBeenCalledWith(['h9']));
 });
 
 it('shows the reason when the folder is refused, and keeps what was typed', async () => {
@@ -134,7 +165,7 @@ it('shows the reason when the folder is refused, and keeps what was typed', asyn
   fireEvent.click(connect as HTMLElement);
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Share' } });
   fireEvent.change(screen.getByLabelText('Folder'), { target: { value: 'x' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Connect folder' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await screen.findByText(/missing or not valid/);
   expect((screen.getByLabelText('Folder') as HTMLInputElement).value).toBe('x');
 });
@@ -145,13 +176,17 @@ it('follows a sync until it ends', async () => {
   let now: unknown = { ...source, last_sync: report };
   play({
     'GET /connections': () => [200, list(now)],
-    [`POST /connections/${SOURCE}/syncs`]: () => [202, { job_id: 'job-1' }],
+    [`POST /connections/${SOURCE}/syncs`]: () => {
+      now = { ...source, last_sync: report, sync_now: 'queued' };
+      return [202, { job_id: 'job-1' }];
+    },
   });
   open(SourcesScreen);
   const button = await screen.findByRole('button', { name: 'Sync “Sample share” now' });
   fireEvent.click(button);
   await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
-  now = { ...source, last_sync: running };
+  await screen.findByText('Waits for its turn');
+  now = { ...source, last_sync: running, sync_now: 'running' };
   await vi.advanceTimersByTimeAsync(1100);
   await screen.findByText('3 of 9');
   now = { ...source, last_sync: { ...report, id: 'sync-2' } };
@@ -274,11 +309,60 @@ it('filters the documents, and offers a way back when nothing matches', async ()
     'GET /connections': () => [200, list(source)],
     'GET /documents': () => [200, list()],
   });
-  open(DocumentsScreen, {}, `&source=${SOURCE}`);
+  open(DocumentsScreen, {}, `source=${SOURCE}`);
   await screen.findByText('No document matches');
   const [first] = calls.filter(({ call }) => call === 'GET /documents');
   expect(first?.query.getAll('source_id')).toEqual([SOURCE]);
   expect(first?.query.getAll('state')).not.toContain('deleted');
   fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
   await screen.findByText('No documents yet');
+});
+
+it('asks what happened when many files are missing, and marks them only after a yes', async () => {
+  const question = {
+    kind: 'vanished',
+    gone: 600,
+    known: 1000,
+    examples: ['HR/plan.docx'],
+    sync_id: 'sync-1',
+    asked_at: '2026-12-25T09:01:00Z',
+  };
+  const { calls } = play({
+    [`GET /connections/${SOURCE}`]: () => [200, { ...source, question }],
+    [`GET /connections/${SOURCE}/syncs`]: () => [200, list({ ...report, state: 'waiting' })],
+    [`POST /connections/${SOURCE}/syncs`]: () => [202, { job_id: 'job-1' }],
+  });
+  open(SourceScreen, { sourceId: SOURCE });
+  await screen.findByText('600 of 1,000 documents are missing at the source.');
+  expect(screen.getByText('HR/plan.docx')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'They were deleted' }));
+  expect(calls.some(({ call }) => call.startsWith('POST'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Mark 600 documents as deleted' }));
+  await waitFor(() =>
+    expect(calls.find(({ call }) => call.startsWith('POST'))?.body).toEqual({ accept_gone: 600 }),
+  );
+});
+
+it('sets a schedule', async () => {
+  const { calls } = play({
+    [`GET /connections/${SOURCE}`]: () => [200, source],
+    [`GET /connections/${SOURCE}/syncs`]: () => [200, list(report)],
+    [`PATCH /connections/${SOURCE}`]: () => [200, source],
+  });
+  open(SourceScreen, { sourceId: SOURCE });
+  await screen.findByText('Only when you press “Sync now”');
+  fireEvent.click(screen.getByRole('button', { name: 'Change the schedule' }));
+  expect(screen.queryByLabelText('Time')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Sync'), { target: { value: 'week' } });
+  fireEvent.change(screen.getByLabelText('Day'), { target: { value: '4' } });
+  fireEvent.change(screen.getByLabelText('Time'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save the schedule' }));
+  await screen.findByText('Choose a time.');
+  fireEvent.change(screen.getByLabelText('Time'), { target: { value: '18:30' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save the schedule' }));
+  await waitFor(() =>
+    expect(calls.find(({ call }) => call.startsWith('PATCH'))?.body).toMatchObject({
+      schedule: { every: 'week', at: '18:30', weekday: 4 },
+    }),
+  );
 });

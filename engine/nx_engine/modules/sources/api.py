@@ -25,6 +25,7 @@ from nx_engine.modules.sources.connect import KINDS
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
 from nx_engine.modules.sources.models import PreviewRow, SourceRow, SyncEntryRow, SyncRow
 from nx_engine.modules.sources.multipart import read_files
+from nx_engine.modules.sources.ports import JobNow
 from nx_engine.modules.sources.preview import Scope, type_label
 from nx_engine.modules.sources.previews import PreviewState
 from nx_engine.modules.sources.rules import Rules
@@ -109,6 +110,8 @@ class SourceInfo(ContractModel):
     updated_at: UtcDatetime
     documents_by_state: dict[str, int]
     last_sync: SyncReport | None
+    sync_now: JobNow | None
+    """A sync that has not ended. Null when none was asked for or the last one is over."""
 
 
 class ReadingModel(ContractModel):
@@ -574,6 +577,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         updated_at=row.updated_at,
         documents_by_state=service.count_by_state(row.project_id, row.id),
         last_sync=_sync(syncs[0]) if syncs else None,
+        sync_now=service.sync_now(row),
     )
 
 

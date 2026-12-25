@@ -22,6 +22,7 @@ from nx_engine.modules.sources.ports import (
     JOB_PREVIEW,
     JOB_READ,
     JOB_SYNC,
+    JobNow,
     Ports,
 )
 from nx_engine.modules.sources.schedule import Ticker
@@ -35,11 +36,12 @@ class _Jobs:
     submit = staticmethod(jobs.submit)
 
     @staticmethod
-    def is_active(job_id: str) -> bool:
+    def state(job_id: str) -> JobNow | None:
         try:
-            return jobs.get(job_id).state in jobs.ACTIVE
+            now = jobs.get(job_id).state
         except jobs.JobNotFoundError:
-            return False
+            return None
+        return JobNow(now.value) if now in jobs.ACTIVE else None
 
     @staticmethod
     def cancel(job_id: str) -> None:

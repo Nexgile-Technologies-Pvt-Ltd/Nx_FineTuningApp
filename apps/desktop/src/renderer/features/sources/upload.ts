@@ -36,6 +36,21 @@ export function systemChooser(): (() => Promise<FileToSend[]>) | undefined {
   };
 }
 
+/** Undefined in a browser, which has no way to name a folder on this computer. */
+export function folderChooser(): (() => Promise<FileHandle | undefined>) | undefined {
+  const bridge = desktop();
+  if (!bridge) return undefined;
+  return async () => {
+    const [handle] = await bridge.files.choose({ kind: 'folder', title: 'Choose a folder' });
+    return handle;
+  };
+}
+
+/** The app forgets where a chosen file or folder is. */
+export async function releaseChosen(handle: FileHandle | null) {
+  if (handle) await desktop()?.files.release([handle.id]);
+}
+
 /** Files that the user dropped, or chose in the browser. */
 export async function toSend(files: readonly File[]): Promise<FileToSend[]> {
   const bridge = desktop();
@@ -114,7 +129,6 @@ function readProblem(answer: ApiResponse): Problem {
 }
 
 export interface Sent {
-  sourceId: string;
   sent: number;
   refused: RefusedFile[];
 }
@@ -148,5 +162,5 @@ export async function sendAll(
       }),
     );
   }
-  return { sourceId: batch.source_id, sent, refused };
+  return { sent, refused };
 }

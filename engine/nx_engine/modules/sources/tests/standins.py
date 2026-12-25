@@ -20,7 +20,7 @@ from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.filetypes import PDF, decode_text
 from nx_engine.modules.sources.models import SourceRow
 from nx_engine.modules.sources.parsers import ParseFailedError, ReadSettings
-from nx_engine.modules.sources.ports import JOB_PREVIEW, JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.ports import JOB_PREVIEW, JOB_READ, JOB_SYNC, JobNow, Ports
 from nx_engine.modules.sources.problems import damaged
 from nx_engine.modules.sources.reading import (
     PartDraft,
@@ -104,8 +104,8 @@ class RecordedJobs:
         self.active.add(job_id)
         return job_id
 
-    def is_active(self, job_id: str) -> bool:
-        return job_id in self.active
+    def state(self, job_id: str) -> JobNow | None:
+        return JobNow.QUEUED if job_id in self.active else None
 
     def cancel(self, job_id: str) -> None:
         self.active.discard(job_id)

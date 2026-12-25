@@ -20,10 +20,12 @@ export function loadSources(projectId: string, signal: AbortSignal) {
   );
 }
 
-export function startSync(sourceId: string) {
+/** `acceptGone` says that so many missing files were really deleted. */
+export function startSync(sourceId: string, acceptGone = 0) {
   return unwrap(
     engine.POST('/api/v1/sources/connections/{source_id}/syncs', {
       params: { path: { source_id: sourceId } },
+      body: { accept_gone: acceptGone },
     }),
   );
 }

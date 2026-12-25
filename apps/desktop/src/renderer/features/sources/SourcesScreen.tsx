@@ -22,7 +22,7 @@ import { AddFiles } from './AddFiles';
 import { NoProject, projectOf } from './project';
 import { loadSources, startSync } from './requests';
 import { FolderForm } from './SourceForm';
-import { unread, useSyncWatch } from './useSyncWatch';
+import { isSyncing, unread, useSyncWatch } from './useSyncWatch';
 import { countOf, SyncStateLabel } from './words';
 
 type Source = Schemas['SourceInfo'];
@@ -40,13 +40,13 @@ function Sources({ projectId }: { projectId: string }) {
   const reloadNow = state.status === 'loading' ? undefined : state.reload;
   const reload = useCallback(() => reloadNow?.(), [reloadNow]);
   const sources = state.status === 'ready' ? state.data.items : [];
-  const watch = useSyncWatch(sources, reload);
+  useSyncWatch(sources, reload);
 
   async function sync(sourceId: string) {
     setProblem(null);
     try {
       await startSync(sourceId);
-      watch.expect(sourceId);
+      reload();
     } catch (error) {
       setProblem(toProblem(error));
     }
@@ -64,7 +64,7 @@ function Sources({ projectId }: { projectId: string }) {
     {
       id: 'sync',
       header: 'Last sync',
-      cell: (row) => <LastSync source={row} running={watch.isRunning(row)} />,
+      cell: (row) => <LastSync source={row} />,
       minWidth: 14,
       grow: 2,
     },
@@ -76,7 +76,7 @@ function Sources({ projectId }: { projectId: string }) {
           <Button
             size="small"
             icon="refresh"
-            busy={watch.isRunning(row)}
+            busy={isSyncing(row)}
             aria-label={`Sync “${row.name}” now`}
             onClick={() => void sync(row.id)}
           >
@@ -99,7 +99,7 @@ function Sources({ projectId }: { projectId: string }) {
         changes or deletes a file there.
       </PageHeader>
       {problem && <ErrorState problem={problem} compact />}
-      <AddFiles projectId={projectId} onSent={watch.expect} />
+      <AddFiles projectId={projectId} onSent={reload} />
       <Load
         state={state}
         loadingLabel="Loading sources"
@@ -129,7 +129,9 @@ function Sources({ projectId }: { projectId: string }) {
           onCancel={() => setConnecting(false)}
           onSaved={(id) => {
             setConnecting(false);
-            void sync(id);
+            void navigate(
+              `/sources/connections/${id}/scope?project=${encodeURIComponent(projectId)}`,
+            );
           }}
         />
       </Dialog>
@@ -149,13 +151,13 @@ function Ready({ source }: { source: Source }) {
   );
 }
 
-function LastSync({ source, running }: { source: Source; running: boolean }) {
+function LastSync({ source }: { source: Source }) {
   const sync = source.last_sync;
-  if (running) {
+  if (source.sync_now) {
     const toRead = sync?.state === 'running' ? sync.counts['to_read'] : null;
     return (
       <span className="nx-row">
-        <SyncStateLabel state="running" />
+        <SyncStateLabel state={source.sync_now} />
         {typeof toRead === 'number' && sync && (
           <span>
             {formatNumber(countOf(sync, 'read'))} of {formatNumber(toRead)}

@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import BinaryIO, Protocol
 
 from sqlalchemy.orm import Session
@@ -47,6 +48,14 @@ class Events(Protocol):
     def publish(self, topic: str, data: Mapping[str, object]) -> None: ...
 
 
+class JobNow(StrEnum):
+    """A job that has not ended."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    PAUSED = "paused"
+
+
 class Jobs(Protocol):
     def submit(
         self,
@@ -60,8 +69,8 @@ class Jobs(Protocol):
         """Starts slow work and returns the ID of the job."""
         ...
 
-    def is_active(self, job_id: str) -> bool:
-        """Whether the job waits, runs or is paused."""
+    def state(self, job_id: str) -> JobNow | None:
+        """``None`` when the job has ended, or was never there."""
         ...
 
     def cancel(self, job_id: str) -> None:

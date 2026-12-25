@@ -12,7 +12,7 @@ import { useState } from 'react';
 import { type FileToSend, type Sent, sendAll, systemChooser, toSend } from './upload';
 
 /** Add documents by chooser or by drag and drop. */
-export function AddFiles(props: { projectId: string; onSent: (sourceId: string) => void }) {
+export function AddFiles(props: { projectId: string; onSent: () => void }) {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [result, setResult] = useState<Sent | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -28,7 +28,7 @@ export function AddFiles(props: { projectId: string; onSent: (sourceId: string) 
         setProgress({ done, total: files.length }),
       );
       setResult(sent);
-      if (sent.sent > 0) props.onSent(sent.sourceId);
+      if (sent.sent > 0) props.onSent();
     } catch (error) {
       setProblem(toProblem(error));
     } finally {
