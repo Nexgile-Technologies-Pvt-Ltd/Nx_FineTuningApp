@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import secrets
@@ -77,6 +78,7 @@ def _started(
     hidden.mkdir(mode=0o700, exist_ok=True)
     for name, content in (
         ("token", token),
+        ("encryption-key", base64.b64encode(secrets.token_bytes(32)).decode()),
         ("database-password", str(url.password)),
         ("storage-access-key", storage.key),
         ("storage-secret-key", storage.secret),

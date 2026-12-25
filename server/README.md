@@ -16,9 +16,12 @@ The engine of Nx FineTuningApp on a Kubernetes cluster of your own. One installa
 
    ```
    openssl rand -hex 32 > token
-   kubectl -n nx create secret generic nx-secrets --from-file=token \
+   openssl rand -base64 32 > encryption-key
+   kubectl -n nx create secret generic nx-secrets --from-file=token --from-file=encryption-key \
      --from-file=database-password --from-file=storage-access-key --from-file=storage-secret-key
    ```
+
+   Keep a copy of `encryption-key` outside the cluster. It locks the passwords and files that the server keeps, and nobody can open them without it.
 
 3. Write your settings into `my-values.yaml`. Every setting is explained in [chart/values.yaml](chart/values.yaml). These have to be there:
 
@@ -77,7 +80,7 @@ backup:
 
 ### Restore
 
-1. Make a new, empty database and bucket. Make the secret again. `backup-key` has to be the one of the old installation.
+1. Make a new, empty database and bucket. Make the secret again. `backup-key` and `encryption-key` have to be the ones of the old installation.
 2. Install as above, with these settings as well:
 
    ```yaml

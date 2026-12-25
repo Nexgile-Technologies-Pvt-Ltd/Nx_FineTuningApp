@@ -16,6 +16,10 @@ image:
 
 # Has to be set: the name of a secret in the same namespace. The chart never makes or reads it. It holds these files:
 #   token                 what a caller of the API has to send, at least 32 characters
+#   encryption-key        what locks the passwords and files that the server keeps, from `openssl rand -base64 32`.
+#                         Keep a copy outside the cluster: without it, nobody can open them again. To change it, add
+#                         the new one as the first line, and keep the older line until the server has started once.
+#                         Without this file, the server saves no passwords and signs no model versions
 #   database-password
 #   storage-access-key    leave out both keys when the pod has a right of its own to use the bucket,
 #   storage-secret-key    see `serviceAccount`. In Azure: the name of the storage account and its key

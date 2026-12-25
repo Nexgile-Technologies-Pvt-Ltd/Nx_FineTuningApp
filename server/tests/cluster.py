@@ -164,6 +164,7 @@ class Installation:
         """Write the secret that the installation uses."""
         values = {
             "token": self.token,
+            "encryption-key": "bWFkZSB1cCBmb3IgdGhlIHRlc3RzIG9ubHksIDMyLi4=",
             "database-password": f"made-up-{self.database}",
             "storage-access-key": "made-up-key",
             "storage-secret-key": "made-up-secret",

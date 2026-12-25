@@ -29,6 +29,7 @@ A secret is never a variable, because every program that the engine starts would
 | File | What it is |
 | --- | --- |
 | `token` | what a caller of the API has to send, at least 32 characters. Not needed with `NX_SIGN_IN` |
+| `encryption-key` | what locks the secrets and files of the server, 32 random bytes in Base64. `security` reads it |
 | `database-password` | |
 | `storage-access-key`, `storage-secret-key` | both or none. Without them, the pod has its own right to use the
 bucket. In Azure: the name of the storage account and its key |
