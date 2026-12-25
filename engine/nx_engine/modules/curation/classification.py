@@ -575,16 +575,19 @@ class Classification:
             )
         return row
 
-    def usable(self, project_id: str) -> dict[str, Usable]:
+    def usable(
+        self, project_id: str, document_ids: Sequence[str] | None = None
+    ) -> dict[str, Usable]:
         """The documents that may go on, each with its category. Everything else waits."""
+        query = sa.select(AssignmentRow).where(
+            AssignmentRow.project_id == project_id,
+            AssignmentRow.present,
+            AssignmentRow.status == AssignmentStatus.ASSIGNED,
+        )
+        if document_ids is not None:
+            query = query.where(AssignmentRow.document_id.in_(document_ids))
         with db.read_session() as session:
-            rows = session.scalars(
-                sa.select(AssignmentRow).where(
-                    AssignmentRow.project_id == project_id,
-                    AssignmentRow.present,
-                    AssignmentRow.status == AssignmentStatus.ASSIGNED,
-                )
-            )
+            rows = session.scalars(query)
             return {
                 row.document_id: Usable(
                     row.category_id,

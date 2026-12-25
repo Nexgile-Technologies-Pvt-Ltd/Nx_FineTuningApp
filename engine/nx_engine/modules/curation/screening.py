@@ -375,6 +375,17 @@ class Screening:
             )
         return row
 
+    def held(self, project_id: str, document_ids: Sequence[str]) -> set[str]:
+        """Which of these documents are on hold."""
+        query = sa.select(ScreeningRow.document_id).where(
+            ScreeningRow.project_id == project_id,
+            ScreeningRow.current,
+            ScreeningRow.status == PrivacyStatus.HELD,
+            ScreeningRow.document_id.in_(document_ids),
+        )
+        with db.read_session() as session:
+            return set(session.scalars(query))
+
     def decide(self, document_id: str, *, release: bool, seen: Sequence[str]) -> ScreeningRow:
         """Release a document, or keep it out. `seen` are the reasons on the screen."""
         shown = self.current(document_id)

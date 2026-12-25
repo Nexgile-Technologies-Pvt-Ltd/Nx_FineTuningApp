@@ -162,7 +162,7 @@ def make_chunk(text: str, **changes: object) -> Chunk:
         "project_id": SAMPLE_PROJECT_ID,
         "chunk_set_id": SAMPLE_CHUNK_SET_ID,
         "document_id": "fake-document",
-        "document_version": _digest(text),
+        "document_version": "1",
         "document_name": "SAMPLE test document.txt",
         "ordinal": 0,
         "text": text,
@@ -180,7 +180,6 @@ def sample_chunks() -> tuple[Chunk, ...]:
     chunks = []
     for chunk_set_id in (SAMPLE_OLD_CHUNK_SET_ID, SAMPLE_CHUNK_SET_ID):
         for document in _DOCUMENTS:
-            source_text = _SEPARATOR.join(p.original for p in document.passages)
             start = 0
             for ordinal, passage in enumerate(document.passages):
                 text = passage.redacted or passage.original
@@ -191,7 +190,6 @@ def sample_chunks() -> tuple[Chunk, ...]:
                         id=f"{chunk_set_id}-{document.id}-{ordinal}",
                         chunk_set_id=chunk_set_id,
                         document_id=document.id,
-                        document_version=_digest(source_text),
                         document_name=document.name,
                         ordinal=ordinal,
                         position=SourcePosition(start, end, passage.page, passage.page),

@@ -380,3 +380,99 @@ class TemplatePartRow(Base):
     document_count: Mapped[int]
     #: Leave it out when documents are compared.
     ignored: Mapped[bool]
+
+
+class ChunkSetRow(Base):
+    """All chunks of a project that were cut with the same settings."""
+
+    __tablename__ = "curation_chunk_sets"
+    __table_args__ = (sa.UniqueConstraint("project_id", "settings_version"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: Counts up from 1 in a project, to have a name for a person.
+    number: Mapped[int]
+    settings: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    settings_version: Mapped[str]
+    created_at: Mapped[datetime]
+    #: The end of the last run that came to an end. The newest one is the set in use.
+    finished_at: Mapped[datetime | None]
+    #: How many chunks have each size in tokens, `[[size, count], ...]`, after that run.
+    sizes: Mapped[list[list[int]]] = mapped_column(sa.JSON, default=list)
+
+
+class CutRow(Base):
+    """One version of one document, cut into chunks. Its chunks never change."""
+
+    __tablename__ = "curation_cuts"
+    __table_args__ = (
+        sa.Index(None, "chunk_set_id", "current", "document_id"),
+        sa.Index(None, "document_id"),
+    )
+
+    #: Made from everything that the chunks depend on. The same input gives the same ID.
+    id: Mapped[str] = mapped_column(primary_key=True)
+    chunk_set_id: Mapped[str]
+    project_id: Mapped[str]
+    document_id: Mapped[str]
+    document_version: Mapped[int]
+    #: Redacted.
+    document_name: Mapped[str]
+    redaction_version: Mapped[str]
+    category_id: Mapped[str]
+    category_name: Mapped[str]
+    #: The newest cut of this document in this set. Older ones stay for older datasets.
+    current: Mapped[bool]
+    #: The user asked for headings, and the document has none.
+    no_headings: Mapped[bool]
+    chunk_count: Mapped[int]
+    created_at: Mapped[datetime]
+
+
+class ChunkRow(Base):
+    """A passage for training. Its text is redacted."""
+
+    __tablename__ = "curation_chunks"
+    __table_args__ = (sa.UniqueConstraint("cut_id", "ordinal"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    cut_id: Mapped[str]
+    ordinal: Mapped[int]
+    text: Mapped[str]
+    #: The place in the original text of this document version.
+    start: Mapped[int]
+    end: Mapped[int]
+    first_page: Mapped[int | None]
+    last_page: Mapped[int | None]
+    token_count: Mapped[int]
+    #: Redacted.
+    heading_path: Mapped[list[str]] = mapped_column(sa.JSON)
+    kind: Mapped[str]
+    repeated_chars: Mapped[int]
+    language: Mapped[str | None]
+    redactions: Mapped[dict[str, int]] = mapped_column(sa.JSON)
+    #: The flags `redaction_harms_text` and `personal_data_not_checked`.
+    harmed: Mapped[bool]
+    unchecked: Mapped[bool]
+
+
+class DatasetUseRow(Base):
+    """A version of a dataset that was made from chunks."""
+
+    __tablename__ = "curation_dataset_uses"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    dataset_version_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    dataset_name: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class DatasetChunkRow(Base):
+    """One chunk in one version of a dataset."""
+
+    __tablename__ = "curation_dataset_chunks"
+    __table_args__ = (sa.Index(None, "chunk_id"),)
+
+    dataset_version_id: Mapped[str] = mapped_column(primary_key=True)
+    chunk_id: Mapped[str] = mapped_column(primary_key=True)

@@ -17,10 +17,13 @@ from typing import Any
 import numpy as np
 import pytest
 
+from nx_engine.contracts.curation import ChunkFilter
 from nx_engine.contracts.llm import EmbedResult, Llm, Usage
+from nx_engine.contracts.sources import Document, Sources
 from nx_engine.core import registry
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.sources import FakeSources, Line
+from nx_engine.modules.curation.categories import NewCategory
 from nx_engine.modules.curation.runs import RunState
 from nx_engine.modules.curation.service import CurationService
 
@@ -47,8 +50,20 @@ class RandomVectors(FakeLlm):
         )
 
 
+class ManySources(FakeSources):
+    """The stand-in compares each document with every other one to find equal files.
+
+    That is not part of curation, and it would take hours for 50,000 documents.
+    """
+
+    def _with_locations(self, document: Document) -> Document:
+        return document
+
+
 @pytest.mark.timeout(3600)
-def test_time_and_completeness(service: CurationService, sources: FakeSources) -> None:
+def test_time_and_completeness(service: CurationService) -> None:
+    sources = ManySources(samples=False)
+    registry.current().provide(Sources, sources)
     registry.current().provide(Llm, RandomVectors())
     chance = random.Random(5)
     vocabulary = [spell(number) for number in range(1000, 21_000)]  # no real short words
@@ -91,3 +106,23 @@ def test_time_and_completeness(service: CurationService, sources: FakeSources) -
     service.duplicates.remove_suggested(PROJECT, service.duplicates.state(PROJECT))
     print(f"Removed {copies:,} copies in {time.monotonic() - started:.0f} s")
     assert len(service.duplicates.removed(PROJECT)) == copies
+
+    # Everything that is left gets a category from a folder rule, and is cut.
+    (category,) = service.categories.add(PROJECT, [NewCategory("Everything")])
+    service.categories.set_folder_rules(PROJECT, [("", category.id)])
+    started = time.monotonic()
+    service.runs.wait(service.start_classification(PROJECT).id, seconds=3600)
+    print(f"Sorted by a folder rule in {time.monotonic() - started:.0f} s")
+    for again in ("Cut", "Nothing new to cut"):
+        started = time.monotonic()
+        run = service.runs.wait(service.start_chunks(PROJECT).id, seconds=3600)
+        assert run.state == RunState.SUCCEEDED, run.error
+        print(f"{again}: {run.result['chunks']:,} chunks in {time.monotonic() - started:.0f} s")
+    started = time.monotonic()
+    state = service.chunks.state(PROJECT)
+    assert state is not None
+    assert (state.documents, state.to_cut) == (COUNT - copies, 0)
+    print(f"Compared all chunks with today in {time.monotonic() - started:.1f} s")
+    started = time.monotonic()
+    page = service.list_chunks(ChunkFilter(PROJECT, limit=200))
+    print(f"Read {len(page.items)} chunks in {time.monotonic() - started:.2f} s")

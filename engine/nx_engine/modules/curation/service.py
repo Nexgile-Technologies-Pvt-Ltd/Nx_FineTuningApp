@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
+from nx_engine.contracts.curation import (
+    Chunk,
+    ChunkFilter,
+    ChunkPage,
+    DatasetUse,
+    StaleReason,
+)
+
 from .categories import Categories
+from .chunks import Chunks
 from .classification import Classification
 from .duplicates import Duplicates
 from .models import AssignmentRow, RunRow
@@ -26,6 +37,24 @@ class CurationService:
         self.categories = Categories()
         self.classification = Classification(self.screening, self.categories)
         self.duplicates = Duplicates(self.screening, self.classification)
+        self.chunks = Chunks(self.screening, self.categories, self.classification, self.duplicates)
+
+    # ---- What other modules may use, see `contracts/curation.py` -----------------------
+
+    def list_chunks(self, filter: ChunkFilter) -> ChunkPage:
+        return self.chunks.list_chunks(filter)
+
+    def get_chunk(self, chunk_id: str) -> Chunk:
+        return self.chunks.get_chunk(chunk_id)
+
+    def get_duplicate_clusters(self, document_ids: Sequence[str]) -> Mapping[str, str]:
+        return self.duplicates.cluster_of(document_ids)
+
+    def get_stale_chunks(self, chunk_ids: Sequence[str]) -> Mapping[str, tuple[StaleReason, ...]]:
+        return self.chunks.get_stale_chunks(chunk_ids)
+
+    def record_use(self, use: DatasetUse) -> None:
+        self.chunks.record_use(use)
 
     # ---- Slow work ---------------------------------------------------------------------
 
@@ -59,6 +88,14 @@ class CurationService:
             RunKind.DUPLICATES,
             project_id,
             lambda progress: self.duplicates.find(project_id, progress),
+        )
+
+    def start_chunks(self, project_id: str) -> RunRow:
+        """Cut every document that may be used and has no chunks with these settings yet."""
+        return self.runs.start(
+            RunKind.CHUNKS,
+            project_id,
+            lambda progress: self.chunks.cut_all(project_id, progress),
         )
 
     # ---- Views -------------------------------------------------------------------------

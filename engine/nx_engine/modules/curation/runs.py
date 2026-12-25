@@ -36,6 +36,8 @@ class RunKind(StrEnum):
     SUGGEST = "suggest"
     #: Look for copies.
     DUPLICATES = "duplicates"
+    #: Cut documents into chunks.
+    CHUNKS = "chunks"
 
 
 class RunState(StrEnum):

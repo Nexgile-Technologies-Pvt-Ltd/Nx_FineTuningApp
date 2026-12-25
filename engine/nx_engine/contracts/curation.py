@@ -9,9 +9,11 @@ Promises that a user of this contract can rely on:
 * ``Chunk.text`` is already redacted. The original text never crosses this contract.
 * Only chunks that may be used for training are listed. Documents that wait for a
   person, removed duplicates and documents on hold because of personal data have
-  no chunks here.
-* A chunk never changes. New settings, new rules or a new document version make a
-  new chunk set with new IDs, and the old set stays readable by ID.
+  no chunks here. Neither have documents that changed, moved to another category or
+  were cleaned with older rules, until somebody cuts them again.
+* A chunk never changes. New settings make a new chunk set. New rules, another
+  category or a new document version make new chunks with new IDs in the same set.
+  Old chunks leave the list and stay readable by ID.
 * The same text with the same settings always gives the same chunk IDs.
 """
 
@@ -84,7 +86,7 @@ class Chunk:
     #: All chunks made together with the same settings.
     chunk_set_id: str
     document_id: str
-    #: The version of the document that was cut, as ``sources`` names it.
+    #: The version of the document that was cut: ``str(document.version)`` of ``sources``.
     document_version: str
     document_name: str
     #: Place of the chunk in its document, from 0.
@@ -105,7 +107,8 @@ class Chunk:
     #: BCP 47 code such as ``en`` or ``ja``, and ``None`` when it is not known.
     language: str | None = None
     #: Documents with the same number are copies of each other. ``None`` means that no
-    #: copy was found. Keep one cluster on one side of a split.
+    #: copy was found. Keep one cluster on one side of a split. This is what is known
+    #: now, and the one field that a later search for copies can change.
     duplicate_cluster_id: str | None = None
     #: The version of the redaction rules that cleaned ``text``.
     redaction_version: str = ""
