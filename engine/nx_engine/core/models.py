@@ -60,7 +60,7 @@ class FileRow(Base):
 
     project_id: Mapped[str] = mapped_column(primary_key=True, server_default="shared")
     """On a team server, each project has files of its own (NFR-4). `shared`: it belongs to none."""
-    digest: Mapped[str] = mapped_column(primary_key=True)
+    digest: Mapped[str] = mapped_column(primary_key=True, index=True)
     kind: Mapped[str]
     size: Mapped[int]
     stored_at: Mapped[datetime]
