@@ -73,7 +73,10 @@ export class SteadyTraffic {
         next += 1;
         // Every fifth answer is streamed, and each conversation has three requests.
         const conversation = `conversation-${Math.floor(next / 3)}`;
-        this.answers.push(await ask(agent, conversation, { stream: next % 5 === 0 }));
+        const answer = await ask(agent, conversation, { stream: next % 5 === 0 });
+        this.answers.push(answer);
+        // An error can come at once. Without a pause nothing else in this process would get a turn.
+        if (answer.error) await new Promise((done) => setTimeout(done, 20));
       }
     });
   }

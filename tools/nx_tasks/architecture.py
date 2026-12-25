@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
-from .shell import ROOT
+from .shell import ROOT, python_files
 
 ENGINE = ROOT / "engine" / "nx_engine"
 FEATURES = ROOT / "apps" / "desktop" / "src" / "renderer" / "features"
@@ -22,12 +22,12 @@ def check() -> str:
 
 def _python_problems() -> Iterator[str]:
     for kind in ("modules", "contracts", "fakes", "core"):
-        for file in sorted((ENGINE / kind).rglob("*.py")):
+        for file in python_files(ENGINE / kind):
             place = file.relative_to(ENGINE)
             owner = place.parts[1].removesuffix(".py") if kind != "core" else "core"
             yield from _check_file(file, kind, owner)
     for folder in ("gateway", "workers"):
-        for file in sorted((ROOT / folder).rglob("*.py")):
+        for file in python_files(ROOT / folder):
             yield from _check_outside(file)
 
 

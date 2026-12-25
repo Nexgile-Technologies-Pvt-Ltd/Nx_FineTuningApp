@@ -20,6 +20,7 @@ TYPESCRIPT_PROJECTS = (
     DESKTOP / "tsconfig.web.json",
     ROOT / "packages" / "ui" / "tsconfig.json",
     ROOT / "packages" / "api-client" / "tsconfig.json",
+    ROOT / "tests" / "acceptance" / "tsconfig.json",
 )
 RULES_FOR_EVERY_MODULE = (
     "engine/tests/test_modules.py",
@@ -27,6 +28,8 @@ RULES_FOR_EVERY_MODULE = (
     f"{ENGINE}/modules/security/tests/test_architecture.py",  # no connection without the check
     f"{ENGINE}/modules/security/tests/test_routes.py",  # an entry in the activity log for each change
 )
+SUPPLY_CHECK = python_module("nx_engine.modules.security.supply", "check")
+"""Asks public databases about known holes, licences and the age of packages. See docs/decisions/E20.5.md."""
 NO_TESTS = 5
 """The exit code of pytest when a folder has no tests."""
 
@@ -52,6 +55,7 @@ def check(*, everything: bool, base: str | None, fix: bool, on_github: bool = Fa
     steps.append(Step("architecture rules", architecture.check))
     if scope.packages_changed:
         steps.append(Step("licences", licences.check))
+        steps.append(Step("known holes", _command([*SUPPLY_CHECK, "--base", base or DEFAULT_BASE])))
     steps.append(Step("documents", architecture.check_documents))
     return _run_steps(steps, on_github=on_github)
 

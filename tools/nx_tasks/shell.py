@@ -9,7 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +29,15 @@ def say(text: str = "") -> None:
     """Print a line at once, also where the console cannot show every character."""
     encoding = sys.stdout.encoding or "utf-8"
     print(text.encode(encoding, "replace").decode(encoding), flush=True)
+
+
+def python_files(folder: Path) -> Iterator[Path]:
+    """Go through the Python files of this repository in a folder, without packages that were installed there."""
+    for place, folders, files in os.walk(folder):
+        folders[:] = sorted(
+            name for name in folders if name not in (".venv", "node_modules", "__pycache__")
+        )
+        yield from (Path(place) / name for name in sorted(files) if name.endswith(".py"))
 
 
 def find(program: str) -> str | None:

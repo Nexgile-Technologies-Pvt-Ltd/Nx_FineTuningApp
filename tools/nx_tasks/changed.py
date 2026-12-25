@@ -5,10 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .client import module_names
-from .shell import ROOT, TaskError, run
+from .shell import ROOT, TaskError, python_files, run
 
 ENGINE = "engine/nx_engine"
 DEFAULT_BASE = "origin/main"
@@ -16,7 +15,12 @@ DEFAULT_BASE = "origin/main"
 _CONTRACT = re.compile(rf"^{ENGINE}/(?:contracts|fakes)/(\w+)\.py$")
 _MODULE = re.compile(rf"^{ENGINE}/modules/(\w+)/")
 _FEATURE = re.compile(r"^apps/desktop/src/renderer/features/([\w-]+)/")
-_PACKAGE = re.compile(r"^(gateway|workers/trainer|workers/mlx|sdk|server|tests/api)/")
+_PACKAGE = re.compile(
+    r"^(gateway|workers/trainer|workers/mlx|sdk|server|tests/api|tests/acceptance)/"
+)
+_SUPPLY = re.compile(
+    r"(^|/)(uv\.lock|pnpm-lock\.yaml)$|/supply/decisions\.toml$|/compute/packs/lists/|/catalogue/data/catalogue\.json$|desktop/build/engine\.py$"
+)
 _WEB = re.compile(r"^(apps/|packages/|package\.json$|pnpm-|tsconfig|biome\.json$)")
 _PYTHON_ROOT = re.compile(r"^(engine/|conftest\.py$|pyproject\.toml$|uv\.lock$|\.python-version$)")
 
@@ -35,8 +39,10 @@ class Scope:
     """Screens to test."""
     web: bool = False
     """Test all of the TypeScript code, because something shared changed."""
+    scenarios: bool = False
+    """Check the types of the acceptance scenarios."""
     packages_changed: bool = False
-    """Check the licences, because a lockfile changed."""
+    """Check licences and known holes, because a lockfile or a list of downloads changed."""
     slow: bool = False
     """Also run the tests marked `slow`."""
     contract_users: dict[str, list[str]] = field(default_factory=dict)
@@ -49,7 +55,7 @@ class Scope:
     @property
     def screens(self) -> bool:
         """The screens depend on the engine's API, so an engine change also needs their type check."""
-        return bool(self.web or self.features or self.engine or self.modules)
+        return bool(self.web or self.features or self.engine or self.modules or self.scenarios)
 
     @property
     def empty(self) -> bool:
@@ -58,7 +64,10 @@ class Scope:
 
 def everything() -> Scope:
     """Return the scope of `nx check --all`."""
-    packages = ("gateway", "workers/trainer", "workers/mlx", "sdk", "tests/api", "tools")
+    packages = (
+        *("gateway", "workers/trainer", "workers/mlx", "sdk", "server"),
+        *("tests/api", "tests/acceptance", "tools"),
+    )
     return Scope(
         engine=True,
         web=True,
@@ -88,8 +97,10 @@ def scope_of(files: Iterable[str]) -> Scope:
     scope = Scope()
     known = set(module_names())
     for file in files:
-        if file in ("uv.lock", "pnpm-lock.yaml"):
+        if _SUPPLY.search(file):
             scope.packages_changed = True
+        if file.startswith("tests/acceptance/") and file.endswith((".ts", ".json")):
+            scope.scenarios = True
         if file.endswith("__init__.py") and "/modules/" not in file and file.startswith(ENGINE):
             scope.engine = True
         elif match := _CONTRACT.match(file):
@@ -131,5 +142,4 @@ def users_of(contract: str) -> list[str]:
 
 def has_python(folder: str) -> bool:
     """Say whether a folder holds any Python file."""
-    path: Path = ROOT / folder
-    return any(path.rglob("*.py"))
+    return next(python_files(ROOT / folder), None) is not None

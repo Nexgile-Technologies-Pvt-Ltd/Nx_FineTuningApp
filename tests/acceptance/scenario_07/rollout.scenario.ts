@@ -4,6 +4,7 @@
  */
 import type { EngineClient } from '../../../packages/api-client/src/index';
 import { expect, test, unwrap } from '../support/app';
+import type { Evidence } from '../support/evidence';
 import { type StandInModel, startModel } from './models';
 import { type Agent, ask, count, SteadyTraffic } from './traffic';
 
@@ -24,6 +25,7 @@ test.afterAll(async () => {
 });
 
 test('an agent reaches a model through one address', async ({ engine, evidence }) => {
+  await needsGateway(engine, evidence);
   evidence.standIn('model servers', 'two small servers on this computer give made-up answers');
   // The licence check is real, so the stand-ins are listed under a model that permits this use.
   const models = await unwrap(
@@ -84,6 +86,7 @@ test('an agent reaches a model through one address', async ({ engine, evidence }
 });
 
 test('one action moves all requests, and none is lost', async ({ engine, evidence }) => {
+  await needsGateway(engine, evidence);
   evidence.standIn('model servers', 'two small servers on this computer give made-up answers');
   const traffic = new SteadyTraffic(agent);
   expect(count(await traffic.more(300))).toEqual({ before: 300 });
@@ -130,6 +133,14 @@ test('a rollback of a model line loses no request', async ({ evidence }) => {
 test('a restart of the gateway keeps the shares and the conversations', async ({ evidence }) => {
   evidence.notRun('moving traffic in steps is not built yet (#174)');
 });
+
+async function needsGateway(engine: EngineClient, evidence: Evidence): Promise<void> {
+  const { modules } = await unwrap(engine.GET('/api/v1/core/status'));
+  const off = ['router', 'security'].filter(
+    (name) => modules.find((it) => it.name === name)?.source !== 'real',
+  );
+  evidence.notRun(`${off.join(' and ')}: still switched off`, off.length > 0);
+}
 
 async function gatewayRuns(engine: EngineClient): Promise<void> {
   await expect
