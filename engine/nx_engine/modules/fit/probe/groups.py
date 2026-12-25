@@ -157,7 +157,8 @@ def _words(
         return (
             "Most rows do not teach new facts",
             detail + doubt,
-            "Nothing has to change." if sure else "Ask more rows to be sure.",
+            ("" if sure else "Ask more rows to be sure. ")
+            + "The facts in the unknown rows are still safer in documents.",
         )
     if not sure:
         detail += f" So it can also be less than {show(WARN_ABOVE)}."

@@ -69,10 +69,7 @@ def test_a_close_result_says_that_it_can_be_the_other_way_round() -> None:
     assert "can also be less than 50%" in found.detail
     found = result_of(rows(30, 25, 45), asked_all=False)
     assert (found.finding, found.sure) == (FitFactFinding.MOSTLY_KNOWN, False)
-    assert (
-        "can also be more than 50%" in found.detail
-        and found.next_step == "Ask more rows to be sure."
-    )
+    assert "can also be more than 50%" in found.detail and "Ask more rows" in found.next_step
 
 
 def test_exactly_half_is_no_warning() -> None:
