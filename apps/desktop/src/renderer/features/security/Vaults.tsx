@@ -507,8 +507,35 @@ function VaultForm(props: { vault?: Vault; onSaved: () => void; onCancel: () => 
         hint="The app reads it now and never shows it. If it has several fields, add “#” and the name of one."
         {...form.field('test_path')}
       />
+      <Hosts
+        kind={values.kind}
+        way={way(values)}
+        address={values.kind === 'google' ? '' : values.address}
+        region={values.kind === 'aws' ? values.region : ''}
+      />
     </Form>
   );
+}
+
+/** What the app would connect to. The login of a cloud is not at the address of the vault. */
+function Hosts({ kind, way, address, region }: Schemas['VaultPlace']) {
+  const state = useRequest(
+    (signal) =>
+      unwrap(
+        engine.POST('/api/v1/security/vaults/hosts', {
+          body: { kind, way, address, region },
+          signal,
+        }),
+      ),
+    [kind, way, address, region],
+  );
+  if (state.status === 'error') {
+    return <p>The app cannot say now what it would connect to. {state.problem.detail}</p>;
+  }
+  const hosts = state.status === 'ready' ? state.data.hosts : [];
+  if (hosts.length === 0) return null;
+  const all = new Intl.ListFormat('en', { type: 'conjunction' }).format(hosts);
+  return <p>The app may then connect to {all}.</p>;
 }
 
 /** The other kinds have no login with a token. */

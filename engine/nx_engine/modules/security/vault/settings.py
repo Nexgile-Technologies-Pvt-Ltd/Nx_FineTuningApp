@@ -141,16 +141,36 @@ def check_path(kind: Kind, settings: VaultSettings, path: str) -> str:
     return path
 
 
-def _hashicorp(it: VaultSettings) -> dict[str, Any]:
+def _place(kind: Kind, it: VaultSettings) -> dict[str, Any]:
+    """The part of the settings that says where the vault is."""
+    if kind == "google":
+        return {"address": GOOGLE}
+    if kind == "aws":
+        region = it.region.strip()
+        if not re.fullmatch(r"[a-z]{2,5}(-[a-z]+)+-\d{1,2}", region):
+            raise VaultNotValidError("The region is not valid. It looks like eu-central-1.")
+        own = it.address.strip()
+        address = _address(own) if own else aws_address("secretsmanager", region)
+        return {"address": address, "region": region}
     address = _address(it.address)
+    if kind == "hashicorp":
+        return {"address": address, "internal": it.internal or _is_here(address)}
+    if azure_cloud(address) is None:
+        endings = ", ".join(cloud.ending for cloud in AZURE_CLOUDS)
+        raise VaultNotValidError(
+            f"The address of a vault in Azure ends with one of these: {endings}."
+        )
+    return {"address": address}
+
+
+def _hashicorp(it: VaultSettings) -> dict[str, Any]:
+    place = _place("hashicorp", it)
     if it.way == "credential" and not it.client_id.strip():
         raise VaultNotValidError("The role ID of the AppRole is missing.")
     if it.way == "computer" and not it.role.strip():
         raise VaultNotValidError("The name of the role for Kubernetes is missing.")
     usual = {"credential": "approle", "computer": "kubernetes", "token": ""}[it.way]
-    return {
-        "address": address,
-        "internal": it.internal or _is_here(address),
+    return place | {
         "namespace": _path_of(it.namespace, "The namespace"),
         "mount": _path_of(it.mount, "The name of the secrets engine") or "secret",
         "version": it.version,
@@ -161,39 +181,27 @@ def _hashicorp(it: VaultSettings) -> dict[str, Any]:
 
 
 def _azure(it: VaultSettings) -> dict[str, Any]:
-    address = _address(it.address)
-    if azure_cloud(address) is None:
-        endings = ", ".join(cloud.ending for cloud in AZURE_CLOUDS)
-        raise VaultNotValidError(
-            f"The address of a vault in Azure ends with one of these: {endings}."
-        )
+    place = _place("azure", it)
     tenant, client = it.tenant.strip(), it.client_id.strip()
     needed = [(tenant, "directory (tenant) ID"), (client, "application (client) ID")]
     for text, name in needed:
         if (text or it.way == "credential") and not re.fullmatch(_GUID, text):
             raise VaultNotValidError(f"The {name} is not valid.")
-    return {"address": address, "tenant": tenant, "client_id": client}
+    return place | {"tenant": tenant, "client_id": client}
 
 
 def _aws(it: VaultSettings) -> dict[str, Any]:
-    region, key = it.region.strip(), it.client_id.strip()
-    if not re.fullmatch(r"[a-z]{2,5}(-[a-z]+)+-\d{1,2}", region):
-        raise VaultNotValidError("The region is not valid. It looks like eu-central-1.")
+    place, key = _place("aws", it), it.client_id.strip()
     if it.way == "credential" and not re.fullmatch(r"\w{16,128}", key):
         raise VaultNotValidError("The ID of the access key is not valid.")
-    address = _address(it.address) if it.address.strip() else aws_address("secretsmanager", region)
-    return {
-        "address": address,
-        "region": region,
-        "client_id": key if it.way == "credential" else "",
-    }
+    return place | {"client_id": key if it.way == "credential" else ""}
 
 
 def _google(it: VaultSettings) -> dict[str, Any]:
     project = it.google_project.strip()
     if not re.fullmatch(r"[a-z0-9][a-z0-9:.-]{2,99}", project):
         raise VaultNotValidError("The ID of the project in Google Cloud is not valid.")
-    return {"address": GOOGLE, "google_project": project}
+    return _place("google", it) | {"google_project": project}
 
 
 def azure_cloud(address: str) -> AzureCloud | None:
@@ -229,6 +237,19 @@ def places(kind: Kind, settings: VaultSettings) -> Sequence[tuple[Target, bool]]
             (GOOGLE_LOGIN, False) if settings.way == "credential" else (CLOUD_COMPUTER, True)
         )
     return [(read_url(address), internal) for address, internal in found]
+
+
+def hosts(kind: Kind, settings: VaultSettings) -> Sequence[str]:
+    """The same for people, while somebody still fills in the form. Empty until it says where the vault is."""
+    try:
+        found = places(kind, replace(settings, **_place(kind, settings)))
+    except VaultNotValidError:
+        return ()
+    usual = {"https": 443, "http": 80}
+    return [
+        target.host if target.port == usual[target.scheme] else f"{target.host}:{target.port}"
+        for target, _ in found
+    ]
 
 
 def _address(text: str) -> str:

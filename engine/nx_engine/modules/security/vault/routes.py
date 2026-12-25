@@ -8,11 +8,11 @@ from fastapi import APIRouter, Depends
 from pydantic import Field, SecretStr
 
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
-from nx_engine.modules.security.audit.routes import leaves
+from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.identity.rights import MARK
 from nx_engine.modules.security.vault.references import NAME, Reference
 from nx_engine.modules.security.vault.service import Vault, Vaults
-from nx_engine.modules.security.vault.settings import VaultSettings
+from nx_engine.modules.security.vault.settings import VaultSettings, hosts
 
 router = APIRouter(prefix="/vaults")
 ADMINS = {MARK: "manage everywhere"}
@@ -76,6 +76,20 @@ class NewVault(VaultChange):
     """Only this project can use it. None: every project."""
 
 
+class VaultPlace(ContractModel):
+    """What a form knows so far about where the vault is."""
+
+    kind: Literal["hashicorp", "azure", "aws", "google"]
+    way: Literal["credential", "token", "computer"]
+    address: Text = ""
+    region: Text = ""
+
+
+class VaultHosts(ContractModel):
+    hosts: list[str]
+    """With the port when it is not the usual one. Empty while the address or the region is not right yet."""
+
+
 class VaultView(ContractModel):
     id: Id
     name: str
@@ -127,6 +141,16 @@ def add_vault(service: Service, body: NewVault) -> VaultView:
         settings=body.login.settings(), credential=body.credential_value(),
     )  # fmt: skip
     return VaultView.of(service, added)
+
+
+@router.post(
+    "/hosts",
+    openapi_extra=ADMINS | leaves_none("Changes nothing: it says what the app would connect to."),
+)
+def get_vault_hosts(body: VaultPlace) -> VaultHosts:
+    """Every address that the app may connect to once this vault is saved. Nothing is sent there yet."""
+    settings = VaultSettings(way=body.way, address=body.address, region=body.region, test_path="")
+    return VaultHosts(hosts=list(hosts(body.kind, settings)))
 
 
 @router.put("/{vault_id}", openapi_extra=ADMINS | leaves("security.vault_changed"))

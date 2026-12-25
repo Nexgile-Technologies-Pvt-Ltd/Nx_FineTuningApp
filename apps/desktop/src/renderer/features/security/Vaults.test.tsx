@@ -114,6 +114,29 @@ it('asks each kind of vault only for what it needs', async () => {
   form.getByLabelText('Client secret');
 });
 
+it('names every address before the vault is saved', async () => {
+  const asked: unknown[] = [];
+  playEngine({
+    'GET /vaults': () => [200, []],
+    'POST /vaults/hosts': (body) => {
+      const place = JSON.parse(body ?? '');
+      asked.push(place);
+      const known = place.region === 'eu-central-1';
+      return [200, { hosts: known ? ['secrets.example.com', 'login.example.com'] : [] }];
+    },
+  });
+  open(<VaultsCard onChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a vault' }));
+  const form = within(await screen.findByRole('dialog'));
+  type(form, 'Address', 'https://typed.example.com');
+  type(form, 'Kind', 'google');
+  type(form, 'Kind', 'aws');
+  expect(form.queryByText(/may then connect to/)).toBeNull();
+  type(form, 'Region', 'eu-central-1');
+  await form.findByText('The app may then connect to secrets.example.com and login.example.com.');
+  expect(asked).toContainEqual({ kind: 'google', way: 'credential', address: '', region: '' });
+});
+
 it('changes a vault without asking for the login again', async () => {
   const sent: unknown[] = [];
   playEngine({

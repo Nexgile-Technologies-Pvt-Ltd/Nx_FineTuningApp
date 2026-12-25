@@ -580,6 +580,7 @@ test('a password can stay in a vault, from the form to the reference', async ({ 
     await expectAccessible(page);
     await form.getByLabel('Name', { exact: true }).fill('claims');
     await form.getByLabel('Address').fill(`http://127.0.0.1:${port}`);
+    await expect(form.getByText(`The app may then connect to 127.0.0.1:${port}.`)).toBeVisible();
     await form.getByLabel('Role ID').fill('made-up-role');
     await form.getByLabel('Secret ID').fill('made-up-login');
     await form.getByLabel('Only what begins with').fill('claims');

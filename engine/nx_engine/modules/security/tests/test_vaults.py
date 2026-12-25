@@ -548,6 +548,35 @@ def test_an_address_that_an_admin_allowed_stays(office: Office) -> None:
     assert office.places() == {"vault.example.com"}
 
 
+@pytest.mark.parametrize(
+    ("form", "hosts"),
+    [
+        ({"kind": "hashicorp", "way": "token", "address": "https://vault.example.com:8200"},
+         ["vault.example.com:8200"]),
+        ({"kind": "azure", "way": "credential", "address": "https://claims.vault.azure.net"},
+         ["claims.vault.azure.net", "login.microsoftonline.com"]),
+        ({"kind": "azure", "way": "computer", "address": "https://claims.vault.azure.net"},
+         ["claims.vault.azure.net", "login.microsoftonline.com", CLOUD]),
+        ({"kind": "aws", "way": "credential", "region": "eu-central-1"},
+         ["secretsmanager.eu-central-1.amazonaws.com"]),
+        ({"kind": "aws", "way": "computer", "region": "eu-central-1"},
+         ["secretsmanager.eu-central-1.amazonaws.com", "sts.eu-central-1.amazonaws.com"]),
+        ({"kind": "google", "way": "credential"},
+         ["secretmanager.googleapis.com", "oauth2.googleapis.com"]),
+        ({"kind": "google", "way": "computer"}, ["secretmanager.googleapis.com", CLOUD]),
+        ({"kind": "aws", "way": "computer", "region": "eu-"}, []),
+        ({"kind": "azure", "way": "computer", "address": "https://claims.example.com"}, []),
+        ({"kind": "hashicorp", "way": "computer", "address": "vault"}, []),
+    ],
+)  # fmt: skip
+def test_the_form_names_every_address_before_it_is_saved(
+    office: Office, form: dict[str, str], hosts: list[str]
+) -> None:
+    answer = office.client.post(f"{API}/hosts", json=form)
+    assert (answer.status_code, answer.json()) == (200, {"hosts": hosts})
+    assert office.places() == set(), "nothing is allowed yet"
+
+
 # -- each kind ------------------------------------------------------------------------------------------ #
 
 
@@ -604,6 +633,9 @@ def test_each_kind_without_any_password(
     kind = kind.partition(" ")[0]
     office.play(KINDS[kind]())
     vault = office.add(kind=kind, **more)
+    form = {name: vault["login"][name] for name in ("way", "address", "region")}
+    named = office.client.post(f"{API}/hosts", json=form | {"kind": kind}).json()["hosts"]
+    assert {it.partition(":")[0] for it in named} == office.places()
     office.put(
         f"vault:claims/{'claims/crm' if kind in {'hashicorp', 'aws'} else 'claims-crm'}#password"
     )
