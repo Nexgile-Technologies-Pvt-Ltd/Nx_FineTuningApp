@@ -16,28 +16,43 @@ from docling.datamodel.pipeline_options import RapidOcrOptions
 from docling.exceptions import OcrLanguageNotSupportedError
 from docling.models.stages.ocr.rapid_ocr_model import _resolve_rapidocr
 from PIL import Image
+from published import LETTERS, WEIGHTS, Loader, letters
 from rapidocr import EngineType, RapidOCR
+from rapidocr.ch_ppocr_cls import TextClassifier
 from rapidocr.ch_ppocr_rec import TextRecognizer
 from rapidocr.inference_engine.pytorch import main as rapid
-from recogniser import ENDING, Loader
-from safetensors.torch import load_file
+from rapidocr.utils.typings import OCRVersion
 
-FIND = "PP-OCRv6_det_small.safetensors"
-TURN = "ch_ppocr_mobile_v2.0_cls_mobile.safetensors"
-MANY_LANGUAGES = ("PP-OCRv6_rec_small.safetensors", "ppocrv6_dict.txt")
+FOLDER = "text"
+FIND = "PP-OCRv6_small_det"
+TURN = "PP-LCNet_x0_25_textline_ori"
+"""Says whether a line stands on its head."""
+MANY_LANGUAGES = "PP-OCRv6_small_rec"
 """Reads about fifty languages with Latin, Chinese and Japanese letters."""
+ONE_SCRIPT = "_PP-OCRv5_mobile_rec"
+"""The ending of the models for a single script, such as Arabic."""
 LEAST_SCORE = 0.3
 """Doubtful lines are kept. They lower the confidence of the page, so a person sees them."""
 
 
-def _load_safely(path: Any, **_: Any) -> Any:
+def _never(*_: Any, **__: Any) -> Any:
     """Stands in for `torch.load`, which opens pickles. So no pickle can be opened here at all."""
-    if Path(path).suffix != ".safetensors":
-        raise RuntimeError("model weights are only read from safetensors files")
-    return load_file(str(path))
+    raise RuntimeError("model weights are only read from safetensors files")
+
+
+class Turner(TextClassifier):
+    """Looks at the middle of a long line. RapidOCR squeezes the whole line into a small picture
+    for this model, and then it turned lines of a poor scan that stood upright."""
+
+    def __init__(self, cfg: Any) -> None:
+        super().__init__(cfg)
+        self.crop_long_lines = True
 
 
 class Recogniser(TextRecognizer):
+    def get_character_dict(self, cfg: Any) -> Any:
+        return letters(Path(cfg["rec_keys_path"])), None
+
     def __call__(self, *args: Any) -> Any:
         found = super().__call__(*args)
         if found.txts:
@@ -46,40 +61,44 @@ class Recogniser(TextRecognizer):
 
 
 def prepare() -> None:
-    """Changes three parts of RapidOCR, for Docling as well."""
-    torch.load = _load_safely
+    """Changes four parts of RapidOCR, for Docling as well."""
+    torch.load = _never
     rapid.ModelLoader = Loader
+    rapidocr.main.TextClassifier = Turner
     rapidocr.main.TextRecognizer = Recogniser
 
 
-def _files(language: str) -> tuple[str, str]:
-    """The model that reads this language, and its letters. Docling knows which one it is."""
+def _reads(language: str) -> str:
+    """The model that reads this language. Docling knows which one it is."""
     found = _resolve_rapidocr(f"iso:{language}", "onnxruntime")
-    if found.ppocr_version.value == "PP-OCRv6":
-        return MANY_LANGUAGES
-    return f"{found.rapidocr_code}{ENDING}.safetensors", f"{found.rapidocr_code}{ENDING}.txt"
+    many = found.ppocr_version.value == "PP-OCRv6"
+    return MANY_LANGUAGES if many else f"{found.rapidocr_code}{ONE_SCRIPT}"
 
 
 def is_supported(language: str, models: Path) -> bool:
     """Whether there is a model for this language. There is none for Hebrew, for example."""
     try:
-        return (models / "RapidOcr" / _files(language)[0]).is_file()
+        return (models / FOLDER / _reads(language) / WEIGHTS).is_file()
     except OcrLanguageNotSupportedError:
         return False
 
 
+SHAPE_OF_A_LINE = {"Cls.ocr_version": OCRVersion.PPOCRV5}
+"""The model for lines on their head wants another size of picture than the one before."""
+
+
 def docling_options(models: Path, language: str) -> RapidOcrOptions:
-    folder = models / "RapidOcr"
-    model, letters = _files(language)
+    folder, reads = models / FOLDER, _reads(language)
     return RapidOcrOptions(
         backend="torch",
         lang=[],  # The files say it. Docling would look for others.
-        det_model_path=str(folder / FIND),
-        cls_model_path=str(folder / TURN),
-        rec_model_path=str(folder / model),
-        rec_keys_path=str(folder / letters),
+        det_model_path=str(folder / FIND / WEIGHTS),
+        cls_model_path=str(folder / TURN / WEIGHTS),
+        rec_model_path=str(folder / reads / WEIGHTS),
+        rec_keys_path=str(folder / reads / LETTERS),
         replace_broken_text_layer=True,
         text_score=LEAST_SCORE,
+        rapidocr_params=SHAPE_OF_A_LINE,
     )
 
 
@@ -102,17 +121,17 @@ class Reader:
             "Rec.model_path": options.rec_model_path,
             "Rec.rec_keys_path": options.rec_keys_path,
         }
+        params |= SHAPE_OF_A_LINE
         params |= {f"{part}.engine_type": EngineType.TORCH for part in ("Det", "Cls", "Rec")}
         self._ocr = RapidOCR(params=params)
         self.language = language
-        letters = Path(str(options.rec_keys_path)).read_text(encoding="utf-8")
-        self._letters = set(letters.replace("\n", ""))
+        self._letters = set("".join(letters(Path(str(options.rec_keys_path)))))
 
     def knows(self, text: str) -> bool:
         """Whether nearly all letters of the text are ones that this model can read."""
-        letters = [letter for letter in text if letter.isalnum()]
-        known = sum(letter in self._letters for letter in letters)
-        return bool(letters) and known >= 0.9 * len(letters)
+        found = [letter for letter in text if letter.isalnum()]
+        known = sum(letter in self._letters for letter in found)
+        return bool(found) and known >= 0.9 * len(found)
 
     def find(self, image: Image.Image) -> list[np.ndarray]:
         """The four corners of each line of text."""

@@ -15,7 +15,13 @@ DEVELOPER_FOLDER = "NX_DOCUMENT_READER"
 """A folder with ``bin/python`` (Docling installed) and ``models``. See docs/decisions/E08.5.md."""
 MODELS = "models"
 VERSION_SECONDS = 60
-ENVIRONMENT = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONUTF8": "1"}
+ENVIRONMENT = {
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    # Transformers would load compiled code from a public hub. The pack leaves that package out.
+    "USE_HUB_KERNELS": "NO",
+    "PYTHONUTF8": "1",
+}
 
 
 class InstalledReader:

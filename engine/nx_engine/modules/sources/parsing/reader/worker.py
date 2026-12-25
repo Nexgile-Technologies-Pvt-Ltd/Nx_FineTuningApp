@@ -23,6 +23,7 @@ import json
 import sys
 import time
 import traceback
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -121,7 +122,7 @@ class Worker:
                 self._pdf[language], source, checks, fields, finished
             )
         if not known:
-            _doubt_ocr(result["pages"], ", ".join(job["languages"]))
+            _doubt_ocr(result["pages"], checks, ", ".join(job["languages"]))
         if count > limit:
             result["notes"].append(
                 f"The file has {count:,} pages. The first {limit:,} were read, which is the limit."
@@ -140,9 +141,11 @@ class Worker:
         return self._pages.best_language(source, [self._reader(name) for name in languages])
 
 
-def _doubt_ocr(pages: list[dict[str, Any]], languages: str) -> None:
-    for page in pages:
-        if page["method"] in {"ocr", "mixed"}:
+def _doubt_ocr(pages: list[dict[str, Any]], checks: Sequence[Any], languages: str) -> None:
+    for page, check in zip(pages, checks, strict=False):
+        # A model for other letters may find nothing at all. The page is not empty then.
+        is_unread = page["method"] == "none" and check.has_picture
+        if page["method"] in {"ocr", "mixed"} or is_unread:
             page["confidence"] = 0.0
             page["note"] = (
                 f"This page is a picture, and there is no OCR model for its language ({languages})."

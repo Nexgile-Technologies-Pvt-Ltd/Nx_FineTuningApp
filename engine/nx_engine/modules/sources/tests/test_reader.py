@@ -163,6 +163,11 @@ def test_right_to_left_text_and_a_page_without_an_ocr_model(documents: Documents
     assert "no OCR model" in str(doubtful.pages[0].note)
 
 
+def test_upright_lines_of_a_poor_scan_are_not_turned(documents: Documents) -> None:
+    letters = compare(documents.read("25"), documents.expected["25"]).letters
+    assert letters.all - letters.right <= 5
+
+
 def test_chooses_the_model_that_reads_the_page(documents: Documents) -> None:
     reading = documents.read("27", languages=("en", "ar"))
     assert reading.languages == ("ar",)

@@ -44,6 +44,7 @@ class PageCheck:
     """In points, as a reader sees the page."""
     has_text: bool = False
     as_picture: bool = False
+    has_picture: bool = False
     turn: float = 0.0
     """Degrees against the clock that make the lines of the page level."""
     agreement: float | None = None
@@ -84,7 +85,8 @@ def _check(page: pypdfium2.PdfPage, number: int, reader: Reader, *, force: bool)
         )
     elif force:
         check.as_picture = True
-    if check.as_picture or _has_picture(page):
+    check.has_picture = _has_picture(page)
+    if check.as_picture or check.has_picture:
         check.turn = _find_turn(render(page, 1.5), reader)
         check.as_picture = check.as_picture or check.turn != 0
     return check
