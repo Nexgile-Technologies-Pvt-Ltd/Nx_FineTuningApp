@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -76,6 +76,8 @@ class Filler:
             return b"payments"
         if isinstance(kind, sa.JSON):
             return {"note": mark}
+        if isinstance(kind, sa.Date):
+            return date(2026, 12, 1)
         return datetime(2026, 12, 1, tzinfo=UTC)
 
     def write(self, connection: sa.Connection) -> None:

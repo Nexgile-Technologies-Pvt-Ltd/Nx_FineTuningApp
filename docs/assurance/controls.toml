@@ -120,23 +120,29 @@ limits = "Not against a program that runs as the same user. Some modules still l
 
 [[control]]
 id = "DAT-2"
-says = "On the team server, data is encrypted with keys that the customer controls and can take back."
+says = "On the team server, stored files and passwords are encrypted with a key that the customer controls and can take back. Then nothing can be read within about a minute, and work stops."
 soc2 = ["CC6.1", "C1.1"]
 iso = ["A.8.24"]
-missing = "Comes with the team server."
-issue = 193
+tests = [
+    "engine/nx_engine/modules/security/tests/test_key_taken_back.py",
+    "engine/nx_engine/modules/security/tests/test_key_service.py",
+    "engine/nx_engine/modules/security/tests/test_server_key.py",
+]
+files = ["docs/customer-keys.md", "docs/decisions/E20.9.md"]
+limits = "The app does not encrypt text in the database. The database does that, with a key of its own. Backups of the server have their own key too. One key covers all projects."
 
 [[control]]
 id = "DAT-3"
-says = "Nothing leaves the computer without a permission for this address and this purpose. Outside the own network it is always encrypted."
+says = "Nothing leaves the computer without a permission for this address and this purpose. Outside the own network it is always encrypted, on a team server inside it too. An admin can look at every connection."
 soc2 = ["CC6.6", "CC6.7", "C1.1"]
 iso = ["A.5.14", "A.8.12", "A.8.20", "A.8.21"]
 tests = [
     "engine/nx_engine/modules/security/tests/test_egress.py",
     "engine/nx_engine/modules/security/tests/test_network.py",
     "engine/nx_engine/modules/security/tests/test_architecture.py",
+    "engine/nx_engine/modules/security/tests/test_residency.py",
 ]
-files = ["docs/decisions/E20.4.md"]
+files = ["docs/decisions/E20.4.md", "docs/decisions/E20.9.md"]
 limits = "A library in another language could connect past the check. A test that watches the whole system finds that, but does not stop it."
 
 [[control]]
@@ -178,11 +184,12 @@ issue = 31
 
 [[control]]
 id = "DAT-7"
-says = "Training, serving, storage and logs stay in the region that the customer chose."
+says = "Training, serving, storage and logs stay in the regions that the customer chose. The app refuses every other address, also one that somebody has allowed."
 soc2 = ["C1.1"]
 iso = ["A.5.23", "A.5.31"]
-missing = "Comes with the team server."
-issue = 193
+tests = ["engine/nx_engine/modules/security/tests/test_residency.py"]
+files = ["docs/decisions/E20.9.md"]
+limits = "The app reads the region from the address of a cloud. For every other address an admin says it, and the app cannot check that. Some models of a cloud run in several regions behind one address."
 
 [[control]]
 id = "DAT-8"

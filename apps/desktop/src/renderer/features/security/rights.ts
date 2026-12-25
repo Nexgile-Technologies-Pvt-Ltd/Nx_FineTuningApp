@@ -16,6 +16,8 @@ export interface Me {
   can: Can;
   /** False in the desktop app, which has one user and no login. */
   peopleSignIn: boolean;
+  /** Also true for a team server that has one token for all. */
+  onTeamServer: boolean;
 }
 
 export function useMe(): Me {
@@ -35,5 +37,9 @@ export function useMe(): Me {
     },
     [mine, unknown],
   );
-  return { can, peopleSignIn: mine?.people_sign_in ?? false };
+  return {
+    can,
+    peopleSignIn: mine?.people_sign_in ?? false,
+    onTeamServer: mine?.on_team_server ?? false,
+  };
 }

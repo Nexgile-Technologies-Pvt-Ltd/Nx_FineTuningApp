@@ -65,6 +65,7 @@ from nx_engine.contracts.security import (
     FileDamagedError,
     Keeper,
     MalwareFoundError,
+    OutsideRegionError,
     OwnWorkError,
     Person,
     Right,
@@ -821,6 +822,19 @@ class FakeRetention:
             raise UnderHoldError("A legal hold protects this, so nobody can delete it.")
 
 
+class FakeResidency:
+    """No limit until you set `regions`."""
+
+    is_fake = True
+
+    def __init__(self) -> None:
+        self.regions: Sequence[str] = ()
+
+    def check(self, region: str | None, what: str) -> None:
+        if self.regions and region not in self.regions:
+            raise OutsideRegionError(f"{what} is in {region or 'a region that nobody has named'}.")
+
+
 class FakeSecurity:
     is_fake = True
 
@@ -832,6 +846,7 @@ class FakeSecurity:
         self.files = FakeWorkspaceFiles()
         self.scanner = FakeFileScanner()
         self.retention = FakeRetention()
+        self.residency = FakeResidency()
 
     def key_for_backup(self) -> BackupKey:
         return BackupKey(
@@ -849,6 +864,7 @@ __all__ = [
     "FakeFileScanner",
     "FakeIdentity",
     "FakePrivateFolder",
+    "FakeResidency",
     "FakeRetention",
     "FakeSecrets",
     "FakeSecurity",

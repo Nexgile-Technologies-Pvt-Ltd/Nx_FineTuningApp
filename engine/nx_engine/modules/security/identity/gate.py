@@ -54,6 +54,8 @@ DESCRIPTION = "/api/v1/openapi.json"
 """The list of all routes, which is not in the list itself."""
 OPEN_PAGES: Final = frozenset({"/api/v1/projects/messages/open"})
 """Pages for a browser that nobody has signed in with. They show nothing of the server."""
+STAYS_OPEN: Final = ("/api/v1/security", "/api/v1/core/status", events.PATH, DESCRIPTION)
+"""While the key of the server is locked. Nothing here shows a document, a dataset or a model."""
 NOBODY: Final = who.Caller(
     actor=Actor(kind=ActorKind.USER, name="Not signed in"), session_id=None, grants=(), ends_at=None
 )
@@ -80,10 +82,18 @@ class UnclearRightError(SecurityError):
 
 class Gate:
     def __init__(
-        self, app: ASGIApp, *, identity: FindService, always_open: Collection[str] = ()
+        self,
+        app: ASGIApp,
+        *,
+        identity: FindService,
+        always_open: Collection[str] = (),
+        closed: Callable[[], SecurityError | None] = lambda: None,
     ) -> None:
+        """`closed` says why the server shows nothing now, for example because the customer has taken back its
+        key. Only `STAYS_OPEN` answers then."""
         self._app = app
         self._identity = identity
+        self._closed = closed
         self._always_open = frozenset(always_open)
         self._routes: rights.Routes | None = None
         self._lock = threading.Lock()
@@ -126,6 +136,8 @@ class Gate:
     def _let_in(self, scope: Scope, token: str, counts_as_use: bool) -> tuple[who.Caller, str]:
         """Who is calling, with the projects in which they may do this, and the route."""
         caller, path = self._find(token, counts_as_use), scope["path"]
+        if (why := self._closed()) and not any(_is_within(path, it) for it in STAYS_OPEN):
+            raise type(why)(why.detail, next_step=why.next_step)
         if caller.provider_id is not None:
             if not _is_within(path, SCIM_PLACE):
                 raise LoginServiceOnlyError("This token only sends people and groups.")

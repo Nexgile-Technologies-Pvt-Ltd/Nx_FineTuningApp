@@ -136,6 +136,8 @@ class EgressRuleRow(Base):
     note: Mapped[str]
     managed: Mapped[bool]
     added_at: Mapped[datetime]
+    region: Mapped[str | None]
+    """Where an admin says it is. The name of some addresses says it already."""
 
 
 class ConnectionRow(Base):

@@ -6,6 +6,7 @@ import { EmergencyScreen } from './EmergencyScreen';
 import { LicencesCard } from './Licences';
 import { LogExportScreen } from './LogExportScreen';
 import { PeopleScreen } from './PeopleScreen';
+import { ProtectionScreen } from './ProtectionScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { ServiceAccountsScreen } from './ServiceAccountsScreen';
 import { SignInScreen, SignInSettings } from './SignInScreen';
@@ -19,6 +20,7 @@ export default defineFeature({
     { path: '/security', title: 'Activity log', screen: ActivityScreen },
     { path: '/security/connections', title: 'Outgoing connections', screen: ConnectionsScreen },
     { path: '/security/secrets', title: 'Passwords and keys', screen: SecretsScreen },
+    { path: '/security/protection', title: 'Keys and regions', screen: ProtectionScreen },
     { path: '/security/log-export', title: 'Log export', screen: LogExportScreen },
     { path: '/security/time-limits', title: 'Time limits', screen: TimeLimitsScreen },
     { path: '/security/console', title: 'Health', screen: ConsoleScreen },

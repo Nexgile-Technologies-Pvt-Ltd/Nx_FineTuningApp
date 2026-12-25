@@ -52,6 +52,7 @@ const MORE_PURPOSES: Record<string, string> = {
   team_server: 'Work on a team server',
   tickets: 'Ask for approvals in a ticket tool',
   vault: 'Read secrets from your vault',
+  key_service: 'Ask your key service for the key of the server',
   document_reading: 'Send documents to your own reader',
 };
 
@@ -70,6 +71,7 @@ export const REFUSALS: Record<NonNullable<Connection['refusal']>, string> = {
   bad_address: 'Not a usable address',
   name_not_found: 'Name not found',
   blocked_by_policy: 'Blocked by your company',
+  outside_region: 'Outside the region of your data',
   offline_mode: 'The app works offline',
   check_failed: 'The check could not run',
 };

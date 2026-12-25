@@ -15,7 +15,7 @@ from nx_engine.contracts.security import (
     SecretStoreStatus,
     SecretStoreUnavailableError,
 )
-from nx_engine.modules.security.encryption.keys import WorkspaceKey
+from nx_engine.modules.security.encryption.held import HeldKey
 from nx_engine.modules.security.encryption.server_key import MAKE_ONE, NAME
 from nx_engine.modules.security.models import ServerSecretRow, Sessions
 
@@ -26,11 +26,20 @@ class ServerStore:
     name = "The encrypted store of this server"
     max_length: int | None = None
 
-    def __init__(self, sessions: Sessions, key: WorkspaceKey) -> None:
+    def __init__(self, sessions: Sessions, held: HeldKey) -> None:
         self._sessions = sessions
-        self._box = AESGCM(key.derive("secrets"))
+        self._held = held
+
+    def _box(self) -> AESGCM:
+        """Raises ServerKeyLockedError while the customer does not let the app use the key."""
+        return AESGCM(self._held.get().derive("secrets"))
 
     def status(self) -> SecretStoreStatus:
+        if problem := self._held.problem:
+            return SecretStoreStatus(
+                state=SecretStoreState.LOCKED, name=self.name, reason=problem.detail,
+                next_step=problem.next_step,
+            )  # fmt: skip
         return SecretStoreStatus(state=SecretStoreState.READY, name=self.name)
 
     def read(self, key: str) -> str | None:
@@ -41,7 +50,7 @@ class ServerStore:
             return None
         try:
             # The name belongs to the value, so nobody can put one secret in the place of another.
-            return self._box.decrypt(box[:_NONCE], box[_NONCE:], key.encode()).decode()
+            return self._box().decrypt(box[:_NONCE], box[_NONCE:], key.encode()).decode()
         except InvalidTag:
             raise SecretStoreUnavailableError(
                 "This value was changed outside the app, or belongs to another server."
@@ -49,7 +58,7 @@ class ServerStore:
 
     def write(self, key: str, value: str) -> None:
         nonce = os.urandom(_NONCE)
-        box = nonce + self._box.encrypt(nonce, value.encode(), key.encode())
+        box = nonce + self._box().encrypt(nonce, value.encode(), key.encode())
         with self._sessions.session() as session:
             session.merge(ServerSecretRow(key=key, box=box))
 
@@ -58,7 +67,8 @@ class ServerStore:
             session.execute(sa.delete(ServerSecretRow).where(ServerSecretRow.key == key))
 
     def unlock(self) -> None:
-        """It is always open while the server runs."""
+        """Only the key service of the customer can open it."""
+        self._held.get()
 
 
 class NoServerStore:

@@ -443,6 +443,16 @@ class SecretStoreLockedError(SecurityError):
     next_step = "Unlock the secret store, then try again."
 
 
+class ServerKeyLockedError(SecretStoreLockedError):
+    """The customer has taken back the key of the team server, or its key service does not answer for too long.
+    No stored file and no password can be read until it is there again. Do not take it for a damaged file."""
+
+    code = "security.server_key_locked"
+    status = 503
+    title = "The data of this server is locked"
+    next_step = "Ask the admin of this server."
+
+
 class VaultUnavailableError(SecretStoreLockedError):
     """The vault of the customer does not answer. The value is still there, so wait and try again."""
 
@@ -575,6 +585,8 @@ class EgressPurpose(StrEnum):
     """Send documents to a reader that the company runs."""
     VAULT = "vault"
     """Read a password or a key from the vault of the customer (SRC-3)."""
+    KEY_SERVICE = "key_service"
+    """Ask the key service of the customer whether the server may go on reading (ADM-5)."""
     EXPORT = "export"
     """Send results to a system the user chose, such as MLflow."""
     IDENTITY_PROVIDER = "identity_provider"
@@ -600,6 +612,9 @@ class EgressRefusal(StrEnum):
     BLOCKED_BY_POLICY = "blocked_by_policy"
     """The company's settings do not let the user allow it."""
     OFFLINE_MODE = "offline_mode"
+    OUTSIDE_REGION = "outside_region"
+    """The organisation keeps its data in some regions, and this address is not in one of them, or nobody has
+    said where it is. An admin can say it."""
     CHECK_FAILED = "check_failed"
     """The check itself could not run, so the answer is no."""
 
@@ -661,6 +676,8 @@ class EgressRule:
     added_at: datetime
     managed: bool = False
     """Set by the company. The user cannot take it back."""
+    region: str | None = None
+    """Where this computer is, such as "eu-central-1". From its name, or an admin has said it."""
 
 
 class EgressState(StrEnum):
@@ -1197,6 +1214,33 @@ class BackupKey:
     the recovery key of the user works there too."""
 
 
+class OutsideRegionError(SecurityError):
+    """Refused, and not moved to another place (NFR-12)."""
+
+    code = "security.outside_region"
+    status = 403
+    title = "Outside the region of your organisation"
+    next_step = "Choose a place in the region, or ask an admin of this app."
+
+
+@runtime_checkable
+class Residency(Protocol):
+    """The regions in which the organisation keeps its data."""
+
+    @property
+    def regions(self) -> Sequence[str]:
+        """Written as the clouds do, such as "eu-central-1" or "germanywestcentral". Empty: no limit."""
+        ...
+
+    def check(self, region: str | None, what: str) -> None:
+        """May data go there? `what` begins the sentence of the error, such as "The queue “gpu-large”".
+
+        Everything that goes through `egress` is checked there, by the address. Call this one only for a
+        place without an address, before the work starts. A region that nobody knows (None) is refused too.
+        Raises OutsideRegionError. Does nothing when there is no limit."""
+        ...
+
+
 @runtime_checkable
 class Security(Protocol):
     @property
@@ -1219,6 +1263,9 @@ class Security(Protocol):
 
     @property
     def retention(self) -> Retention: ...
+
+    @property
+    def residency(self) -> Residency: ...
 
     def key_for_backup(self) -> BackupKey:
         """For the encrypted backup file of the app, and nothing else. Whoever has the answer can
@@ -1266,9 +1313,11 @@ __all__ = [
     "KeyFileDamagedError",
     "MalwareFoundError",
     "OpenConnection",
+    "OutsideRegionError",
     "OwnWorkError",
     "Person",
     "PrivateFolder",
+    "Residency",
     "Retention",
     "Right",
     "RightRequiredError",
@@ -1289,6 +1338,7 @@ __all__ = [
     "Secrets",
     "Security",
     "SecurityError",
+    "ServerKeyLockedError",
     "StillInUseError",
     "StoredItem",
     "UnderHoldError",

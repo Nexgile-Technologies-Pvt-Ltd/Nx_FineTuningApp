@@ -22,24 +22,22 @@ from nx_engine.contracts.security import (
     SecretStoreState,
     SecretStoreUnavailableError,
 )
-from nx_engine.core import artifacts, db, host, server
+from nx_engine.core import artifacts, db, host
 from nx_engine.core.api import create_app
-from nx_engine.core.modules import enabled_modules
-from nx_engine.core.settings import Bucket, DatabaseServer, ServerSettings, Settings
+from nx_engine.core.settings import Settings
 from nx_engine.modules.security import service as security_service
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.encryption import server_key
 from nx_engine.modules.security.encryption.files import is_encrypted
+from nx_engine.modules.security.encryption.held import HeldKey
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
-from nx_engine.modules.security.encryption.server_key import ServerKeyError, open_key
+from nx_engine.modules.security.encryption.server_key import FileMaster, ServerKeyError
 from nx_engine.modules.security.models import SecretRow, ServerSecretRow, Sessions, SettingRow
 from nx_engine.modules.security.secret_store.listed import DatabaseList
 from nx_engine.modules.security.secret_store.masking import Masker
 from nx_engine.modules.security.secret_store.server import NoServerStore, ServerStore
 from nx_engine.modules.security.secret_store.service import SecretService
 from nx_engine.modules.security.tests.contract_suite import SecretsSuite
-from nx_engine.modules.security.tests.team_server import with_a_user_of_its_own
-from nx_engine.testing import PLAYED
 
 OLD, NEW, OTHER = (bytes([n]) * 32 for n in (1, 2, 3))
 VALUE = "made-up value of a password"
@@ -48,6 +46,13 @@ VALUE = "made-up value of a password"
 @pytest.fixture
 def audit(sessions: Sessions) -> AuditService:
     return AuditService(sessions, lambda: THE_APP)
+
+
+def open_key(
+    sessions: Sessions, audit: AuditService, given: Sequence[bytes]
+) -> WorkspaceKey | None:
+    opened = server_key.open_key(sessions, audit, [FileMaster(it) for it in given])
+    return opened.key if opened else None
 
 
 def write(folder: Path, *keys: bytes) -> None:
@@ -63,7 +68,7 @@ def test_the_file_with_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv(server_key.FOLDER, str(tmp_path))
     assert server_key.from_file() == ()
     write(tmp_path, NEW, OLD)
-    assert server_key.from_file() == [NEW, OLD]
+    assert [it.name for it in server_key.from_file()] == [FileMaster(it).name for it in (NEW, OLD)]
     for text in ("no key", base64.b64encode(b"too short").decode(), "ü" * 44):
         (tmp_path / server_key.NAME).write_text(text, "utf-8")
         with pytest.raises(ServerKeyError) as refused:
@@ -131,7 +136,7 @@ class CloseableStore(ServerStore):
 class TestSecretsOfAServer(SecretsSuite):
     @pytest.fixture
     def secrets(self, sessions: Sessions, audit: AuditService) -> SecretService:
-        store = ServerStore(sessions, WorkspaceKey.new())
+        store = ServerStore(sessions, HeldKey(WorkspaceKey.new()))
         return SecretService(
             workspace_id="ws-1",
             store=store,
@@ -158,7 +163,7 @@ class TestSecretsOfAServer(SecretsSuite):
 
 
 def test_one_secret_cannot_take_the_place_of_another(sessions: Sessions) -> None:
-    store = ServerStore(sessions, WorkspaceKey.new())
+    store = ServerStore(sessions, HeldKey(WorkspaceKey.new()))
     store.write("one", VALUE)
     store.write("two", "another value")
     assert store.read("one") == VALUE
@@ -169,7 +174,7 @@ def test_one_secret_cannot_take_the_place_of_another(sessions: Sessions) -> None
     with pytest.raises(SecretStoreUnavailableError):
         store.read("two")
     with pytest.raises(SecretStoreUnavailableError):
-        ServerStore(sessions, WorkspaceKey.new()).read("one")
+        ServerStore(sessions, HeldKey(WorkspaceKey.new())).read("one")
 
 
 def test_a_server_without_a_key_says_what_to_do() -> None:
@@ -183,54 +188,6 @@ def test_a_server_without_a_key_says_what_to_do() -> None:
 
 
 # -- a real server, on PostgreSQL and object storage ------------------------------------------------- #
-
-
-@pytest.fixture(scope="module")
-def storage() -> Iterator[int]:
-    from botocore.session import get_session
-    from moto.server import ThreadedMotoServer
-
-    stand_in = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
-    stand_in.start()
-    _, port = stand_in.get_host_and_port()
-    client = get_session().create_client(
-        "s3", region_name="us-east-1", endpoint_url=f"http://127.0.0.1:{port}",
-        aws_access_key_id="made-up", aws_secret_access_key="made-up",
-    )  # fmt: skip
-    client.create_bucket(Bucket="files")
-    yield port
-    stand_in.stop()
-
-
-@pytest.fixture
-def real(
-    empty_postgres: str, storage: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Settings:
-    monkeypatch.setenv(server_key.FOLDER, str(tmp_path / "secrets"))
-    address = sa.make_url(with_a_user_of_its_own(empty_postgres))
-    installation = f"tests/{address.database}"
-    settings = Settings(
-        data_dir=tmp_path / "data",
-        token="a made-up token with more than 32 characters",
-        allow_fakes=True,
-        disable_modules=PLAYED - {"security"},
-        server=ServerSettings(
-            installation=installation,
-            database=DatabaseServer(
-                host=address.host or "127.0.0.1", port=address.port or 5432,
-                name=address.database or "", user=address.username or "",
-                password=str(address.password), encrypted=False,
-            ),
-            bucket=Bucket(
-                name="files", prefix=installation, endpoint=f"http://127.0.0.1:{storage}",
-                access_key="made-up", secret_key="made-up",
-            ),
-        ),
-    )  # fmt: skip
-    server.migrate(
-        settings, list(enabled_modules(settings.enable_modules, settings.disable_modules))
-    )
-    return settings
 
 
 @contextmanager

@@ -30,6 +30,7 @@ NAMES = [
     "claims.vault.azure.net", "login.microsoftonline.com",
     "secretsmanager.eu-central-1.amazonaws.com", "sts.eu-central-1.amazonaws.com",
     "secretmanager.googleapis.com", "oauth2.googleapis.com",
+    "kms.eu-central-1.amazonaws.com", "cloudkms.googleapis.com",
 ]  # fmt: skip
 
 

@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
-import shutil
-import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +45,9 @@ from nx_engine.modules.security.tests.vaults import (
     TENANT,
     Aws,
     Hashicorp,
+    RealVault,
     StandIn,
+    real_vault,
 )
 from nx_engine.modules.security.vault import clients, service
 from nx_engine.modules.security.vault.references import read_reference
@@ -682,39 +681,12 @@ def test_a_secret_that_is_no_text(office: Office) -> None:
 
 
 @pytest.fixture
-def openbao(tmp_path: Path) -> Iterator[Callable[[str, str, Any], Any]]:
-    """OpenBao is the open version of HashiCorp Vault. `NX_OPENBAO` says where its program is."""
-    program = os.environ.get("NX_OPENBAO") or shutil.which("bao")
-    if not program:
-        pytest.skip("OpenBao is not on this computer")
-    address = "127.0.0.1:18211"
-    server = subprocess.Popen(
-        [program, "server", "-dev", "-dev-root-token-id=made-up-root", f"-dev-listen-address={address}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ | {"HOME": str(tmp_path)},
-    )  # fmt: skip
-
-    def ask(method: str, path: str, body: Any = None) -> Any:
-        answer = httpx.request(  # egress: a program on this computer
-            method, f"http://{address}/v1/{path}", json=body, trust_env=False,
-            headers={"X-Vault-Token": "made-up-root"},
-        )  # fmt: skip
-        assert answer.is_success, answer.text
-        return answer.json() if answer.content else None
-
-    try:
-        for _ in range(100):
-            try:
-                ask("GET", "sys/health")
-                break
-            except (httpx.HTTPError, AssertionError):
-                time.sleep(0.1)
+def openbao(tmp_path: Path) -> Iterator[RealVault]:
+    with real_vault(tmp_path) as ask:
         yield ask
-    finally:
-        server.kill()
-        server.wait()
 
 
-def test_with_a_real_vault(client: TestClient, openbao: Callable[..., Any]) -> None:
+def test_with_a_real_vault(client: TestClient, openbao: RealVault) -> None:
     openbao("POST", "sys/auth/approle", {"type": "approle"})
     policy = 'path "secret/data/claims/*" { capabilities = ["read"] }'
     openbao("PUT", "sys/policies/acl/claims", {"policy": policy})
@@ -727,7 +699,7 @@ def test_with_a_real_vault(client: TestClient, openbao: Callable[..., Any]) -> N
     late = [0.0]
     security.vaults._clock = lambda: time.monotonic() + late[0]
     settings = {
-        "way": "credential", "address": "http://127.0.0.1:18211", "client_id": role,
+        "way": "credential", "address": openbao.address, "client_id": role,
         "test_path": "claims/crm#user",
     }  # fmt: skip
     body = {"name": "claims", "kind": "hashicorp", "login": settings, "credential": "wrong"}

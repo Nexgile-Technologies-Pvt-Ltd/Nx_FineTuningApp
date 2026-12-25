@@ -8,13 +8,21 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
-from collections.abc import Callable
+import shutil
+import socket
+import subprocess
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
 import httpx
+import pytest
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
@@ -145,6 +153,8 @@ class Azure(StandIn):
 
 
 class Aws(StandIn):
+    service = "secretsmanager"
+
     def answer(self, request: httpx.Request) -> httpx.Response:
         if request.url.host.startswith("sts."):
             form = _form(request)
@@ -185,7 +195,7 @@ class Aws(StandIn):
             method="POST", url=str(request.url), data=request.content, headers=headers
         )
         again.context["timestamp"] = request.headers["x-amz-date"]
-        signer = SigV4Auth(Credentials(ACCESS_KEY, self.login), "secretsmanager", "eu-central-1")
+        signer = SigV4Auth(Credentials(ACCESS_KEY, self.login), self.service, "eu-central-1")
         signature = signer.signature(
             signer.string_to_sign(again, signer.canonical_request(again)), again
         )
@@ -249,6 +259,46 @@ def _text(value: Any) -> str:
 
 def _bytes(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+class RealVault:
+    """OpenBao is the open version of HashiCorp Vault. `NX_OPENBAO` says where its program is."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+    def __call__(self, method: str, path: str, body: Any = None) -> Any:
+        answer = httpx.request(  # egress: a program on this computer
+            method, f"{self.address}/v1/{path}", json=body, trust_env=False,
+            headers={"X-Vault-Token": "made-up-root"},
+        )  # fmt: skip
+        assert answer.is_success, answer.text
+        return answer.json() if answer.content else None
+
+
+@contextmanager
+def real_vault(folder: Path) -> Iterator[RealVault]:
+    program = os.environ.get("NX_OPENBAO") or shutil.which("bao")
+    if not program:
+        pytest.skip("OpenBao is not on this computer")
+    with socket.create_server(("127.0.0.1", 0)) as free:  # egress: only looks for a free port
+        address = f"127.0.0.1:{free.getsockname()[1]}"
+    server = subprocess.Popen(
+        [program, "server", "-dev", "-dev-root-token-id=made-up-root", f"-dev-listen-address={address}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ | {"HOME": str(folder)},
+    )  # fmt: skip
+    ask = RealVault(f"http://{address}")
+    try:
+        for _ in range(100):
+            try:
+                ask("GET", "sys/health")
+                break
+            except (httpx.HTTPError, AssertionError):
+                time.sleep(0.1)
+        yield ask
+    finally:
+        server.kill()
+        server.wait()
 
 
 KINDS: dict[str, Callable[[], StandIn]] = {

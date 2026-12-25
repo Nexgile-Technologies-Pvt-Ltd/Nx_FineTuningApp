@@ -339,6 +339,11 @@ class Vaults:
         self._answered(vault)
         return value
 
+    def forget_all(self) -> None:
+        """Every value and every login that is in memory."""
+        with self._lock:
+            self._open.clear()
+
     # -- parts ----------------------------------------------------------------------------------------- #
 
     def _named(self, name: str) -> Vault | None:

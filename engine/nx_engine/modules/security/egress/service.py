@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from nx_engine.contracts.desktop import Desktop, ManagedSettings
@@ -25,8 +25,10 @@ from nx_engine.contracts.security import (
     EgressRefusedError,
     EgressRule,
     EgressState,
+    SecurityError,
 )
 from nx_engine.core import registry
+from nx_engine.core.errors import NotFoundError
 from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.core.types import utc_now
 from nx_engine.modules.security.egress import guard, network, rules, tracking
@@ -44,6 +46,13 @@ from nx_engine.modules.security.egress.addresses import (
 from nx_engine.modules.security.egress.journal import Journal
 from nx_engine.modules.security.identity import who
 from nx_engine.modules.security.models import Sessions
+from nx_engine.modules.security.residency.regions import (
+    CARRY_DATA,
+    RegionNotValidError,
+    clean_region,
+    region_in,
+    said,
+)
 
 if TYPE_CHECKING:
     import httpx
@@ -51,6 +60,12 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 _CAN_BE_ALLOWED = frozenset({EgressRefusal.NOT_ALLOWED, EgressRefusal.INTERNAL_ADDRESS})
+
+
+class KeyServiceNeededError(SecurityError):
+    code = "security.key_service_needed"
+    status = 409
+    title = "This server cannot work offline"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +101,12 @@ class EgressService:
         self._audit = audit
         self._look_up = look_up
         self.journal = Journal(sessions)
+        self.for_this_server: Sequence[EgressRule] = ()
+        """What the admin of a team server has allowed in the files of the server."""
+        self.regions: Callable[[], Sequence[str]] = tuple
+        """Where the organisation keeps its data. Empty: there is no limit."""
+        self.needs_encryption = False
+        """On a team server, every connection to another computer is encrypted, also inside the network."""
 
     # -- the check ----------------------------------------------------------- #
 
@@ -148,6 +169,7 @@ class EgressService:
                 EgressRefusal.NOT_ALLOWED,
                 f"Nobody has allowed the app to connect to {host} (port {port}) for this purpose.",
             )
+        self._check_region(host, purpose, rule)
         proxy = self._proxy_for(target)
         addresses = self._find_addresses(host, port, needed=proxy is None)
         if not all(can_be_a_target(address) for address in addresses):
@@ -157,7 +179,7 @@ class EgressService:
                 EgressRefusal.INTERNAL_ADDRESS,
                 f"{host} leads to an address inside your network or on this computer.",
             )
-        if target.scheme in NOT_ENCRYPTED and not (addresses and all(map(is_internal, addresses))):
+        if target.scheme in NOT_ENCRYPTED and not self._may_be_plain(host, addresses):
             raise _No(
                 EgressRefusal.NOT_ENCRYPTED,
                 f"The connection to {host} would not be encrypted.",
@@ -172,16 +194,38 @@ class EgressService:
         )
         return Route(permit, proxy)
 
+    def _may_be_plain(self, host: str, addresses: Sequence[str]) -> bool:
+        if (
+            self.needs_encryption and host != CLOUD_HOST
+        ):  # it has no other way, and answers in the computer
+            return bool(addresses) and all(it in LOOPBACK_HOSTS for it in addresses)
+        return bool(addresses) and all(map(is_internal, addresses))
+
+    def _check_region(self, host: str, purpose: EgressPurpose, rule: EgressRule) -> None:
+        """Before the name lookup, so nothing at all goes to the wrong region (NFR-12)."""
+        wanted = self.regions() if purpose in CARRY_DATA and host not in LOOPBACK_HOSTS else ()
+        region = region_in(host) or rule.region
+        if wanted and region not in wanted:
+            where = f"is in {region}" if region else "is at a place that nobody has named"
+            raise _No(
+                EgressRefusal.OUTSIDE_REGION,
+                f"{host} {where}. Your organisation keeps its data in {said(list(wanted))}.",
+            )
+
     @staticmethod
     def _organisation_lets(host: str, port: int) -> bool:
         """The list of the organisation is about other computers, so this one stays free. A rule of the user
         for a forbidden host stays too, and counts again when the organisation takes its list back."""
         return host in LOOPBACK_HOSTS or _organisation().may_connect(host, port)
 
-    @staticmethod
-    def _managed(purpose: EgressPurpose, host: str, port: int) -> EgressRule | None:
+    def _managed_rules(self) -> Sequence[EgressRule]:
+        return [*_rules_of_the_organisation(), *self.for_this_server]
+
+    def _managed(self, purpose: EgressPurpose, host: str, port: int) -> EgressRule | None:
         fitting = (
-            it for it in _managed_rules() if (it.purpose, it.host, it.port) == (purpose, host, port)
+            it
+            for it in self._managed_rules()
+            if (it.purpose, it.host, it.port) == (purpose, host, port)
         )
         return next(fitting, None)
 
@@ -290,7 +334,7 @@ class EgressService:
     # -- what the user allows ---------------------------------------------------- #
 
     def rules(self) -> Sequence[EgressRule]:
-        rules = [*_managed_rules(), *self._rules.all()]
+        rules = [*self._managed_rules(), *self._rules.all()]
         return sorted(rules, key=lambda rule: (rule.purpose, rule.host, rule.port))
 
     def allow(
@@ -331,8 +375,25 @@ class EgressService:
         self._note("security.address_allowed", f"{host}:{port}", details)
         return self._rules.save(purpose, host, port, internal=internal, note=note.strip()[:200])
 
+    def place(self, rule_id: str, region: str | None) -> EgressRule:
+        """An admin says where this computer is."""
+        rule = next((it for it in self.rules() if it.id == rule_id), None)
+        if rule is None:
+            raise NotFoundError(
+                "This address is not allowed any more.", next_step="Load the page again."
+            )
+        region = clean_region(region) if region else None
+        if (known := region_in(rule.host)) and region != known:
+            raise RegionNotValidError(f"The name of {rule.host} says that it is in {known}.")
+        if rule.managed:
+            raise RegionNotValidError("This address comes from the settings of your organisation.")
+        details: Details = {"host": rule.host, "port": rule.port, "region": region}
+        self._note("security.address_placed", f"{rule.host}:{rule.port}", details)
+        self._rules.place(rule_id, region)
+        return replace(rule, region=region)
+
     def take_back(self, rule_id: str) -> None:
-        managed = {it.id: it for it in _managed_rules()}
+        managed = {it.id: it for it in self._managed_rules()}
         rule = managed.get(rule_id) or self._rules.get(rule_id)
         if rule is None:
             return
@@ -358,6 +419,12 @@ class EgressService:
     def set_offline(self, offline: bool) -> None:
         if offline:
             who.not_in_an_emergency()  # no alert and no entry for the SIEM would get out
+            if any(it.purpose is EgressPurpose.KEY_SERVICE for it in self.for_this_server):
+                raise KeyServiceNeededError(
+                    "This server asks a key service every minute. Offline, it would lock its data after a few "
+                    "minutes.",
+                    next_step="Take back the addresses that the server should not use any more.",
+                )
         self._note("security.offline_mode_changed", "offline_mode", {"offline": offline})
         self._rules.save_setting(rules.OFFLINE_MODE, "1" if offline else None)
 
@@ -430,7 +497,7 @@ def _organisation() -> ManagedSettings:
         return ManagedSettings()
 
 
-def _managed_rules() -> Sequence[EgressRule]:
+def _rules_of_the_organisation() -> Sequence[EgressRule]:
     """The connections that the organisation wants. They are in no table, so they end with its settings."""
     return [
         EgressRule(
@@ -457,6 +524,9 @@ _NEXT_STEPS: Mapping[EgressRefusal, str] = {
     ),
     EgressRefusal.BLOCKED_BY_POLICY: "Ask the person who manages this app in your company.",
     EgressRefusal.NOT_ENCRYPTED: "Use an address that starts with https.",
+    EgressRefusal.OUTSIDE_REGION: (
+        "Use one in the region. If it is there, an admin says so under Security, “Keys and regions”."
+    ),
     EgressRefusal.BAD_ADDRESS: "Check the address for a typing mistake.",
     EgressRefusal.NAME_NOT_FOUND: "Check the name and your connection to the network.",
     EgressRefusal.OFFLINE_MODE: (

@@ -285,6 +285,7 @@ def test_the_app_learns_what_to_hide(server: TeamServer) -> None:
             {"project_id": PAYMENTS, "rights": ["look", "review", "manage"]},
         ],
         "people_sign_in": True,
+        "on_team_server": False,  # the server of this test is played
     }
 
 
@@ -310,6 +311,7 @@ def test_the_user_of_the_desktop_app_may_do_everything(client: TestClient) -> No
         "everywhere": [it.value for it in Right],
         "projects": [],
         "people_sign_in": False,
+        "on_team_server": False,
     }
     assert all(identity.can(right) and identity.can(right, CLAIMS) for right in Right)
     identity.check_not_own_work([identity.current().id])

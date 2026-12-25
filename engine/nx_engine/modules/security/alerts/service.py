@@ -28,6 +28,7 @@ from nx_engine.contracts.security import (
     AuditResult,
     EgressPurpose,
     EgressRule,
+    Secret,
     SecretNotFoundError,
     SecurityError,
 )
@@ -108,6 +109,7 @@ class Alerts:
         self._now = now
         self.wake: Callable[[], None] = lambda: None
         """Called when an alert waits."""
+        self._kept: Secret | None = None
 
     # -- the address ------------------------------------------------------------------- #
 
@@ -158,6 +160,14 @@ class Alerts:
             session.execute(sa.delete(SettingRow).where(SettingRow.name == _PLACE))
         self._secrets.delete(_SECRET)
         self._take_back(before)
+
+    def keep_address(self, keep: bool) -> None:
+        """Before the secrets of the server are locked. People have to hear of it, so this one address stays in
+        memory until they are open again."""
+        try:
+            self._kept = self._secrets.get(_SECRET) if keep else None
+        except SecurityError:
+            self._kept = None
 
     # -- alerts ------------------------------------------------------------------------ #
 
@@ -214,7 +224,7 @@ class Alerts:
         now, state, problem = self._now(), "sent", None
         code: str | None = None
         try:
-            self._post(self._secrets.get(_SECRET).reveal(), says)
+            self._post((self._kept or self._secrets.get(_SECRET)).reveal(), says)
         except SecretNotFoundError:
             state, code = "no_address", "no_address"
             problem = "Nobody has entered an address for alerts."

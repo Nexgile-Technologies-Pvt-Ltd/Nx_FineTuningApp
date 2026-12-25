@@ -36,7 +36,7 @@ from nx_engine.contracts.security import (
 from nx_engine.core import db, host
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
-from nx_engine.modules.security import licences
+from nx_engine.modules.security import licences, protection
 from nx_engine.modules.security.alerts import routes as alert_routes
 from nx_engine.modules.security.audit import export
 from nx_engine.modules.security.audit.routes import leaves, leaves_none
@@ -57,6 +57,7 @@ router.include_router(scim_routes.router)
 router.include_router(people_routes.router)
 router.include_router(service_account_routes.router)
 router.include_router(vault_routes.router)
+router.include_router(protection.router)
 router.include_router(console_routes.router)
 router.include_router(emergency_routes.router)
 router.include_router(alert_routes.router)
@@ -67,6 +68,7 @@ router.include_router(retention_routes.router)
 _NOT_IN_THE_TABLE = {
     EgressPurpose.DOCUMENT_READING,
     EgressPurpose.IDENTITY_PROVIDER,
+    EgressPurpose.KEY_SERVICE,
     EgressPurpose.TEAM_SERVER,
     EgressPurpose.TICKETS,
     EgressPurpose.VAULT,

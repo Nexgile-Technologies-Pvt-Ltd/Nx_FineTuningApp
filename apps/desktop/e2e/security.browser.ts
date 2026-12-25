@@ -100,8 +100,93 @@ const DELETION = {
   backups_until: '2027-01-23T10:00:00Z',
   digest: 'ab'.repeat(32),
 };
+const SERVER_KEY = 'aws:arn:aws:kms:eu-central-1:111122223333:key/made-up';
+const PROTECTION = {
+  is_encrypted: true,
+  key: {
+    state: 'no_answer',
+    kind: 'AWS KMS',
+    name: SERVER_KEY,
+    last_yes_at: '2026-12-25T10:00:00Z',
+    asked_at: '2026-12-25T10:02:00Z',
+    locks_at: '2026-12-25T10:10:00Z',
+    locked_at: null,
+    problem: 'The key service (AWS KMS) did not answer.',
+    next_step: 'Check whether this server can reach it.',
+    not_changed: null,
+    asks_every_seconds: 60,
+    goes_on_seconds: 600,
+  },
+  keys: [
+    { name: SERVER_KEY, since: '2026-12-24T10:00:00Z', until: null },
+    {
+      name: 'encryption-key (0123456789abcdef)',
+      since: '2026-11-01T10:00:00Z',
+      until: '2026-12-24T10:00:00Z',
+    },
+  ],
+  regions: ['eu-central-1'],
+  parts: [
+    {
+      id: 'server',
+      title: 'This server',
+      address: 'nx.example.com',
+      region: 'eu-central-1',
+      is_known: false,
+    },
+    {
+      id: 'storage',
+      title: 'The storage',
+      address: 's3.eu-central-1.amazonaws.com',
+      region: 'eu-central-1',
+      is_known: true,
+    },
+  ],
+  places: [
+    {
+      rule_id: ANA,
+      purpose: 'model_call',
+      host: 'bedrock-runtime.eu-central-1.amazonaws.com',
+      port: 443,
+      note: '',
+      region: 'eu-central-1',
+      is_known: true,
+      managed: false,
+    },
+    {
+      rule_id: LOGIN,
+      purpose: 'training_server',
+      host: 'gpu1.corp.example',
+      port: 22,
+      note: '',
+      region: null,
+      is_known: false,
+      managed: false,
+    },
+  ],
+};
 const PLAYED: Record<string, unknown> = {
-  'my-rights': { everywhere: ['look', 'manage'], projects: [], people_sign_in: true },
+  protection: PROTECTION,
+  'protection/scan': [
+    {
+      title: 'The database',
+      address: 'db.corp.example:5432',
+      state: 'plain',
+      says: 'The database says that 2 of 2 connections are not encrypted.',
+    },
+    {
+      title: 'The storage',
+      address: 's3.eu-central-1.amazonaws.com:443',
+      state: 'encrypted',
+      says: 'It speaks TLSv1.3.',
+    },
+  ],
+  'my-rights': {
+    everywhere: ['look', 'manage'],
+    projects: [],
+    people_sign_in: true,
+    on_team_server: true,
+  },
   people: {
     people: [ana, { ...ana, id: LOGIN, name: 'Ben Osei', email: null, signed_in_at: null }],
     there_are_more: false,
@@ -450,6 +535,24 @@ test('the page for service accounts works with a screen reader', async ({ page }
   await expectAccessible(page);
   await page.getByRole('button', { name: 'Open Night upload' }).press('Enter');
   await expect(page.getByRole('grid', { name: 'Keys' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the page for keys and regions works with a screen reader', async ({ page }) => {
+  await playServer(page);
+  await page.goto('/#/security/protection');
+  const keys = page.getByRole('grid', { name: 'Keys of this server until today' });
+  await expect(keys).toBeVisible();
+  await page.getByRole('button', { name: 'Look now' }).press('Enter');
+  const links = page.getByRole('grid', { name: 'Connections of this server' });
+  await expect(links.getByText('Not encrypted', { exact: true })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Say where it is: gpu1.corp.example' }).press('Enter');
+  await expect(page.getByLabel('Region', { exact: true })).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Change the regions' }).press('Enter');
+  await expect(page.getByLabel('This server: which region?')).toBeVisible();
   await expectAccessible(page);
 });
 

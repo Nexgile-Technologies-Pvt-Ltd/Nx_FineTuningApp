@@ -17,8 +17,11 @@ GOODBYE: Final = 2.0
 
 
 class Courier:
-    def __init__(self, name: str, work: Callable[[], bool], *, every: float = EVERY) -> None:
-        """`work` returns whether it has to look again by itself. Otherwise it waits for `wake`."""
+    def __init__(
+        self, name: str, work: Callable[[], bool | float], *, every: float = EVERY
+    ) -> None:
+        """`work` returns whether it has to look again by itself, or in how many seconds. Otherwise it waits
+        for `wake`."""
         self._work = work
         self._every = every
         self._news = threading.Event()
@@ -37,7 +40,7 @@ class Courier:
         self._thread.join(GOODBYE)
 
     def _run(self) -> None:
-        more = True
+        more: bool | float = True
         said: str | None = None
         while not self._stopped.is_set():
             try:
@@ -50,5 +53,6 @@ class Courier:
                 if kind != said:  # a full disk, for example, would say the same every few seconds
                     _log.exception("%s could not do its work.", self._thread.name)
                 said = kind
-            self._news.wait(self._every if more else None)
+            every = self._every if more is True else more or None
+            self._news.wait(every)
             self._news.clear()

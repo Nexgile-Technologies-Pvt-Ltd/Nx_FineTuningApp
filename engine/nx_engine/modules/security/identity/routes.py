@@ -15,6 +15,7 @@ from fastapi.responses import RedirectResponse, Response
 from pydantic import Field, SecretStr
 
 from nx_engine.contracts.security import Right, SecurityError
+from nx_engine.core import host
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.security.audit.routes import leaves
 from nx_engine.modules.security.identity import pages, who
@@ -320,6 +321,8 @@ class MyRights(ContractModel):
     projects: list[ProjectRights]
     people_sign_in: bool
     """False in the desktop app, and on a server that has one token for all."""
+    on_team_server: bool
+    """False in the desktop app only."""
 
 
 class RightView(ContractModel):
@@ -346,6 +349,7 @@ def get_my_rights() -> MyRights:
         everywhere=everywhere,
         projects=[ProjectRights(project_id=it, rights=rights) for it, rights in projects.items()],
         people_sign_in=who.on_server(),
+        on_team_server=host.current().is_server,
     )
 
 

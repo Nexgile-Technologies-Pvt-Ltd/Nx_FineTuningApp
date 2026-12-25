@@ -89,6 +89,7 @@ FOR_PEOPLE: Final = frozenset(
         ("POST", "datasets/versions/{version_id}/overlaps/keep"),
         ("PUT", "datasets/versions/{version_id}/made-up/in-test"),
         ("POST", "distill/runs/{run_id}/go-on"),
+        ("POST", "monitoring/removals/{removal_id}/confirm"),
         ("POST", "registry/gates/{gate_id}/decision"),
         ("DELETE", "registry/projects/{project_id}/stand-ins/{stand_in_id}"),
         ("POST", "registry/projects/{project_id}/stand-ins"),

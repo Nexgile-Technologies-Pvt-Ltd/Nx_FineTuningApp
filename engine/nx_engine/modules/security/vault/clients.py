@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 from urllib.parse import quote
 from xml.etree import ElementTree
 
@@ -66,6 +66,8 @@ class _Login:
 
 
 class Client(ABC):
+    purpose: ClassVar[EgressPurpose] = EgressPurpose.VAULT
+
     def __init__(
         self,
         name: str,
@@ -77,7 +79,7 @@ class Client(ABC):
         self._name = f"The vault “{name}”"
         self._settings = settings
         self._credential = credential
-        self._http = egress.client(EgressPurpose.VAULT, timeout=TIME_LIMIT)
+        self._http = egress.client(self.purpose, timeout=TIME_LIMIT)
         self._clock = clock
         self._login: _Login | None = None
 
@@ -349,19 +351,26 @@ class Aws(Client):
         return _aws_code(answer) in self._LOGIN
 
     def _get(self, keys: tuple[str, str, str | None], path: str) -> httpx.Response:
+        return self._signed(
+            keys, "secretsmanager", "secretsmanager.GetSecretValue", {"SecretId": path}
+        )
+
+    def _signed(
+        self, keys: tuple[str, str, str | None], service: str, target: str, asked: Any
+    ) -> httpx.Response:
         from botocore.auth import SigV4Auth  # egress: only makes a signature
         from botocore.awsrequest import AWSRequest  # egress: only holds a question
         from botocore.credentials import Credentials  # egress: only holds three texts
 
-        url, body = f"{self._settings.address}/", json.dumps({"SecretId": path})
+        url, body = f"{self._settings.address}/", json.dumps(asked)
         question = AWSRequest(
             method="POST", url=url, data=body,
             headers={
                 "Content-Type": "application/x-amz-json-1.1",
-                "X-Amz-Target": "secretsmanager.GetSecretValue",
+                "X-Amz-Target": target,
             },
         )  # fmt: skip
-        SigV4Auth(Credentials(*keys), "secretsmanager", self._settings.region).add_auth(question)
+        SigV4Auth(Credentials(*keys), service, self._settings.region).add_auth(question)
         return self._ask("POST", url, content=body, headers=dict(question.headers.items()))
 
     def _log_in(self) -> tuple[Any, float]:

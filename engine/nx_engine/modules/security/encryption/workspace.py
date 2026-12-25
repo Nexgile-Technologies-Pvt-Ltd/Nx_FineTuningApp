@@ -11,6 +11,7 @@ import logging
 import shutil
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,22 +62,35 @@ _FORMAT = 1
 class Files:
     """Implements `nx_engine.contracts.security.WorkspaceFiles`."""
 
-    def __init__(self, key: bytes, private: Path) -> None:
+    def __init__(self, key: bytes | Callable[[], bytes], private: Path) -> None:
+        """On a team server `key` is a question, because the customer can take the key back at any time."""
         self._key = key
         self._private = private
 
+    def _now(self) -> tuple[bytes, Callable[[], object] | None]:
+        return (self._key, None) if isinstance(self._key, bytes) else (self._key(), self._key)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """A job is a process of its own, and gets the key as it is now. When the customer takes the key
+        back, `key_service/keeper.py` ends the jobs."""
+        return Files, (self._now()[0], self._private)
+
     def writer(self, target: BinaryIO) -> EncryptedWriter:
-        return EncryptedWriter(target, key=self._key)
+        key, still = self._now()
+        return EncryptedWriter(target, key=key, still=still)
 
     def reader(self, source: BinaryIO, name: str) -> BinaryIO:
-        return open_file(source, key=self._key, name=name)
+        key, still = self._now()
+        return open_file(source, key=key, name=name, still=still)
 
     def private_folder(self) -> private_folder.Folder:
         return private_folder.Folder(self._private)
 
     def for_project(self, project_id: str) -> Files:
         name = str(uuid.UUID(project_id))  # it becomes the name of a folder
-        return Files(for_project(self._key, name), self._private / name)
+        key, still = self._now()
+        ours = (lambda: for_project(self._now()[0], name)) if still else for_project(key, name)
+        return Files(ours, self._private / name)
 
     def lock_away(self, file: Path) -> None:
         """Encrypt a file in its place. Its new name ends with ".locked"."""
