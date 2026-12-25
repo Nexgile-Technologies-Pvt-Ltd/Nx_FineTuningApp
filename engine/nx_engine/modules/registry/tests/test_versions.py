@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 from dataclasses import replace
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from nx_engine.contracts.projects import LineArchivedError, LineNotFoundError
 from nx_engine.contracts.registry import (
@@ -250,11 +251,10 @@ def test_two_swaps_at_once_leave_one_live_version_and_a_clear_answer(world: Worl
 def test_the_database_itself_refuses_a_second_live_version(world: World) -> None:
     first, second = world.add("run-1"), world.add("run-2")
     world.service.set_status(first.id, S.LIVE, reason="A reason.")
-    with world.engine.connect() as connection:
-        raw = connection.connection.driver_connection
-        assert isinstance(raw, sqlite3.Connection)
-        with pytest.raises(sqlite3.IntegrityError):
-            raw.execute("UPDATE registry_versions SET status = 'live' WHERE id = ?", (second.id,))
+    change = text("UPDATE registry_versions SET status = 'live' WHERE id = :id")
+    connected = world.engine.connect().execution_options(nx_write=True)
+    with connected as connection, pytest.raises(IntegrityError):
+        connection.execute(change, {"id": second.id})
 
 
 def test_two_lines_have_a_live_version_each(world: World) -> None:

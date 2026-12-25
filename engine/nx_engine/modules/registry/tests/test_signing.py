@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from nx_engine.contracts.registry import (
     BaseModelMismatchError,
@@ -150,7 +150,7 @@ def test_a_foreign_key_put_into_the_records_is_found(world: World) -> None:
         connection.execute(
             text(
                 "INSERT INTO registry_keys (id, public_key, label, is_own, state, created_at) "
-                "SELECT :id, :public, label, 1, 'active', created_at FROM registry_keys"
+                "SELECT :id, :public, label, true, 'active', created_at FROM registry_keys"
             ),
             {"id": crypto.key_id(public), "public": public},
         )
@@ -192,9 +192,12 @@ def test_the_private_key_is_only_in_the_secret_store(world: World) -> None:
     assert crypto.key_id(crypto.public_key(private)) == key.id
     assert key.on_this_computer
     with world.engine.connect() as connection:
-        raw = connection.connection.driver_connection
-        assert raw is not None
-        dump = "\n".join(raw.iterdump())
+        rows = [
+            str(tuple(row))
+            for name in inspect(connection).get_table_names()
+            for row in connection.execute(text(f'SELECT * FROM "{name}"'))
+        ]
+    dump = "\n".join(rows)
     assert key.public_key in dump
     assert private not in dump
     assert private not in str(world.security.audit.entries)

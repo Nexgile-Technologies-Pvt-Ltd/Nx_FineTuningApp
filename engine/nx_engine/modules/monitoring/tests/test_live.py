@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from nx_engine.contracts.monitoring import (
     AlertKind,
@@ -383,7 +383,7 @@ def test_no_text_of_a_user_is_in_a_table_an_alert_or_the_log(scored: World) -> N
     storm = replace(NORMAL, topics={"storm": 1.0})
     days_until(scored, AlertKind.INPUTS_CHANGED, storm)
     with scored.database.read_session() as session:
-        names = session.scalars(text("SELECT name FROM sqlite_master WHERE type = 'table'")).all()
+        names = inspect(session.connection()).get_table_names()
         rows = [
             str(tuple(row))
             for name in names
