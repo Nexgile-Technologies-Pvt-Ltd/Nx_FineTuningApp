@@ -34,9 +34,12 @@ def _service() -> DatasetsService:
     return found
 
 
-def _logs(*entries: str) -> dict[str, list[str]]:
-    """Names the entries of the activity log that a route makes (ADM-4)."""
-    return {"x-audit": list(entries)}
+def _logs(*entries: str, right: str | None = None) -> dict[str, list[str] | str]:
+    """Names the entries of the activity log that a route makes (ADM-4), and who may call it.
+
+    The rights of the older routes are in `rights.toml` of the module `security`.
+    """
+    return {"x-audit": list(entries)} | ({} if right is None else {"x-right": right})
 
 
 def _after(cursor: str | None) -> int | None:
@@ -459,7 +462,7 @@ def write_dataset_pairs(version_id: Id, body: PairSettings) -> v.DatasetRun:
 # Pairs of a better and a worse answer
 
 
-@router.get("/versions/{version_id}/preferences")
+@router.get("/versions/{version_id}/preferences", openapi_extra={"x-right": "look"})
 def get_dataset_preference_report(version_id: Id) -> v.DatasetPreferenceReport:
     """Say what the pairs of a version can teach, and what is wrong with them."""
     return v.report_view(_service().preferences.report(version_id))
@@ -467,7 +470,10 @@ def get_dataset_preference_report(version_id: Id) -> v.DatasetPreferenceReport:
 
 @router.post(
     "/versions/{version_id}/worse-answers/preview",
-    openapi_extra={"x-audit": "Changes nothing. The model client notes the calls and their cost."},
+    openapi_extra={
+        "x-audit": "Changes nothing. The model client notes the calls and their cost.",
+        "x-right": "build",
+    },
 )
 def preview_worse_answers(version_id: Id, body: WorseSettings) -> v.DatasetWorsePreview:
     """Write worse answers for five rows, and count up what all of them cost."""
@@ -477,14 +483,17 @@ def preview_worse_answers(version_id: Id, body: WorseSettings) -> v.DatasetWorse
 @router.post(
     "/versions/{version_id}/worse-answers",
     status_code=201,
-    openapi_extra=_logs("datasets.run_started"),
+    openapi_extra=_logs("datasets.run_started", right="build"),
 )
 def write_worse_answers(version_id: Id, body: WorseSettings) -> v.DatasetRun:
     """Let a teacher write a worse answer for each good one, and add both as a pair."""
     return v.run_view(_service().worse.start(version_id, body))
 
 
-@router.post("/versions/{version_id}/edits-as-pairs", openapi_extra=_logs("datasets.rows_added"))
+@router.post(
+    "/versions/{version_id}/edits-as-pairs",
+    openapi_extra=_logs("datasets.rows_added", right="build"),
+)
 def add_dataset_edits_as_pairs(version_id: Id, body: v.NewDatasetEditPairs) -> v.DatasetEditPairs:
     """Turn the answers that reviewers edited into pairs with the original answers."""
     return v.DatasetEditPairs(
