@@ -20,6 +20,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useLiveReload } from '../../app/live';
 import { ChangesNotice } from './ChangesNotice';
 import { RetestsNotice } from './RetestsNotice';
 import {
@@ -155,6 +156,11 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
       ),
     [filters, showBlocked, projectId],
   );
+  // A model that arrives while the list is open. Its licence or origin can be new too.
+  useLiveReload(['catalogue.models_changed'], () => {
+    facets.reload();
+    models.reload();
+  });
   const choices = facets.status === 'ready' ? facets.data : { licences: [], origins: [] };
   const origins = useMemo(
     () =>

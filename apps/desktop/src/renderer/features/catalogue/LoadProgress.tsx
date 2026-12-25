@@ -68,6 +68,7 @@ export function LoadProgress(props: { load: ModelLoad; onChanged: () => void }) 
     `${formatBytes(load.done_bytes)} of ${formatBytes(load.total_bytes)}`,
     load.bytes_per_second ? `${formatBytes(load.bytes_per_second)} a second` : null,
     load.seconds_left ? `about ${formatDuration(load.seconds_left)} left` : null,
+    load.is_cut_off ? 'the connection is away, the app tries again by itself' : null,
   ].filter(Boolean);
   return (
     <div className="nx-stack">

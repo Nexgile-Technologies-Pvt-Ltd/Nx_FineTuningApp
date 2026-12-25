@@ -55,6 +55,7 @@ from nx_engine.modules.catalogue.weights.loads import (
     LoadStateError,
     Problem,
     Task,
+    tell,
 )
 from nx_engine.modules.catalogue.weights.look import Look, Record, look_at
 from nx_engine.modules.catalogue.weights.problems import (
@@ -239,6 +240,7 @@ class ModelFiles:
         with self._session() as session:
             self._note("catalogue.model_removed", entry, {}, session)
             session.delete(session.get_one(ImportedRow, entry.id))
+        tell(entry.id)
 
     # --- what is here ------------------------------------------------------
 
@@ -771,7 +773,9 @@ class ModelFiles:
         if kept is None:
             return True
         self._note("catalogue.model_files_removed", entry, {"byte_count": kept.size})
-        return self.shelf.let_go(kept, self._workspace_id())
+        is_gone = self.shelf.let_go(kept, self._workspace_id())
+        tell(entry.id)
+        return is_gone
 
     def add_missing(self, entry: ModelEntry, path: Path) -> tuple[ModelGap, ...]:
         """Add the tokenizer or the chat template from a folder or a file, and say what is still

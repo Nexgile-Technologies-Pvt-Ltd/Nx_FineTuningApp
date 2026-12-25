@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import Catalogue, CatalogueError
 from nx_engine.contracts.security import Audit, AuditCategory, AuditResult
-from nx_engine.core import db, jobs, registry
+from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.jobs import Job, JobState
 from nx_engine.core.types import PageRequest
@@ -42,6 +42,9 @@ from nx_engine.modules.catalogue.weights.source import Folder, Snapshot, Source
 log = logging.getLogger(__name__)
 
 KIND = "catalogue.load"
+TOPIC_MODELS = "catalogue.models_changed"
+"""For the screens. Its data names the model."""
+
 LOOK_EVERY = 0.5
 """Seconds between two looks of a job at its work."""
 
@@ -153,6 +156,9 @@ class Load:
     done_bytes: int
     total_bytes: int
     bytes_per_second: float | None
+    is_cut_off: bool
+    """The connection is away, and the app tries again by itself."""
+
     problem: Problem | None
     started_at: datetime
     ended_at: datetime | None
@@ -189,6 +195,11 @@ class Running:
         """Raises what went wrong."""
         if self.error is not None:
             raise self.error
+
+
+def tell(model_id: str) -> None:
+    """A model has come to this computer or has gone, so a list that is open reads itself again."""
+    events.publish(TOPIC_MODELS, {"model_id": model_id})
 
 
 class Jobs(Protocol):
@@ -295,8 +306,11 @@ class Loads:
         task = Task.from_data(job.payload)
         running = self._running.get(_name(task))
         speed: float | None = None
+        is_cut_off = False
         if running and not running.over.is_set() and job.state is JobState.RUNNING:
-            done, total, speed = running.work.done, running.work.total, running.speed()
+            done, total = running.work.done, running.work.total
+            is_cut_off = running.work.is_cut_off
+            speed = None if is_cut_off else running.speed()
         elif job.state is JobState.SUCCEEDED:
             done = total = task.total
         else:
@@ -318,6 +332,7 @@ class Loads:
             done_bytes=min(done, total),
             total_bytes=total,
             bytes_per_second=speed,
+            is_cut_off=is_cut_off,
             problem=problem,
             started_at=job.created_at,
             ended_at=job.finished_at,
@@ -432,6 +447,7 @@ class Loads:
         save = self._keep(task, loading.run(), part)
         with self._session() as session:
             save(session)
+        tell(task.model_id)
 
     def _source(self, task: Task) -> Source:
         if task.folder is not None:

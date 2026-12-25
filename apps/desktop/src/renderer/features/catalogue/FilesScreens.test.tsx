@@ -68,6 +68,7 @@ const load: ModelLoad = {
   done_bytes: 4_000_000_000,
   total_bytes: 16_000_000_000,
   bytes_per_second: 50_000_000,
+  is_cut_off: false,
   seconds_left: 240,
   problem: null,
   started_at: '2026-12-25T09:00:00Z',
@@ -174,6 +175,12 @@ it('says before the start that the disk is too small', async () => {
   const dialog = within(await screen.findByRole('alertdialog', { hidden: true }));
   dialog.getByText('There is not enough space');
   dialog.getByText(/The app needs 17 GB/);
+});
+
+it('says that the connection is away, and not how long it takes', async () => {
+  const away = { ...load, bytes_per_second: null, seconds_left: null, is_cut_off: true };
+  showFiles({ ...notHere, state: 'loading', load: away });
+  await screen.findByText('4 GB of 16 GB, the connection is away, the app tries again by itself');
 });
 
 it('shows a running download and pauses it', async () => {
