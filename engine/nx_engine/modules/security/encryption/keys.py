@@ -165,5 +165,10 @@ def _box(recovery_key: Secret, salt: bytes) -> AESGCM:
     return AESGCM(_derive(_read(recovery_key.reveal()), salt=salt, info="nx recovery key 1"))
 
 
+def for_project(key: bytes, project_id: str) -> bytes:
+    """Another key for the files of each project. Nobody gets from one to the other."""
+    return _derive(key, salt=b"", info=f"nx project 1 {project_id}")
+
+
 def _derive(key: bytes, *, salt: bytes, info: str) -> bytes:
     return HKDF(algorithm=SHA256(), length=32, salt=salt, info=info.encode()).derive(key)

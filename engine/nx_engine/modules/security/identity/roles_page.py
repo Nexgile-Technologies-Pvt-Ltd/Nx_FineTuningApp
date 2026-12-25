@@ -43,6 +43,23 @@ _AFTER = """
 - **Some things work only in the app on one computer,** such as choosing a folder for the workspace.
 - **Refused requests** are in the activity log.
 
+## The database
+
+The team server needs PostgreSQL (tested with version 16). The database itself keeps the projects apart: at the
+start, the server gives each table
+[rules for rows](https://www.postgresql.org/docs/current/ddl-rowsecurity.html), and each request then
+gets only the rows of its projects, whatever it asks for.
+
+These rules do not count for a powerful user of the database, so the server refuses to start with one.
+Give it a user of its own, who owns its database and nothing else:
+
+```sql
+CREATE ROLE nx_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '...';
+CREATE DATABASE nx OWNER nx_app;
+```
+
+Whoever runs the database can still read all of it. Give that access to few people.
+
 ## For developers
 
 The engine checks each request before your code runs. A route says what it needs in its own file:
@@ -65,6 +82,19 @@ more than that table.
 Admins do not read training content. So when an Admin may call a route whose answer has a field such as
 `text`, `messages` or `question`, the route says what it is:
 `"x-no-training-content": "the text of a licence"`.
+
+**A new table** belongs to a project when it has a column `project_id` or `line_id`, or a foreign key to a
+table that belongs to one. Then there is nothing to do. Otherwise say it in the model, or the check on `main` fails:
+
+```python
+__table_args__ = {"info": {"projects": "line_id in projects_lines.id"}}
+__table_args__ = {"info": {"projects": "shared: everybody may see prices"}}
+```
+
+**A new event** goes to the people of its project when its data has a `project_id`, or a `line_id`. Any
+other event reaches only people with a role for every project.
+
+**On PostgreSQL** `db.current().path` does not exist. The folder is `host.workspace().folder`.
 """
 
 

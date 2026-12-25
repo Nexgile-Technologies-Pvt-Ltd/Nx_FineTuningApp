@@ -42,6 +42,7 @@ from nx_engine.modules.security.tests.team_server import (
     PAYMENTS,
     TeamServer,
     as_server,
+    id_of,
     running,
 )
 
@@ -215,9 +216,9 @@ def test_nobody_approves_their_own_work(server: TeamServer) -> None:
         assert identity.can(Right.APPROVE, CLAIMS)
         assert not identity.can(Right.APPROVE, PAYMENTS)
         assert not identity.can(Right.APPROVE)
-        identity.check_not_own_work(["id-of-ana", ""])
+        identity.check_not_own_work([id_of("ana"), ""])
         with pytest.raises(OwnWorkError):
-            identity.check_not_own_work(["id-of-ana", "id-of-ben"])
+            identity.check_not_own_work([id_of("ana"), id_of("ben")])
 
 
 def test_the_app_learns_what_to_hide(server: TeamServer) -> None:
@@ -289,7 +290,7 @@ def test_a_refusal_says_who_may_do_it_and_is_logged_once(server: TeamServer) -> 
         "needs": "manage everywhere",
         "roles": "admin in 1 projects, viewer in 1 projects",
     }
-    assert entries[1].actor.id == "id-of-ben"
+    assert entries[1].actor.id == id_of("ben")
 
 
 # -- training content and Admins ---------------------------------------------------------------- #
@@ -322,6 +323,10 @@ NO_TRAINING_CONTENT = {
     "GET fit/usage/ranking": REPORT,
     "GET fit/estimates": REPORT,
     "GET fit/estimates/{estimate_id}": REPORT,
+    "GET fit/baselines": REPORT,
+    "GET fit/watch": REPORT,
+    "GET fit/alerts": REPORT,
+    "GET fit/checks": REPORT,
     "GET fit/verdicts": INSTRUCTION,
     "GET fit/verdicts/{verdict_id}": INSTRUCTION,
     "GET fit/verdicts/questions": REPORT,

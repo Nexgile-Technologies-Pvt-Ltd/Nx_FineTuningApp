@@ -803,6 +803,12 @@ class WorkspaceFiles(Protocol):
         Raises FileDamagedError when a file was changed. That file stays locked."""
         ...
 
+    def for_project(self, project_id: str) -> WorkspaceFiles:
+        """The same with a key and private folders for this project only (NFR-4). Use it for
+        whatever belongs to one project, such as the checkpoints of its runs. Read a file the
+        same way as you wrote it, because the keys differ."""
+        ...
+
 
 # --------------------------------------------------------------------------- #
 # Files from outside
@@ -920,6 +926,15 @@ class Identity(Protocol):
         `Actor.id` of everybody who built, trained, changed or wrote what is to be approved.
 
         In the desktop app it never raises: there is one user, who approves with a reason."""
+        ...
+
+    def whole_server(self, session: Any = None) -> AbstractContextManager[None]:
+        """Within this block, your queries reach every project, whoever is acting. On the team
+        server they otherwise see only the projects of that person, or of the project of a job.
+
+        Use it for what the server has to do for all projects, such as deleting content that
+        nothing uses any more, or adding up a budget. Never show what you find: say only "in
+        use", or the sum. Give `session` to do it in a session that is already open."""
         ...
 
 

@@ -29,6 +29,7 @@ from nx_engine.core.modules import ModuleInfo, enabled_modules
 from nx_engine.core.object_storage import ObjectStore, StorageUnreachableError
 from nx_engine.core.server_settings import SettingsMissingError
 from nx_engine.core.settings import Bucket, DatabaseServer, ServerSettings, Settings
+from nx_engine.modules.security.tests.team_server import with_a_user_of_its_own
 from nx_engine.testing import PLAYED
 
 TOKEN = "a made-up token with more than 32 characters"
@@ -114,7 +115,7 @@ def doors(empty_postgres: str, storage_port: int) -> Iterator[dict[str, Door]]:
 
 @pytest.fixture
 def settings(empty_postgres: str, doors: dict[str, Door], tmp_path: Path) -> Settings:
-    address = sa.make_url(empty_postgres)
+    address = sa.make_url(with_a_user_of_its_own(empty_postgres))
     installation = f"tests/{address.database}"
     database = DatabaseServer(
         host="127.0.0.1",

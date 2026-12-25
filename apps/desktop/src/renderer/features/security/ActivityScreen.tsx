@@ -22,6 +22,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
+import { useRights } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import { actionWords, CATEGORIES, type Category, detailWords, type Entry, RESULTS } from './words';
 
@@ -58,6 +59,8 @@ export function ActivityScreen() {
   const [busy, setBusy] = useState<'check' | 'csv' | 'jsonl' | null>(null);
   const [check, setCheck] = useState<Check | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
+
+  const can = useRights();
 
   const filter = {
     ...(text.trim() && { text: text.trim() }),
@@ -105,11 +108,14 @@ export function ActivityScreen() {
   return (
     <SecurityFrame
       active="/security"
+      can={can}
       actions={
         <>
-          <Button icon="check" busy={busy === 'check'} onClick={() => run('check')}>
-            Check the log
-          </Button>
+          {can('look', null) && (
+            <Button icon="check" busy={busy === 'check'} onClick={() => run('check')}>
+              Check the log
+            </Button>
+          )}
           <Button icon="download" busy={busy === 'csv'} onClick={() => run('csv')}>
             Export for a spreadsheet
           </Button>

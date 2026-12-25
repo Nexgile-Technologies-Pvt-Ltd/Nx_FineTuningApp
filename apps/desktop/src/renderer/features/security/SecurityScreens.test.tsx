@@ -16,13 +16,17 @@ HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
   this.open = false;
 };
 
+/** What the user of the desktop app may do. */
+const everything = { everywhere: ['look', 'manage'], projects: [] };
+
 type Answer = [status: number, body: unknown];
 
 /** Play the engine. The key is the method and the path without the query. */
 function playEngine(answers: Record<string, (body: string | null) => Answer>) {
   const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
     const plain = path.split('?')[0]?.replace('/api/v1/security', '');
-    const [status, value] = answers[`${method} ${plain}`]?.(body) ?? [404, {}];
+    const known: typeof answers = { 'GET /my-rights': () => [200, everything], ...answers };
+    const [status, value] = known[`${method} ${plain}`]?.(body) ?? [404, {}];
     return { status, contentType: 'application/json', body: JSON.stringify(value) };
   });
   window.nx = { request };
@@ -129,6 +133,32 @@ it('allows an address, and takes it back after a question', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
   fireEvent.click(screen.getByRole('button', { name: 'Take back the permission' }));
   await screen.findByText('No address is allowed');
+});
+
+it('leaves out what somebody may not do on the team server', async () => {
+  const project = 'a7d1';
+  const viewer = { everywhere: [], projects: [{ project_id: project, rights: ['look'] }] };
+  playEngine({ 'GET /activity': () => nothing, 'GET /my-rights': () => [200, viewer] });
+  open(<ActivityScreen />);
+  await screen.findByText('Nothing has happened yet');
+  screen.getByRole('button', { name: 'Export as proof' });
+  expect(screen.queryByRole('button', { name: 'Check the log' })).toBeNull();
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Activity log']);
+  cleanup();
+
+  playEngine({
+    'GET /my-rights': () => [200, { everywhere: ['look'], projects: [] }],
+    'GET /allowed-addresses': () => [200, [address]],
+    'GET /destinations': () => [200, []],
+    'GET /connections': () => nothing,
+  });
+  open(<ConnectionsScreen />);
+  await screen.findByRole('tab', { name: 'Activity log' });
+  await screen.findByText(address.host, { exact: false });
+  expect(screen.queryByRole('button', { name: 'Take back' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Allow an address' })).toBeNull();
+  expect(screen.queryByText('Your network')).toBeNull();
+  expect(screen.queryByRole('tab', { name: 'Passwords and keys' })).toBeNull();
 });
 
 it('changes only the setting of the network that was changed', async () => {

@@ -20,15 +20,17 @@ from nx_engine.contracts.security import (
     SecurityError,
     WorkspaceDamagedError,
 )
-from nx_engine.core import artifacts, db, host, web
+from nx_engine.core import artifacts, db, host, jobs, outside, web
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
+from nx_engine.core.modules import all_modules
 from nx_engine.modules.security.audit.last_seen import LastSeen
 from nx_engine.modules.security.audit.service import AuditService
+from nx_engine.modules.security.egress import guard
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
 from nx_engine.modules.security.encryption.workspace import Files, Unlocked, WorkspaceKeeper
-from nx_engine.modules.security.identity import gate, who
+from nx_engine.modules.security.identity import gate, job_caller, separation, who
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.models import Sessions, SettingRow
 from nx_engine.modules.security.scanner.service import FileScanner
@@ -173,9 +175,14 @@ def start() -> None:
         mask_logs(_masker)
         _logs_are_masked = True
     web.use_mask(_masker.mask)
+    if who.on_server():
+        separation.set_up(db.current(), all_modules())
+        jobs.use_caller(job_caller.read, job_caller.act_as)
     service = for_workspace()
     host.use_log(service.audit.record)
     service.egress.protect_this_process()
+    # Both stay until the process ends, so that a server can open its database again.
+    outside.use_permit(guard.permit)
     service.last_seen.compare()
     if service.is_encrypted:
         artifacts.use_cipher(service.files)
@@ -188,6 +195,7 @@ def stop() -> None:
     """Call this before the workspace closes."""
     global _open, _keeper
     artifacts.use_cipher(None)
+    jobs.use_caller(None)
     with _lock:
         opened, _open = _open, None
         _keeper = None

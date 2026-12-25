@@ -33,6 +33,7 @@
 "POST /jobs/{job_id}/cancel" = "build"
 "POST /jobs/{job_id}/start-again" = "build"
 "GET /events" = "everyone"
+"POST /workspaces/close" = "desktop_only"
 
 [catalogue]
 "GET /models/{model_id}/files" = "look"
@@ -236,6 +237,13 @@
 "POST /runs/{run_id}/overrule" = "approve"
 "GET /overrides" = "look"
 "POST /overrides/{override_id}/end" = "approve"
+"GET /runs/{run_id}/answers" = "look"
+"GET /runs/{run_id}/answers/list" = "read_content"
+"GET /runs/{run_id}/answers/prompts-without-answer" = "read_content"
+"GET /runs/{run_id}/answers/prompts-without-answer/file" = "read_content"
+"POST /runs/{run_id}/pause" = "build"
+"POST /runs/{run_id}/go-on" = "build"
+"POST /runs/{run_id}/use-answers-so-far" = "build"
 
 [evaluation]
 "GET /test-sets" = "look"
@@ -328,6 +336,15 @@
 "POST /overrides" = "approve"
 "GET /overrides/active" = "look"
 "POST /overrides/{override_id}/end" = "approve"
+"GET /baselines" = "look"
+"POST /baselines" = "build"
+"GET /watch" = "look"
+"GET /watch/limit" = "look"
+"POST /watch/limit" = "set_rules"
+"GET /alerts" = "look"
+"GET /checks" = "look"
+"POST /checks" = "build"
+"POST /checks/{check_id}/seen" = "build"
 
 [hello]
 "POST /greetings" = "manage everywhere"
@@ -493,6 +510,7 @@
 "DELETE /own-gpus/{plan_id}" = "manage everywhere"
 "PUT /keys/{key_id}" = "build"
 "POST /keys/{key_id}/replace" = "build"
+"GET /agents/{agent_id}/key-use" = "look"
 
 [security]
 "GET /sign-in" = "everyone"
@@ -544,6 +562,12 @@
 "POST /servers" = "build everywhere"
 "GET /servers/{endpoint_id}" = "look everywhere"
 "POST /servers/{endpoint_id}/stop" = "build everywhere"
+"POST /chats" = "build everywhere"
+"GET /chats/{chat_id}" = "read_content everywhere"
+"DELETE /chats/{chat_id}" = "build everywhere"
+"POST /chats/{chat_id}/questions" = "build everywhere"
+"POST /chats/{chat_id}/stop" = "build everywhere"
+"POST /chats/{chat_id}/turns/{number}/example" = "build everywhere"
 
 [sources]
 "GET /kinds" = "look"
@@ -597,3 +621,12 @@
 "POST /runs/{run_id}/pause" = "build"
 "POST /runs/{run_id}/resume" = "build"
 "POST /runs/{run_id}/cancel" = "build"
+"POST /searches/settings" = "build"
+"POST /searches/plan" = "build"
+"POST /searches" = "build"
+"GET /searches" = "look"
+"GET /searches/{search_id}" = "look"
+"POST /searches/{search_id}/pause" = "build"
+"POST /searches/{search_id}/resume" = "build"
+"POST /searches/{search_id}/cancel" = "build"
+"POST /searches/{search_id}/second-seed" = "build"

@@ -20,6 +20,7 @@ import {
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
+import { useRights } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import { WorkspaceKeyCard } from './WorkspaceKey';
 import { SECRET_STATES, type SecretItem } from './words';
@@ -33,8 +34,9 @@ export function SecretsScreen() {
     (signal) => unwrap(engine.GET('/api/v1/security/secrets', { signal })),
     [version],
   );
+  const can = useRights();
   return (
-    <SecurityFrame active="/security/secrets">
+    <SecurityFrame active="/security/secrets" can={can}>
       <p>
         The app keeps passwords and keys in the secret store of your operating system, and never in
         the workspace, a log or a file. No screen can show one.

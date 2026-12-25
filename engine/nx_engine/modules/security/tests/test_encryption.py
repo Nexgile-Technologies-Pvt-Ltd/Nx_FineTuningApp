@@ -33,6 +33,7 @@ from nx_engine.contracts.security import (
     WrongRecoveryKeyError,
 )
 from nx_engine.core.db import WorkspaceTooNewError
+from nx_engine.core.ids import new_id
 from nx_engine.modules.security.encryption import database, disk, private_folder, workspace
 from nx_engine.modules.security.encryption.files import (
     EncryptedReader,
@@ -262,7 +263,8 @@ def test_wrong_recovery_keys(folder: Path, store: MemoryStore) -> None:
     with pytest.raises(WrongRecoveryKeyError, match="last group"):
         here.confirm_recovery_key("0000")
     here.confirm_recovery_key(last_group(new))
-    typing_mistake = new.reveal().translate(str.maketrans("2345", "3452"))
+    first = new.reveal()[0]
+    typing_mistake = ("2" if first != "2" else "3") + new.reveal()[1:]
     for wrong, words in {
         old.reveal(): "newer one replaced it",
         typing_mistake: "typing mistake",
@@ -701,12 +703,14 @@ def test_a_private_folder_is_gone_afterwards(private: Path) -> None:
 
 
 def test_a_new_start_empties_what_was_left(folder: Path, store: MemoryStore) -> None:
-    left = keeper(folder, store).unlock().files.private_folder()
-    (left.path / "model").write_text(MARKER)
-    assert keeper(folder, store).unlock()
-    assert MARKER.encode() not in b"".join(everything(folder).values())
-    assert not left.path.exists()
-    left.close()  # a second time does no harm
+    files = keeper(folder, store).unlock().files
+    for some in (files, files.for_project(new_id())):
+        left = some.private_folder()
+        (left.path / "model").write_text(MARKER)
+        assert keeper(folder, store).unlock()
+        assert MARKER.encode() not in b"".join(everything(folder).values())
+        assert not left.path.exists()
+        left.close()  # a second time does no harm
 
 
 def test_a_link_in_a_private_folder_does_not_lead_out(tmp_path: Path, private: Path) -> None:

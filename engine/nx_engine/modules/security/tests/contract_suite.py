@@ -48,6 +48,7 @@ from nx_engine.contracts.security import (
     UnsafeFileError,
     WorkspaceFiles,
 )
+from nx_engine.core.ids import new_id
 
 MARKER = "marker-7f3a-do-not-find-me"
 
@@ -501,6 +502,21 @@ class WorkspaceFilesSuite:
         with pytest.raises(FileDamagedError):
             files.unlock_folder(run)
         assert list(run.iterdir()) == [locked]
+
+    def test_each_project_has_its_own_key(self, files: WorkspaceFiles, tmp_path: Path) -> None:
+        ours, theirs = files.for_project(new_id()), files.for_project(new_id())
+        assert isinstance(ours, WorkspaceFiles)
+        run = tmp_path / "run"
+        run.mkdir()
+        (run / "state").write_bytes(b"weights")
+        ours.lock_folder(run)
+        for others in (theirs, files):
+            with pytest.raises(FileDamagedError):
+                others.unlock_folder(run)
+        ours.unlock_folder(run)
+        assert (run / "state").read_bytes() == b"weights"
+        with ours.private_folder() as folder:
+            assert folder.path.is_dir()
 
     def test_a_folder_that_was_never_made(self, files: WorkspaceFiles, tmp_path: Path) -> None:
         files.lock_folder(tmp_path / "none")

@@ -31,7 +31,7 @@ import itertools
 import json
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -117,6 +117,9 @@ class FakeIdentity:
     def check_not_own_work(self, made_by: Collection[str]) -> None:
         if self.acting.id and self.acting.id in made_by:
             raise OwnWorkError("You made this yourself, so another person has to approve it.")
+
+    def whole_server(self, session: Any = None) -> AbstractContextManager[None]:
+        return nullcontext()
 
 
 class FakeAudit:
@@ -609,13 +612,19 @@ class FakeWorkspaceFiles:
 
     is_fake = True
 
+    def __init__(self, project_id: str = "") -> None:
+        self._project_id = project_id
+
+    def for_project(self, project_id: str) -> FakeWorkspaceFiles:
+        return FakeWorkspaceFiles(project_id)
+
     def writer(self, target: BinaryIO) -> _FakeWriter:
-        return _FakeWriter(target)
+        return _FakeWriter(target, self._project_id)
 
     def reader(self, source: BinaryIO, name: str) -> BinaryIO:
         with source:
             content = source.read()
-        end = _end(name)
+        end = _end(self._project_id + name)
         if not content.startswith(_NOT_ENCRYPTED) or not content.endswith(end):
             raise FileDamagedError(
                 "A stored file was changed, cut off or mixed up with another one."
@@ -628,7 +637,7 @@ class FakeWorkspaceFiles:
     def lock_folder(self, folder: Path) -> None:
         for file in [path for path in folder.rglob("*") if path.is_file()]:
             if file.suffix != ".locked":
-                content = _NOT_ENCRYPTED + file.read_bytes() + _end(file.name)
+                content = _NOT_ENCRYPTED + file.read_bytes() + _end(self._project_id + file.name)
                 file.with_name(f"{file.name}.locked").write_bytes(content)
                 file.unlink()
 
@@ -641,8 +650,9 @@ class FakeWorkspaceFiles:
 
 
 class _FakeWriter:
-    def __init__(self, target: BinaryIO) -> None:
+    def __init__(self, target: BinaryIO, project_id: str) -> None:
         self._target = target
+        self._project_id = project_id
         target.write(_NOT_ENCRYPTED)
 
     def write(self, data: Any, /) -> int:
@@ -650,7 +660,7 @@ class _FakeWriter:
         return memoryview(data).nbytes
 
     def finish(self, name: str) -> None:
-        self._target.write(_end(name))
+        self._target.write(_end(self._project_id + name))
 
 
 class FakePrivateFolder:

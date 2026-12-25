@@ -54,6 +54,16 @@ def allowed(*, names: Iterable[str] = (), addresses: Iterable[str] = ()) -> Iter
         _allowed.reset(token)
 
 
+@contextmanager
+def permit(host: str) -> Iterator[None]:
+    """For the database and the storage of the team server. Its admin named them, not a user. See
+    `core/outside.py`."""
+    with allowed(names=[host]):
+        found = {str(it[4][0]) for it in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    with allowed(names=[host], addresses=found):
+        yield
+
+
 def close_way_out(host: str, port: int) -> None:
     """Some companies run a proxy on each computer. A connection to it stays on this
     computer at first, and then goes out. So it needs the check, like any other."""

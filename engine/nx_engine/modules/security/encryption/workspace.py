@@ -10,6 +10,7 @@ import json
 import logging
 import shutil
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ from nx_engine.modules.security.encryption.files import EncryptedWriter, open_fi
 from nx_engine.modules.security.encryption.keys import (
     LockedKey,
     WorkspaceKey,
+    for_project,
     last_group,
     new_recovery_key,
     tidy,
@@ -69,6 +71,10 @@ class Files:
 
     def private_folder(self) -> private_folder.Folder:
         return private_folder.Folder(self._private)
+
+    def for_project(self, project_id: str) -> Files:
+        name = str(uuid.UUID(project_id))  # it becomes the name of a folder
+        return Files(for_project(self._key, name), self._private / name)
 
     def lock_away(self, file: Path) -> None:
         """Encrypt a file in its place. Its new name ends with ".locked"."""

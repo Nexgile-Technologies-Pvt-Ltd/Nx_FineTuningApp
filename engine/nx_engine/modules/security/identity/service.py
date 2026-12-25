@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
+
+from sqlalchemy.orm import Session
 
 from nx_engine.contracts.security import (
     Actor,
@@ -16,7 +19,7 @@ from nx_engine.contracts.security import (
 from nx_engine.core.types import utc_now
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
-from nx_engine.modules.security.identity import who
+from nx_engine.modules.security.identity import separation, who
 from nx_engine.modules.security.identity.options import Options
 from nx_engine.modules.security.identity.providers import Providers
 from nx_engine.modules.security.identity.rights import Need, reach_of
@@ -64,6 +67,9 @@ class IdentityService:
         me = who.current().id
         if me and me in made_by:
             raise OwnWorkError("You made this yourself, so another person has to approve it.")
+
+    def whole_server(self, session: Session | None = None) -> AbstractContextManager[None]:
+        return separation.whole_server(session)
 
     def manages(self, caller: who.Caller) -> bool:
         """Whether they may change what all projects share, and see the folders of the server."""

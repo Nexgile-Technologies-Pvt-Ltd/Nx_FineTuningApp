@@ -27,6 +27,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
+import { useRights } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import {
   type Address,
@@ -59,30 +60,55 @@ export function ConnectionsScreen() {
   // Everything here belongs together: a new permission changes what the lists show.
   const [version, setVersion] = useState(0);
   const reload = () => setVersion((old) => old + 1);
+  const can = useRights();
+  const mayChange = can('manage', null);
   return (
-    <SecurityFrame active="/security/connections">
+    <SecurityFrame active="/security/connections" can={can}>
       <p>
         The app connects only to addresses that you allowed, each for one purpose. It notes the
         address, the size and the time, and never what was sent.
       </p>
-      <Allowed version={version} onChanged={reload} />
+      <Allowed version={version} mayChange={mayChange} onChanged={reload} />
       <Destinations version={version} />
       <Connections version={version} />
-      <Network onChanged={reload} />
+      {mayChange && <Network onChanged={reload} />}
     </SecurityFrame>
   );
 }
 
 // -- allowed addresses ---------------------------------------------------------------------- //
 
-function Allowed({ version, onChanged }: { version: number; onChanged: () => void }) {
+function Allowed({
+  version,
+  mayChange,
+  onChanged,
+}: {
+  version: number;
+  mayChange: boolean;
+  onChanged: () => void;
+}) {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Address | null>(null);
   const addresses = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/security/allowed-addresses', { signal })),
     [version],
   );
-  const add = (
+  const change: Column<Address> = {
+    id: 'remove',
+    header: 'Change',
+    cell: (row) => (
+      <Button
+        size="small"
+        blockedReason={
+          row.managed ? 'Your company set this address. Ask the person who manages the app.' : null
+        }
+        onClick={() => setRemoving(row)}
+      >
+        Take back
+      </Button>
+    ),
+  };
+  const add = mayChange && (
     <Button icon="add" onClick={() => setAdding(true)}>
       Allow an address
     </Button>
@@ -116,23 +142,7 @@ function Allowed({ version, onChanged }: { version: number; onChanged: () => voi
               },
               { id: 'note', header: 'Note', cell: (row) => row.note, grow: 2 },
               { id: 'added', header: 'Allowed on', cell: (row) => formatDateTime(row.added_at) },
-              {
-                id: 'remove',
-                header: 'Change',
-                cell: (row) => (
-                  <Button
-                    size="small"
-                    blockedReason={
-                      row.managed
-                        ? 'Your company set this address. Ask the person who manages the app.'
-                        : null
-                    }
-                    onClick={() => setRemoving(row)}
-                  >
-                    Take back
-                  </Button>
-                ),
-              },
+              ...(mayChange ? [change] : []),
             ]}
           />
         )}

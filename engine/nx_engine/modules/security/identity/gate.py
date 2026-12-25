@@ -19,10 +19,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from nx_engine.contracts.security import RightRequiredError, SecurityError
+from nx_engine.contracts.security import Right, RightRequiredError, SecurityError
 from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
-from nx_engine.modules.security.identity import places, rights, who
+from nx_engine.modules.security.identity import events, places, rights, who
 from nx_engine.modules.security.identity.providers import ROUTES as SIGN_IN
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.identity.sessions import SignedOutError
@@ -91,7 +91,7 @@ class Gate:
             await answer(scope, receive, send)
             return
         with who.acting(caller), anyio.CancelScope() as whole:
-            await self._app(scope, receive, self._watched(send, token, caller, whole))
+            await self._app(scope, receive, self._watched(send, token, caller, whole, path))
 
     def _let_in(self, scope: Scope, token: str, counts_as_use: bool) -> tuple[who.Caller, str]:
         """Who is calling, with the projects in which they may do this, and the route."""
@@ -128,13 +128,15 @@ class Gate:
         return self._identity().caller_with(token, counts_as_use=counts_as_use)
 
     def _watched(
-        self, send: Send, token: str, caller: who.Caller, whole: anyio.CancelScope
+        self, send: Send, token: str, caller: who.Caller, whole: anyio.CancelScope, path: str
     ) -> Send:
-        """Ends an answer that goes on after its session has ended."""
+        """Ends an answer that goes on after its session has ended, and leaves out of the live
+        events what belongs to other projects."""
         looked = time.monotonic()
+        ours = events.OnlyOurs() if path == events.PATH else None
 
         async def watched(message: Message) -> None:
-            nonlocal looked
+            nonlocal looked, caller, ours
             if (
                 caller.session_id is not None
                 and message["type"] == "http.response.body"
@@ -143,14 +145,25 @@ class Gate:
             ):
                 looked = time.monotonic()
                 try:
-                    await run_in_threadpool(self._find, token, False)
+                    now = await run_in_threadpool(self._find, token, False)
                 except SignedOutError:
                     await send({"type": "http.response.body", "body": b"", "more_body": False})
                     whole.cancel()
                     return
+                if ours is not None and now.grants != caller.grants:
+                    caller = replace(now, reach=rights.reach_of(now.grants, Right.LOOK))
+                    ours = events.OnlyOurs()
+            if ours is not None and message.get("body"):
+                left = await run_in_threadpool(_only, ours, caller, message["body"])
+                message = {**message, "body": left}
             await send(message)
 
         return watched
+
+
+def _only(ours: events.OnlyOurs, caller: who.Caller, chunk: bytes) -> bytes:
+    with who.acting(caller):
+        return ours(chunk)
 
 
 def _token(headers: Headers) -> str:
