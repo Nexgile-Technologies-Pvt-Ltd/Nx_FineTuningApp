@@ -92,6 +92,8 @@ class DecisionView(ContractModel):
     same_person: bool
     decided_at: UtcDatetime
     is_automatic: bool
+    by_rule: bool
+    """``decided_by`` had allowed it beforehand, and nobody looked at this one."""
     override_by: str | None
     override_ends_at: UtcDatetime | None
     ended_at: UtcDatetime | None
@@ -147,8 +149,6 @@ class GateSettingView(ContractModel):
     approvals_needed: int
     can_ask_two: bool
     """False in the desktop app, because only one person uses it."""
-    is_used: bool
-    """False for a gate that nothing asks for yet."""
     reason: str | None
     changed_by: str | None
     changed_at: UtcDatetime | None
@@ -178,6 +178,7 @@ def decision_view(decision: GateDecision) -> DecisionView:
         same_person=decision.same_person,
         decided_at=decision.decided_at,
         is_automatic=decision.is_automatic,
+        by_rule=decision.by_rule,
         override_by=None if override is None else override.approver_name,
         override_ends_at=None if override is None else override.ends_at,
         ended_at=decision.ended_at,
@@ -263,7 +264,6 @@ def setting_view(gates: GateService, setting: GateSetting) -> GateSettingView:
         can_be_off=gates.can_be_off(setting.kind),
         approvals_needed=setting.approvals_needed,
         can_ask_two=gates.is_team,
-        is_used=setting.kind is not GateKind.REFRESH,
         reason=setting.reason,
         changed_by=None if setting.changed_by is None else setting.changed_by.name,
         changed_at=setting.changed_at,

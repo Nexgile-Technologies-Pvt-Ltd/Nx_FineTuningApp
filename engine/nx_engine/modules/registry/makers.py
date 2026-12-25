@@ -110,7 +110,11 @@ def trained(run_id: str) -> Look:
     return Look(
         did="trained it",
         where=AuditFilter(object_id=run_id),
-        counts=lambda entry: entry.action.startswith(("training.", "distill.")),
+        counts=lambda entry: (
+            entry.action.startswith(("training.", "distill."))
+            # The app started this one, for the person who asked for a refresh.
+            or entry.action == "monitoring.refresh_trained"
+        ),
     )
 
 

@@ -45,7 +45,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
-from nx_engine.contracts.security import Actor
+from nx_engine.contracts.security import Actor, ActorKind
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -538,7 +538,7 @@ class GateKind(StrEnum):
     ROUTING = "routing"
     """The rules that send requests to models change."""
     REFRESH = "refresh"
-    """A model is rebuilt without a person. Nothing asks for this gate before R2 (#167)."""
+    """The app starts to rebuild a model by itself, because documents changed or a test failed."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -657,7 +657,8 @@ class GateDecision:
     decided_at: datetime
     override: GateOverride | None = None
     is_automatic: bool = False
-    """The gate was off for this project, so nobody was asked. ``reason`` says why it was off."""
+    """Nobody was asked. The gate was off for this project, and ``reason`` says why, or a rule
+    that a person had set let it happen (``by_rule``)."""
     ended_at: datetime | None = None
     """Set when the decision has no effect any more, before its time or without one."""
     end_reason: str | None = None
@@ -674,6 +675,12 @@ class GateDecision:
         cannot happen."""
         involved = [self.requested_by, *(it.actor for it in self.made_by)]
         return not self.is_automatic and self.decided_by in involved
+
+    @property
+    def by_rule(self) -> bool:
+        """``decided_by`` had allowed this beforehand, for whatever passes its tests. Nobody
+        looked at this one."""
+        return self.is_automatic and self.decided_by.kind is ActorKind.USER
 
     def is_valid(self, now: datetime) -> bool:
         return (
@@ -1008,6 +1015,22 @@ class Registry(Protocol):
     def let_answer(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
         """End ``hold_back``. Only call this for a person who has looked at the reason. The
         version still needs its release."""
+        ...
+
+    def ask_release(self, version_id: str) -> Gate:
+        """Ask a person whether a version may answer real users. The same question is stored
+        once. Raises GateRefusedError for a version that is released or retired, and
+        VersionDamagedError."""
+        ...
+
+    def release_by_rule(self, version_id: str, *, allowed_by: Actor, reason: str) -> GateDecision:
+        """Let a version answer real users without a question, because ``allowed_by`` has turned
+        that on for refreshes of this model line (MON-5). It moves no traffic.
+
+        Raises GateRefusedError when the tests of the version do not allow a release, or when the
+        project wants two people to look. On the team server it also raises for somebody who may
+        not approve this one, such as the person who changed its dataset. Then ask a person with
+        ``ask_release``."""
         ...
 
     def can_serve(self, version_id: str) -> ServeCheck:

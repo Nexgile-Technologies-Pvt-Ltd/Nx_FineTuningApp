@@ -216,7 +216,9 @@ export function DecisionFacts({ decision }: { decision: Decision }) {
       items={[
         {
           label: decision.is_approved ? 'Approved' : 'Refused',
-          value: `${formatDateTime(decision.decided_at)}, by ${last ? nameOf(last) : decision.decided_by}`,
+          value: decision.by_rule
+            ? `${formatDateTime(decision.decided_at)}, without a question. ${decision.decided_by} had allowed this for the model line.`
+            : `${formatDateTime(decision.decided_at)}, by ${last ? nameOf(last) : decision.decided_by}`,
         },
         { label: 'Reason', value: decision.reason },
         ...decision.approvals.slice(0, -1).map((it) => ({

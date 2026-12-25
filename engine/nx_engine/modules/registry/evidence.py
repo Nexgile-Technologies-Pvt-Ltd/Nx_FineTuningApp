@@ -133,6 +133,8 @@ class DecisionPart(ContractModel):
     decided_at: datetime
     reason: str
     gate_was_off: bool
+    by_rule: bool = False
+    """``decided_by`` had allowed the release beforehand, and nobody looked at this version."""
     override_by: str | None
     override_ends_at: datetime | None
     problems: list[GateProblem]
@@ -314,7 +316,8 @@ class Facts:
                 decided_by=decision.decided_by.name,
                 decided_at=decision.decided_at,
                 reason=decision.reason,
-                gate_was_off=decision.is_automatic,
+                gate_was_off=decision.is_automatic and not decision.by_rule,
+                by_rule=decision.by_rule,
                 override_by=None if override is None else override.approver_name,
                 override_ends_at=None if override is None else override.ends_at,
                 problems=list(request.problems),
@@ -348,6 +351,12 @@ class Facts:
 
 def who_decided(decision: GateDecision, owner_name: str) -> str:
     built = " ".join(f"{it.actor.name} {in_words(it.did)}." for it in decision.made_by)
+    if decision.by_rule:
+        return (
+            f"Nobody looked at this release before it happened. {decision.decided_by.name} had "
+            "allowed the app to release a refreshed version of this model line by itself, once it "
+            f"passed its tests. {built}".strip()
+        )
     if decision.is_automatic:
         return (
             "Nobody decided about this release. The gate was off for this project, so the app "

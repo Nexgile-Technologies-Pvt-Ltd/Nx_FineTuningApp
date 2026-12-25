@@ -953,6 +953,11 @@ class RegistryService:
             self._require_loadable(session, _load(session, version_id))
         return self.releases.ask(version_id)
 
+    def release_by_rule(self, version_id: str, *, allowed_by: Actor, reason: str) -> GateDecision:
+        with self._read() as session:
+            self._require_loadable(session, _load(session, version_id))
+        return self.releases.by_rule(version_id, allowed_by, reason)
+
     def _require_loadable(self, session: Session, row: VersionRow) -> None:
         if row.health == Health.DAMAGED:
             raise VersionDamagedError(f"v{row.number} is damaged: {row.health_reason}")

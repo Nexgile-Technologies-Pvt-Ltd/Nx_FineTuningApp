@@ -22,6 +22,7 @@ from nx_engine.contracts.evaluation import Evaluation, GateStatus
 from nx_engine.contracts.registry import (
     Direction,
     FileChangedError,
+    GateKind,
     LoadPurpose,
     NewVersion,
     NodeKind,
@@ -539,14 +540,7 @@ def test_a_question_is_withdrawn(client: TestClient, version: Version) -> None:
 def test_each_project_says_which_gates_are_on(client: TestClient, version: Version) -> None:
     address = f"/api/v1/registry/projects/{version.project_id}/gates"
     settings = client.get(address).json()
-    assert {s["kind"]: s["is_used"] for s in settings} == {
-        "source": True,
-        "teacher": True,
-        "dataset": True,
-        "promotion": True,
-        "routing": True,
-        "refresh": False,
-    }
+    assert {s["kind"] for s in settings} == {kind.value for kind in GateKind}
     assert all(s["is_on"] for s in settings)
     assert client.put(f"{address}/source", json={"is_on": False}).status_code == 422
     off = client.put(f"{address}/source", json={"is_on": False, "reason": "Only my files."})

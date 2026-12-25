@@ -64,6 +64,7 @@ from nx_engine.contracts.registry import (
     GateRequest,
     GateSetting,
     GateState,
+    GateSubject,
     Health,
     Hold,
     InvalidCursorError,
@@ -197,6 +198,8 @@ class FakeRegistry:
         self._gaps: dict[tuple[NodeKind, str], TraceGap] = {}
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
+        self.releases = FakeGates(on=True)
+        """The questions of `ask_release`."""
         if samples:
             self._add_samples()
 
@@ -370,6 +373,35 @@ class FakeRegistry:
             if (version.held is None) is (hold is None):
                 return version
             return self._update(version_id, held=hold)
+
+    def ask_release(self, version_id: str) -> Gate:
+        version = self.get(version_id)
+        self._need_no_release(version)
+        return self.releases.open_gate(_release_of(version))
+
+    def release_by_rule(self, version_id: str, *, allowed_by: Actor, reason: str) -> GateDecision:
+        """After `disallow` it refuses, as if the tests of the version did not allow a release."""
+        version = self.get(version_id)
+        self._need_no_release(version)
+        if version_id in self._refusals:
+            raise GateRefusedError(
+                f"No rule can release this version. {self._refusals[version_id]}",
+                next_step="Open the version, look at its tests, and ask for its release there.",
+            )
+        decision = self.releases.decide_by_rule(
+            _release_of(version), allowed_by=allowed_by, reason=reason
+        )
+        self.allow(version_id)
+        return decision
+
+    def _need_no_release(self, version: Version) -> None:
+        if version.health is Health.DAMAGED:
+            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        if version.id in self._allowed or version.status is VersionStatus.RETIRED:
+            raise GateRefusedError(
+                f"{version.name} is released already, or it is retired.",
+                next_step="Open the version, and look at its state.",
+            )
 
     def can_serve(self, version_id: str) -> ServeCheck:
         version = self.get(version_id)
@@ -734,8 +766,14 @@ class FakeGates:
                 return check.decision
             if not self._setting(request.project_id, request.kind).is_on and not request.problems:
                 gate = self.open_gate(request, actor=actor)
-                return self._decide(gate, True, check.reason, None, actor, automatic=True)
+                return self._decide(gate, True, check.reason, None, THE_APP, automatic=True)
             raise GateOpenError(self.open_gate(request, actor=actor))
+
+    def decide_by_rule(
+        self, request: GateRequest, *, allowed_by: Actor, reason: str
+    ) -> GateDecision:
+        gate = self.open_gate(request, actor=THE_APP)
+        return self._decide(gate, True, reason, None, allowed_by, automatic=True)
 
     def check_gate(self, request: GateRequest) -> GateCheck:
         newest = next(
@@ -952,7 +990,7 @@ class FakeGates:
             is_approved=approve,
             reason=reason.strip(),
             requested_by=gate.opened_by,
-            decided_by=THE_APP if automatic else actor or LOCAL_USER,
+            decided_by=actor or LOCAL_USER,
             decided_at=self.now(),
             override=override,
             is_automatic=automatic,
@@ -968,6 +1006,19 @@ def _asked(request: GateRequest) -> tuple[object, ...]:
     """The same question, whatever the evidence says and whichever version it is about."""
     subjects = tuple(sorted((it.type, it.id) for it in request.subjects))
     return request.kind, request.project_id, request.line_id, subjects
+
+
+def _release_of(version: Version) -> GateRequest:
+    name = f"SAMPLE {version.name}"
+    return GateRequest(
+        kind=GateKind.PROMOTION,
+        project_id=version.project_id,
+        title=f"Release {name}",
+        subjects=(
+            GateSubject(type="version", id=version.id, name=name, version=version.files[0].digest),
+        ),
+        line_id=version.line_id,
+    )
 
 
 def _node(kind: NodeKind, id: str, label: str) -> TraceNode:

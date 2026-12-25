@@ -172,6 +172,35 @@ class GateService:
             )
         raise GateOpenError(gate)
 
+    def decide_by_rule(
+        self, request: GateRequest, *, allowed_by: Actor, reason: str
+    ) -> GateDecision:
+        """``allowed_by`` has said yes beforehand. They need the same right as for an answer, and
+        may not have built what this is about."""
+        with self._read() as session:
+            needed = self._setting(session, request.project_id, request.kind).approvals_needed
+        if needed > 1:
+            raise GateRefusedError(
+                "This project wants two people to look at each release, so no rule can do it.",
+                next_step="Ask for the release, and let two people decide.",
+            )
+        made_by = self.who_made(request)
+        self._approvers.check(
+            allowed_by, project_id=request.project_id, approve=True, made_by=made_by
+        )
+        gate = self.open_gate(request, actor=THE_APP)
+        return self._decided_now(
+            gate.id,
+            request.digest,
+            True,
+            reason,
+            None,
+            allowed_by,
+            made_by=made_by,
+            store_record=self._witness(request),
+            is_automatic=True,
+        )
+
     def check_gate(self, request: GateRequest) -> GateCheck:
         with self._read() as session:
             return self.check_in(session, request)
@@ -488,12 +517,14 @@ class GateService:
             "evidence_digest": row.digest,
             "same_person": decision.same_person,
             "approvals": len(decision.approvals),
-            "gate_was_off": decision.is_automatic,
+            "gate_was_off": decision.is_automatic and not decision.by_rule,
+            "allowed_by": decision.decided_by.name if decision.by_rule else None,
             "problem_count": len(decision.request.problems),
             "override_by": None if override is None else one_line(override.approver_name),
             "override_ends_at": None if override is None else override.ends_at.isoformat(),
         }
-        self._record(session, "registry.gate_decided", row, details, decision.decided_by)
+        actor = THE_APP if decision.is_automatic else decision.decided_by
+        self._record(session, "registry.gate_decided", row, details, actor)
 
     def withdraw_gate(self, gate_id: str, *, reason: str, actor: Actor | None = None) -> Gate:
         if not reason.strip():

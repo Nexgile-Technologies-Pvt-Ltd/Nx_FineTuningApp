@@ -123,6 +123,20 @@ class Releases:
             next_step="Put it into service, or end its release first.",
         )
 
+    def by_rule(self, version_id: str, allowed_by: Actor, reason: str) -> GateDecision:
+        """Somebody has allowed this before the version was there."""
+        request = self._request(version_id)
+        if request is None or request.problems:
+            why = [it.reason for it in request.problems] if request else ["It is retired."]
+            raise GateRefusedError(
+                f"No rule can release this version. {' '.join(why)}",
+                next_step="Open the version, look at its tests, and ask for its release there.",
+            )
+        check = self._gates.check_gate(request)
+        if check.is_allowed and check.decision is not None:
+            return check.decision
+        return self._gates.decide_by_rule(request, allowed_by=allowed_by, reason=reason)
+
     def refresh(self, request: GateRequest) -> GateRequest | None:
         try:
             return self._request(request.subjects[0].id)
@@ -310,7 +324,12 @@ def _decided(session: Session, subject_id: str, kind: GateKind) -> str:
     if newest is None:
         return "No decision about it is stored."
     if newest.is_automatic:
-        return "The gate was off, so nobody decided about it."
+        why = (
+            f"{newest.decided_by.name} had allowed it by a rule"
+            if newest.by_rule
+            else ("The gate was off")
+        )
+        return f"{why}, so nobody decided about it."
     done = "Approved" if newest.is_approved else "Refused"
     return f"{done} by {newest.decided_by.name} on {newest.decided_at:%Y-%m-%d}."
 

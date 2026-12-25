@@ -116,7 +116,13 @@ export function GateStateLabel({ gate }: { gate: Schemas['GateSummary'] }) {
   if (state === 'withdrawn') return <StatusLabel tone="quiet">Withdrawn</StatusLabel>;
   if (state === 'refused') return <StatusLabel tone="bad">Refused</StatusLabel>;
   if (!decision?.is_valid) return <StatusLabel tone="quiet">Approved, has ended</StatusLabel>;
-  if (decision.is_automatic) return <StatusLabel tone="info">Not asked, gate off</StatusLabel>;
+  if (decision.is_automatic) {
+    return (
+      <StatusLabel tone="info">
+        Not asked, {decision.by_rule ? 'by a rule' : 'gate off'}
+      </StatusLabel>
+    );
+  }
   if (decision.override_by) {
     return <StatusLabel tone="warn">Allowed for a limited time</StatusLabel>;
   }

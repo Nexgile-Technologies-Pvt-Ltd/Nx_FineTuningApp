@@ -199,7 +199,6 @@ function SettingsTable({ projectId, loaded }: { projectId: string; loaded: reado
       id: 'why',
       header: 'Last change',
       cell: (row) => {
-        if (!row.is_used) return 'Nothing asks for this one yet. It is ready for a later release.';
         if (!row.changed_at) return 'Never changed';
         return `${row.reason} (${row.changed_by}, ${formatDateTime(row.changed_at)})`;
       },

@@ -2,8 +2,9 @@ import type { Schemas } from '@nexgile/api-client';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { GateScreen } from './GateScreen';
+import { DecisionFacts, GateScreen } from './GateScreen';
 import { GatesScreen } from './GatesScreen';
+import { GateStateLabel } from './words';
 
 const ID = '01900000-0000-7000-8017-000000000001';
 const PROJECT = '01900000-0000-7000-8000-000000000001';
@@ -50,6 +51,7 @@ const decision: Schemas['DecisionView'] = {
   same_person: true,
   decided_at: '2026-12-01T10:00:00Z',
   is_automatic: false,
+  by_rule: false,
   override_by: null,
   override_ends_at: null,
   ended_at: null,
@@ -183,7 +185,6 @@ it('turns a gate off only with a reason', async () => {
     can_be_off: true,
     approvals_needed: 1,
     can_ask_two: false,
-    is_used: kind !== 'refresh',
     reason: null,
     changed_by: null,
     changed_at: null,
@@ -207,8 +208,7 @@ it('turns a gate off only with a reason', async () => {
     .map(([call]) => call.path)
     .filter((it) => it.includes('/gates?'));
   expect(lists[0]).toContain(`project_id=${PROJECT}`);
-  expect(await screen.findByText(/Nothing asks for this one yet/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Turn off: New source' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Turn off: New source' }));
   fill('Reason', 'Only my files.');
   fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
   await screen.findByText(/Only my files\. \(Local user/);
@@ -284,7 +284,6 @@ it('asks for two people with a reason, and keeps the gate for a release on', asy
     can_be_off: false,
     approvals_needed: 1,
     can_ask_two: true,
-    is_used: true,
     reason: null,
     changed_by: null,
     changed_at: null,
@@ -339,4 +338,18 @@ it('shows the ticket, and what to do when the tool is down', async () => {
   await screen.findByText('The decision', undefined, { timeout: 4000 });
   expect(request.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(1);
   expect(screen.queryByRole('button', { name: 'Look now' })).toBeNull();
+});
+
+it('says that nobody looked at a release by a rule', () => {
+  const decided = { is_automatic: true, by_rule: true, decided_by: 'Dana', approvals: [] };
+  render(
+    <MemoryRouter>
+      <GateStateLabel
+        gate={{ ...gate, state: 'approved', decision: { ...decision, ...decided } }}
+      />
+      <DecisionFacts decision={{ ...decision, ...decided }} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('Not asked, by a rule')).toBeTruthy();
+  expect(screen.getByText(/without a question\. Dana had allowed this/)).toBeTruthy();
 });
