@@ -24,6 +24,7 @@ from sqlalchemy import select
 from nx_engine import __version__
 from nx_engine.contracts.desktop import (
     LoginChoice,
+    ManagedSettings,
     NotATeamServerError,
     ServerAnswer,
     ServerFound,
@@ -33,6 +34,7 @@ from nx_engine.contracts.desktop import (
     ServerRequest,
     ServerSignedOutError,
     ServerSignIn,
+    SetByOrganisationError,
     SignInBegun,
     SignInOverError,
     TeamServer,
@@ -115,7 +117,7 @@ def _kept() -> frozenset[str]:
     return frozenset(it.name for it in secrets_here if it.state is not SecretState.NEEDS_ENTRY)
 
 
-def _view(row: ServerRow, kept: Collection[str]) -> TeamServer:
+def _view(row: ServerRow, kept: Collection[str], managed: ManagedSettings) -> TeamServer:
     # Only the server says when a sign-in is over: the clock of this computer can be wrong, and without a
     # network the stored copies can still be read.
     return TeamServer(
@@ -128,11 +130,13 @@ def _view(row: ServerRow, kept: Collection[str]) -> TeamServer:
         person=row.person,
         person_id=row.person_id,
         ends_at=row.ends_at,
+        is_managed=row.address == managed.team_server,
     )
 
 
 class TeamServersService:
-    def __init__(self) -> None:
+    def __init__(self, managed: ManagedSettings | None = None) -> None:
+        self._managed = managed or ManagedSettings()
         self._begun: dict[str, _Begun] = {}
         self._lock = threading.Lock()
         self._copies = Copies()
@@ -141,20 +145,40 @@ class TeamServersService:
     # -- which ones there are ---------------------------------------------------------------- #
 
     def all(self) -> Sequence[TeamServer]:
-        with db.read_session() as session:
-            rows = session.scalars(select(ServerRow).order_by(ServerRow.id)).all()
+        rows = self._rows()
+        wanted = self._managed.team_server
+        if wanted and not any(row.address == wanted for row in rows):
+            self._add_managed(wanted)
+            rows = self._rows()
+        elif left := [row.id for row in rows if row.is_managed and row.address != wanted]:
+            for server_id in left:
+                self._remove(server_id)
+            rows = self._rows()
+        if wanted is not None:  # The others come back when the organisation removes its own.
+            rows = [row for row in rows if row.address == wanted]
         kept = _kept() if rows else ()
-        return [_view(row, kept) for row in rows]
+        return [_view(row, kept, self._managed) for row in rows]
+
+    @staticmethod
+    def _rows() -> Sequence[ServerRow]:
+        with db.read_session() as session:
+            return session.scalars(select(ServerRow).order_by(ServerRow.id)).all()
+
+    def _row(self, session: Any, server_id: str) -> ServerRow:
+        row = session.get(ServerRow, server_id)
+        if row is None or self._managed.team_server not in (None, row.address):
+            raise ServerNotFoundError
+        return row  # type: ignore[no-any-return]
 
     def get(self, server_id: str) -> TeamServer:
         with db.read_session() as session:
-            row = _row(session, server_id)
-        return _view(row, _kept())
+            row = self._row(session, server_id)
+        return _view(row, _kept(), self._managed)
 
     # -- adding one ----------------------------------------------------------------------------- #
 
     def look(self, address: str, *, internal: bool = False) -> ServerFound:
-        address = read_address(address)
+        address = self._read_address(address)
         with db.read_session() as session:
             known = session.scalar(select(ServerRow.name).where(ServerRow.address == address))
         if known is not None:
@@ -162,8 +186,41 @@ class TeamServersService:
         with self._allowed(address, internal=internal, keep=False):
             return self._ask_about(address)
 
+    def _read_address(self, text: str) -> str:
+        address, wanted = read_address(text), self._managed.team_server
+        if wanted is not None and address != wanted:
+            raise SetByOrganisationError(
+                f"Your organisation has set {host_of(wanted)} as the only team server."
+                if wanted
+                else "Your organisation does not allow a team server."
+            )
+        return address
+
+    def _add_managed(self, address: str) -> None:
+        """Without asking the server, which may be away now. The app looks at it before each sign-in."""
+        with self._lock, self._allowed(address, internal=True, keep=True) as rule:
+            row = ServerRow(
+                id=new_id(),
+                name=host_of(address),
+                address=address,
+                version="",
+                sign_in=ServerSignIn.PEOPLE.value,
+                is_signed_in=False,
+                person=None,
+                person_id=None,
+                ends_at=None,
+                rule_id=rule.id if rule else None,
+                added_at=utc_now(),
+                is_managed=True,
+            )
+            with db.session() as session:
+                if session.scalar(select(ServerRow.id).where(ServerRow.address == address)) is None:
+                    session.add(row)
+                    details = {"host": host_of(address), "by": "the organisation"}
+                    self._note("desktop.server_added", row.id, details, session)
+
     def add(self, address: str, name: str, *, internal: bool = False) -> TeamServer:
-        address = read_address(address)
+        address = self._read_address(address)
         name = " ".join(name.split())[:MAX_NAME] or host_of(address)
         with self._allowed(address, internal=internal, keep=True) as rule:
             found = self._ask_about(address)
@@ -179,6 +236,7 @@ class TeamServersService:
                 ends_at=None,
                 rule_id=rule.id if rule else None,
                 added_at=utc_now(),
+                is_managed=False,
             )
             with db.session() as session:
                 known = session.scalar(select(ServerRow.name).where(ServerRow.address == address))
@@ -186,7 +244,7 @@ class TeamServersService:
                     raise ServerKnownError(known)
                 session.add(row)
                 self._note("desktop.server_added", row.id, {"host": host_of(address)}, session)
-        return _view(row, ())
+        return _view(row, (), self._managed)
 
     @contextmanager
     def _allowed(self, address: str, *, internal: bool, keep: bool) -> Iterator[EgressRule | None]:
@@ -244,7 +302,7 @@ class TeamServersService:
         server = self.get(server_id)
         found = self._ask_about(server.address)
         with db.session() as session:
-            row = _row(session, server_id)
+            row = self._row(session, server_id)
             row.version, row.sign_in = found.version, found.sign_in.value
         return found
 
@@ -364,7 +422,7 @@ class TeamServersService:
     ) -> TeamServer:
         server_id, before = server.id, self.token(server.id)
         with db.session() as session:
-            row = _row(session, server_id)
+            row = self._row(session, server_id)
             if row.person_id != person.id:
                 self._copies.clear(server_id)
             _security().secrets.put(
@@ -377,7 +435,7 @@ class TeamServersService:
             row.is_signed_in = True
             row.person, row.person_id, row.ends_at = person.name, person.id, person.ends_at
             self._note("desktop.server_signed_in", server_id, None, session)
-            done = _view(row, (_secret(server_id),))
+            done = _view(row, (_secret(server_id),), self._managed)
         if before is not None and before != token.reveal():
             self._end_there(server, before)  # somebody signed in again before the time was over
         return done
@@ -412,9 +470,16 @@ class TeamServersService:
         return answer.is_success or answer.status_code == httpx.codes.UNAUTHORIZED
 
     def remove(self, server_id: str) -> None:
+        if self.get(server_id).is_managed:
+            raise SetByOrganisationError("Your organisation has set this team server.")
         self.sign_out(server_id)
+        self._remove(server_id)
+
+    def _remove(self, server_id: str) -> None:
+        self._copies.clear(server_id)
+        _security().secrets.delete(_secret(server_id))
         with db.session() as session:
-            row = _row(session, server_id)
+            row = session.get_one(ServerRow, server_id)
             rule_id = row.rule_id
             self._note("desktop.server_removed", server_id, {"host": host_of(row.address)}, session)
             session.delete(row)
@@ -431,7 +496,7 @@ class TeamServersService:
     def _forget(self, server_id: str, action: str) -> None:
         _security().secrets.delete(_secret(server_id))
         with db.session() as session:
-            row = _row(session, server_id)
+            row = self._row(session, server_id)
             was, row.is_signed_in, row.ends_at = row.is_signed_in, False, None
             row.person = row.person_id = None
             if was:
@@ -463,10 +528,3 @@ class TeamServersService:
         _security().audit.record(
             action, "team_server", server_id, details, result=AuditResult.SUCCEEDED, session=session
         )
-
-
-def _row(session: Any, server_id: str) -> ServerRow:
-    row = session.get(ServerRow, server_id)
-    if row is None:
-        raise ServerNotFoundError
-    return row  # type: ignore[no-any-return]

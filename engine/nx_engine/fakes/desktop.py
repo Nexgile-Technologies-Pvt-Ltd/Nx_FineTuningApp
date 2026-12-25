@@ -14,6 +14,7 @@ from uuid import uuid4
 from nx_engine.contracts.desktop import (
     BackupCopy,
     LoginChoice,
+    ManagedSettings,
     RunAtWork,
     ServerAddressInvalidError,
     ServerAnswer,
@@ -162,6 +163,8 @@ class FakeDesktop:
     """Plays a computer without a network."""
 
     restored: tuple[datetime, str] | None = None
+    managed = ManagedSettings()
+    """A test can put its own here."""
 
     def __init__(self) -> None:
         self.servers = FakeTeamServers()

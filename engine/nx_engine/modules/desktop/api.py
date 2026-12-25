@@ -184,6 +184,7 @@ class TeamServerView(ContractModel):
     person: str | None
     person_id: str | None
     ends_at: UtcDatetime | None
+    is_managed: bool
 
     @classmethod
     def of(cls, server: TeamServer) -> Self:

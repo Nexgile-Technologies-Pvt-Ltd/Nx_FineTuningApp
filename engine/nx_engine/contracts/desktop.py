@@ -10,6 +10,9 @@ docs/decisions/E03.4.md.
 
 And it reaches the team servers of the user through here. The engine keeps the keys and passes requests on, so that
 the app sees neither. See docs/decisions/E03.10.md.
+
+And it says what the organisation has set on this computer, for the modules whose settings these are. See
+docs/decisions/E03.9.md.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from nx_engine.contracts.security import Secret
+from nx_engine.contracts.security import EgressPurpose, Secret
 from nx_engine.core.errors import (
     AppError,
     ConflictError,
@@ -33,6 +36,59 @@ from nx_engine.core.errors import (
 
 if TYPE_CHECKING:
     import httpx
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ManagedConnection:
+    """A connection that the organisation wants. The user is not asked, and cannot take it back."""
+
+    host: str
+    port: int
+    purpose: EgressPurpose
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ManagedSettings:
+    """What the organisation has set on this computer (DSK-17). It never changes while the engine runs.
+
+    None means that the user decides. Never write one of these values into the settings of the user: they come
+    back when the organisation removes its own.
+    """
+
+    allowed_hosts: tuple[str, ...] | None = None
+    """No other host can be reached or allowed. `nx.example.com`, `nx.example.com:8443` or `*.example.com`."""
+    model_store: str | None = None
+    """The only address from which base models may come. Empty: none, because the value was not valid."""
+    team_server: str | None = None
+    """The only team server that may be used. Empty: none, because the value was not valid."""
+    connections: tuple[ManagedConnection, ...] = ()
+    """What the addresses above need, and the one for updates."""
+
+    def may_connect(self, host: str, port: int) -> bool:
+        """Whether the organisation lets the app connect there. It says nothing about the user."""
+        if self.allowed_hosts is None:
+            return True
+        host = host.lower().rstrip(".")
+        if any((host, port) == (it.host, it.port) for it in self.connections):
+            return True
+        for allowed in self.allowed_hosts:
+            name, _, wanted = allowed.partition(":")
+            if wanted and int(wanted) != port:
+                continue
+            if host == name or (name.startswith("*.") and host.endswith(name[1:])):
+                return True
+        return False
+
+
+class SetByOrganisationError(RefusedError):
+    """This setting is locked."""
+
+    code = "desktop.set_by_organisation"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(
+            detail, next_step="Ask the person who manages this app in your organisation."
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +255,8 @@ class TeamServer:
     """Two people can have the same name."""
     ends_at: datetime | None = None
     """When this sign-in ends at the latest."""
+    is_managed: bool = False
+    """The organisation has set it, so nobody can remove it."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -458,7 +516,10 @@ class TeamServers(Protocol):
 
 @runtime_checkable
 class Desktop(Protocol):
-    """What the desktop app asks for. Other modules need only `servers`."""
+    """What the desktop app asks for. Other modules need only `managed` and `servers`."""
+
+    @property
+    def managed(self) -> ManagedSettings: ...
 
     @property
     def servers(self) -> TeamServers: ...
