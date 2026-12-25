@@ -33,10 +33,15 @@ const columns: ReadonlyArray<Column<Version>> = [
     grow: 2,
   },
   { id: 'state', header: 'State', cell: (row) => <VersionState version={row} />, minWidth: 14 },
-  { id: 'base', header: 'Base model', cell: (row) => row.base_name, minWidth: 10 },
+  { id: 'base', header: 'Base model', cell: (row) => row.base_name, minWidth: 12 },
   { id: 'score', header: 'Score', cell: score, minWidth: 14 },
   { id: 'owner', header: 'Owner', cell: (row) => row.owner_name },
-  { id: 'registered', header: 'Registered', cell: (row) => formatDateTime(row.registered_at) },
+  {
+    id: 'registered',
+    header: 'Registered',
+    cell: (row) => formatDateTime(row.registered_at),
+    minWidth: 12,
+  },
 ];
 
 function score(row: Version) {

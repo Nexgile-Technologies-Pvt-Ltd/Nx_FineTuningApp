@@ -254,7 +254,14 @@ function Warnings(props: { version: VersionDetail; onSign: () => void; onAccept:
         />
       )}
       {!version.can_serve && version.serve_reasons.length > 0 && (
-        <Notice tone="info" title="It cannot answer real users yet">
+        <Notice
+          tone={version.traffic_percent > 0 ? 'warn' : 'info'}
+          title={
+            version.traffic_percent > 0
+              ? 'It takes traffic, but it may not answer real users any more'
+              : 'It cannot answer real users yet'
+          }
+        >
           <ul>
             {version.serve_reasons.map((reason) => (
               <li key={reason}>{reason}</li>
@@ -311,7 +318,10 @@ function MadeOf({ version }: { version: VersionDetail }) {
                 },
               ]
             : []),
-          { label: 'Weights loaded as', value: version.precision ?? 'Not recorded' },
+          {
+            label: 'Weights loaded as',
+            value: version.precision?.replace(/^(\d+)bit$/, '$1-bit') ?? 'Not recorded',
+          },
           { label: 'Trained', value: formatDateTime(version.trained_at) },
           { label: 'Registered', value: formatDateTime(version.registered_at) },
         ]}
@@ -339,7 +349,7 @@ const scoreColumns: ReadonlyArray<Column<Score>> = [
     minWidth: 14,
   },
   { id: 'slice', header: 'Part of the test set', cell: (row) => row.slice_name ?? 'All cases' },
-  { id: 'value', header: 'Score and 95% interval', cell: scoreWords, minWidth: 14 },
+  { id: 'value', header: 'Score with its interval', cell: scoreWords, minWidth: 14 },
   { id: 'cases', header: 'Cases', cell: (row) => formatNumber(row.cases), align: 'end' },
   { id: 'measured', header: 'Measured', cell: (row) => formatDateTime(row.measured_at) },
 ];
@@ -410,7 +420,8 @@ function History({ version }: { version: VersionDetail }) {
         <li>{formatDateTime(version.registered_at)}: registered as a candidate.</li>
         {version.history.map((change) => (
           <li key={`${change.at} ${change.after} ${change.traffic_after}`}>
-            {formatDateTime(change.at)}: {statusWords(change.before)} to {statusWords(change.after)}
+            {formatDateTime(change.at)}: {statusWords(change.before)}
+            {change.after !== change.before && ` to ${statusWords(change.after)}`}
             {change.traffic_before !== change.traffic_after &&
               `, traffic from ${change.traffic_before}% to ${change.traffic_after}%`}
             , by {change.actor_name}. Reason: {change.reason}
