@@ -1,5 +1,6 @@
 /** Connects each message of the bridge to the part that does the work. */
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 
 import type { WebContents } from 'electron';
 
@@ -23,6 +24,7 @@ import type { EngineLink } from './engine/link';
 import type { FileHandles } from './file-handles';
 import { putPaths, putPathsInText, UnknownHandle } from './handle-paths';
 import type { Bridge } from './ipc';
+import { diskProblem, saveWhole } from './save-file';
 import { safeRoute } from './shell/pages';
 import {
   boolean,
@@ -35,6 +37,9 @@ import {
   string,
   type Check,
 } from './validate';
+
+/** For bytes that the window made itself. Anything bigger comes from the engine with `download`. */
+const MAX_WRITE = 50_000_000;
 
 const nothing: Check<undefined> = () => undefined;
 const anything: Check<unknown> = (value) => value;
@@ -260,6 +265,22 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   bridge.handle(CHANNELS.filesDropped, list(string(40_000), 10_000), (dropped) =>
     files.addAll(dropped),
   );
+  bridge.handle(CHANNELS.filesWrite, object({ to: id, content: bytes }), async (request) => {
+    const { to, content } = request;
+    if (content.byteLength > MAX_WRITE) {
+      return `The file is larger than ${MAX_WRITE / 1_000_000} MB. Export a smaller part.`;
+    }
+    const target = files.resolve(to, 'save');
+    if (target === null)
+      return 'The app no longer knows where to save this. Choose the place again.';
+    try {
+      await saveWhole(target, (partial) => writeFile(partial, content, { flag: 'wx' }));
+      return null;
+    } catch (error) {
+      const { detail, next_step } = diskProblem(error);
+      return `${detail} ${next_step}`;
+    }
+  });
   bridge.handle(CHANNELS.filesRelease, list(id, 100_000), (ids) => files.release(ids));
 
   // The rest

@@ -70,6 +70,10 @@ const bridge: NxBridge = {
         files.map((file) => webUtils.getPathForFile(file)).filter((path) => path !== ''),
       ),
     release: (ids) => ipcRenderer.invoke(CHANNELS.filesRelease, ids),
+    write: async (id, content) => {
+      const problem = await ipcRenderer.invoke(CHANNELS.filesWrite, { to: id, content });
+      if (problem !== null) throw new Error(problem);
+    },
   },
   notifications: {
     show: (request) => ipcRenderer.invoke(CHANNELS.notificationsShow, request),

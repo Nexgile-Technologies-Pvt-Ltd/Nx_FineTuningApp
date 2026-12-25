@@ -30,6 +30,7 @@ export const CHANNELS = {
   filesChooseSave: 'nx:files:choose-save',
   filesDropped: 'nx:files:dropped',
   filesRelease: 'nx:files:release',
+  filesWrite: 'nx:files:write',
   notificationsShow: 'nx:notifications:show',
   appInfo: 'nx:app:info',
   appOpenLink: 'nx:app:open-link',
@@ -176,6 +177,8 @@ export interface AppInfo {
   arch: string;
   /** False for a development or test build. */
   packaged: boolean;
+  /** True when the installer carries no signature of the company. The window title says so too. */
+  testBuild: boolean;
   theme: Theme;
   capabilities: {
     /** False on a Linux desktop without a notification service. Hide the option then. */
@@ -230,6 +233,12 @@ export interface NxBridge extends Bridge {
     /** Turns files that the user dropped on the window into handles. */
     fromDrop(files: readonly File[]): Promise<FileHandle[]>;
     release(ids: readonly string[]): Promise<void>;
+    /**
+     * Saves bytes that a screen made, for example a picture of a chart, to a handle with
+     * `kind: 'save'`. At most 50 MB. Rejects with a sentence that the user can act on.
+     * It has a question mark because the fakes of some screens do not have it yet. The app always has it.
+     */
+    write?(id: string, content: Uint8Array): Promise<void>;
   };
   notifications: {
     /** Resolves to false when the computer cannot show notifications. */

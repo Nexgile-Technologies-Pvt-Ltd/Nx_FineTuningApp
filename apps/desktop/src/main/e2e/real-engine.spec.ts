@@ -119,6 +119,9 @@ test('runs with its own Python, whatever the user has installed', async ({ launc
     },
   });
   await page.getByRole('link', { name: 'Hello' }).click();
+  // The frame moves the focus to the title of a new screen. Typing has to wait for that.
+  await expect(page.getByRole('heading', { name: 'Hello', exact: true })).toBeFocused();
+  await expect(page.getByText('No greetings yet')).toBeVisible();
   await page.getByLabel('Name').fill('Zoë');
   await page.keyboard.press('Enter');
   const greetings = page.getByRole('list', { name: 'Greetings' });

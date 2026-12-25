@@ -278,6 +278,42 @@ test('files go from the chooser to the engine without their path reaching the wi
   expect(existsSync(target)).toBe(true);
 });
 
+test('a screen saves bytes that it made, and gives the engine the path of a folder', async ({
+  launch,
+}) => {
+  const { app, page, dataFolder } = await launch();
+  const target = path.join(dataFolder, 'Kurve ä.png');
+  await app.evaluate(
+    ({ dialog }, answers) => {
+      dialog.showOpenDialog = () =>
+        Promise.resolve({ canceled: false, filePaths: [answers.folder] });
+      dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath: answers.target });
+    },
+    { folder: dataFolder, target },
+  );
+  const result = await page.evaluate(async () => {
+    const save = await window.nx.files.chooseSave({ suggestedName: 'x.png' });
+    await window.nx.files.write!(save!.id, new Uint8Array([1, 2, 3]));
+    const [folder] = await window.nx.files.choose({ kind: 'folder' });
+    const refused = await window.nx.files
+      .write!(folder!.id, new Uint8Array(1))
+      .then(() => 'saved')
+      .catch((error: Error) => error.message);
+    const echo = await window.nx.api.request({
+      method: 'POST',
+      path: '/api/v1/fake/echo',
+      json: { settings: { folder: { $handle: folder!.id } } },
+    });
+    return { refused, echo: new TextDecoder().decode(echo.body) };
+  });
+  expect([...readFileSync(target)]).toEqual([1, 2, 3]);
+  expect(result.refused).toBe(
+    'The app no longer knows where to save this. Choose the place again.',
+  );
+  const sent = (JSON.parse(result.echo) as { body: string }).body;
+  expect(JSON.parse(sent)).toEqual({ settings: { folder: dataFolder } });
+});
+
 test('a message with the wrong content is refused', async ({ launch }) => {
   const { page } = await launch();
   const attempt = await page.evaluate(() =>

@@ -3,7 +3,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { rename, rm, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -14,6 +14,7 @@ import {
   type ApiResponse,
   type Problem,
 } from '../../preload/contract';
+import { diskProblem, saveWhole } from '../save-file';
 import type { EngineAddress, EngineLink } from './link';
 
 /** Answers bigger than this belong in `download`, so that they never have to fit in memory. */
@@ -225,12 +226,11 @@ export class EngineClient {
       const status = message.statusCode ?? 502;
       if (status < 200 || status >= 300) return readAnswer(message);
 
-      const partial = `${target}.${randomUUID().slice(0, 8)}.part`;
       try {
-        await pipeline(message, createWriteStream(partial, { flags: 'wx' }));
-        await rename(partial, target);
+        await saveWhole(target, (partial) =>
+          pipeline(message, createWriteStream(partial, { flags: 'wx' })),
+        );
       } catch (error) {
-        await rm(partial, { force: true });
         if (!message.complete) throw error;
         return problemResponse(diskProblem(error));
       }
@@ -271,32 +271,6 @@ export class EngineClient {
       return problemResponse(NOT_READY);
     }
   }
-}
-
-function diskProblem(error: unknown): Problem {
-  const code = (error as NodeJS.ErrnoException).code;
-  if (code === 'ENOSPC') {
-    return {
-      status: 507,
-      code: 'disk_full',
-      detail: 'The disk has no space left for this file. Nothing was saved.',
-      next_step: 'Free some space or choose another disk, then try again.',
-    };
-  }
-  if (code === 'ENOENT') {
-    return {
-      status: 404,
-      code: 'file_missing',
-      detail: 'The file or its folder is no longer there.',
-      next_step: 'Choose the file again.',
-    };
-  }
-  return {
-    status: 403,
-    code: 'file_refused',
-    detail: 'The computer does not let the app use this file or folder.',
-    next_step: 'Choose another place, or change the rights of the folder.',
-  };
 }
 
 function quote(name: string): string {
