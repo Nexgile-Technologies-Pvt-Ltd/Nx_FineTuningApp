@@ -31,6 +31,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
 from nx_engine.modules.security import key_service
 from nx_engine.modules.security.alerts.service import Alerts
+from nx_engine.modules.security.audit import reads
 from nx_engine.modules.security.audit.last_seen import LastSeen
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.console import service as console
@@ -187,12 +188,19 @@ def create(contract: type[Any] = Security) -> Any:
     return parts.get(contract, service)
 
 
+class Reads(reads.Reads):
+    """The core puts this behind the check of the one-time token. On the team server it stands behind the gate."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        super().__init__(app, audit=lambda: for_workspace().audit)
+
+
 class Gate(gate.Gate):
     """The core puts this in front of the whole app of the team server."""
 
     def __init__(self, app: ASGIApp, *, always_open: Collection[str] = ()) -> None:
         super().__init__(
-            app, identity=lambda: for_workspace().identity, always_open=always_open,
+            Reads(app), identity=lambda: for_workspace().identity, always_open=always_open,
             closed=lambda: for_workspace().closed,
         )  # fmt: skip
 

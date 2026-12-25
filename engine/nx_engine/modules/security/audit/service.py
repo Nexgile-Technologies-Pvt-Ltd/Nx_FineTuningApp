@@ -17,6 +17,8 @@ import logging
 import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -58,6 +60,23 @@ EMERGENCY = "emergency"
 _BATCH = 1000
 
 _entries = cast(sa.Table, AuditRow.__table__)
+_reads: ContextVar[list[str] | None] = ContextVar("nx_reads_of_this_request", default=None)
+
+
+@contextmanager
+def noted_by_the_module() -> Iterator[list[str]]:
+    """What a module itself notes as read while it answers one request."""
+    if (outer := _reads.get()) is not None:
+        yield outer
+        return
+    found: list[str] = []
+    token = _reads.set(found)
+    try:
+        yield found
+    finally:
+        _reads.reset(token)
+
+
 _head = cast(sa.Table, AuditHeadRow.__table__)
 
 
@@ -128,6 +147,8 @@ class AuditService:
         project_id: str | None = None,
         actor: Actor | None = None,
     ) -> None:
+        if (noted := _reads.get()) is not None:
+            noted.append(object_id)
         try:
             self.record(
                 action,

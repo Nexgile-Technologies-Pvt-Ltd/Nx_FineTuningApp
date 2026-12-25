@@ -19,6 +19,7 @@ from nx_engine.core import jobs
 from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
+from nx_engine.modules.security.audit.reads import SHOWS_TEXTS
 from nx_engine.modules.security.identity import places, roles_page, service_accounts, who
 from nx_engine.modules.security.identity.gate import OPEN_PAGES
 from nx_engine.modules.security.identity.rights import (
@@ -378,6 +379,7 @@ NO_TRAINING_CONTENT = {
     "POST cost/counting-rule": "the rule for counting model lines",
     "GET datasets/versions/{version_id}/imports": COLUMNS,
     "GET datasets/versions/{version_id}/passages": COLUMNS,
+    "GET datasets/versions/{version_id}/shared-review": "points of the rubric, a rule for judging",
     "GET training/options": REPORT,
     "GET distill/options": COLUMNS,
     "GET evaluation/runs": INSTRUCTION,
@@ -430,11 +432,9 @@ def _names(schema: Any, schemas: Mapping[str, Any], seen: frozenset[str] = froze
 
 def test_admins_do_not_read_training_content(paths: Paths, app_description: Any) -> None:
     schemas = app_description["components"]["schemas"]
-    open_to_admins = {}
+    open_to_admins, not_logged = {}, []
     for method, path, need in needs(paths, written_down()):
         if need is None or need.desktop_only:
-            continue
-        if need.right is not None and need.right.value not in MAY[Role.ADMIN]:
             continue
         route = paths[path][method.lower()]
         for status, answer in route["responses"].items():
@@ -442,8 +442,12 @@ def test_admins_do_not_read_training_content(paths: Paths, app_description: Any)
                 names = _names(
                     [it.get("schema") for it in answer.get("content", {}).values()], schemas
                 )
-                if found := names & TEXTS:
+                if not (found := names & TEXTS):
+                    continue
+                if need.right is None or need.right.value in MAY[Role.ADMIN]:
                     open_to_admins[f"{method} {path.removeprefix(API)}"] = sorted(found)
+                elif method == "GET" and need.right not in SHOWS_TEXTS:
+                    not_logged.append(path)
     unexplained = {
         route: names for route, names in open_to_admins.items() if route not in NO_TRAINING_CONTENT
     }
@@ -451,6 +455,7 @@ def test_admins_do_not_read_training_content(paths: Paths, app_description: Any)
         "Admins do not read training content. Give these routes the right `read_content`, or say "
         'what the text is: openapi_extra={"x-no-training-content": "..."}'
     )
+    assert not not_logged, "Whoever reads this is not in the activity log: see audit/reads.py"
 
 
 # -- folders of the server ------------------------------------------------------------------------ #

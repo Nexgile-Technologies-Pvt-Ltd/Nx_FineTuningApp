@@ -47,7 +47,9 @@ class Token:
                 (b"authorization", f"Bearer {self._token}".encode()),
                 (b"host", b"127.0.0.1:80"),
             ]
-            scope = {**scope, "headers": headers}
+            scope["headers"] = (
+                headers  # not in a copy: what stands in front looks for the route in there
+            )
         await self._app(scope, receive, send)
 
 
