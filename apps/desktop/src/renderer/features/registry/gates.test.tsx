@@ -35,6 +35,7 @@ const gate: Schemas['GateView'] = {
   made_by: [{ name: 'Local user', did: ['trained it', 'changed its tests'] }],
   cannot_approve: null,
   is_team: false,
+  ticket: null,
 };
 
 const decision: Schemas['DecisionView'] = {
@@ -307,4 +308,35 @@ it('asks for two people with a reason, and keeps the gate for a release on', asy
   expect(sent(request, 'PUT')).toEqual([
     { is_on: true, approvals_needed: 2, reason: 'A rule of the bank.' },
   ]);
+});
+
+it('shows the ticket, and what to do when the tool is down', async () => {
+  const ticket: Schemas['TicketView'] = {
+    tool: 'Jira',
+    key: 'PAY-12',
+    url: 'https://bank.atlassian.example/browse/PAY-12',
+    step: 'open',
+    status: 'Approved',
+    note: 'The answer of Ana Sample does not count. Ana Sample trained it.',
+    added_at: '2026-12-01T09:05:00Z',
+    read_at: '2026-12-01T09:10:00Z',
+    problem: 'Jira is busy or broken at the moment (error 503).',
+  };
+  const answered = { ...gate, is_team: true, state: 'approved', decision, ticket };
+  const request = playEngine({
+    [`GET /gates/${ID}`]: [
+      [200, { ...gate, is_team: true, ticket }],
+      [200, { ...answered, ticket: { ...ticket, step: 'done', problem: null } }],
+    ],
+    [`POST /gates/${ID}/ticket`]: [[200, { ...gate, is_team: true, ticket }]],
+  });
+  showGate();
+  const link = await screen.findByRole('link', { name: 'PAY-12' });
+  expect(link.getAttribute('href')).toBe(ticket.url);
+  expect(screen.getByText(/The ticket is brought up to date later/)).toBeTruthy();
+  expect(screen.getByText(/does not count/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Look now' }));
+  await screen.findByText('The decision', undefined, { timeout: 4000 });
+  expect(request.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: 'Look now' })).toBeNull();
 });

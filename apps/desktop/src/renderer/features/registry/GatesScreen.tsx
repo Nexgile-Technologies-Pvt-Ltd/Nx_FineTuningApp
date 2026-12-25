@@ -20,6 +20,8 @@ import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { ReasonDialog } from './ReasonDialog';
+import { TicketSettings } from './TicketSettings';
+import { WhoDecides } from './WhoDecides';
 import { GATE_KINDS, type GateKind, GateStateLabel, gateKindWords } from './words';
 
 type Gate = Schemas['GateSummary'];
@@ -27,9 +29,9 @@ type State = Gate['state'];
 type Setting = Schemas['GateSettingView'];
 
 const columns: ReadonlyArray<Column<Gate>> = [
-  { id: 'title', header: 'Step', cell: (row) => row.title, minWidth: 18, grow: 3 },
-  { id: 'kind', header: 'Kind', cell: (row) => gateKindWords(row.kind), minWidth: 15 },
-  { id: 'state', header: 'State', cell: (row) => <GateStateLabel gate={row} />, minWidth: 16 },
+  { id: 'title', header: 'Step', cell: (row) => row.title, minWidth: 16, grow: 3 },
+  { id: 'kind', header: 'Kind', cell: (row) => gateKindWords(row.kind), minWidth: 13 },
+  { id: 'state', header: 'State', cell: (row) => <GateStateLabel gate={row} />, minWidth: 13 },
   {
     id: 'decided',
     header: 'Decided by',
@@ -123,7 +125,13 @@ export function GatesScreen({ projectId }: ScreenProps) {
           )
         }
       />
-      {projectId && <Settings projectId={projectId} />}
+      {projectId && (
+        <>
+          <Settings projectId={projectId} />
+          <WhoDecides key={`who ${projectId}`} projectId={projectId} />
+          <TicketSettings key={`tickets ${projectId}`} projectId={projectId} />
+        </>
+      )}
     </div>
   );
 }

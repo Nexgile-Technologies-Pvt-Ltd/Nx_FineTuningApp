@@ -122,3 +122,16 @@
   flex-wrap: wrap;
   gap: var(--nx-2);
 }
+
+.registry-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nx-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.registry-choices legend {
+  padding: 0;
+}

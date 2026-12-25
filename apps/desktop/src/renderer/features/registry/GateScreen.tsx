@@ -23,6 +23,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { endOfDay, localDate } from './dates';
 import { ReasonDialog } from './ReasonDialog';
 import { Digest, type Decision, GateStateLabel, gateKindWords } from './words';
 
@@ -119,6 +120,7 @@ function Loaded({ loaded }: { loaded: Gate }) {
         />
       </Card>
       {!gate.decision && <People gate={gate} />}
+      {gate.ticket && <TicketCard ticket={gate.ticket} gateId={gate.id} onLooked={show} />}
       <Card title="What exactly the decision is about">
         <KeyValueList
           items={gate.subjects.map((it) => ({
@@ -131,7 +133,14 @@ function Loaded({ loaded }: { loaded: Gate }) {
           }))}
         />
       </Card>
-      {isOpen && <Answer key={gate.seen} gate={gate} onDecided={show} onOutOfDate={lookAgain} />}
+      {isOpen && (
+        <Answer
+          key={`${gate.seen} ${gate.approvals.length}`}
+          gate={gate}
+          onDecided={show}
+          onOutOfDate={lookAgain}
+        />
+      )}
       {withdrawing && (
         <ReasonDialog
           title="Withdraw the question"
@@ -154,6 +163,8 @@ function Loaded({ loaded }: { loaded: Gate }) {
     </div>
   );
 }
+
+const LOOK_MS = 1500;
 
 const changeColumns: ReadonlyArray<Column<Schemas['ChangeView']>> = [
   { id: 'what', header: 'What', cell: (row) => row.what, minWidth: 14 },
@@ -199,16 +210,17 @@ function DecisionCard({ decision, next }: { decision: Decision; next: string | n
 }
 
 export function DecisionFacts({ decision }: { decision: Decision }) {
+  const last = decision.approvals.at(-1);
   return (
     <KeyValueList
       items={[
         {
           label: decision.is_approved ? 'Approved' : 'Refused',
-          value: `${formatDateTime(decision.decided_at)}, by ${decision.decided_by}`,
+          value: `${formatDateTime(decision.decided_at)}, by ${last ? nameOf(last) : decision.decided_by}`,
         },
         { label: 'Reason', value: decision.reason },
         ...decision.approvals.slice(0, -1).map((it) => ({
-          label: `Also approved by ${it.name}`,
+          label: `Also approved by ${nameOf(it)}`,
           value: `${formatDateTime(it.at)}. ${it.reason}`,
         })),
         ...(decision.is_automatic
@@ -242,6 +254,89 @@ export function DecisionFacts({ decision }: { decision: Decision }) {
   );
 }
 
+function nameOf(approval: Schemas['ApprovalView']): string {
+  return approval.named_by
+    ? `${approval.name}, who stood in (named by ${approval.named_by})`
+    : approval.name;
+}
+
+const STEP_WORDS: Record<Schemas['TicketStep'], string> = {
+  new: 'The app is about to make it',
+  open: 'Waits for an answer',
+  done: 'Closed for the app',
+  gone: 'It is not there any more',
+};
+
+/** The same question in Jira or ServiceNow. An answer there comes back here. */
+function TicketCard(props: {
+  ticket: Schemas['TicketView'];
+  gateId: string;
+  onLooked: (gate: Gate) => void;
+}) {
+  const { ticket, gateId, onLooked } = props;
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const isGone = ticket.step === 'gone';
+
+  async function look() {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const params = { path: { gate_id: gateId } };
+      await unwrap(engine.POST('/api/v1/registry/gates/{gate_id}/ticket', { params }));
+      // The app looks in the background, which takes about a second.
+      await new Promise((done) => setTimeout(done, LOOK_MS));
+      onLooked(await load(gateId));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card
+      title={`Ticket in ${ticket.tool}`}
+      actions={
+        ticket.step !== 'done' && (
+          <Button busy={busy} onClick={look}>
+            {isGone ? 'Make a new ticket' : 'Look now'}
+          </Button>
+        )
+      }
+    >
+      {ticket.problem && (
+        <Notice tone="warn" title={ticket.problem}>
+          You can decide here. The ticket is brought up to date later.
+        </Notice>
+      )}
+      {failed && <Notice tone="bad" title="The app could not look at the ticket. Try again." />}
+      {ticket.note && <Notice tone="info">{ticket.note}</Notice>}
+      <KeyValueList
+        items={[
+          {
+            label: 'Ticket',
+            value: ticket.url ? (
+              <a href={ticket.url} target="_blank" rel="noreferrer">
+                {ticket.key}
+              </a>
+            ) : (
+              'None yet'
+            ),
+          },
+          {
+            label: 'State',
+            value: `${STEP_WORDS[ticket.step]}${ticket.status ? ` (${ticket.tool}: ${ticket.status})` : ''}`,
+          },
+          ...(ticket.read_at
+            ? [{ label: 'Last look', value: formatDateTime(ticket.read_at) }]
+            : []),
+        ]}
+      />
+    </Card>
+  );
+}
+
 /** Who built it, who asked, and who said yes until now. */
 function People({ gate }: { gate: Gate }) {
   const { made_by, approvals } = gate;
@@ -253,7 +348,7 @@ function People({ gate }: { gate: Gate }) {
         items={[
           ...made_by.map((it) => ({ label: it.name, value: sentence(it.did) })),
           ...approvals.map((it) => ({
-            label: `Approved by ${it.name}`,
+            label: `Approved by ${nameOf(it)}`,
             value: `${formatDateTime(it.at)}. ${it.reason}${it.is_outdated ? ' Something changed since then, so it does not count any more.' : ''}`,
           })),
           ...(gate.approvals_needed > 1 && gate.state === 'open'
@@ -303,7 +398,7 @@ function Answer(props: {
                   ? {
                       override: {
                         approver_name: approver.trim(),
-                        ends_at: new Date(`${ends}T23:59:59`).toISOString(),
+                        ends_at: endOfDay(ends),
                       },
                     }
                   : {}),
@@ -330,7 +425,10 @@ function Answer(props: {
     : { value: 'approve' as const, label: 'Approve' };
   return (
     <Card title="Your decision">
-      <Form form={form} submitLabel={SUBMIT[choice || 'approve']}>
+      <Form
+        form={form}
+        submitLabel={SUBMIT[choice || (gate.cannot_approve ? 'refuse' : 'approve')]}
+      >
         {!gate.is_team && (
           <p>
             You are the only person here, so you decide about your own work. The record says so.
@@ -383,11 +481,3 @@ const SUBMIT: Record<Choice, string> = {
   override: 'Allow it until this day',
   refuse: 'Refuse',
 };
-
-/** The day of a moment in the time zone of the computer, as a date field wants it. */
-function localDate(moment: string, addDays = 0): string {
-  const day = new Date(moment);
-  day.setDate(day.getDate() + addDays);
-  const two = (value: number) => String(value).padStart(2, '0');
-  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
-}
