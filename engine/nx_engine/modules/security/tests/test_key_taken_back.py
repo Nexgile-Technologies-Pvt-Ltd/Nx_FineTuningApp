@@ -31,12 +31,12 @@ from nx_engine.modules.security.key_service import keeper, settings
 from nx_engine.modules.security.key_service.keeper import KeyState
 from nx_engine.modules.security.service import SecurityService, for_workspace
 from nx_engine.modules.security.tests import locked_jobs  # noqa: F401 - it names the jobs
-from nx_engine.modules.security.tests.team_server import TeamServer
+from nx_engine.modules.security.tests.team_server import CLAIMS, TeamServer
 from nx_engine.modules.security.tests.vaults import RealVault, real_vault
 
 POLICY = 'path "transit/+/nx" { capabilities = ["update"] }'
 LINE, VERSION = "01900000-0000-7000-8000-0000000000c1", "01900000-0000-7000-8000-0000000000c2"
-TEXT = "a made-up document"
+TEXT, OTHER = "a made-up document", "a made-up document of one project"
 VALUE = "made-up value of a password"
 
 
@@ -102,6 +102,7 @@ def test_the_customer_takes_the_key_back(
         security = for_workspace()
         security.secrets.put("llm/openai/api-key", VALUE)
         digest = artifacts.put(io.BytesIO(TEXT.encode()), "documents")
+        of_project = artifacts.put(io.BytesIO(OTHER.encode()), "documents", project_id=CLAIMS)
         serving = cast(FakeServing, registry.get(Serving))
         serving.switch(LINE, VERSION)
         serving.start(ModelRef.version(VERSION), Purpose.EVALUATION)
@@ -118,11 +119,13 @@ def test_the_customer_takes_the_key_back(
         with pytest.raises(ServerKeyLockedError):
             artifacts.open(digest)
         with pytest.raises(ServerKeyLockedError):
+            artifacts.open(of_project, project_id=CLAIMS)
+        with pytest.raises(ServerKeyLockedError):
             security.secrets.get("llm/openai/api-key")
         with pytest.raises(ServerKeyLockedError):
             artifacts.check(digest)
         with db.read_session() as session:
-            row = session.get(FileRow, digest)
+            row = session.get(FileRow, (artifacts.SHARED, digest))
             assert row and row.state == artifacts.FileState.OK, "locked is not damaged"
         until(lambda: is_in(reads, JobState.PAUSED) and is_in(holds, JobState.CANCELLED))
         waits = jobs.submit("test.read_again", given | {"rounds": 1}, title="Waits")
@@ -165,8 +168,9 @@ def test_the_customer_takes_the_key_back(
         openbao("POST", "transit/keys/nx/config", {"min_decryption_version": 2})
         asked = server.ask("ana", "POST", "security/protection/key/ask").json()
         assert asked["state"] == "works" and asked["kind"].startswith("HashiCorp Vault or OpenBao")
-        with artifacts.open(digest) as file:
-            assert file.read() == TEXT.encode()
+        for name, text in ((digest, TEXT), (of_project, OTHER)):
+            with artifacts.open(name, project_id=CLAIMS) as file:
+                assert file.read() == text.encode()
         assert server.ask("ben", "POST", "security/protection/key/ask").status_code == 403
 
 
