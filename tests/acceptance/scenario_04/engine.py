@@ -12,8 +12,13 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
+
+from nx_engine import fakes
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "api")]
@@ -21,14 +26,16 @@ live = importlib.import_module("live")
 card = importlib.import_module("one_gpu")
 
 
-def main() -> None:
+def main(computer: Callable[[Path, Any], AbstractContextManager[None]] = card.one_gpu) -> None:
+    """`computer` puts the made-up parts in their places."""
     plan = card.Plan()
     with (
         tempfile.TemporaryDirectory(prefix="nx é ", ignore_cleanup_errors=True) as folder,
         # A computer that runs tests may have no secret store.
         patch.dict(os.environ, NX_TEST_SECRET_STORE=f"file:{Path(folder) / 'secrets.json'}"),
-        card.one_gpu(Path(folder), plan),
-        patch.object(live, "catalogue_with_files", card.models),
+        # `live` has a catalogue of its own, and this one has to win.
+        patch.object(live, "catalogue_with_files", lambda _: fakes.catalogue.FakeCatalogue()),
+        computer(Path(folder), plan),
         live.running(Path(folder), real={"compute"}) as engine,
     ):
         print(json.dumps({"url": engine.url, "token": engine.token}), flush=True)

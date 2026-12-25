@@ -40,6 +40,7 @@ export async function planFor(
   line: Line,
   name: string,
   models: readonly string[],
+  epochs?: number,
 ): Promise<void> {
   await goTo(`/training?project=${line.projectId}&line=${line.id}`);
   await screens.getByRole('button', { name: 'New training' }).first().click();
@@ -49,6 +50,10 @@ export async function planFor(
   for (const model of models) await choices.getByRole('checkbox', { name: model }).check();
   await expect(screens.getByText(`${models.length} chosen`)).toBeVisible();
   await screens.getByLabel('Name', { exact: true }).fill(name);
+  if (epochs !== undefined) {
+    await screens.locator('summary', { hasText: 'Settings' }).click();
+    await screens.getByLabel('Epochs', { exact: true }).fill(String(epochs));
+  }
   // The advice for these models may arrive after the click and change a setting. Then the page asks for a new plan.
   const old = screens.getByText('This plan belongs to your choices from before');
   await expect(async () => {

@@ -2,6 +2,19 @@
 
 `uv run python tests/acceptance/run.py 4` runs it with a made-up graphics card. [E22.4](../../../docs/decisions/E22.4.md) says what is real.
 
+## With the real training program, on the processor
+
+Three tiny models with random weights really train, and stand side by side. It takes about a minute more. It needs the Python of the training program (1.4 GB):
+
+```
+cd workers/trainer
+UV_PROJECT_ENVIRONMENT=<folder> uv sync --extra cpu
+cd ../..
+NX_TRAINER_PYTHON=<folder>/bin/python uv run python tests/acceptance/run.py 4
+```
+
+Without `NX_TRAINER_PYTHON` the result says “not run”.
+
 ## By hand, with a real graphics card
 
 This part needs a computer with an NVIDIA card (12 GB or more) or a Mac with Apple Silicon (32 GB or more). It has **not been run** yet.
