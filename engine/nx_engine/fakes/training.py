@@ -80,6 +80,7 @@ from nx_engine.contracts.training import (
     StepEvent,
     Target,
     TargetKind,
+    Teacher,
     TrainingError,
     ValidationEvent,
     WarningEvent,
@@ -133,8 +134,11 @@ SAMPLE_GRADER = GraderRef(
 
 def sample_stage(method: Method, dataset: DatasetRef, settings: Settings | None = None) -> Stage:
     """A stage with what its method needs: `beta` for those that compare, and made-up graders
-    for reinforcement tuning."""
+    for reinforcement tuning, or a made-up teacher."""
     settings = settings or Settings(beta=0.1 if method.compares else None)
+    if method is Method.DISTIL_ON_POLICY:
+        teacher = Teacher(model=BaseModelRef(id="sample/teacher", commit="0" * 40))
+        return Stage(method=method, dataset=dataset, settings=settings, teacher=teacher)
     if method is not Method.GRPO:
         return Stage(method=method, dataset=dataset, settings=settings)
     return Stage(
