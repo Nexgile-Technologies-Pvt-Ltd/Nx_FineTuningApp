@@ -12,7 +12,7 @@ touched. Everything here is sample data, also the name of the person.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -61,8 +61,20 @@ HANDBOOK_LINES = ("Every claim gets a number.", "A. Müller wrote this handbook.
 class Exam(FakeEvaluation):
     """Its open cases can be read with their texts."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.looks: list[tuple[tuple[str, ...], str]] = []
+        """The texts and the reason of each search in blind cases."""
+
+    def cases_with(
+        self, line_id: str, texts: Collection[str], *, reason: str
+    ) -> Sequence[SourcedCase]:
+        self.looks.append((tuple(texts), reason))
+        return super().cases_with(line_id, texts, reason=reason)
+
     def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
-        own = [it for it in self.sourced.values() if it.test_set_id == test_set_id]
+        earlier = () if version is None else self.earlier.values()
+        own = [it for it in (*self.sourced.values(), *earlier) if it.test_set_id == test_set_id]
         lines: list[dict[str, object]] = [{"format": "nx.test_set/v1"}]
         lines += [
             {"key": it.key, "question": it.question, "reference": it.reference}

@@ -16,6 +16,7 @@ from nx_engine.contracts.registry import Health, VersionStatus
 from nx_engine.contracts.security import LOCAL_USER
 from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
+from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import (
     ARCHIVED_LINE_ID,
     CLAIMS_LINE_ID,
@@ -156,14 +157,6 @@ class Office:
             actor=LOCAL_USER,
         )
 
-    def finish(self) -> Removal:
-        """The app does its work, and somebody removes the blind case."""
-        now = self.tick()
-        assert (now.about.state, now.has_rest) == (S.WORKING, True)
-        self.estate.evaluation.sourced.pop("case-1", None)
-        self.removals.try_again(self.id, actor=LOCAL_USER)
-        return self.tick()
-
     def add(self, name: str, *lines: str) -> Document:
         return self.estate.document(name, lines)
 
@@ -230,7 +223,7 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
     office.withdraw("letter")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
-    done = office.finish()
+    done = office.tick()
     assert done.about.state is S.DONE
     assert done.report is not None
     assert done.report.is_clean
@@ -240,13 +233,12 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
         assert estate.registry.get(version.id).health is Health.DELETED
     for version in (estate.v4, estate.s3, estate.s4):
         assert estate.registry.get(version.id).health is not Health.DELETED
-    assert "case-0" not in estate.evaluation.sourced
-    assert "case-2" in estate.evaluation.sourced
+    assert set(estate.evaluation.sourced) == {"case-2", "case-3"}, "the blind case went too"
+    assert estate.evaluation.versions_without_leak_texts >= {estate.v1.id, estate.s1.id}
     assert done.about.waits_for is None
     assert office.actions() == [
         "removal_started",
         "removal_decided",
-        "removal_tried_again",
         "removal_ended",
     ]
 
@@ -256,7 +248,7 @@ def test_people_can_go_on_with_a_clean_dataset(office: Office) -> None:
     office.withdraw("letter")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
-    office.finish()
+    office.tick()
     there = {it.dataset_name: it for it in estate.datasets.list_versions()}
     assert set(there) == {"Rules", "Typed", "Claims 2, without removed rows"}
     clean = there["Claims 2, without removed rows"]
@@ -276,7 +268,7 @@ def test_the_report_says_what_stays_and_until_when(office: Office) -> None:
     office.withdraw("letter")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
-    report = office.finish().report
+    report = office.tick().report
     assert report is not None
     stays = {it.what: it for it in report.stays}
     line = office.estate.projects.get_line(CLAIMS_LINE_ID).name
@@ -285,6 +277,8 @@ def test_the_report_says_what_stays_and_until_when(office: Office) -> None:
     assert "Backups from before this day" in stays["Backups"].why
     assert "no content" in stays["Names and digests"].why
     assert "Curation" in stays["Letter 4711.pdf"].why
+    answers = stays["Answers that are kept for a while"]
+    assert answers.until == report.searched_at + timedelta(days=30)
     assert report.deleted == 11
 
 
@@ -314,7 +308,7 @@ def test_a_stop_of_the_app_in_the_middle_loses_nothing(office: Office) -> None:
         office.tick()
     datasets.delete_version = as_it_was  # type: ignore[method-assign]
     office.after_a_new_start()
-    assert office.finish().about.state is S.DONE
+    assert office.tick().about.state is S.DONE
     clean = [it for it in datasets.list_versions() if "without removed" in it.dataset_name]
     assert len(clean) == 1
 
@@ -326,7 +320,6 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     office.tick()
     datasets.record_use(claims.id, user_kind="model", user_id="v1", user_name="Claims, v1")
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
-    office.estate.evaluation.sourced.pop("case-1")
     now = office.tick()
     assert now.has_rest
     assert now.about.waits_for == "Still there: “Claims”, version 1." or "Claims" in (
@@ -345,6 +338,20 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     assert office.open_alerts() == []
     with pytest.raises(VersionInUseError):
         datasets.delete_version(claims.id)
+
+
+def test_a_test_that_still_runs_is_waited_for(office: Office) -> None:
+    evaluation = office.estate.evaluation
+    office.withdraw("letter")
+    office.tick()
+    evaluation.busy_test_sets = {CLAIMS_TEST_SET_ID}
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    now = office.tick()
+    assert now.about.state is S.WORKING
+    assert "has not finished yet" in (now.about.waits_for or "")
+    assert office.names(RemovalOutcome.DELETED) == set(), "the test cases come first"
+    evaluation.busy_test_sets = set()
+    assert office.later(minutes=11).about.state is S.DONE
 
 
 # A legal hold
@@ -367,8 +374,8 @@ def test_a_legal_hold_stops_everything_and_shows_the_conflict(office: Office) ->
     assert len(office.open_alerts()) == 1
     estate.security.retention.holds.clear()
     assert office.tick().about.state is S.WORKING  # it looks again after some time
-    assert office.later(minutes=11).has_rest
-    assert "legal hold" not in office.open_alerts()[0]
+    assert office.later(minutes=11).about.state is S.DONE
+    assert office.open_alerts() == []
 
 
 # A person
@@ -423,7 +430,7 @@ def test_the_name_is_forgotten_at_the_end(office: Office) -> None:
     office.confirm("Anna Müller", "Müller, Anna", "Müller")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
-    assert office.finish().about.state is S.DONE
+    assert office.tick().about.state is S.DONE
     with office.database.engine.connect() as connection:
         for table in Base.metadata.sorted_tables:
             for row in connection.execute(table.select()):
@@ -449,7 +456,6 @@ def test_new_documents_with_the_name_are_asked_about(office: Office) -> None:
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     new = office.add("Second letter.pdf", "Anna Müller writes again.")
-    office.estate.evaluation.sourced.pop("case-1")
     now = office.tick()
     assert now.about.state is S.TO_CONFIRM
     assert now.about.waits_for == "New documents name this person, too."
@@ -517,7 +523,7 @@ def test_the_risk_is_accepted_and_nothing_changes(office: Office) -> None:
     assert len(office.open_alerts()) == 1
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     assert office.open_alerts() == []
-    assert office.finish().about.state is S.DONE
+    assert office.tick().about.state is S.DONE
 
 
 def test_one_model_line_stays_for_a_while(office: Office) -> None:
@@ -527,14 +533,15 @@ def test_one_model_line_stays_for_a_while(office: Office) -> None:
     office.confirm("Anna Müller")
     office.tick()
     office.decide(claims=KEEP, fraud=TAKE_OUT)
-    now = office.finish()
+    now = office.tick()
     assert now.about.state is S.ACCEPTED
     assert estate.registry.get(estate.v2.id).health is not Health.DELETED
     assert estate.registry.get(estate.s1.id).health is Health.DELETED
     assert now.report is not None
-    kept = {it.what for it in now.report.stays if it.until == now.about.risk_until}
+    stays = [it for it in now.report.stays if "accepted" in it.why]
+    assert {it.until for it in stays} == {now.about.risk_until}
     line = estate.projects.get_line(CLAIMS_LINE_ID).name
-    assert {f"{line}, v{number}" for number in (1, 2, 3, 5)} == kept
+    assert {f"{line}, v{number}" for number in (1, 2, 3, 5)} == {it.what for it in stays}
     # The rows are gone, and the app still knows which versions learned from them.
     now = office.later(days=31)
     assert now.about.state is S.TO_DECIDE
@@ -565,7 +572,6 @@ def test_a_version_that_came_later_needs_a_decision(office: Office) -> None:
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=KEEP)
     late = estate.version("late", estate.claims_1, line_id=ARCHIVED_LINE_ID)
-    estate.evaluation.sourced.pop("case-1")
     now = office.tick()
     assert now.about.state is S.TO_DECIDE
     assert "more affected versions" in (now.about.waits_for or "")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from nx_engine.modules.monitoring.names import SpellingKind
@@ -31,7 +33,7 @@ def test_a_document_leads_to_every_dataset_and_version_and_to_no_other(estate: E
     assert ids(found, TouchedKind.VERSION) == {
         it.id for it in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2)
     }
-    assert found.notes == ()
+    assert [it.what for it in found.notes] == ["Test results", "Answers that are kept for a while"]
 
 
 def test_each_thing_says_why_it_is_in_the_list(estate: Estate) -> None:
@@ -59,7 +61,7 @@ def test_what_answers_users_is_marked(estate: Estate) -> None:
 
 def test_test_cases_are_counted_and_blind_ones_not_shown(estate: Estate) -> None:
     [tests] = estate.data.find(estate.subject(estate.letter)).of(TouchedKind.TEST_SET)
-    assert (tests.count, tests.blind, tests.keys) == (1, 1, ("case-0",))
+    assert (tests.count, tests.blind, tests.keys) == (1, 1, ("case-0", "case-1"))
     assert tests.why == "1 case made from the documents, 1 blind case made from the documents."
 
 
@@ -120,8 +122,26 @@ def test_a_confirmed_name_takes_its_rows_and_cases_too(estate: Estate) -> None:
     assert not {estate.rules.id} & ids(found, TouchedKind.DATASET)
     assert not {estate.v4.id, estate.s3.id} & ids(found, TouchedKind.VERSION)
     [tests] = found.of(TouchedKind.TEST_SET)
-    assert tests.keys == ("case-0", "case-3")
-    assert "1 blind test case could not be searched for the name" in found.notes[0].why
+    assert tests.keys == ("case-0", "case-1", "case-3")
+    blind = next(it for it in found.notes if it.what == "Blind test cases")
+    assert "only for the spellings that somebody confirmed" in blind.why
+
+
+def test_cases_of_earlier_versions_and_blind_ones_are_found_by_name(estate: Estate) -> None:
+    sourced = estate.evaluation.sourced
+    estate.evaluation.earlier["case-3"] = replace(sourced.pop("case-3"), in_use=False)
+    sourced["case-1"] = replace(sourced["case-1"], question="What did Müller, Anna want?")
+    sourced["case-2"] = replace(sourced["case-2"], question="Who is Müller, Annabell?")
+    found = estate.data.find(estate.subject(spellings=("Müller, Anna",)))
+    [tests] = found.of(TouchedKind.TEST_SET)
+    assert tests.keys == ("case-1", "case-3"), "Annabell is somebody else"
+    assert tests.why == (
+        "1 case with the name in the text, "
+        "1 blind case with the name, or with a longer word that begins with it."
+    )
+    texts, reason = estate.evaluation.looks[-1]
+    assert texts == ("Müller, Anna",)
+    assert "Müller" not in reason
 
 
 def test_only_the_name_without_a_document(estate: Estate) -> None:

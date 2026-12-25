@@ -12,13 +12,11 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
 
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.curation import ChunkFilter, CurationError
 from nx_engine.contracts.datasets import Datasets, DatasetVersion, VersionState
-from nx_engine.contracts.evaluation import CaseChange
 from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import THE_APP, DataKind, StoredItem
@@ -53,6 +51,7 @@ _log = logging.getLogger(__name__)
 
 LOOK_AGAIN = timedelta(minutes=10)
 """So often the app looks whether something that it waits for is over (proposed)."""
+_THEM = ("it", "them")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -167,40 +166,23 @@ class RemovalWork:
         )
 
     def _cases(self, row: RemovalRow) -> Wait | None:
-        evaluation: Any = self._parts.data.evaluation
-        can_delete = hasattr(evaluation, "delete_cases")  # asked for in #16
+        """Also those of earlier versions and blind ones, with the answers to them. `evaluation`
+        refuses while a test runs, and the removal then waits for its end."""
+        evaluation = self._parts.data.evaluation
         reason = f"Removal “{row.title}”"
         open_items = self._open_items(row, TouchedKind.TEST_SET)
         now = {it.id: it for it in self._data.test_sets(subject_of(row))} if open_items else {}
         for it in open_items:
-            item, blind, left = now.get(it.object_id), 0, []
-            if item is not None and can_delete:
-                keys = [
-                    case.key
-                    for case in evaluation.cases_from(item.line_id, row.document_ids)
-                    if case.is_blind and case.test_set_id == item.id
-                ]
-                evaluation.delete_cases(item.id, [*item.keys, *keys], reason=reason)
-            elif item is not None:
-                blind = item.blind
-                changes = [CaseChange(key=key, remove=True) for key in item.keys]
-                if changes:
-                    evaluation.change_cases(item.id, changes, reason=reason)
-            count = ITEM.validate_python(it.found).count
-            if count and not can_delete:
-                left.append(
-                    "Earlier versions of the test set and their results still have these cases."
-                )
-            if blind:
-                left.append(
-                    f"Blind cases that rest on the documents: {blind}. Somebody with the right to "
-                    "read blind tests opens them on the page “Test cases” of the model line, and "
-                    "removes them."
-                )
-            said = f"{amount(count, 'case')} went out." if count else None
-            self._mark(
-                row, it, RemovalOutcome.LEFT if blind else RemovalOutcome.CHANGED, said, left
-            )
+            item = now.get(it.object_id)
+            if item is not None:
+                evaluation.delete_cases(item.id, item.keys, reason=reason)
+            plan = ITEM.validate_python(it.found)
+            count = plan.count + plan.blind
+            said = f"{amount(count, 'case')} went out, with the answers to {_THEM[count > 1]}."
+            self._mark(row, it, RemovalOutcome.CHANGED, said)
+        versions = {it.object_id for it in self._open_items(row, TouchedKind.VERSION)}
+        if versions:  # a leak test holds texts that a version learned
+            evaluation.forget_leak_texts(versions, reason=reason)
         name = pattern(row.spellings) if row.spellings else None
         self._parts.test_cases.forget(row.project_id, row.document_ids, name, actor=THE_APP)
         return None

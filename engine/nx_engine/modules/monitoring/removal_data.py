@@ -10,7 +10,7 @@ It only reads. Each thing that is found says why it is in the list.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -22,7 +22,7 @@ from nx_engine.contracts.datasets import (
     TeacherRecord,
     VersionState,
 )
-from nx_engine.contracts.evaluation import SourcedCase, TestSet
+from nx_engine.contracts.evaluation import SourcedCase
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
     MAX_LIMIT,
@@ -66,6 +66,10 @@ _COPIES = {
     "registry.version_exported": "A model with everything that belongs to it",
     "evaluation.test_set_exported": "A test set",
 }
+_LOOK = "A removal looks for the name of a person."
+"""Stands in the list of looks at blind cases, so it never names the person."""
+_ANSWERS_STAY_DAYS = 30
+"""So long `llm` keeps an answer (`KEEP_DAYS` there). Its contract does not say it yet."""
 
 
 class TouchedKind(StrEnum):
@@ -100,7 +104,7 @@ class TouchedItem:
     blind: int = 0
     """Cases that nobody may read. The app says only how many there are."""
     keys: tuple[str, ...] = ()
-    """The open cases, for `evaluation`."""
+    """All of these cases, for `evaluation`."""
     status: str = ""
     is_in_service: bool = False
     is_gone: bool = False
@@ -117,6 +121,8 @@ class RemovalNote:
 
     what: str
     why: str
+    days: int | None = None
+    """Counted from the search. After them it is gone by itself."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -222,7 +228,7 @@ class RemovalData:
                     book.in_row(text_of(row))
         for line in self._lines(project_id):
             for test_set in self._parts.evaluation.list_test_sets(line.id):
-                for _, text in self._open_cases(test_set):
+                for _, text in self._open_cases(test_set.id):
                     book.in_case(text)
         return book
 
@@ -451,38 +457,61 @@ class RemovalData:
             )
 
     def test_sets(self, subject: Subject) -> Iterator[TouchedItem]:
-        """Those with a case that has to go, as they are now."""
-        name = pattern(subject.spellings) if subject.spellings else None
+        """Those with a case that has to go, in any of their versions, as they are now."""
+        evaluation = self._parts.evaluation
         for line in self._lines(subject.project_id):
-            sourced = self._cases_from(line, subject.document_ids)
-            for test_set in self._parts.evaluation.list_test_sets(line.id):
-                own = [it for it in sourced if it.test_set_id == test_set.id]
-                keys = {it.key for it in own if not it.is_blind}
-                from_documents = len(keys)
-                if name is not None:
-                    keys |= {key for key, text in self._open_cases(test_set) if name.search(text)}
-                blind = sum(it.is_blind for it in own)
-                if not (keys or blind):
+            sourced: Sequence[SourcedCase] = ()
+            if subject.document_ids:
+                sourced = evaluation.cases_from(line.id, subject.document_ids, earlier=True)
+            named: Sequence[SourcedCase] = ()
+            if subject.spellings:
+                named = evaluation.cases_with(line.id, subject.spellings, reason=_LOOK)
+                named = [it for it in named if it.is_blind or self._has_name(it, subject.spellings)]
+            for test_set in evaluation.list_test_sets(line.id):
+                from_documents = {it.key: it for it in sourced if it.test_set_id == test_set.id}
+                with_name = {
+                    it.key: it
+                    for it in named
+                    if it.test_set_id == test_set.id and it.key not in from_documents
+                }
+                cases = from_documents | with_name
+                if not cases:
                     continue
-                parts = []
-                if from_documents:
-                    parts.append(f"{amount(from_documents, 'case')} made from the documents")
-                if len(keys) > from_documents:
-                    rest = amount(len(keys) - from_documents, "case")
-                    parts.append(f"{rest} with the name in the text")
-                if blind:
-                    parts.append(f"{amount(blind, 'blind case')} made from the documents")
+                blind = _blind(cases)
+                parts = [
+                    f"{amount(count, noun)} {how}"
+                    for count, noun, how in (
+                        (
+                            len(from_documents) - _blind(from_documents),
+                            "case",
+                            "made from the documents",
+                        ),
+                        (len(with_name) - _blind(with_name), "case", "with the name in the text"),
+                        (_blind(from_documents), "blind case", "made from the documents"),
+                        (
+                            _blind(with_name),
+                            "blind case",
+                            "with the name, or with a longer word that begins with it",
+                        ),
+                    )
+                    if count
+                ]
                 yield TouchedItem(
                     kind=TouchedKind.TEST_SET,
                     id=test_set.id,
                     name=test_set.name,
                     why=_sentence(parts),
                     line_id=line.id,
-                    count=len(keys),
+                    count=len(cases) - blind,
                     total=test_set.open_cases,
                     blind=blind,
-                    keys=tuple(sorted(keys)),
+                    keys=tuple(sorted(cases)),
                 )
+
+    def _has_name(self, case: SourcedCase, spellings: Collection[str]) -> bool:
+        """`evaluation` also finds “Bergmann” for “Berg”. That is somebody else."""
+        cases = self._open_cases(case.test_set_id, case.test_set_version)
+        return any(key == case.key and pattern(spellings).search(text) for key, text in cases)
 
     def _copies(self, project_id: str, items: Sequence[TouchedItem]) -> Iterator[TouchedItem]:
         """The exports of these things, from the activity log. Older entries can be gone."""
@@ -519,18 +548,31 @@ class RemovalData:
                 why=f"{amount(runs, 'training run')} learned from these rows. What a run keeps to go "
                 "on from, such as its checkpoints, stays until its time limit is over.",
             )
+        test_sets = [it for line in lines for it in self._parts.evaluation.list_test_sets(line.id)]
+        if test_sets:
+            yield RemovalNote(
+                what="Test results",
+                why="What models answered to other test cases was not searched.",
+            )
+        yield RemovalNote(
+            what="Answers that are kept for a while",
+            why="The app keeps answers of models for some time, so that the same question is not "
+            "paid for twice. They were not searched.",
+            days=_ANSWERS_STAY_DAYS,
+        )
         if not subject.spellings:
             return
-        blind = sum(
-            test_set.blind_cases
-            for line in lines
-            for test_set in self._parts.evaluation.list_test_sets(line.id)
-        )
-        if blind:
+        if any(it.blind_cases for it in test_sets):
             yield RemovalNote(
                 what="Blind test cases",
-                why=f"{amount(blind, 'blind test case')} could not be searched for the name, because "
-                "nobody may read them.",
+                why="Nobody may read them, so they were searched only for the spellings that "
+                "somebody confirmed. One with another spelling can still be there.",
+            )
+        if test_sets:
+            yield RemovalNote(
+                what="Settings of tests",
+                why="The rules of graders and the texts that a model may repeat in a leak test were "
+                "not searched for the name.",
             )
         yield RemovalNote(
             what="Deleted datasets",
@@ -576,12 +618,11 @@ class RemovalData:
             if cursor is None:
                 return
 
-    def _cases_from(self, line: ModelLine, document_ids: Collection[str]) -> Sequence[SourcedCase]:
-        return self._parts.evaluation.cases_from(line.id, document_ids) if document_ids else ()
-
-    def _open_cases(self, test_set: TestSet) -> Iterator[tuple[str, str]]:
+    def _open_cases(
+        self, test_set_id: str, version: int | None = None
+    ) -> Iterator[tuple[str, str]]:
         """The key and all texts of each case that may be shown."""
-        lines = iter(self._parts.evaluation.export_test_set(test_set.id))
+        lines = iter(self._parts.evaluation.export_test_set(test_set_id, version))
         next(lines, None)  # the head
         for line in lines:
             case = json.loads(line)
@@ -593,6 +634,10 @@ class RemovalData:
         except UnderHoldError as error:
             return error.detail
         return None
+
+
+def _blind(cases: Mapping[str, SourcedCase]) -> int:
+    return sum(it.is_blind for it in cases.values())
 
 
 def _is_person(actor: Actor) -> bool:

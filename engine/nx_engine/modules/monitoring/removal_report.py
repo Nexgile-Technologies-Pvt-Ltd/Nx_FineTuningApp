@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from typing import Any
 
@@ -12,9 +12,10 @@ from pydantic import TypeAdapter
 from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.ports import amount
-from nx_engine.modules.monitoring.removal_data import TouchedKind
+from nx_engine.modules.monitoring.removal_data import RemovalNote, TouchedKind
 from nx_engine.modules.monitoring.removal_state import (
     ITEM,
+    NOTE,
     LineChoice,
     Removal,
     RemovalItem,
@@ -39,7 +40,8 @@ def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser
         )
         for it in row.kept_documents
     ]
-    stays += [RemovalStay(what=it["what"], why=it["why"]) for it in row.notes]
+    searched_at = row.searched_at or row.asked_at
+    stays += [_of_note(NOTE.validate_python(it), searched_at) for it in row.notes]
     if deleted:
         backups = eraser.backups()
         stays.append(RemovalStay(what="Backups", why=backups.says, until=backups.until))
@@ -51,13 +53,18 @@ def make_report(row: RemovalRow, items: Sequence[RemovalItemRow], eraser: Eraser
             )
         )
     report = RemovalReport(
-        searched_at=row.searched_at or row.asked_at,
+        searched_at=searched_at,
         is_clean=not has_rest(items),
         deleted=deleted,
         stays=tuple(stays),
     )
     dumped: dict[str, Any] = REPORT.dump_python(report, mode="json")
     return dumped
+
+
+def _of_note(note: RemovalNote, searched_at: datetime) -> RemovalStay:
+    until = None if note.days is None else searched_at + timedelta(days=note.days)
+    return RemovalStay(what=note.what, why=note.why, until=until)
 
 
 def _of_item(row: RemovalRow, it: RemovalItemRow) -> Iterator[RemovalStay]:
