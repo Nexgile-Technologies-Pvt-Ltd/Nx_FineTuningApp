@@ -3,13 +3,17 @@
 uv run python apps/desktop/build/package.py                          makes the installers, or put those of a release
                                                                      into apps/desktop/dist/installers/<target>
 uv run python tests/acceptance/scenario_12/on_this_computer.py       tries them
+... on_this_computer.py --make <folder>                              makes a workspace, for the other systems
+... on_this_computer.py --open <folder>                              opens all workspaces in it and its subfolders
 uv run python tests/acceptance/scenario_12/side_by_side.py <folder>  shows the results of several computers
 
-Use a test computer, because this installs and removes the real app. On Linux it needs Docker and root.
+Use a test computer, because this installs and removes the real app. On Linux it needs Docker and root. With the files
+of scenario 2 in the folder NX_OFFLINE_FILES, its long path runs too (`../scenario_02/README.md`).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
@@ -23,11 +27,32 @@ from functools import partial
 from pathlib import Path
 
 import psutil
+from nx_tasks.client import build_client
+from nx_tasks.shell import pnpm
 
 ROOT = Path(__file__).resolve().parents[3]
-BUILD = ROOT / "apps" / "desktop" / "build"
-INSTALLERS = ROOT / "apps" / "desktop" / "dist" / "installers"
-RESULT = ROOT / ".nx" / "acceptance" / "scenario_12.json"
+HERE = Path(__file__).resolve().parent
+DESKTOP = ROOT / "apps" / "desktop"
+BUILD = DESKTOP / "build"
+INSTALLERS = DESKTOP / "dist" / "installers"
+ENGINES = DESKTOP / "dist" / "engine"
+RESULTS = ROOT / ".nx" / "acceptance"
+SYSTEMS = {"linux": "Linux", "win32": "Windows", "darwin": "macOS"}
+"""As Python and Node.js call them, and as people do."""
+SCREEN_TESTS = (
+    "exec",
+    "playwright",
+    "test",
+    "-c",
+    "src/main/e2e",
+    "--trace",
+    "off",
+    "--reporter",
+    "line",
+)
+
+type Step = tuple[str, Callable[[], list[str]]]
+"""Its name, and what it does. It returns notes for the result."""
 
 
 class NotRun(Exception):
@@ -47,27 +72,39 @@ class Entry:
 
 
 def main() -> int:
-    entries = [try_step(name, step) for name, step in steps()]
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--make", type=Path, metavar="FOLDER", help="make a workspace there")
+    parser.add_argument("--open", type=Path, metavar="FOLDER", help="open the workspaces there")
+    options = parser.parse_args()
+    steps: list[Step]
+    if options.make:
+        name, steps = "make", [(MADE, partial(make_workspace, options.make.resolve()))]
+    elif options.open:
+        name, steps = "open", open_steps(options.open.resolve())
+    else:
+        name, steps = "install", install_steps()
+    entries = [try_step(what, step) for what, step in steps]
     passed = all(entry.outcome != "failed" for entry in entries)
     report = {
         "scenario": "scenario_12",
         "result": "passed" if passed else "failed",
         "at": datetime.now(UTC).isoformat(),
-        "app": "installed app",
+        "app": "installed app" if name == "install" else "app from the source code",
         "commit": _output("git", "rev-parse", "--short", "HEAD") or "unknown",
         "system": system(),
         "tests": [asdict(entry) for entry in entries],
     }
-    RESULT.parent.mkdir(parents=True, exist_ok=True)
-    RESULT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    (RESULTS / f"scenario_12_{name}.json").write_text(text, encoding="utf-8")
     for entry in entries:
         print(f"{entry.outcome:8} {entry.test} ({entry.seconds} s) {entry.reason}")
     return 0 if passed else 1
 
 
-def steps() -> list[tuple[str, Callable[[], list[str]]]]:
-    """The steps in their order. Each one returns notes for the result."""
-    found: list[tuple[str, Callable[[], list[str]]]]
+def install_steps() -> list[Step]:
+    """Everything that one computer can do alone."""
+    found: list[Step]
     if sys.platform == "linux":
         packages = sorted(
             file for kind in ("deb", "rpm", "AppImage") for file in INSTALLERS.glob(f"*/*.{kind}")
@@ -80,8 +117,8 @@ def steps() -> list[tuple[str, Callable[[], list[str]]]]:
         found = [("Install, first start, install over the running app, uninstall", here)]
     return [
         *found,
-        ("Update from the version before", waits_for(40, "updates are")),
-        ("Open a workspace that was made on the other systems", waits_for(41, "backup files are")),
+        ("Scenario 2 with the engine of the installer", scenario_2),
+        ("Update from the version before", update),
     ]
 
 
@@ -118,11 +155,77 @@ def here() -> list[str]:
     return [rights(), *([defender()] if sys.platform == "win32" else [])]
 
 
-def waits_for(issue: int, what: str) -> Callable[[], list[str]]:
-    def step() -> list[str]:
-        raise NotRun(f"{what} not built yet (#{issue})")
+def scenario_2() -> list[str]:
+    """The engine and its Python are those that the installer carries, and the browser is the one of the tests."""
+    bundled = [*ENGINES.glob("*/python/bin/python3.12"), *ENGINES.glob("*/python/python.exe")]
+    if not bundled:
+        raise NotRun("there is no engine in apps/desktop/dist/engine")
+    options = ["2", "--enable", "datasets", "--python", str(bundled[0])]
+    _run([sys.executable, "tests/acceptance/run.py", *options])
+    report = json.loads((RESULTS / "scenario_02.json").read_text(encoding="utf-8"))
+    return [f"Not run: {it['test']}" for it in report["tests"] if it["outcome"] == "not run"]
 
-    return step
+
+def update() -> list[str]:
+    """Several real versions, with a power cut, faulty versions and the way back on Linux."""
+    if sys.platform == "darwin":
+        raise NotRun("macOS replaces only an app that is signed with a certificate of Apple (#39)")
+    if not any(ENGINES.iterdir() if ENGINES.is_dir() else ()):
+        raise NotRun("there is no engine in apps/desktop/dist/engine")
+    if sys.platform == "win32":
+        _run([sys.executable, str(HERE / "update_windows.py")])
+        return ["From a file"]
+    # `sudo` would forget where Node.js is.
+    root = [] if os.geteuid() == 0 else ["sudo", "env", f"PATH={os.environ['PATH']}"]
+    _run([*root, sys.executable, str(BUILD / "check_update.py")])
+    return [
+        "The AppImage, from a file, also with a power cut, two faulty versions and the way back"
+    ]
+
+
+# --- A workspace that moves between the systems ----------------------------------------------------------------
+
+MADE = "Make a workspace for the other systems"
+
+
+def make_workspace(folder: Path) -> list[str]:
+    """The test of the backup (#41) makes one on the screens, and leaves its encrypted file here."""
+    build_window()
+    _run([*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup"], NX_BACKUP_OUT=str(folder))
+    if not (folder / "facts.json").is_file():
+        raise NotRun("the test made no backup")
+    return []
+
+
+def open_steps(folder: Path) -> list[Step]:
+    """One for each system, also when nothing came from it."""
+    found = {}
+    for file in sorted(folder.glob("**/facts.json")):
+        found[json.loads(file.read_text(encoding="utf-8"))["system"]] = file.parent
+    if found:
+        build_window()
+    return [
+        (f"Open a workspace that was made on {name}", partial(open_workspace, found.get(key)))
+        for key, name in SYSTEMS.items()
+    ]
+
+
+def open_workspace(folder: Path | None) -> list[str]:
+    """The test compares the projects, the lines, every row of a dataset, and the digest of each file."""
+    if folder is None:
+        raise NotRun("no workspace came from there")
+    only = ("-g", "a backup from another system")
+    said = _run(
+        [*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup", *only], NX_BACKUP_IN=str(folder)
+    )
+    if "1 passed" not in said:
+        raise NotRun(last_line(said))
+    return []
+
+
+def build_window() -> None:
+    build_client()
+    _run([*pnpm(), "--dir", str(DESKTOP), "run", "build"])
 
 
 # --- What this computer is ------------------------------------------------------------------------------------
@@ -167,8 +270,8 @@ def _name() -> str:
 # --- Programs -----------------------------------------------------------------------------------------------
 
 
-def _run(command: Sequence[str]) -> None:
-    subprocess.run(
+def _run(command: Sequence[str], **env: str) -> str:
+    return subprocess.run(
         command,
         cwd=ROOT,
         check=True,
@@ -177,7 +280,8 @@ def _run(command: Sequence[str]) -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
-    )
+        env={**os.environ, **env},
+    ).stdout
 
 
 def _output(*command: str) -> str:
