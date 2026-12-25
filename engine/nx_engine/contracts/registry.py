@@ -14,6 +14,10 @@ The calls most modules need:
     registry.check_load(version_id, purpose, ...)  serving, evaluation: before every load
     registry.trace(id, direction)                  lineage, both ways
 
+The second interface, ``Gates``, holds back the important steps until a person has decided:
+
+    gates.require(GateRequest(kind=..., ...))      sources, catalogue, datasets, router
+
 Rules a caller can rely on:
 
 * One finished run gives one version. Registering the same run again returns the version
@@ -33,9 +37,10 @@ Times are UTC.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
@@ -45,10 +50,15 @@ from nx_engine.contracts.security import Actor
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 
+MAX_OVERRIDE = timedelta(days=90)
+"""The longest time that an override can last."""
+
 #: Topics published on ``core.events``. The data is made by ``as_dict()``.
 TOPIC_VERSION_REGISTERED = "registry.version.registered"
 TOPIC_STATUS_CHANGED = "registry.version.status_changed"
 TOPIC_VERSION_DAMAGED = "registry.version.damaged"
+TOPIC_GATE_OPENED = "registry.gate.opened"
+TOPIC_GATE_DECIDED = "registry.gate.decided"
 
 
 # Versions
@@ -495,6 +505,199 @@ class Trace:
         return not any(gap.is_error for gap in self.gaps)
 
 
+# Deliberate decisions (REG-4, REG-7)
+
+
+class GateKind(StrEnum):
+    """The important steps. Each one waits for a decision of a person, with a reason."""
+
+    SOURCE = "source"
+    """A new source of documents joins a project."""
+    TEACHER = "teacher"
+    """A model may write or score training data."""
+    DATASET = "dataset"
+    """A dataset version may be used for training."""
+    PROMOTION = "promotion"
+    """A model version may answer real users."""
+    ROUTING = "routing"
+    """The rules that send requests to models change."""
+    REFRESH = "refresh"
+    """A model is rebuilt without a person. Nothing asks for this gate before R2 (#167)."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateSubject:
+    """What the decision is about."""
+
+    type: str
+    """For example ``source``, ``model``, ``dataset_version``, ``version`` or ``policy``."""
+    id: str
+    name: str
+    """What a person sees, for example "Claims questions, version 3"."""
+    version: str
+    """Exactly which content: a digest, a commit or a version number. A decision holds only
+    for this one, so put everything into it that makes the step a different step."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateChange:
+    """One line of "what will change"."""
+
+    what: str
+    before: str | None = None
+    after: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateEvidence:
+    """One line of what speaks for or against the step."""
+
+    label: str
+    value: str
+    is_ok: bool | None = None
+    """None when it is only information."""
+    ref: str | None = None
+    """The ID or digest of the object behind it, so that it can be found again."""
+    screen_path: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateProblem:
+    """A reason why the step must not happen in the normal way. Only an override allows it."""
+
+    id: str
+    """Always the same for the same problem, for example ``evaluation.critical_cases``. An
+    override covers the problems that the person saw. A new one needs a new decision."""
+    reason: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateRequest:
+    """What a person has to see before they decide. Put no text from documents in it."""
+
+    kind: GateKind
+    project_id: str
+    title: str
+    """The step in words, for example "Use “Claims questions”, version 3, for training"."""
+    subjects: tuple[GateSubject, ...]
+    line_id: str | None = None
+    changes: tuple[GateChange, ...] = ()
+    evidence: tuple[GateEvidence, ...] = ()
+    problems: tuple[GateProblem, ...] = ()
+    screen_path: str | None = None
+    """Where the person goes on after the decision."""
+
+    @property
+    def digest(self) -> str:
+        """Changes when anything on the page of the gate changes."""
+        return hashlib.sha256(
+            json.dumps(asdict(self), sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateOverride:
+    """Allows a step in spite of its problems, for a limited time."""
+
+    approver_name: str
+    """The person who answers for it."""
+    ends_at: datetime
+    """At most ``MAX_OVERRIDE`` from now. After this the override has no effect any more."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateDecision:
+    """One decision, with an exact copy of what the person saw. Only its end is added later."""
+
+    id: str
+    gate_id: str
+    request: GateRequest
+    is_approved: bool
+    reason: str
+    requested_by: Actor
+    decided_by: Actor
+    decided_at: datetime
+    override: GateOverride | None = None
+    is_automatic: bool = False
+    """The gate was off for this project, so nobody was asked. ``reason`` says why it was off."""
+    ended_at: datetime | None = None
+    """Set when the decision has no effect any more, before its time or without one."""
+    end_reason: str | None = None
+
+    @property
+    def same_person(self) -> bool:
+        """The person who asked for the step also decided. In R1 this is the normal case, and
+        every page and evidence pack says so."""
+        return self.requested_by == self.decided_by
+
+    def is_valid(self, now: datetime) -> bool:
+        return (
+            self.is_approved
+            and self.ended_at is None
+            and (self.override is None or now < self.override.ends_at)
+        )
+
+
+class GateState(StrEnum):
+    OPEN = "open"
+    APPROVED = "approved"
+    REFUSED = "refused"
+    WITHDRAWN = "withdrawn"
+    """The step is no longer wanted, or its object is gone."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Gate:
+    """One question to a person. It stays open until somebody answers, also when the app
+    is closed in between."""
+
+    id: str
+    state: GateState
+    request: GateRequest
+    opened_by: Actor
+    opened_at: datetime
+    changed_at: datetime
+    """When the request last changed. Later than ``opened_at`` means: look again."""
+    decision: GateDecision | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        """The data of ``TOPIC_GATE_OPENED`` and ``TOPIC_GATE_DECIDED``."""
+        return {
+            "gate_id": self.id,
+            "kind": self.request.kind.value,
+            "project_id": self.request.project_id,
+            "line_id": self.request.line_id,
+            "state": self.state.value,
+            "decision_id": None if self.decision is None else self.decision.id,
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GatePage:
+    items: tuple[Gate, ...]
+    next_cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateCheck:
+    """The answer to "may this step happen now?", without asking anybody."""
+
+    is_allowed: bool
+    reason: str
+    decision: GateDecision | None = None
+    """The newest one for the same subject, also when it does not allow the step."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateSetting:
+    kind: GateKind
+    is_on: bool
+    reason: str | None = None
+    """Why it was turned off or on again. None when nobody changed it."""
+    changed_by: Actor | None = None
+    changed_at: datetime | None = None
+
+
 # Errors
 
 
@@ -616,6 +819,51 @@ class TraceNotFoundError(RegistryError):
     code = "registry.trace_not_found"
     status = 404
     next_step = "Open the trace from a version, a dataset or a document."
+
+
+class GateOpenError(RegistryError):
+    """The step waits for a decision. Do not do it. The person decides on the page of the
+    gate, and then the step is asked for again."""
+
+    code = "registry.gate_open"
+    status = 409
+
+    def __init__(self, gate: Gate) -> None:
+        super().__init__(
+            f"This step needs a decision first: {gate.request.title}.",
+            next_step="Open “Decisions”, look at the evidence and decide. Then do this step again.",
+        )
+        self.gate_id = gate.id
+        self.screen_path = f"/registry/gates/{gate.id}"
+
+
+class GateNotFoundError(RegistryError):
+    code = "registry.gate_not_found"
+    status = 404
+    next_step = "Open “Decisions” and choose one from the list."
+
+
+class GateClosedError(RegistryError):
+    """Somebody decided already, or the question was withdrawn."""
+
+    code = "registry.gate_closed"
+    status = 409
+    next_step = "Load the page again and read the decision."
+
+
+class GateChangedError(RegistryError):
+    """The evidence is not what the person saw."""
+
+    code = "registry.gate_changed"
+    status = 409
+    next_step = "Look at the changed page, then decide again."
+
+
+class GateRefusedError(RegistryError):
+    """This decision is not possible, for example because a reason or an end date is missing."""
+
+    code = "registry.gate_refused"
+    status = 422
 
 
 # The interface
@@ -742,6 +990,120 @@ class Registry(Protocol):
         ...
 
 
+class GateOwner(Protocol):
+    """The module that owns a step. It keeps an open gate up to date."""
+
+    def refresh(self, request: GateRequest) -> GateRequest | None:
+        """The same question with the evidence of this moment. Called each time a person
+        looks at the gate or decides. None when the step is no longer possible."""
+        ...
+
+    def decided(self, decision: GateDecision) -> None:
+        """Called once after a decision was stored. Do the step here if you like, or do
+        nothing: the person can start it again, and ``require`` then lets it through."""
+        ...
+
+
+@runtime_checkable
+class Gates(Protocol):
+    """Deliberate decisions. A module that is about to do an important step asks::
+
+        registry.get(Gates).require(GateRequest(kind=GateKind.DATASET, ...))
+
+    The call returns when a valid decision is there, and raises GateOpenError otherwise. Ask
+    before you open a ``db.session()`` of your own, because the call stores the question.
+    """
+
+    def require(self, request: GateRequest, *, actor: Actor | None = None) -> GateDecision:
+        """Let the step happen, or ask for a decision.
+
+        A decision lets it happen when it is approved, has not ended, is about the same
+        subjects in the same versions, and covers every problem in the request. When the gate
+        is off for the project and the request has no problems, the call notes that nobody
+        was asked and returns. In all other cases it stores the question once and raises
+        GateOpenError. Left out, ``actor`` is the local user.
+        """
+        ...
+
+    def check_gate(self, request: GateRequest) -> GateCheck:
+        """The answer that ``require`` would give. It changes nothing."""
+        ...
+
+    def open_gate(self, request: GateRequest, *, actor: Actor | None = None) -> Gate:
+        """Ask for a decision before the step is started. The same question is stored once,
+        and a repeat brings its evidence up to date."""
+        ...
+
+    def get_gate(self, gate_id: str) -> Gate:
+        """An open gate comes with the evidence of this moment. Raises GateNotFoundError."""
+        ...
+
+    def list_gates(
+        self,
+        *,
+        project_id: str | None = None,
+        kinds: Sequence[GateKind] = (),
+        states: Sequence[GateState] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> GatePage:
+        """Newest first."""
+        ...
+
+    def decide(
+        self,
+        gate_id: str,
+        *,
+        seen: str,
+        approve: bool,
+        reason: str,
+        override: GateOverride | None = None,
+        actor: Actor | None = None,
+    ) -> GateDecision:
+        """Answer one gate. ``seen`` is the ``GateRequest.digest`` of what the person saw.
+
+        A request with problems needs an ``override``. Raises GateChangedError when the
+        evidence is another one now, GateRefusedError, GateClosedError, GateNotFoundError.
+        """
+        ...
+
+    def withdraw_gate(self, gate_id: str, *, reason: str, actor: Actor | None = None) -> Gate:
+        """Close a question that needs no answer any more."""
+        ...
+
+    def end_decision(
+        self, decision_id: str, *, reason: str, actor: Actor | None = None
+    ) -> GateDecision:
+        """The decision has no effect from now on. Its record stays."""
+        ...
+
+    def decisions_about(
+        self, subject_id: str, *, kind: GateKind | None = None
+    ) -> tuple[GateDecision, ...]:
+        """Every decision about one object, newest first, refusals and ended ones too."""
+        ...
+
+    def gate_settings(self, project_id: str) -> tuple[GateSetting, ...]:
+        """One for each kind. All gates are on until somebody turns one off."""
+        ...
+
+    def set_gate(
+        self,
+        project_id: str,
+        kind: GateKind,
+        *,
+        is_on: bool,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> GateSetting:
+        """Turn a gate on or off for a project. Needs a reason, and is logged."""
+        ...
+
+    def provide_owner(self, kind: GateKind, owner: GateOwner) -> None:
+        """Call this in your module's ``start()``. A second call replaces the first."""
+        ...
+
+
 # Helpers that the module, the fake and the callers share
 
 
@@ -793,6 +1155,68 @@ def _word(status: VersionStatus) -> str:
     return status.value.replace("_", " ")
 
 
+def why_not(request: GateRequest, decision: GateDecision | None, now: datetime) -> str | None:
+    """Why this decision does not let the step happen. ``None`` when it does."""
+    if decision is None:
+        return "Nobody has decided about this yet."
+    if not decision.is_approved:
+        return f"This was refused: {decision.reason}"
+    if decision.ended_at is not None:
+        return f"The decision has ended: {decision.end_reason}"
+    if decision.override is not None and now >= decision.override.ends_at:
+        return f"The override ended on {decision.override.ends_at:%Y-%m-%d}."
+    # The name of an object may change. Its content may not.
+    decided, asked = (
+        {(it.type, it.id, it.version) for it in one.subjects} for one in (decision.request, request)
+    )
+    if decided != asked:
+        return "The decision was about another version."
+    accepted = {problem.id for problem in decision.request.problems}
+    new = [problem.reason for problem in request.problems if problem.id not in accepted]
+    if new:
+        return "There is a problem that nobody accepted: " + " ".join(new)
+    return None
+
+
+def check_answer(
+    request: GateRequest,
+    *,
+    approve: bool,
+    reason: str,
+    override: GateOverride | None,
+    now: datetime,
+) -> None:
+    """The rules for every answer. Raises GateRefusedError."""
+    if not reason.strip():
+        raise GateRefusedError(
+            "A decision needs a reason.", next_step="Write one sentence that says why."
+        )
+    if override is None:
+        if approve and request.problems:
+            raise GateRefusedError(
+                "This cannot be approved in the normal way: "
+                + " ".join(problem.reason for problem in request.problems),
+                next_step="Solve the problems first. Or allow it for a limited time, with the "
+                "name of the person who answers for it.",
+            )
+        return
+    if not approve or not request.problems:
+        raise GateRefusedError(
+            "An override is only for a step with problems.",
+            next_step="Decide without an override.",
+        )
+    if not override.approver_name.strip():
+        raise GateRefusedError(
+            "An override needs the name of the person who answers for it.",
+            next_step="Write the name.",
+        )
+    if not now < override.ends_at <= now + MAX_OVERRIDE:
+        raise GateRefusedError(
+            f"The end of an override must be in the next {MAX_OVERRIDE.days} days.",
+            next_step="Choose an earlier or later date.",
+        )
+
+
 def weights_digest(files: Mapping[str, str]) -> str:
     """One digest for a model that has several weight files.
 
@@ -810,7 +1234,10 @@ __all__ = [
     "ALLOWED_CHANGES",
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
+    "MAX_OVERRIDE",
     "TAKES_TRAFFIC",
+    "TOPIC_GATE_DECIDED",
+    "TOPIC_GATE_OPENED",
     "TOPIC_STATUS_CHANGED",
     "TOPIC_VERSION_DAMAGED",
     "TOPIC_VERSION_REGISTERED",
@@ -822,6 +1249,26 @@ __all__ = [
     "Direction",
     "FileChangedError",
     "FileRole",
+    "Gate",
+    "GateChange",
+    "GateChangedError",
+    "GateCheck",
+    "GateClosedError",
+    "GateDecision",
+    "GateEvidence",
+    "GateKind",
+    "GateNotFoundError",
+    "GateOpenError",
+    "GateOverride",
+    "GateOwner",
+    "GatePage",
+    "GateProblem",
+    "GateRefusedError",
+    "GateRequest",
+    "GateSetting",
+    "GateState",
+    "GateSubject",
+    "Gates",
     "Health",
     "InvalidCursorError",
     "InvalidVersionError",
@@ -861,6 +1308,8 @@ __all__ = [
     "VersionOrigin",
     "VersionPage",
     "VersionStatus",
+    "check_answer",
     "explain_refusal",
     "weights_digest",
+    "why_not",
 ]

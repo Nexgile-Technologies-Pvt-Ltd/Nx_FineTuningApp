@@ -20,6 +20,13 @@ The rules about states are the real ones. These calls exist only here, to set up
     registry.disallow(version_id, "why")       # as if its override had ended
     registry.damage(version_id, "why")         # as if a file was gone
     registry.link(node, node)                  # adds a link for trace()
+
+The stand-in for the gates has the real rules too, but every gate starts turned off, so that
+nothing waits for a decision unless your test wants it:
+
+    gates = FakeGates(on=True)                 # every gate asks
+    gates.require(request)                     # raises GateOpenError
+    gates.approve_all()                        # as if a person had approved what is open
 """
 
 from __future__ import annotations
@@ -28,7 +35,7 @@ import hashlib
 import itertools
 import threading
 from collections import Counter, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -41,6 +48,21 @@ from nx_engine.contracts.registry import (
     DatasetRef,
     Direction,
     FileRole,
+    Gate,
+    GateChangedError,
+    GateCheck,
+    GateClosedError,
+    GateDecision,
+    GateKind,
+    GateNotFoundError,
+    GateOpenError,
+    GateOverride,
+    GateOwner,
+    GatePage,
+    GateRefusedError,
+    GateRequest,
+    GateSetting,
+    GateState,
     Health,
     InvalidCursorError,
     InvalidVersionError,
@@ -73,9 +95,11 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
     VersionPage,
     VersionStatus,
+    check_answer,
     explain_refusal,
+    why_not,
 )
-from nx_engine.contracts.security import LOCAL_USER, Actor
+from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor
 
 IS_FAKE = True
 
@@ -647,6 +671,250 @@ class FakeRegistry:
             reason="This dataset was imported without its sources, so the trace ends here.",
             is_error=False,
         )
+
+
+class FakeGates:
+    """Implements ``Gates`` in memory. Nothing is stored or logged."""
+
+    is_fake = True
+
+    def __init__(self, *, on: bool = False, clock: Callable[[], datetime] | None = None) -> None:
+        self.now = clock or (lambda: datetime.now(UTC))
+        self.gates: dict[str, Gate] = {}
+        self.decisions: dict[str, GateDecision] = {}
+        self.owners: dict[GateKind, GateOwner] = {}
+        self._settings: dict[tuple[str, GateKind], GateSetting] = {}
+        self._on = on
+        self._lock = threading.RLock()
+
+    def approve_all(self, reason: str = "Made-up reason.") -> None:
+        """Approve every open gate. One with problems gets an override for a day."""
+        for gate in self.list_gates(states=(GateState.OPEN,), limit=MAX_LIMIT).items:
+            override = GateOverride(
+                approver_name="Sample person", ends_at=self.now() + timedelta(days=1)
+            )
+            self.decide(
+                gate.id,
+                seen=gate.request.digest,
+                approve=True,
+                reason=reason,
+                override=override if gate.request.problems else None,
+            )
+
+    def require(self, request: GateRequest, *, actor: Actor | None = None) -> GateDecision:
+        with self._lock:
+            check = self.check_gate(request)
+            if check.is_allowed and check.decision is not None:
+                return check.decision
+            if not self._setting(request.project_id, request.kind).is_on and not request.problems:
+                gate = self.open_gate(request, actor=actor)
+                return self._decide(gate, True, check.reason, None, actor, automatic=True)
+            raise GateOpenError(self.open_gate(request, actor=actor))
+
+    def check_gate(self, request: GateRequest) -> GateCheck:
+        newest = next(
+            (
+                decision
+                for decision in reversed(self.decisions.values())
+                if _asked(decision.request) == _asked(request)
+            ),
+            None,
+        )
+        reason = why_not(request, newest, self.now())
+        if reason is None and newest is not None:
+            return GateCheck(is_allowed=True, reason=newest.reason, decision=newest)
+        setting = self._setting(request.project_id, request.kind)
+        if not setting.is_on and not request.problems:
+            why = f"This gate is off for the project. {setting.reason or ''}".strip()
+            return GateCheck(is_allowed=True, reason=why, decision=None)
+        return GateCheck(is_allowed=False, reason=reason or "", decision=newest)
+
+    def open_gate(self, request: GateRequest, *, actor: Actor | None = None) -> Gate:
+        with self._lock:
+            for gate in self.gates.values():
+                if gate.state is GateState.OPEN and _asked(gate.request) == _asked(request):
+                    return self._bring_up_to_date(gate, request)
+            return self._store(request, actor)
+
+    def get_gate(self, gate_id: str) -> Gate:
+        with self._lock:
+            gate = self.gates.get(gate_id)
+            if gate is None:
+                raise GateNotFoundError(f"There is no decision page with the ID {gate_id}.")
+            owner = self.owners.get(gate.request.kind)
+            if gate.state is not GateState.OPEN or owner is None:
+                return gate
+            request = owner.refresh(gate.request)
+            if request is None:
+                return self.withdraw_gate(gate_id, reason="The step is no longer possible.")
+            return self._bring_up_to_date(gate, request)
+
+    def list_gates(
+        self,
+        *,
+        project_id: str | None = None,
+        kinds: Sequence[GateKind] = (),
+        states: Sequence[GateState] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> GatePage:
+        start, end = _window(cursor, limit)
+        found = [
+            gate
+            for gate in reversed(self.gates.values())
+            if project_id in (None, gate.request.project_id)
+            and (not kinds or gate.request.kind in kinds)
+            and (not states or gate.state in states)
+        ]
+        return GatePage(
+            items=tuple(found[start:end]), next_cursor=str(end) if end < len(found) else None
+        )
+
+    def decide(
+        self,
+        gate_id: str,
+        *,
+        seen: str,
+        approve: bool,
+        reason: str,
+        override: GateOverride | None = None,
+        actor: Actor | None = None,
+    ) -> GateDecision:
+        with self._lock:
+            gate = self.get_gate(gate_id)
+            if gate.state is not GateState.OPEN:
+                raise GateClosedError("This was decided or withdrawn already.")
+            if gate.request.digest != seen:
+                raise GateChangedError("The evidence changed since you opened this page.")
+            check_answer(
+                gate.request, approve=approve, reason=reason, override=override, now=self.now()
+            )
+            decision = self._decide(gate, approve, reason, override, actor)
+        if gate.request.kind in self.owners:
+            self.owners[gate.request.kind].decided(decision)
+        return decision
+
+    def withdraw_gate(self, gate_id: str, *, reason: str, actor: Actor | None = None) -> Gate:
+        with self._lock:
+            gate = self.gates.get(gate_id)
+            if gate is None:
+                raise GateNotFoundError(f"There is no decision page with the ID {gate_id}.")
+            if gate.state is not GateState.OPEN:
+                raise GateClosedError("This was decided or withdrawn already.")
+            self.gates[gate_id] = replace(gate, state=GateState.WITHDRAWN)
+            return self.gates[gate_id]
+
+    def end_decision(
+        self, decision_id: str, *, reason: str, actor: Actor | None = None
+    ) -> GateDecision:
+        with self._lock:
+            decision = self.decisions.get(decision_id)
+            if decision is None:
+                raise GateNotFoundError(f"There is no decision with the ID {decision_id}.")
+            if not reason.strip():
+                raise GateRefusedError("Say why the decision ends.", next_step="Write a reason.")
+            if decision.ended_at is None:
+                decision = replace(decision, ended_at=self.now(), end_reason=reason.strip())
+                self.decisions[decision_id] = decision
+                gate = self.gates[decision.gate_id]
+                self.gates[gate.id] = replace(gate, decision=decision)
+            return decision
+
+    def decisions_about(
+        self, subject_id: str, *, kind: GateKind | None = None
+    ) -> tuple[GateDecision, ...]:
+        return tuple(
+            decision
+            for decision in reversed(self.decisions.values())
+            if kind in (None, decision.request.kind)
+            and any(subject.id == subject_id for subject in decision.request.subjects)
+        )
+
+    def gate_settings(self, project_id: str) -> tuple[GateSetting, ...]:
+        return tuple(self._setting(project_id, kind) for kind in GateKind)
+
+    def set_gate(
+        self,
+        project_id: str,
+        kind: GateKind,
+        *,
+        is_on: bool,
+        reason: str,
+        actor: Actor | None = None,
+    ) -> GateSetting:
+        if not reason.strip():
+            raise GateRefusedError(
+                "Turning a gate on or off needs a reason.",
+                next_step="Write one sentence that says why.",
+            )
+        setting = GateSetting(
+            kind=kind,
+            is_on=is_on,
+            reason=reason.strip(),
+            changed_by=actor or LOCAL_USER,
+            changed_at=self.now(),
+        )
+        self._settings[project_id, kind] = setting
+        return setting
+
+    def provide_owner(self, kind: GateKind, owner: GateOwner) -> None:
+        self.owners[kind] = owner
+
+    def _setting(self, project_id: str, kind: GateKind) -> GateSetting:
+        unchanged = GateSetting(kind=kind, is_on=self._on)
+        return self._settings.get((project_id, kind), unchanged)
+
+    def _store(self, request: GateRequest, actor: Actor | None) -> Gate:
+        now = self.now()
+        gate = Gate(
+            id=f"01900000-0000-7000-8017-{len(self.gates) + 1:012d}",
+            state=GateState.OPEN,
+            request=request,
+            opened_by=actor or LOCAL_USER,
+            opened_at=now,
+            changed_at=now,
+        )
+        self.gates[gate.id] = gate
+        return gate
+
+    def _bring_up_to_date(self, gate: Gate, request: GateRequest) -> Gate:
+        if gate.request.digest != request.digest:
+            gate = replace(gate, request=request, changed_at=self.now())
+            self.gates[gate.id] = gate
+        return gate
+
+    def _decide(
+        self,
+        gate: Gate,
+        approve: bool,
+        reason: str,
+        override: GateOverride | None,
+        actor: Actor | None,
+        *,
+        automatic: bool = False,
+    ) -> GateDecision:
+        decision = GateDecision(
+            id=f"01900000-0000-7000-8018-{len(self.decisions) + 1:012d}",
+            gate_id=gate.id,
+            request=gate.request,
+            is_approved=approve,
+            reason=reason.strip(),
+            requested_by=gate.opened_by,
+            decided_by=THE_APP if automatic else actor or LOCAL_USER,
+            decided_at=self.now(),
+            override=override,
+            is_automatic=automatic,
+        )
+        self.decisions[decision.id] = decision
+        state = GateState.APPROVED if approve else GateState.REFUSED
+        self.gates[gate.id] = replace(gate, state=state, decision=decision)
+        return decision
+
+
+def _asked(request: GateRequest) -> tuple[object, ...]:
+    """The same question, whatever the evidence says and whichever version it is about."""
+    subjects = tuple(sorted((it.type, it.id) for it in request.subjects))
+    return request.kind, request.project_id, request.line_id, subjects
 
 
 def _node(kind: NodeKind, id: str, label: str) -> TraceNode:

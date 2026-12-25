@@ -6,6 +6,7 @@ import pytest
 
 from nx_engine.contracts.registry import (
     Direction,
+    GateOpenError,
     Health,
     NodeKind,
     NotReleasedError,
@@ -18,6 +19,7 @@ from nx_engine.fakes import datasets, evaluation, projects
 from nx_engine.fakes import registry as fake
 
 from .contract_suite import DANA, Harness, RegistryContractSuite
+from .gate_suite import Clock, GateContractSuite, GateHarness, request
 
 
 class TestFakeRegistry(RegistryContractSuite):
@@ -30,6 +32,23 @@ class TestFakeRegistry(RegistryContractSuite):
             disallow=registry.disallow,
             damage=lambda version_id: registry.damage(version_id, "A file is missing."),
         )
+
+
+class TestFakeGates(GateContractSuite):
+    @pytest.fixture
+    def harness(self) -> GateHarness:
+        clock = Clock()
+        gates = fake.FakeGates(on=True, clock=clock)
+        return GateHarness(gates=gates, clock=clock, reopen=lambda: gates)
+
+
+def test_the_gates_of_the_stand_in_are_off_until_a_test_wants_them() -> None:
+    assert fake.FakeGates().require(request()).is_automatic
+    gates = fake.FakeGates(on=True)
+    with pytest.raises(GateOpenError):
+        gates.require(request())
+    gates.approve_all()
+    assert not gates.require(request()).is_automatic
 
 
 def test_the_sample_data_is_labelled_as_made_up() -> None:
