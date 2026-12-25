@@ -56,10 +56,12 @@ from nx_engine.modules.catalogue.search import (
     runs_here,
 )
 from nx_engine.modules.catalogue.service import CatalogueService
+from nx_engine.modules.catalogue.updates_api import router as updates_router
 from nx_engine.modules.catalogue.weights.service import FilesState
 
 router = APIRouter()
 router.include_router(files_router)
+router.include_router(updates_router)
 
 
 # --- what the screens get --------------------------------------------------
@@ -88,6 +90,7 @@ class ModelRow(ContractModel):
     licence_class: LicenceClass
     blocked_because: str | None = Field(description="Set when a rule blocks this model here.")
     files: FilesState | None = Field(description="Null for a model without files, such as Claude.")
+    retires_on: date | None = Field(description="The day on which its provider switches it off.")
     runs_here: RunsHereOut
     sample_data: bool
 
@@ -452,6 +455,7 @@ def _row(
         licence_class=terms[0].licence_class if terms else LicenceClass.UNKNOWN,
         blocked_because=reason,
         files=files,
+        retires_on=entry.retires_on.value,
         runs_here=_runs_here(answer),
         sample_data=entry.sample_data,
     )

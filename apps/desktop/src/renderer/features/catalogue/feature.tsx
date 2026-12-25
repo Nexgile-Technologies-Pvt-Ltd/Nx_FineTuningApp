@@ -1,5 +1,6 @@
 import { defineFeature } from '../../app/feature';
 import { CatalogueScreen } from './CatalogueScreen';
+import { ChangesScreen } from './ChangesScreen';
 import { ConnectionsScreen } from './ConnectionsScreen';
 import { ImportScreen } from './ImportScreen';
 import { ModelScreen } from './ModelScreen';
@@ -22,6 +23,11 @@ export default defineFeature({
       path: '/catalogue/rules',
       title: 'Rules for models',
       screen: RulesScreen,
+    },
+    {
+      path: '/catalogue/changes',
+      title: 'Changes to licences and terms',
+      screen: ChangesScreen,
     },
     {
       path: '/catalogue/connections',

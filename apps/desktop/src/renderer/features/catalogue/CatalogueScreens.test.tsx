@@ -19,6 +19,7 @@ const row = {
   download_bytes: 16_000_000_000,
   licence: 'Sample-1.0',
   licence_class: 'permissive',
+  retires_on: null,
   blocked_because: null,
   runs_here: { result: 'yes', reason: 'Sample estimate.', needed_bytes: 5_000_000_000 },
   files: 'paused',
@@ -121,6 +122,17 @@ it('lists the models with their facts and the date of the list', async () => {
   screen.getByText('Download paused');
   screen.getByText(/Dec 25, 2026/);
   screen.getByText('1 model is blocked by a rule.');
+});
+
+it('shows the day of retirement when a provider announced one', async () => {
+  const hosted = { ...row, id: 'sample-hosted', name: 'Sample Hosted', retires_on: '2027-03-01' };
+  playEngine({
+    'GET /models': () => [200, { ...LIST, items: [row, hosted] }],
+    'GET /facets': () => [200, facets],
+  });
+  show(<CatalogueScreen />);
+  await screen.findByRole('columnheader', { name: /Switched off on/ });
+  screen.getByText('Mar 1, 2027');
 });
 
 it('sends the filters, and offers to clear them when nothing fits', async () => {

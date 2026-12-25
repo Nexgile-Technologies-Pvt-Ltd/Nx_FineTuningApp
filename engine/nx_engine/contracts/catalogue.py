@@ -419,6 +419,13 @@ class Catalogue(Protocol):
 
         Pass `project_id` and `line_id` whenever you have them. Rules belong to a project and
         approvals can belong to one line, so leaving them out can only give a stricter answer.
+        The one exception is a route: a call without any of the three counts as an answer for
+        users, and goes on under the terms from before a change until somebody decides (CAT-6).
+        Whoever starts something new passes the project, or it can get an old answer.
+
+        A newer list of models never stops what is there: a version that was registered before
+        the change and a job that already asked keep their old terms, with a warning. A new use,
+        every teacher and every judge that shapes data get the terms of today.
 
         Ask before each download, start of a run and start of a server. A job that asks more
         than once passes its `job_id`: when a new rule blocks the model in between, the job may

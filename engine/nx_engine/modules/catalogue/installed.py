@@ -47,6 +47,9 @@ class RestrictedFamily:
 @dataclass(frozen=True, kw_only=True)
 class InstalledCatalogue:
     released_on: date
+    edition: int = 1
+    """Which list of that day it is, so that a second one on the same day counts as newer."""
+
     entries: Mapping[str, ModelEntry]
     default_teachers: tuple[str, ...]
     default_embedding: str
@@ -86,7 +89,7 @@ def read_catalogue(data: Mapping[str, Any]) -> InstalledCatalogue:
         raise CatalogueFileError(
             f"This catalogue file has format {data.get('format')}, and the app reads {FORMAT}."
         )
-    terms = {key: _licence(key, value) for key, value in data["terms"].items()}
+    terms = {key: read_licence(key, value) for key, value in data["terms"].items()}
     entries: dict[str, ModelEntry] = {}
     for raw in data["models"]:
         entry = _entry(raw, data["publishers"], terms)
@@ -99,6 +102,7 @@ def read_catalogue(data: Mapping[str, Any]) -> InstalledCatalogue:
             raise CatalogueFileError(f"The default model “{name}” is not in the catalogue.")
     return InstalledCatalogue(
         released_on=released_on,
+        edition=int(data.get("edition", 1)),
         entries=entries,
         default_teachers=tuple(data["default_teachers"]),
         default_embedding=data["default_embedding"],
@@ -149,17 +153,17 @@ def _entry(
             weights_licence=(
                 licence
                 if licence is None or isinstance(licence, Licence)
-                else _licence(where, licence)
+                else read_licence(where, licence)
             ),
             code_licence=(
-                _licence(where, raw["code_licence"]) if raw.get("code_licence") else None
+                read_licence(where, raw["code_licence"]) if raw.get("code_licence") else None
             ),
             further_terms=tuple(terms[key] for key in raw.get("further_terms", ())),
             repository=raw.get("repository"),
             revision=raw.get("revision"),
             aliases=tuple(raw.get("aliases", ())),
             trained_on_restricted_output=_fact(where, raw.get("trained_on_restricted_output")),
-            retires_on=_date_fact(where, raw.get("retires_on")),
+            retires_on=read_date(where, raw.get("retires_on")),
         )
     except (KeyError, TypeError, ValueError) as error:
         if isinstance(error, CatalogueFileError):
@@ -181,7 +185,7 @@ def _fact(where: str, raw: Mapping[str, Any] | None) -> Fact[Any]:
     )
 
 
-def _date_fact(where: str, raw: Mapping[str, Any] | None) -> Fact[date]:
+def read_date(where: str, raw: Mapping[str, Any] | None) -> Fact[date]:
     fact = _fact(where, raw)
     return Fact(
         value=date.fromisoformat(fact.value) if fact.value else None,
@@ -191,7 +195,7 @@ def _date_fact(where: str, raw: Mapping[str, Any] | None) -> Fact[date]:
     )
 
 
-def _licence(where: str, raw: Mapping[str, Any]) -> Licence:
+def read_licence(where: str, raw: Mapping[str, Any]) -> Licence:
     try:
         return Licence(
             name=raw["name"],

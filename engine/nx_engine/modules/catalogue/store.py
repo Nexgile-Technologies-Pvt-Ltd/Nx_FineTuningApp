@@ -98,9 +98,12 @@ class CatalogueStore:
                 for row in session.scalars(select(ApprovalRow).order_by(ApprovalRow.id))
             ]
 
-    def has_permit(self, job_id: str, model_id: str, purpose: Purpose) -> bool:
+    def permit(self, job_id: str, model_id: str, purpose: Purpose) -> Permit | None:
         with self._read() as session:
-            return session.get(PermitRow, (job_id, model_id, purpose.value)) is not None
+            row = session.get(PermitRow, (job_id, model_id, purpose.value))
+            if row is None:
+                return None
+            return Permit(job_id=job_id, model_id=model_id, purpose=purpose, given_at=row.given_at)
 
     def uses(self) -> Sequence[Use]:
         with self._read() as session:

@@ -43,6 +43,10 @@ export type ModelLoad = Answer<paths['/api/v1/catalogue/loads']['get']>[number];
 export type ModelAddress = Answer<paths['/api/v1/catalogue/addresses']['get']>[number];
 export type Candidate = Answer<paths['/api/v1/catalogue/import/look']['post']>;
 export type NewLook = Body<paths['/api/v1/catalogue/import/look']['post']>;
+export type Updates = Answer<paths['/api/v1/catalogue/updates']['get']>;
+export type ModelChange = Updates['changes'][number];
+export type ChangeItem = ModelChange['items'][number];
+export type TakenList = Answer<paths['/api/v1/catalogue/updates']['post']>;
 type RunsHere = ModelRow['runs_here']['result'];
 
 export const PURPOSES: Record<Purpose, { title: string; hint: string }> = {

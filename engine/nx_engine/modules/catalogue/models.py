@@ -131,3 +131,81 @@ class TransferRow(Base):
     received_bytes: Mapped[int]
     seconds: Mapped[float]
     ended_at: Mapped[datetime]
+
+
+_BASE_MODELS = {"info": {"projects": "shared: about base models, which everybody may see"}}
+
+
+class ListRow(Base):
+    """A list of models that this workspace took: from the app, from a file or from an address."""
+
+    __tablename__ = "catalogue_lists"
+    __table_args__ = _BASE_MODELS
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    released_on: Mapped[date]
+    edition: Mapped[int]
+    source: Mapped[str]
+    key_id: Mapped[str | None]
+    models: Mapped[str]
+    """JSON: the terms of each model after this list was taken, see `updates.terms.to_json`."""
+
+    taken_at: Mapped[datetime]
+    taken_by: Mapped[str]
+
+
+class ChangeRow(Base):
+    """Something that a list says differently from the one before."""
+
+    __tablename__ = "catalogue_changes"
+    __table_args__ = _BASE_MODELS
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    list_id: Mapped[str] = mapped_column(index=True)
+    kind: Mapped[str]
+    model_ids: Mapped[str]
+    """JSON: the IDs of the models with this same change."""
+
+    before: Mapped[str]
+    after: Mapped[str]
+    direction: Mapped[str]
+    is_warning: Mapped[bool]
+    takes_back: Mapped[str | None]
+    found_at: Mapped[datetime]
+
+
+class ChangeItemRow(Base):
+    """A model line, a dataset or a route that a change is about, with the decision about it."""
+
+    __tablename__ = "catalogue_change_items"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    change_id: Mapped[str] = mapped_column(index=True)
+    kind: Mapped[str]
+    subject_id: Mapped[str]
+    subject_name: Mapped[str]
+    line_id: Mapped[str | None] = mapped_column(index=True)
+    project_id: Mapped[str | None] = mapped_column(index=True)
+    model_id: Mapped[str]
+    purpose: Mapped[str]
+    terms_version: Mapped[str | None]
+    before_code: Mapped[str | None]
+    after_code: Mapped[str | None]
+    last_used_at: Mapped[datetime | None]
+    state: Mapped[str] = mapped_column(index=True)
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+    reason: Mapped[str | None]
+    replacement_id: Mapped[str | None]
+
+
+class UpdateAddressRow(Base):
+    """Where the app looks for a newer list. There is one at most."""
+
+    __tablename__ = "catalogue_update_address"
+    __table_args__ = _BASE_MODELS
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    url: Mapped[str]
+    looked_at: Mapped[datetime | None]
+    problem: Mapped[str | None]

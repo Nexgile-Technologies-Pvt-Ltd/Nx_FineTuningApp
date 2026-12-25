@@ -26,15 +26,23 @@ from nx_engine.contracts.catalogue import (
     UnknownModelError,
 )
 from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import Registry, RegistryError
+from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import LOCAL_USER, AuditCategory, Security
-from nx_engine.core import db, host, jobs, registry
+from nx_engine.core import db, events, host, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.catalogue import search, store
 from nx_engine.modules.catalogue.approvals import Approvals, DocumentStore
 from nx_engine.modules.catalogue.documents import ArtifactDocuments
-from nx_engine.modules.catalogue.gate import Situation, decide, refuse_unknown, terms_of
+from nx_engine.modules.catalogue.gate import (
+    SHAPES_TRAINING_DATA,
+    Situation,
+    decide,
+    refuse_unknown,
+    terms_of,
+)
 from nx_engine.modules.catalogue.installed import InstalledCatalogue, load_installed
 from nx_engine.modules.catalogue.records import (
     AffectedLine,
@@ -49,6 +57,18 @@ from nx_engine.modules.catalogue.records import (
     Use,
 )
 from nx_engine.modules.catalogue.store import OpenSession
+from nx_engine.modules.catalogue.updates.clock import Clock
+from nx_engine.modules.catalogue.updates.reach import Reach
+from nx_engine.modules.catalogue.updates.records import Change
+from nx_engine.modules.catalogue.updates.signed import (
+    DEVELOPMENT_KEY,
+    TrustedKeys,
+    development_key,
+    public_part,
+    trusted_keys,
+)
+from nx_engine.modules.catalogue.updates.terms import put
+from nx_engine.modules.catalogue.updates.watch import TermsWatch
 from nx_engine.modules.catalogue.weights.loads import Jobs
 from nx_engine.modules.catalogue.weights.service import ModelFiles, NotAllowedError
 
@@ -74,6 +94,9 @@ class ConditionNotFoundError(CatalogueError):
     next_step = "Open the model again and read the conditions of its licence."
 
 
+_clock: Clock | None = None
+
+
 def create() -> Catalogue:
     """Return the implementation of this module's contract. The registry calls this once."""
     return CatalogueService(
@@ -86,16 +109,41 @@ def create() -> Catalogue:
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
+    global _clock
     service = registry.get(Catalogue)
     if isinstance(service, CatalogueService):
         service.files.shelf.clean_up()
+        service.updates.open()
+        _clock = Clock(service.updates.look_if_due)
+        _clock.start()
 
 
 def stop() -> None:
     """Called before the workspace closes."""
+    global _clock
+    if _clock is not None:
+        _clock.close()
+        _clock = None
     service = registry.get(Catalogue)
     if isinstance(service, CatalogueService):
         service.files.loads.close()
+
+
+def _if_real[C](module: str, contract: type[C]) -> C | None:
+    """Another module, unless it is off or played by a stand-in: made-up data is not affected by
+    anything. These modules use this one themselves, so they are asked for only when they are
+    needed, and are not in `module.toml`."""
+    active = registry.current()
+    return active.get(contract) if active.source(module) == "real" else None
+
+
+def keys_of_this_app() -> TrustedKeys:
+    """The keys of the release. On the computer of a developer also one that was made there."""
+    keys = dict(trusted_keys())
+    place = host.packs_dir().with_name("catalogue-development.key")
+    if registry.current().source("") == "fake" and place.is_file():
+        keys[DEVELOPMENT_KEY] = public_part(development_key(place))
+    return keys
 
 
 def models_dir() -> Path:
@@ -122,8 +170,14 @@ class CatalogueService:
         file_lists: Mapping[str, Mapping[str, Any]] | None = None,
         get_compute: Callable[[], Compute] = lambda: registry.get(Compute),
         load_jobs: Jobs = cast(Jobs, jobs),  # noqa: B008 - the module itself
+        datasets: Callable[[], Datasets | None] = lambda: _if_real("datasets", Datasets),
+        routes: Callable[[], Router | None] = lambda: _if_real("router", Router),
+        keys: Callable[[], TrustedKeys] = keys_of_this_app,
+        publish: Callable[[str, Mapping[str, object]], None] = events.publish,
     ) -> None:
         self.installed = installed or load_installed()
+        """The models of the app, with the terms of the newest list that this workspace took."""
+
         self._store = store.CatalogueStore(session, read_session)
         self._audit = security.audit
         self._projects = projects
@@ -150,6 +204,35 @@ class CatalogueService:
             jobs=load_jobs,
         )
         self._seen_uses: set[tuple[str, str, Purpose, date]] = set()
+        self.updates = TermsWatch(
+            installed=self.installed,
+            use=self._use_list,
+            reach=Reach(
+                uses=self._store.uses,
+                chain=self._chain,
+                ask=self._ask_about,
+                projects=projects,
+                versions=lambda: self._versions,
+                datasets=datasets,
+                routes=routes,
+            ),
+            ask=self._ask_about,
+            session=session,
+            read_session=read_session,
+            security=security,
+            keys=keys,
+            publish=publish,
+            clock=clock,
+        )
+
+    def _use_list(self, found: InstalledCatalogue) -> None:
+        self.installed = found
+
+    def _ask_about(
+        self, entry: ModelEntry, purpose: Purpose, project_id: str | None, line_id: str | None
+    ) -> LicenceDecision:
+        """The gate for one model of the list, with the terms that the entry names."""
+        return decide([entry], purpose, self._situation(project_id, line_id))
 
     # --- the contract ------------------------------------------------------
 
@@ -192,8 +275,11 @@ class CatalogueService:
         project_id = self._project_of(project_id, line_id)
         entry = self._find(model_id)
         model = entry.id if entry else model_id
-        permit = job_id is not None and self._store.has_permit(job_id, model, purpose)
+        permit = self._store.permit(job_id, model, purpose) if job_id is not None else None
         decision = self._check(model, purpose, project_id, line_id, permit)
+        if not decision.allowed and purpose not in SHAPES_TRAINING_DATA:
+            is_route = project_id is None and line_id is None and job_id is None
+            decision = self._go_on(decision, project_id, line_id, permit, is_route=is_route)
         if decision.allowed:
             self._remember(model, purpose, project_id, line_id, None if permit else job_id)
         return decision
@@ -207,7 +293,7 @@ class CatalogueService:
         line_id: str | None = None,
     ) -> LicenceDecision:
         """The same answer for a screen. Nothing is used yet, so nothing is noted."""
-        return self._check(model_id, purpose, self._project_of(project_id, line_id), line_id, False)
+        return self._check(model_id, purpose, self._project_of(project_id, line_id), line_id, None)
 
     def _check(
         self,
@@ -215,13 +301,69 @@ class CatalogueService:
         purpose: Purpose,
         project_id: str | None,
         line_id: str | None,
-        has_permit: bool,
+        permit: Permit | None,
     ) -> LicenceDecision:
         chain = self._chain(model_id)
         if chain is None:
             return self._refuse_unknown(model_id, purpose)
-        situation = replace(self._situation(project_id, line_id), has_permit=has_permit)
-        return self._decide(chain, purpose, situation)
+        situation = self._situation(project_id, line_id)
+        return self._decide(chain, purpose, replace(situation, has_permit=permit is not None))
+
+    def _go_on(
+        self,
+        refusal: LicenceDecision,
+        project_id: str | None,
+        line_id: str | None,
+        permit: Permit | None,
+        *,
+        is_route: bool,
+    ) -> LicenceDecision:
+        """A newer list never stops what was there before it. So a version of our own keeps the
+        terms that its base model had when the version was made, a job those that it started
+        with, and a route those from before the change that found it. Only `router` asks without
+        a project, a line and a job.
+
+        This is for answering only. Whoever trains on answers gets the terms of today.
+        """
+        chain = self._chain(refusal.model_id)
+        if chain is None:
+            return refusal
+        moments = [self._made_at(chain[0].id), permit.given_at if permit else None]
+        since = min((one for one in moments if one is not None), default=None)
+        older: list[ModelEntry] = []
+        found: Change | None = None
+        for entry in chain:
+            base = self._base_of(entry.id) or entry
+            change = self.updates.kept_since(base.id, since) if since else None
+            if change is None and is_route:
+                change = self.updates.kept_for_route(base.id)
+            older.append(entry if change is None else put(entry, change.before))
+            found = found or change
+        if found is None:
+            return refusal
+        situation = replace(self._situation(project_id, line_id), has_permit=permit is not None)
+        newer = [r for r in situation.rules if r.created_at and r.created_at > found.found_at]
+        blocked = self._decide(chain, refusal.purpose, replace(situation, rules=newer))
+        if blocked.code is DecisionCode.BLOCKED_BY_RULE:
+            return refusal
+        before = self._decide(older, refusal.purpose, situation)
+        if not before.allowed:
+            return refusal
+        warning = (
+            f"The terms changed on {found.found_at.date().isoformat()}, and a new use would be "
+            f"refused: {refusal.reason} This was there before, so it goes on. Decide about it in "
+            "the catalogue under “Changes”."
+        )
+        return replace(before, warnings=(*before.warnings, warning))
+
+    def _made_at(self, version_id: str) -> datetime | None:
+        """When a version of our own came into this workspace. None for every other model."""
+        if self._versions is None:
+            return None
+        try:
+            return self._versions.get(version_id).registered_at
+        except RegistryError:
+            return None
 
     def licence_chain(self, model_id: str) -> tuple[LicenceStep, ...]:
         chain = self._chain(model_id)

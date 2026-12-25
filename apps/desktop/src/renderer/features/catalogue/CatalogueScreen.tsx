@@ -20,6 +20,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { ChangesNotice } from './ChangesNotice';
 import {
   countryName,
   FilesLabel,
@@ -173,11 +174,13 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
             </Button>
             <Button onClick={() => navigate('/catalogue/connections')}>Connections</Button>
             <Button onClick={() => navigate('/catalogue/rules')}>Rules for models</Button>
+            <Button onClick={() => navigate('/catalogue/changes')}>Changes</Button>
           </>
         }
       >
         The models you can tune, distil from or use as a judge, and what their terms allow.
       </PageHeader>
+      <ChangesNotice />
       <Toolbar label="Filters">
         <SearchField
           label="Search models"
@@ -244,7 +247,11 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
             )}
             <DataTable
               label="Models"
-              columns={showBlocked ? [...columns, BLOCKED] : columns}
+              columns={[
+                ...columns,
+                ...(list.items.some((row) => row.retires_on) ? [SWITCHED_OFF] : []),
+                ...(showBlocked ? [BLOCKED] : []),
+              ]}
               rows={list.items}
               rowId={(row) => row.id}
               onOpenRow={(row) =>
@@ -263,8 +270,8 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
               }
             />
             <p className="nx-hint">
-              {plural(list.items.length, 'model', 'models')}. This list came with the app and was
-              made on {formatDay(list.released_on)}. It works without a network.
+              {plural(list.items.length, 'model', 'models')}. This list was made on{' '}
+              {formatDay(list.released_on)}. It works without a network.
             </p>
           </>
         )}
@@ -272,6 +279,15 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
     </div>
   );
 }
+
+/** Only a provider switches a model off, so most lists have no such day. */
+const SWITCHED_OFF: Column<ModelRow> = {
+  id: 'retires',
+  header: 'Switched off on',
+  cell: (row) => formatDay(row.retires_on),
+  sortValue: (row) => row.retires_on,
+  minWidth: 9,
+};
 
 const BLOCKED: Column<ModelRow> = {
   id: 'blocked',

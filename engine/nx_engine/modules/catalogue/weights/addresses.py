@@ -143,7 +143,7 @@ class Addresses:
                 )
 
     def add(self, name: str, url: str) -> Address:
-        name, url = name.strip(), _checked_url(url)
+        name, url = name.strip(), checked_url(url)
         if not 1 <= len(name) <= 80:
             raise AddressNotValidError("The address needs a name of up to 80 characters.")
         if any(url.casefold() == other.url.casefold() for other in self.list()):
@@ -209,7 +209,7 @@ def _address(row: AddressRow) -> Address:
     return Address(id=row.id, name=row.name, url=row.url, created_at=row.created_at)
 
 
-def _checked_url(text: str) -> str:
+def checked_url(text: str) -> str:
     text = text.strip().rstrip("/")
     try:
         parts = urlsplit(text)
