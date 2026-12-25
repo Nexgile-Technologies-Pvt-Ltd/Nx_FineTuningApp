@@ -29,7 +29,7 @@ RULES_FOR_EVERY_MODULE = (
     f"{ENGINE}/modules/security/tests/test_routes.py",  # an entry in the activity log for each change
 )
 SUPPLY_CHECK = python_module("nx_engine.modules.security.supply", "check")
-"""Asks public databases about known holes, licences and the age of packages. See docs/decisions/E20.5.md."""
+"""Asks public databases about known holes, licences and the age of packages. Made by dev200 in #189."""
 NO_TESTS = 5
 """The exit code of pytest when a folder has no tests."""
 
