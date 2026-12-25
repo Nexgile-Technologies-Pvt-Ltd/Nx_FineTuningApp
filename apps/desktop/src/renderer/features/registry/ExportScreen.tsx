@@ -195,6 +195,9 @@ function LeftOut({ what, reason }: { what: string; reason: string }) {
   );
 }
 
+/** A file on FAT32 has to be smaller than this. */
+const LARGEST_ON_FAT32 = 2 ** 32;
+
 function Made({ made, onChange }: { made: Export; onChange: () => void }) {
   const [writing, setWriting] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -239,6 +242,11 @@ function Made({ made, onChange }: { made: Export; onChange: () => void }) {
               </li>
             ))}
           </ul>
+        </Notice>
+      )}
+      {made.size_bytes >= LARGEST_ON_FAT32 && (
+        <Notice tone="info" title="The file is larger than 4 GB">
+          A USB stick needs the file system exFAT or NTFS for it. Many sticks come with FAT32.
         </Notice>
       )}
       <p>

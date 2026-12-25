@@ -177,6 +177,8 @@ def test_the_guide_has_the_command_for_vllm(setting: Setting) -> None:
         "vllm serve ./base --enable-lora --max-lora-rank 16 "
         "--lora-modules sample-claims-triage=./adapter"
     ) in text
+    assert "Tried with vLLM 0.35.0 on Linux." in text
+    assert "Without a GPU, add `--dtype float32`" in text
     without = setting.zip(setting.exporter().prepare(version.id, Wanted()))
     assert "vllm serve ./base" not in without.read("README.md").decode()
     assert not any(name.startswith("base/") for name in without.namelist())
@@ -238,6 +240,7 @@ def test_an_adapter_from_mlx_says_where_it_works(setting: Setting) -> None:
     version = setting.world.service.register(replace(new, files=files))
     text = setting.zip(setting.exporter().prepare(version.id, Wanted())).read("README.md").decode()
     assert "Apple Silicon" in text and "mlx_lm.server --model" in text
+    assert "Tried with MLX-LM 0.32.2 on Linux, not on a Mac." in text
     assert "vllm serve" not in text
 
 

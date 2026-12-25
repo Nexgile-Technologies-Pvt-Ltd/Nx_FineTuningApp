@@ -12,6 +12,7 @@ VLLM_LORA_GUIDE = "https://docs.vllm.ai/en/stable/features/lora/"
 VLLM_INSTALL_GUIDE = "https://docs.vllm.ai/en/stable/getting_started/installation/"
 MLX_GUIDE = "https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md"
 VLLM_TESTED = "0.35.0"
+MLX_TESTED = "0.32.2"
 """The version that docs/decisions/E17.6.md was tested with."""
 VLLM_RANKS = (1, 8, 16, 32, 64, 128, 256, 320, 512)
 """The values that ``--max-lora-rank`` takes, from ``vllm/config/lora.py`` of 0.35.0."""
@@ -110,6 +111,7 @@ def _with_vllm(content: ExportList, has_base: bool, rank: int | None) -> Iterato
     yield "## Serve it with vLLM"
     yield ""
     yield f"Tried with vLLM {VLLM_TESTED} on Linux. [How to install vLLM]({VLLM_INSTALL_GUIDE})."
+    yield "Without a GPU, add `--dtype float32` to the command."
     yield ""
     if FileKind.ADAPTER not in {file.kind for file in content.files}:
         yield "Run this in the folder of this file:"
@@ -149,7 +151,7 @@ def _with_mlx(content: ExportList, has_base: bool) -> Iterator[str]:
     yield f"mlx_lm.server --model {_base_place(content, has_base)} --adapter-path ./adapter"
     yield "```"
     yield ""
-    yield f"[More about the server of MLX-LM]({MLX_GUIDE}). We did not try this command."
+    yield f"Tried with MLX-LM {MLX_TESTED} on Linux, not on a Mac. [More about its server]({MLX_GUIDE})."
     yield ""
     yield from _question("default_model", 8080)
 

@@ -317,3 +317,16 @@ it('says why a file is refused', async () => {
   await screen.findByText(/The file is cut off/);
   expect(screen.getByRole('button', { name: 'Choose files' })).toBeTruthy();
 });
+
+it.each([
+  [2 ** 32 - 1, false],
+  [2 ** 32, true],
+])('says when a file of %i bytes does not fit on a common USB stick', async (size, says) => {
+  const [address = ''] = Object.keys(EXPORT).filter((it) => it.startsWith('POST'));
+  const [status] = EXPORT[address] ?? [0];
+  playEngine({ ...EXPORT, [address]: [status, { ...made, size_bytes: size }] });
+  showExport();
+  fireEvent.click(await screen.findByRole('button', { name: 'Prepare the export' }));
+  await screen.findByRole('heading', { name: 'The export is ready' });
+  expect(screen.queryByText('The file is larger than 4 GB') !== null).toBe(says);
+});
