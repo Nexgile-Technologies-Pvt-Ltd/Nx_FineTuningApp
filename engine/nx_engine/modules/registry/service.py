@@ -6,8 +6,10 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -30,6 +32,10 @@ from nx_engine.contracts.registry import (
     Direction,
     FileChangedError,
     FileRole,
+    Gate,
+    GateKind,
+    GateProblem,
+    Gates,
     Health,
     InvalidCursorError,
     InvalidVersionError,
@@ -82,6 +88,7 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 from nx_engine.modules.registry.files import FolderFiles
+from nx_engine.modules.registry.gates import GateService
 from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.models import (
     DatasetLinkRow,
@@ -93,12 +100,16 @@ from nx_engine.modules.registry.models import (
 )
 from nx_engine.modules.registry.ports import (
     Clock,
+    DeciderRule,
     FileState,
     FileStore,
     OpenSession,
     Publish,
+    anyone_may_decide,
     later,
+    one_line,
 )
+from nx_engine.modules.registry.releases import Releases
 from nx_engine.modules.registry.signing import Signer
 
 _log = logging.getLogger(__name__)
@@ -106,15 +117,35 @@ _log = logging.getLogger(__name__)
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MOVING_REVISIONS = frozenset({"", "main", "master", "head", "latest"})
 _UNSAFE_FILE_TYPES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".joblib")
-_MAX_REASON_IN_LOG = 300
 _ATTEMPTS = 5
 
-type ReleaseCheck = Callable[[Session, VersionRow], Sequence[str]]
-"""Gives every reason why a version has no valid release. Empty means that it has one."""
+_lock = threading.Lock()
+_open: tuple[object, RegistryService] | None = None
 
 
-def create() -> Registry:
-    """The registry of the open workspace."""
+def create(contract: type[Any] = Registry) -> Any:
+    """Return ``Registry`` or ``Gates``. Both belong to one service."""
+    service = for_workspace()
+    return service.gates if contract is Gates else service
+
+
+def for_workspace() -> RegistryService:
+    """The one service of the engine that runs now."""
+    global _open
+    engine = modules.current()
+    with _lock:
+        if _open is None or _open[0] is not engine:
+            _open = (engine, _make())
+        return _open[1]
+
+
+def start() -> None:
+    """The start of the engine calls this. ``registry.get(Gates)`` asks ``create()`` without
+    saying which contract is wanted, so the gates are put in here (asked for on #1)."""
+    modules.current().provide(Gates, for_workspace().gates)
+
+
+def _make() -> RegistryService:
     return RegistryService(
         session=db.session,
         read_session=db.read_session,
@@ -123,8 +154,8 @@ def create() -> Registry:
         sources=later(lambda: modules.get(Sources)),
         files=workspace_files(),
         audit=later(lambda: modules.get(Security).audit),
+        evaluation=later(lambda: modules.get(Evaluation)),
         publish=_publish,
-        release_check=_tests_passed,
         secrets=later(lambda: modules.get(Security).secrets),
     )
 
@@ -139,13 +170,6 @@ def _publish(topic: str, data: Mapping[str, object]) -> None:
     _log.debug("%s: %s", topic, data.get("version_id"))
 
 
-def _tests_passed(session: Session, row: VersionRow) -> Sequence[str]:
-    """Until the promotion gate (#159) keeps releases, a version counts as released while the
-    evaluation gate is passed (EVL-8)."""
-    result = modules.get(Evaluation).gate(row.id)
-    return () if result.passed else (result.summary,)
-
-
 class RegistryService:
     def __init__(
         self,
@@ -157,9 +181,10 @@ class RegistryService:
         sources: Sources,
         files: FileStore,
         audit: Audit,
+        evaluation: Evaluation,
         publish: Publish,
-        release_check: ReleaseCheck,
         secrets: Secrets,
+        decider_rule: DeciderRule = anyone_may_decide,
         clock: Clock = utc_now,
     ) -> None:
         self._session = session
@@ -169,7 +194,6 @@ class RegistryService:
         self._files = files
         self._audit = audit
         self._publish = publish
-        self._release_check = release_check
         self._clock = clock
         self.lineage = Lineage(
             session=session,
@@ -187,6 +211,23 @@ class RegistryService:
             load_version=lambda open_session, version_id: _version(_load(open_session, version_id)),
             clock=clock,
         )
+        self.gates = GateService(
+            session=session,
+            read_session=read_session,
+            audit=audit,
+            publish=publish,
+            decider_rule=decider_rule,
+            clock=clock,
+        )
+        self.releases = Releases(
+            read_session=read_session,
+            gates=self.gates,
+            evaluation=evaluation,
+            projects=projects,
+            datasets=datasets,
+            clock=clock,
+        )
+        self.gates.provide_owner(GateKind.PROMOTION, self.releases)
 
     # Register
 
@@ -459,6 +500,12 @@ class RegistryService:
                 "A change of state needs a reason.", next_step="Write one sentence that says why."
             )
         who = actor or LOCAL_USER
+        needs_release = status in TAKES_TRAFFIC or status is VersionStatus.SHADOW
+        problems: tuple[GateProblem, ...] = ()
+        if needs_release:
+            # Other modules answer this, so no session is open here.
+            problems = self.releases.problems(version_id)
+            self.releases.note_when_off(version_id)
         try:
             with self._session() as session:
                 row = _load(session, version_id, lock=True)
@@ -468,8 +515,8 @@ class RegistryService:
                         f"“{row.status.replace('_', ' ')}”."
                     )
                 share = _new_share(row, status, traffic_percent)
-                if status in TAKES_TRAFFIC or status is VersionStatus.SHADOW:
-                    self._require_servable(session, row)
+                if needs_release:
+                    self._require_servable(session, row, problems)
                 changes = self._apply(session, row, status, share, replaces, who, reason)
         except IntegrityError as error:
             raise StatusConflictError(
@@ -566,6 +613,8 @@ class RegistryService:
                 at=change.at,
             )
         )
+        if status in (VersionStatus.CANDIDATE, VersionStatus.RETIRED):
+            self.releases.end(session, row, f"It became a {status.value} version. {reason}", actor)
         # The old live version has to be out of the way before the new one is written.
         session.flush()
         self._record(
@@ -579,7 +628,7 @@ class RegistryService:
                 "after": change.after.value,
                 "traffic_before": change.traffic_before,
                 "traffic_after": change.traffic_after,
-                "reason": _one_line(reason),
+                "reason": one_line(reason),
             },
             category=AuditCategory.DEPLOYMENT,
             actor=actor,
@@ -606,6 +655,7 @@ class RegistryService:
     # Serve
 
     def can_serve(self, version_id: str) -> ServeCheck:
+        problems = self.releases.problems(version_id)
         with self._read() as session:
             row = _load(session, version_id)
             reasons = []
@@ -615,7 +665,7 @@ class RegistryService:
             elif not self.signer.is_signed(session, version_id):
                 reasons.append(f"v{row.number} has no signature, so it cannot be loaded.")
                 next_step = SignatureMissingError.next_step
-            not_released = self._release_check(session, row)
+            not_released = self.releases.reasons(session, row, problems)
             if row.health == Health.DAMAGED:
                 next_step = VersionDamagedError.next_step
             elif not_released:
@@ -627,12 +677,23 @@ class RegistryService:
                 next_step=next_step,
             )
 
-    def _require_servable(self, session: Session, row: VersionRow) -> None:
+    def ask_release(self, version_id: str) -> Gate:
+        """Open the promotion gate of a version. The answer lets it answer real users."""
+        with self._read() as session:
+            self._require_loadable(session, _load(session, version_id))
+        return self.releases.ask(version_id)
+
+    def _require_loadable(self, session: Session, row: VersionRow) -> None:
         if row.health == Health.DAMAGED:
             raise VersionDamagedError(f"v{row.number} is damaged: {row.health_reason}")
         if not self.signer.is_signed(session, row.id):
             raise SignatureMissingError(f"v{row.number} has no signature, so it cannot be loaded.")
-        reasons = self._release_check(session, row)
+
+    def _require_servable(
+        self, session: Session, row: VersionRow, problems: Sequence[GateProblem]
+    ) -> None:
+        self._require_loadable(session, row)
+        reasons = self.releases.reasons(session, row, problems)
         if reasons:
             raise NotReleasedError(" ".join(reasons))
 
@@ -663,8 +724,9 @@ class RegistryService:
             )
         signature = self.signer.check(version)
         if purpose is LoadPurpose.PRODUCTION:
+            problems = self.releases.problems(version_id)
             with self._read() as session:
-                self._require_servable(session, _load(session, version_id))
+                self._require_servable(session, _load(session, version_id), problems)
         # Last, because it reads every byte. Nothing is trusted because it was fine before.
         checked = self.check_files(version_id)
         if checked.health is Health.DAMAGED:
@@ -710,7 +772,7 @@ class RegistryService:
                     session,
                     "registry.version_damaged" if reason else "registry.version_repaired",
                     row,
-                    {"number": row.number, "reason": _one_line(reason or "")},
+                    {"number": row.number, "reason": one_line(reason or "")},
                 )
             version = _version(row)
         if changed and reason:
@@ -957,9 +1019,3 @@ def _content_digest(new: NewVersion) -> str:
 
 def _one(values: Sequence[str]) -> str | None:
     return values[0] if len(set(values)) == 1 else None
-
-
-def _one_line(text: str) -> str:
-    """The activity log takes one short line. The whole reason stays in the history."""
-    line = " ".join(text.split())
-    return line if len(line) <= _MAX_REASON_IN_LOG else line[: _MAX_REASON_IN_LOG - 1] + "…"

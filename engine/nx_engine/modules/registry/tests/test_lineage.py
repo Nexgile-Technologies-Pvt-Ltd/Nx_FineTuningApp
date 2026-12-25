@@ -250,6 +250,17 @@ def test_tests_are_part_of_the_trace(world: World) -> None:
     assert ids(world.service.trace("evaluation-1", BACK), K.TEST_SET_VERSION) == {"test-set-1"}
 
 
+def test_the_approvers_are_part_of_the_trace(world: World) -> None:
+    data = dataset(world, "Claims", [[passage("policy", 1)]])
+    made = version(world, "run-1", data)
+    trace = world.service.trace(made.id, Direction.BACKWARD)
+    [node] = [node for node in trace.nodes if node.kind is K.DECISION]
+    assert node.label.startswith("Release Sample: Claims triage, v1: approved by Local user on ")
+    assert any((edge.source_id, edge.target_id) == (node.id, made.id) for edge in trace.edges)
+    ahead = world.service.trace(node.id, Direction.FORWARD)
+    assert [n.id for n in ahead.nodes if n.kind is K.VERSION] == [made.id]
+
+
 def test_a_teacher_leads_to_its_datasets_and_versions(world: World) -> None:
     data = dataset(world, "Written by a teacher", [[passage("policy", 1)]], teacher="teacher-x")
     made = version(world, "run-1", data)
@@ -268,7 +279,8 @@ def test_a_run_is_made_of_the_same_as_its_version(world: World) -> None:
     made = version(world, "run-1", dataset(world, "Claims", [[passage("policy", 1)]]))
     of_version = {(n.kind, n.id) for n in world.service.trace(made.id, BACK).nodes}
     of_run = {(n.kind, n.id) for n in world.service.trace("run-1", BACK).nodes}
-    assert of_run == of_version - {(K.RUN, "run-1")}
+    # The decision was about the version, and not about its run.
+    assert of_run == {one for one in of_version if one[0] not in (K.RUN, K.DECISION)}
 
 
 # Pages

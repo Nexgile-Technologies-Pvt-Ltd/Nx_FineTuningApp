@@ -15,6 +15,8 @@ from typing import Any, BinaryIO, Protocol, cast
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import Projects, ProjectsError
+from nx_engine.contracts.registry import GateRequest
+from nx_engine.contracts.security import Actor
 from nx_engine.core.errors import NotAvailableError
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
@@ -25,6 +27,24 @@ type Publish = Callable[[str, Mapping[str, object]], None]
 """``core.events.publish(topic, data)``."""
 
 type Clock = Callable[[], datetime]
+
+type DeciderRule = Callable[[GateRequest, Actor, Actor], str | None]
+"""Gets the request, who asked and who wants to decide. Says why this person may not decide,
+or None. The second approver of R2 (#163) comes in here."""
+
+
+def anyone_may_decide(request: GateRequest, asked_by: Actor, decides: Actor) -> str | None:
+    """R1 has one person, who asks and decides. Each decision says so."""
+    return None
+
+
+_MAX_IN_LOG = 300
+
+
+def one_line(text: str) -> str:
+    """The activity log takes one short line. The whole text stays in the table."""
+    line = " ".join(text.split())
+    return line if len(line) <= _MAX_IN_LOG else line[: _MAX_IN_LOG - 1] + "…"
 
 
 class FileState(StrEnum):

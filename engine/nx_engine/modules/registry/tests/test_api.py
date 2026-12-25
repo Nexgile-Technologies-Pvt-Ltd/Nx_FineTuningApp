@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 
 import pytest
@@ -64,6 +65,10 @@ def pass_the_gate(version_id: str) -> None:
     evaluation = modules.get(Evaluation)
     assert isinstance(evaluation, FakeEvaluation)
     evaluation.set_gate(version_id, GateStatus.PASSED)
+    service = modules.get(Registry)
+    assert isinstance(service, RegistryService)
+    gate = service.ask_release(version_id)
+    service.gates.decide(gate.id, seen=gate.request.digest, approve=True, reason="It is better.")
 
 
 def test_the_list_shows_each_version_with_the_name_of_its_line(
@@ -294,3 +299,77 @@ def test_the_check_of_the_links_is_kept(client: TestClient, version: Version) ->
         in report["gaps"][0]["reason"]
     )
     assert client.get("/api/v1/registry/links").json() == report
+
+
+# Decisions
+
+GATES = "/api/v1/registry/gates"
+
+
+def test_a_version_is_released_with_a_reason(client: TestClient, version: Version) -> None:
+    evaluation = modules.get(Evaluation)
+    assert isinstance(evaluation, FakeEvaluation)
+    evaluation.set_gate(version.id, GateStatus.PASSED)
+    gate = client.post(f"{V}/{version.id}/release").json()
+    assert (gate["kind"], gate["state"], gate["problems"]) == ("promotion", "open", [])
+    assert gate["title"] == "Release Sample: Claims triage, v1"
+    assert gate["project_name"].startswith("Sample")
+    assert [g["id"] for g in client.get(GATES, params={"state": "open"}).json()["items"]] == [
+        gate["id"]
+    ]
+    answer = {"seen": gate["seen"], "approve": True, "reason": "Better on household claims."}
+    changed = client.post(f"{GATES}/{gate['id']}/decision", json={**answer, "seen": "old"})
+    assert (changed.status_code, changed.json()["code"]) == (409, "registry.gate_changed")
+    done = client.post(f"{GATES}/{gate['id']}/decision", json=answer).json()
+    assert (done["state"], done["decision"]["same_person"]) == ("approved", True)
+    body = client.get(f"{V}/{version.id}").json()
+    assert body["can_serve"] is True
+    assert [d["reason"] for d in body["decisions"]] == ["Better on household claims."]
+    again = client.post(f"{V}/{version.id}/release")
+    assert (again.status_code, again.json()["code"]) == (422, "registry.gate_refused")
+    end = f"/api/v1/registry/decisions/{body['decisions'][0]['id']}/end"
+    assert client.post(end, json={"reason": "Wrong limits."}).json()["is_valid"] is False
+    assert client.get(f"{V}/{version.id}").json()["can_serve"] is False
+
+
+def test_an_override_has_a_name_and_an_end(client: TestClient, version: Version) -> None:
+    gate = client.post(f"{V}/{version.id}/release").json()
+    assert gate["problems"]
+    address = f"{GATES}/{gate['id']}/decision"
+    answer = {"seen": gate["seen"], "approve": True, "reason": "The old one is broken."}
+    assert client.post(address, json=answer).status_code == 422
+    for override in (
+        {"approver_name": "Dana Sample"},
+        {"approver_name": "Dana Sample", "ends_at": "2099-01-01T00:00:00Z"},
+        {"approver_name": "", "ends_at": gate["override_ends_before"]},
+    ):
+        assert client.post(address, json={**answer, "override": override}).status_code == 422
+    ends_at = (datetime.now(UTC) + timedelta(days=7)).isoformat()
+    override = {"approver_name": "Dana Sample", "ends_at": ends_at}
+    done = client.post(address, json={**answer, "override": override}).json()
+    assert done["decision"]["override_by"] == "Dana Sample"
+    assert client.get(f"{V}/{version.id}").json()["can_serve"] is True
+
+
+def test_a_question_is_withdrawn(client: TestClient, version: Version) -> None:
+    gate = client.post(f"{V}/{version.id}/release").json()
+    done = client.post(f"{GATES}/{gate['id']}/withdraw", json={"reason": "Not now."}).json()
+    assert done["state"] == "withdrawn"
+    assert client.get(f"{GATES}/{new_id()}").status_code == 404
+
+
+def test_each_project_says_which_gates_are_on(client: TestClient, version: Version) -> None:
+    address = f"/api/v1/registry/projects/{version.project_id}/gates"
+    settings = client.get(address).json()
+    assert {s["kind"]: s["is_used"] for s in settings} == {
+        "source": True,
+        "teacher": True,
+        "dataset": True,
+        "promotion": True,
+        "routing": True,
+        "refresh": False,
+    }
+    assert all(s["is_on"] for s in settings)
+    assert client.put(f"{address}/source", json={"is_on": False}).status_code == 422
+    off = client.put(f"{address}/source", json={"is_on": False, "reason": "Only my files."})
+    assert (off.json()["is_on"], off.json()["reason"]) == (False, "Only my files.")

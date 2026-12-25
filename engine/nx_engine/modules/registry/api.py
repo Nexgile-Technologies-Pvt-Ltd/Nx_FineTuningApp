@@ -11,26 +11,18 @@ from pydantic import Field
 from nx_engine.contracts.registry import (
     Direction,
     NodeKind,
-    Registry,
     StatusChangeRefusedError,
     VersionStatus,
 )
-from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, Page
 from nx_engine.core.web import PageQuery
-from nx_engine.modules.registry import views
-from nx_engine.modules.registry.service import RegistryService
+from nx_engine.modules.registry import api_gates, views
+from nx_engine.modules.registry.api_gates import Reason, ReasonRequest, real_registry
 
 router = APIRouter()
+router.include_router(api_gates.router)
 
-Reason = Annotated[str, Field(min_length=1, max_length=2000)]
-
-
-def _service() -> RegistryService:
-    service = modules.get(Registry)
-    if not isinstance(service, RegistryService):
-        raise TypeError("these routes need the real registry")
-    return service
+_service = real_registry
 
 
 # Versions
@@ -104,10 +96,6 @@ def check_files(version_id: Id) -> views.VersionDetail:
 
 
 # Signatures and keys
-
-
-class ReasonRequest(ContractModel):
-    reason: Reason
 
 
 @router.post("/versions/{version_id}/sign", openapi_extra={"x-audit": ["registry.version_signed"]})

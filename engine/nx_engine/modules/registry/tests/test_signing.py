@@ -310,7 +310,6 @@ def test_an_import_without_a_signature_is_marked_and_needs_a_decision(
     world: World, tmp_path: Path, purpose: LoadPurpose
 ) -> None:
     version = importer(world).run(request(tmp_path))
-    world.released.add(version.id)
     assert version.origin is VersionOrigin.IMPORT
     with pytest.raises(SignatureMissingError, match="not signed by you"):
         load(world, version, purpose)
@@ -319,6 +318,7 @@ def test_an_import_without_a_signature_is_marked_and_needs_a_decision(
     with pytest.raises(CannotSignError, match="needs a reason"):
         world.service.signer.accept_import(version.id, reason=" ")
     world.service.signer.accept_import(version.id, reason="I know the author.")
+    world.allow(version.id)
     assert load(world, version, purpose) is SignedBy.NOT_SIGNED_BY_YOU
 
 

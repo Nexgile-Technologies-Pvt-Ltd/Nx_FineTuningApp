@@ -17,6 +17,7 @@ from nx_engine.contracts.registry import (
     DatasetRole,
     Direction,
     FileRole,
+    GateKind,
     Health,
     LinkReport,
     Method,
@@ -41,6 +42,7 @@ from nx_engine.modules.registry import ports
 from nx_engine.modules.registry.ports import later
 from nx_engine.modules.registry.service import RegistryService
 from nx_engine.modules.registry.signing import Key, KeyState
+from nx_engine.modules.registry.views_gates import DecisionView, decision_view
 
 
 class ScoreView(ContractModel):
@@ -157,6 +159,8 @@ class VersionDetail(VersionSummary):
     serve_reasons: list[str]
     serve_next_step: str | None
     signature: SignatureView
+    decisions: list[DecisionView]
+    """About its release, newest first."""
     actions: list[ActionView]
     history: list[StatusChangeView]
 
@@ -264,6 +268,10 @@ def detail(service: RegistryService, version_id: str) -> VersionDetail:
         serve_reasons=list(serve.reasons),
         serve_next_step=serve.next_step,
         signature=_signature(service, version),
+        decisions=[
+            decision_view(one)
+            for one in service.gates.decisions_about(version_id, kind=GateKind.PROMOTION)
+        ],
         actions=[
             _action(version, VersionStatus.CANDIDATE),
             _action(version, VersionStatus.RETIRED),

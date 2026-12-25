@@ -242,3 +242,81 @@ class LinkCheckRow(Base):
     datasets: Mapped[int]
     documents: Mapped[int]
     gaps: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+
+
+class GateRow(Base):
+    """One question to a person, with what they see."""
+
+    __tablename__ = "registry_gates"
+    __table_args__ = (
+        # The same question can be open only once.
+        Index(
+            "uq_registry_gates_open",
+            "subject_key",
+            unique=True,
+            sqlite_where=text("state = 'open'"),
+            postgresql_where=text("state = 'open'"),
+        ),
+        Index("ix_registry_gates_opened", "opened_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    subject_key: Mapped[str]
+    """Stands for the kind, the project, the line and the subjects without their versions."""
+    kind: Mapped[str]
+    project_id: Mapped[str] = mapped_column(index=True)
+    state: Mapped[str] = mapped_column(index=True)
+    request: Mapped[dict[str, Any]] = mapped_column(JSON)
+    digest: Mapped[str]
+    opened_by_kind: Mapped[str]
+    opened_by_name: Mapped[str]
+    opened_at: Mapped[datetime]
+    changed_at: Mapped[datetime]
+
+
+class DecisionRow(Base):
+    """One answer, with an exact copy of what the person saw. Only the end is added later."""
+
+    __tablename__ = "registry_decisions"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    gate_id: Mapped[str] = mapped_column(ForeignKey("registry_gates.id"), unique=True)
+    subject_key: Mapped[str] = mapped_column(index=True)
+    request: Mapped[dict[str, Any]] = mapped_column(JSON)
+    digest: Mapped[str]
+    is_approved: Mapped[bool]
+    reason: Mapped[str]
+    requested_by_kind: Mapped[str]
+    requested_by_name: Mapped[str]
+    decided_by_kind: Mapped[str]
+    decided_by_name: Mapped[str]
+    decided_at: Mapped[datetime]
+    approver_name: Mapped[str | None]
+    override_ends_at: Mapped[datetime | None]
+    is_automatic: Mapped[bool]
+    ended_at: Mapped[datetime | None]
+    end_reason: Mapped[str | None]
+
+
+class DecisionSubjectRow(Base):
+    """What each decision was about, to find the decisions about one object."""
+
+    __tablename__ = "registry_decision_subjects"
+
+    decision_id: Mapped[str] = mapped_column(ForeignKey("registry_decisions.id"), primary_key=True)
+    type: Mapped[str] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(primary_key=True, index=True)
+
+
+class GateSettingRow(Base):
+    """A gate that somebody turned off, or on again. No row means that it is on."""
+
+    __tablename__ = "registry_gate_settings"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    is_on: Mapped[bool]
+    reason: Mapped[str]
+    changed_by_kind: Mapped[str]
+    changed_by_name: Mapped[str]
+    changed_at: Mapped[datetime]

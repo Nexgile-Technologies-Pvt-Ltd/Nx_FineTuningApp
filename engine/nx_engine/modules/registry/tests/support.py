@@ -4,26 +4,26 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from sqlalchemy.orm import Session
-
-from nx_engine.contracts.registry import NewVersion, Registry, Version
+from nx_engine.contracts.evaluation import GateStatus
+from nx_engine.contracts.registry import NewVersion, Registry, SignatureMissingError, Version
 from nx_engine.core.db import Database
+from nx_engine.core.types import utc_now
 from nx_engine.fakes.datasets import FakeDatasets
+from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
-from nx_engine.modules.registry.models import Base, VersionRow
-from nx_engine.modules.registry.ports import FileState
+from nx_engine.modules.registry.models import Base
+from nx_engine.modules.registry.ports import Clock, DeciderRule, FileState, anyone_may_decide
 from nx_engine.modules.registry.service import RegistryService
 
 from .contract_suite import Harness
-
-NOT_RELEASED = "This version has not passed the promotion gate."
 
 
 class MemoryFiles:
@@ -55,7 +55,14 @@ class MemoryFiles:
 class World:
     """Everything around the service, so that a test can look at it or break it."""
 
-    def __init__(self, path: Path, *, datasets: FakeDatasets | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        datasets: FakeDatasets | None = None,
+        clock: Clock = utc_now,
+        decider_rule: DeciderRule = anyone_may_decide,
+    ) -> None:
         self.database = Database(path)
         self.engine = self.database.engine
         with self.engine.connect().execution_options(nx_write=True) as connection:
@@ -67,7 +74,7 @@ class World:
         self.files = MemoryFiles()
         self.security = FakeSecurity()
         self.events: list[tuple[str, dict[str, object]]] = []
-        self.released: set[str] = set()
+        self.evaluation = FakeEvaluation()
         self.service = RegistryService(
             session=self.database.session,
             read_session=self.database.read_session,
@@ -77,15 +84,27 @@ class World:
             files=self.files,
             audit=self.security.audit,
             publish=self.publish,
-            release_check=self.release_check,
+            evaluation=self.evaluation,
             secrets=self.security.secrets,
+            clock=clock,
+            decider_rule=decider_rule,
         )
 
     def publish(self, topic: str, data: Mapping[str, object]) -> None:
         self.events.append((topic, dict(data)))
 
-    def release_check(self, session: Session, row: VersionRow) -> tuple[str, ...]:
-        return () if row.id in self.released else (NOT_RELEASED,)
+    def allow(self, version_id: str) -> None:
+        """It passes its tests, and a person releases it."""
+        self.evaluation.set_gate(version_id, GateStatus.PASSED)
+        gate = self.service.ask_release(version_id)
+        self.service.gates.decide(
+            gate.id, seen=gate.request.digest, approve=True, reason="Better than the last one."
+        )
+
+    def disallow(self, version_id: str) -> None:
+        """Its release ends."""
+        [decision, *_] = self.service.gates.decisions_about(version_id)
+        self.service.gates.end_decision(decision.id, reason="It gave a wrong limit.")
 
     def damage(self, version_id: str) -> None:
         version = self.service.get(version_id)
@@ -96,14 +115,16 @@ class World:
         return self.register(sample_new_version(run_id, line_id))
 
     def register(self, new: NewVersion) -> Version:
+        """Registered and released, unless it cannot be released before somebody signs it."""
         version = self.service.register(new)
-        self.released.add(version.id)
+        with suppress(SignatureMissingError):
+            self.allow(version.id)
         return version
 
     def harness(self) -> Harness:
         return Harness(
             registry=cast(Registry, self.service),
-            allow=self.released.add,
-            disallow=self.released.discard,
+            allow=self.allow,
+            disallow=self.disallow,
             damage=self.damage,
         )

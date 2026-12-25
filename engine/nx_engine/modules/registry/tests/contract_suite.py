@@ -308,6 +308,15 @@ class VersionsSuite:
         harness.disallow(version.id)
         assert not harness.registry.can_serve(version.id).allowed
 
+    def test_a_version_that_goes_back_to_candidate_loses_its_release(
+        self, harness: Harness
+    ) -> None:
+        version = harness.bring_to("run-1", S.CANARY)
+        harness.move(version.id, S.CANDIDATE)
+        assert not harness.registry.can_serve(version.id).allowed
+        with pytest.raises(NotReleasedError):
+            harness.move(version.id, S.LIVE)
+
     def test_a_damaged_version_is_never_served(self, harness: Harness) -> None:
         version = harness.add("run-1")
         harness.damage(version.id)

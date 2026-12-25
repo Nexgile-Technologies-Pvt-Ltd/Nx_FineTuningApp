@@ -139,7 +139,7 @@ def test_numbers_are_kept_apart_by_line_and_never_used_twice(world: World) -> No
 def test_a_version_whose_file_is_missing_is_registered_as_damaged(world: World) -> None:
     new = sample_new_version()
     world.files.lost.add(new.files[0].digest)
-    version = world.register(new)
+    version = world.service.register(new)
     assert version.health is Health.DAMAGED
     assert version.health_reason == "adapter_model.safetensors is missing."
     assert not world.service.can_serve(version.id).allowed

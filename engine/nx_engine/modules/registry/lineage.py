@@ -29,6 +29,7 @@ from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import (
     MAX_LIMIT,
     Direction,
+    GateDecision,
     InvalidCursorError,
     LinkReport,
     NodeKind,
@@ -49,10 +50,12 @@ from nx_engine.contracts.sources import (
 )
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import utc_now
+from nx_engine.modules.registry.gates import decision_of, decisions_about
 from nx_engine.modules.registry.models import (
     DatasetIndexRow,
     DatasetLinkRow,
     DatasetPartRow,
+    DecisionRow,
     LinkCheckRow,
     ScoreRow,
     VersionRow,
@@ -545,6 +548,7 @@ class _Walk:
             for id in list(self.datasets):
                 self._add_teachers(id)
                 self._note_unsourced(id)
+            self._add_decisions()
         else:
             self._forward()
 
@@ -578,6 +582,8 @@ class _Walk:
         elif self.root.kind is NodeKind.EVALUATION:
             self._add_evaluations(ScoreRow.evaluation_id == self.root.id, with_test_sets=False)
         versions = _versions_of(self.session, self.root)
+        if self.root.kind is NodeKind.DECISION:
+            versions += self._decided_about()
         versions += _versions_with(self.session, list(self.datasets))
         for row in _descendants(self.session, versions):
             self._add_version(row, with_origin=False)
@@ -683,6 +689,27 @@ class _Walk:
         index = self.session.get(DatasetIndexRow, dataset_version_id)
         for teacher in [] if index is None else index.teachers:
             self._add_edge(self._add(_teacher_node(teacher)), self.datasets[dataset_version_id])
+
+    def _add_decisions(self) -> None:
+        """Who decided about the versions, the datasets and the teachers (REG-3)."""
+        kinds = (NodeKind.VERSION, NodeKind.DATASET_VERSION, NodeKind.TEACHER)
+        about = {node.id: node for node in [self.root, *self.nodes.values()] if node.kind in kinds}
+        for id, node in about.items():
+            for decision in decisions_about(self.session, id):
+                self._add_edge(self._add(_decision_node(decision)), node)
+
+    def _decided_about(self) -> list[VersionRow]:
+        """Forward from a decision: the versions and datasets that it was about."""
+        row = self.session.get(DecisionRow, self.root.id)
+        subjects = () if row is None else decision_of(row).request.subjects
+        ids = [subject.id for subject in subjects]
+        found = _all(self.session, select(VersionRow).where(VersionRow.id.in_(ids)))
+        for version in found:
+            self._add_edge(self.root, self._add(self._version(version)))
+        for index in (self.session.get(DatasetIndexRow, id) for id in ids):
+            if index is not None:
+                self._add_edge(self.root, self._add_dataset(index.dataset_version_id))
+        return found
 
     def _note_unsourced(self, dataset_version_id: str) -> None:
         row = self.session.get(DatasetIndexRow, dataset_version_id)
@@ -907,6 +934,9 @@ def _stored_node(
                 digest=part.digest,
                 object_version=part.object_version,
             )
+    if kind is NodeKind.DECISION:
+        decision = session.get(DecisionRow, id)
+        return None if decision is None else _decision_node(decision_of(decision))
     if kind is NodeKind.EVALUATION and _has_score(session, ScoreRow.evaluation_id == id):
         return _evaluation_node(id)
     if kind is NodeKind.TEST_SET_VERSION and _has_score(
@@ -926,6 +956,17 @@ def _evaluation_node(id: str) -> TraceNode:
 
 def _test_set_node(id: str) -> TraceNode:
     return TraceNode(kind=NodeKind.TEST_SET_VERSION, id=id, label="Test set version")
+
+
+def _decision_node(decision: GateDecision) -> TraceNode:
+    done = "approved" if decision.is_approved else "refused"
+    return TraceNode(
+        kind=NodeKind.DECISION,
+        id=decision.id,
+        label=f"{decision.request.title}: {done} by {decision.decided_by.name} "
+        f"on {decision.decided_at:%Y-%m-%d}",
+        screen_path=f"/registry/gates/{decision.gate_id}",
+    )
 
 
 def _version_name(row: VersionRow, name_of: Callable[[str], str]) -> str:

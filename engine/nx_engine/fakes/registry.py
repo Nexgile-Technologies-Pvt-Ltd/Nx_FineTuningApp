@@ -527,6 +527,8 @@ class FakeRegistry:
             at=datetime.now(UTC),
         )
         self._update(version.id, status=status, traffic_percent=share, status_changed_at=change.at)
+        if status in (VersionStatus.CANDIDATE, VersionStatus.RETIRED):
+            self._allowed.discard(version.id)
         self.changes.append(change)
         return change
 

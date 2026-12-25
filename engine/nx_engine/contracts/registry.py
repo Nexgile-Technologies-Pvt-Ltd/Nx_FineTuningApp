@@ -932,6 +932,9 @@ class Registry(Protocol):
         version was itself a rollback target, this is a step back, and the replaced
         version becomes a candidate again, so that nobody returns to it by accident.
 
+        A version that becomes a candidate again, or is retired, loses its release. It needs
+        a new decision before it can answer real users again.
+
         ``expected_revision`` is the ``revision`` you saw. With it, a change by somebody
         else in between raises StatusConflictError.
 
