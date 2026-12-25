@@ -1,7 +1,15 @@
 title = "Agent traces"
 owner = "dev170"
-# Set to true when the module works. Until then it adds no route, no table and no menu entry.
-# `uv run nx dev --enable traces` starts it on your computer only.
+# Switched on as soon as the test of `monitoring` in issue 18 fits (asked there).
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security"]
+depends_on = [
+    "catalogue",
+    "curation",
+    "datasets",
+    "llm",
+    "projects",
+    "registry",
+    "router",
+    "security",
+]
