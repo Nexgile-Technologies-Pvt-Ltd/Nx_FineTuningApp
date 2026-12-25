@@ -70,8 +70,8 @@ def catalogue(workspace: object) -> FakeCatalogue:
 
 @pytest.fixture
 def datasets(workspace: object) -> FakeDatasets:
-    fake = registry.get(Datasets)
-    assert isinstance(fake, FakeDatasets)
+    fake = FakeDatasets()
+    registry.current().provide(Datasets, fake)
     return fake
 
 

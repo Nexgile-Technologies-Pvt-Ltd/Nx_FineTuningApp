@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -18,6 +19,8 @@ from nx_engine.contracts.projects import (
 )
 from nx_engine.core import registry
 from nx_engine.core.db import Database
+from nx_engine.core.settings import Settings
+from nx_engine.modules.projects.pipeline import OWNERS
 from nx_engine.modules.projects.service import ProjectsService
 
 from .support import a_line, a_project
@@ -60,6 +63,12 @@ def step(stage: Stage, unit: CountedUnit, start: int, step_id: str = "s", **loss
         start=start,
         losses=[StepLoss(id=name, reason=f"Sample {name}", count=n) for name, n in losses.items()],
     )
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """Only the parts that a test registers count here."""
+    return replace(settings, disable_modules=settings.disable_modules | set(OWNERS.values()))
 
 
 @pytest.fixture
