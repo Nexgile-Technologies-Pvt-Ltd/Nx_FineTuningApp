@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Protocol
+from collections.abc import Mapping
 
 from nx_engine.contracts import training as tr
 from nx_engine.contracts.catalogue import Catalogue, UnknownModelError
@@ -25,8 +23,6 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
 )
 
-TOPIC_RUN_FINISHED = "training.run.finished"
-
 _ROLES = {
     "adapter_model.safetensors": FileRole.ADAPTER,
     "adapters.safetensors": FileRole.ADAPTER,  # The name that MLX-LM uses.
@@ -38,39 +34,12 @@ _ROLES = {
 _ENDED = frozenset({tr.RunState.SUCCEEDED, tr.RunState.FAILED, tr.RunState.CANCELLED})
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ResultFile:
-    """One file of the result of a run, after it was put into ``core.artifacts``."""
-
-    name: str
-    digest: str
-    size_bytes: int
-
-
-class RunSource(Protocol):
-    """The part of ``training`` that the registry needs."""
-
-    def get_run(self, run_id: str) -> tr.Run: ...
-
-    def list_runs(self, line_id: str) -> Sequence[tr.Run]: ...
-
-    def record(self, run_id: str) -> tr.RunRecord | None: ...
-
-    def result_files(self, run_id: str) -> Sequence[ResultFile]:
-        """Empty when the run left nothing that can be used."""
-        ...
-
-    def base_weights_digest(self, run_id: str) -> str | None:
-        """The ``weights_digest`` of the base model that the run loaded."""
-        ...
-
-
 class RunRegistrar:
     def __init__(
         self,
         *,
         registry: Registry,
-        runs: RunSource,
+        runs: tr.Training,
         projects: Projects,
         catalogue: Catalogue,
         datasets: Datasets,
@@ -82,7 +51,7 @@ class RunRegistrar:
         self._datasets = datasets
 
     def on_run_finished(self, data: Mapping[str, object]) -> Version | None:
-        """Handles ``TOPIC_RUN_FINISHED``. Only a run that succeeded registers itself. The
+        """Handles ``training.RUN_FINISHED``. Only a run that succeeded registers itself. The
         same event may arrive any number of times."""
         run = self._runs.get_run(str(data["run_id"]))
         if run.state is not tr.RunState.SUCCEEDED:

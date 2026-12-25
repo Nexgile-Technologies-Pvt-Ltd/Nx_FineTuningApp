@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from datetime import datetime
-from enum import StrEnum
 from typing import Any, BinaryIO, Protocol, cast
 
 from sqlalchemy.orm import Session
@@ -17,11 +16,12 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import GateRequest
 from nx_engine.contracts.security import Actor
+from nx_engine.core.artifacts import FileState
 from nx_engine.core.errors import NotAvailableError
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
-"""``core.db.session`` to change something, or ``core.db.read_session`` to look at it.
-Never open one inside another: SQLite has one writer at a time."""
+"""``core.db.session`` to change something, or ``core.db.read_session`` to look at it. A
+session inside another one joins it, so both are saved together or not at all."""
 
 type Publish = Callable[[str, Mapping[str, object]], None]
 """``core.events.publish(topic, data)``."""
@@ -47,14 +47,8 @@ def one_line(text: str) -> str:
     return line if len(line) <= _MAX_IN_LOG else line[: _MAX_IN_LOG - 1] + "…"
 
 
-class FileState(StrEnum):
-    OK = "ok"
-    MISSING = "missing"
-    CHANGED = "changed"
-
-
 class FileStore(Protocol):
-    """The part of ``core.artifacts`` that the registry uses."""
+    """The part of ``core.artifacts`` that the registry uses. The module itself fits."""
 
     def exists(self, digest: str) -> bool:
         """A quick look. It does not read the content."""
@@ -66,8 +60,20 @@ class FileStore(Protocol):
 
     def open(self, digest: str) -> BinaryIO: ...
 
-    def put(self, stream: BinaryIO, kind: str) -> str:
+    def put(self, stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
         """Stores a file and returns its digest."""
+        ...
+
+    def use(
+        self,
+        digest: str,
+        object_type: str,
+        object_id: str,
+        *,
+        label: str,
+        file_name: str | None = None,
+    ) -> None:
+        """Keeps a file for as long as this object needs it."""
         ...
 
 

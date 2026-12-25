@@ -15,9 +15,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.contracts.evaluation import Evaluation
-from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -82,12 +83,13 @@ from nx_engine.contracts.security import (
     SecurityError,
 )
 from nx_engine.contracts.sources import Sources
-from nx_engine.core import db
+from nx_engine.contracts.training import Training
+from nx_engine.core import artifacts, db
 from nx_engine.core import registry as modules
+from nx_engine.core.artifacts import FileMissingError, FileState
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
-from nx_engine.modules.registry.files import FolderFiles
 from nx_engine.modules.registry.gates import GateService
 from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.models import (
@@ -101,7 +103,6 @@ from nx_engine.modules.registry.models import (
 from nx_engine.modules.registry.ports import (
     Clock,
     DeciderRule,
-    FileState,
     FileStore,
     OpenSession,
     Publish,
@@ -110,6 +111,7 @@ from nx_engine.modules.registry.ports import (
     one_line,
 )
 from nx_engine.modules.registry.releases import Releases
+from nx_engine.modules.registry.runs import RunRegistrar
 from nx_engine.modules.registry.signing import Signer
 
 _log = logging.getLogger(__name__)
@@ -152,7 +154,7 @@ def _make() -> RegistryService:
         projects=later(lambda: modules.get(Projects)),
         datasets=later(lambda: modules.get(Datasets)),
         sources=later(lambda: modules.get(Sources)),
-        files=workspace_files(),
+        files=artifacts,
         audit=later(lambda: modules.get(Security).audit),
         evaluation=later(lambda: modules.get(Evaluation)),
         publish=_publish,
@@ -160,8 +162,15 @@ def _make() -> RegistryService:
     )
 
 
-def workspace_files() -> FileStore:
-    return FolderFiles(lambda: db.current().path.parent / "artifacts")
+def run_registrar() -> RunRegistrar:
+    """Turns ended training runs into versions."""
+    return RunRegistrar(
+        registry=for_workspace(),
+        runs=modules.get(Training),
+        projects=modules.get(Projects),
+        catalogue=modules.get(Catalogue),
+        datasets=modules.get(Datasets),
+    )
 
 
 def _publish(topic: str, data: Mapping[str, object]) -> None:
@@ -241,7 +250,7 @@ class RegistryService:
                     row = session.scalar(select(VersionRow).where(VersionRow.run_id == new.run_id))
                     if row is not None:
                         return _same_run(row, content)
-                    row = self._insert(session, new, line.project_id, content)
+                    row = self._insert(session, new, line, content)
                     version = _version(row)
                 break
             except IntegrityError:
@@ -283,21 +292,20 @@ class RegistryService:
             _log.warning("%s was registered without a signature: %s", version.id, error.code)
 
     def _insert(
-        self, session: Session, new: NewVersion, project_id: str, content: str
+        self, session: Session, new: NewVersion, of_line: ModelLine, content: str
     ) -> VersionRow:
         if new.parent_version_id is not None:
             _load(session, new.parent_version_id)
         line = _lock_line(session, new.line_id)
         if line is None:
-            line = LineRow(line_id=new.line_id, project_id=project_id, last_number=0)
+            line = LineRow(line_id=new.line_id, project_id=of_line.project_id, last_number=0)
             session.add(line)
         line.last_number += 1
-        missing = [f.name for f in new.files if not self._files.exists(f.digest)]
         at = self._clock()
         row = VersionRow(
             id=new_id(),
             line_id=new.line_id,
-            project_id=project_id,
+            project_id=of_line.project_id,
             number=line.last_number,
             run_id=new.run_id,
             content_digest=content,
@@ -320,8 +328,7 @@ class RegistryService:
             teachers=[asdict(teacher) for teacher in new.teachers],
             precision=new.precision,
             note=new.note,
-            health=Health.DAMAGED if missing else Health.OK,
-            health_reason=_missing_reason(missing) if missing else None,
+            health=Health.OK,
             files=[
                 FileRow(
                     position=n, name=f.name, digest=f.digest, size_bytes=f.size_bytes, role=f.role
@@ -340,6 +347,9 @@ class RegistryService:
         )
         session.add(row)
         session.flush()
+        if missing := self._keep_files(row, of_line.name):
+            row.health = Health.DAMAGED
+            row.health_reason = _missing_reason(missing)
         self._record(
             session,
             "registry.version_registered",
@@ -355,6 +365,25 @@ class RegistryService:
             },
         )
         return row
+
+    def _keep_files(self, row: VersionRow, line_name: str) -> list[str]:
+        """Tells the file store that this version needs its files. Returns the names of files
+        that are not there."""
+        missing = []
+        for file in row.files:
+            try:
+                if not self._files.exists(file.digest):
+                    raise FileMissingError(file.digest)
+                self._files.use(
+                    file.digest,
+                    "registry.version",
+                    row.id,
+                    label=f"{line_name}, v{row.number}",
+                    file_name=file.name,
+                )
+            except FileMissingError:
+                missing.append(file.name)
+        return missing
 
     # Read
 

@@ -18,6 +18,7 @@ from nx_engine.core.types import ContractModel, Id, Page
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.registry import api_gates, views
 from nx_engine.modules.registry.api_gates import Reason, ReasonRequest, real_registry
+from nx_engine.modules.registry.service import run_registrar
 
 router = APIRouter()
 router.include_router(api_gates.router)
@@ -114,6 +115,15 @@ def accept_import(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
     service = _service()
     service.signer.accept_import(version_id, reason=body.reason)
     return views.detail(service, version_id)
+
+
+@router.post("/runs/{run_id}/version", openapi_extra={"x-audit": ["registry.version_registered"]})
+def register_run(run_id: Id, body: ReasonRequest) -> views.VersionDetail:
+    """Make a version from a training run that ended. A run that succeeded gets one by itself.
+    This is for a run that failed or was cancelled, and left a checkpoint. The reason is shown
+    on the page of the version."""
+    version = run_registrar().register_by_hand(run_id, body.reason)
+    return views.detail(_service(), version.id)
 
 
 @router.get("/keys")

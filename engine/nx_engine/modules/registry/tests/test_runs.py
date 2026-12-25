@@ -16,18 +16,25 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
     VersionStatus,
 )
-from nx_engine.contracts.training import BaseModelRef, DatasetRef, Precision, RunSpec, StartFrom
+from nx_engine.contracts.training import (
+    BaseModelRef,
+    DatasetRef,
+    Precision,
+    ResultFile,
+    RunSpec,
+    StartFrom,
+)
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, FakeCatalogue
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, FakeDatasets
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, SAMPLE_PROJECT_ID, sample_digest
 from nx_engine.fakes.training import FakeTraining, Scenario, sample_spec
-from nx_engine.modules.registry.runs import ResultFile, RunRegistrar
+from nx_engine.modules.registry.runs import RunRegistrar
 
 from .support import World
 
 
 class SampleRuns(FakeTraining):
-    """The fake of ``training``, with the three calls that it does not have yet."""
+    """The fake of ``training``, with datasets and files that the other fakes know."""
 
     def __init__(self) -> None:
         super().__init__(speed=1e9)

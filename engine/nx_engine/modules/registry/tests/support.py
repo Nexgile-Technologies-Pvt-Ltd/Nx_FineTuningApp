@@ -11,6 +11,7 @@ from typing import BinaryIO, cast
 
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.registry import NewVersion, Registry, SignatureMissingError, Version
+from nx_engine.core.artifacts import FileState
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.datasets import FakeDatasets
@@ -20,7 +21,7 @@ from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.registry.models import Base
-from nx_engine.modules.registry.ports import Clock, DeciderRule, FileState, anyone_may_decide
+from nx_engine.modules.registry.ports import Clock, DeciderRule, anyone_may_decide
 from nx_engine.modules.registry.service import RegistryService
 
 from .contract_suite import Harness
@@ -33,6 +34,7 @@ class MemoryFiles:
         self.content: dict[str, bytes] = {}
         self.lost: set[str] = set()
         self.changed: set[str] = set()
+        self.uses: list[tuple[str, str, str, str]] = []
 
     def exists(self, digest: str) -> bool:
         return digest not in self.lost
@@ -45,7 +47,18 @@ class MemoryFiles:
     def open(self, digest: str) -> BinaryIO:
         return BytesIO(self.content[digest])
 
-    def put(self, stream: BinaryIO, kind: str) -> str:
+    def use(
+        self,
+        digest: str,
+        object_type: str,
+        object_id: str,
+        *,
+        label: str,
+        file_name: str | None = None,
+    ) -> None:
+        self.uses.append((digest, object_type, object_id, label))
+
+    def put(self, stream: BinaryIO, kind: str, *, size: int | None = None) -> str:
         data = stream.read()
         digest = hashlib.sha256(data).hexdigest()
         self.content[digest] = data

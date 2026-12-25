@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
@@ -25,15 +26,19 @@ from nx_engine.contracts.registry import (
     Version,
     VersionStatus,
 )
-from nx_engine.core import db
+from nx_engine.contracts.training import ResultFile, Run, RunState, Training
+from nx_engine.core import artifacts, host
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
-from nx_engine.modules.registry.service import RegistryService, workspace_files
+from nx_engine.fakes.training import Scenario
+from nx_engine.modules.registry.service import RegistryService
 from nx_engine.modules.registry.views import trace_csv
+
+from .test_runs import SampleRuns
 
 V = "/api/v1/registry/versions"
 KEYS = "/api/v1/registry/keys"
@@ -56,9 +61,28 @@ def with_files(new: NewVersion) -> NewVersion:
     files = []
     for file in new.files:
         content = f"{new.run_id}, {file.name}".encode()
-        digest = workspace_files().put(BytesIO(content), "weights")
+        digest = artifacts.put(BytesIO(content), "weights")
         files.append(replace(file, digest=digest, size_bytes=len(content)))
     return replace(new, files=files)
+
+
+class StoredRuns(SampleRuns):
+    """Puts the files of a run into the workspace, as the real ``training`` does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.states: dict[str, RunState] = {}
+
+    def get_run(self, run_id: str) -> Run:
+        run = super().get_run(run_id)
+        return run.model_copy(update={"state": self.states.get(run_id, run.state)})
+
+    def result_files(self, run_id: str) -> Sequence[ResultFile]:
+        stored = []
+        for file in super().result_files(run_id):
+            digest = artifacts.put(BytesIO(f"{run_id} {file.name}".encode()), "weights")
+            stored.append(file.model_copy(update={"digest": f"sha256:{digest}"}))
+        return stored
 
 
 def pass_the_gate(version_id: str) -> None:
@@ -198,11 +222,19 @@ def test_a_version_that_did_not_pass_its_tests_says_so(
 
 def test_a_lost_file_marks_the_version_as_damaged(client: TestClient, version: Version) -> None:
     lost = version.files[0].digest
-    next(db.current().path.parent.rglob(lost)).unlink()
+    next(host.workspace().artifacts.rglob(lost)).unlink()
     body = client.post(f"{V}/{version.id}/check").json()
     assert body["health"] == "damaged"
     assert version.files[0].name in body["health_reason"]
     assert body["can_serve"] is False
+
+
+def test_the_files_of_a_version_are_kept(client: TestClient, version: Version) -> None:
+    for file in version.files:
+        [use] = artifacts.users(file.digest)
+        assert (use.label, use.file_name) == ("Sample: Claims triage, v1", file.name)
+        with pytest.raises(artifacts.FileInUseError, match="Claims triage, v1"):
+            artifacts.delete(file.digest)
 
 
 def test_the_datasets_of_a_version_are_held(client: TestClient, version: Version) -> None:
@@ -240,13 +272,27 @@ def test_a_file_changed_on_the_disk_is_never_loaded(
     pass_the_gate(version.id)
     permit = service.check_load(version.id, purpose, base_digest=version.base.digest)
     assert permit.files == version.files
-    adapter = next(db.current().path.parent.rglob(version.files[0].digest))
+    adapter = next(host.workspace().artifacts.rglob(version.files[0].digest))
     content = bytearray(adapter.read_bytes())
     content[0] ^= 1
     adapter.write_bytes(content)
     with pytest.raises(FileChangedError, match=r"adapter_model\.safetensors is changed"):
         service.check_load(version.id, purpose, base_digest=version.base.digest)
     assert client.get(f"{V}/{version.id}").json()["health"] == "damaged"
+
+
+def test_a_cancelled_run_becomes_a_version_by_hand(client: TestClient) -> None:
+    runs = StoredRuns()
+    modules.current().provide(Training, runs)
+    run_id = runs.finish(Scenario.HEALTHY)
+    runs.states[run_id] = RunState.CANCELLED
+    path = f"/api/v1/registry/runs/{run_id}/version"
+    assert client.post(path, json={"reason": " "}).status_code == 422
+    body = client.post(path, json={"reason": "The loss was already flat."}).json()
+    assert (body["origin"], body["status"]) == ("failed_run", "candidate")
+    assert body["note"] == "The loss was already flat."
+    assert (body["health"], body["signature"]["state"]) == ("ok", "signed")
+    assert client.post(path, json={"reason": "Once more."}).json()["id"] == body["id"]
 
 
 # Lineage
