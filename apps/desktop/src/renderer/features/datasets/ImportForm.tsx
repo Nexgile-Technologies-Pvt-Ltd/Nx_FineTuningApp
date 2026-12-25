@@ -61,7 +61,6 @@ function RecordText({ record }: { record: SampleRecord }) {
     <dl className="ds-pairs">
       {parts.map(({ who, message }, index) => (
         // The messages of a record never change their order.
-        // biome-ignore lint/suspicious/noArrayIndexKey: two messages can be the same
         <div key={index}>
           <dt>{message.learn ? who : `${who}, only as context`}</dt>
           <dd dir="auto">{messageText(message)}</dd>
@@ -245,7 +244,9 @@ export function ImportForm(props: {
       {seen && seen.columns.length > 0 && (
         <fieldset className="nx-field nx-fieldset">
           <legend className="nx-label">What the columns hold</legend>
-          <div className="nx-hint">The app does not know these names, so please check its guess.</div>
+          <div className="nx-hint">
+            The app does not know these names, so please check its guess.
+          </div>
           <div className="ds-choices">
             {COLUMNS.map(([name, label]) => (
               <SelectField

@@ -1,6 +1,15 @@
 /** The words for every state. One place, so that a state has the same name on each screen. */
 import { StatusLabel } from '@nexgile/ui';
-import type { ExportFormat, FilePreview, Message, QuestionKind, Row, Run, Side, Version } from './api';
+import type {
+  ExportFormat,
+  FilePreview,
+  Message,
+  QuestionKind,
+  Row,
+  Run,
+  Side,
+  Version,
+} from './api';
 
 export const SIDE: Record<Side, string> = {
   train: 'Training',
