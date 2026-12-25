@@ -91,8 +91,8 @@ export function Chart<Data>({ chart, data }: ChartProps<Data>) {
     const created = new Date();
     const content = await files(created)[kind]();
     const name = `${chart.id}-${created.toISOString().slice(0, 10)}.${kind}`;
-    await (services.saveFile ?? downloadFile)(name, content);
-    return `Saved ${name}.`;
+    const saved = await (services.saveFile ?? downloadFile)(name, content);
+    return saved ? `Saved ${name}.` : 'Nothing was saved.';
   }
 
   async function attach() {

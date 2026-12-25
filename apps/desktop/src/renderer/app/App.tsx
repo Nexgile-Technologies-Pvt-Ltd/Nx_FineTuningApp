@@ -1,92 +1,202 @@
-/** The app frame: menu, sample-data notice and the open screen. Owner: dev168 (epic E04). */
+/** The app frame: menu, project, search, jobs and the open screen. Owner: dev168 (epic E04). */
 import { type Schemas, unwrap } from '@nexgile/api-client';
-import { EmptyState, Load, SampleDataNotice, useRequest } from '@nexgile/ui';
-import { useState } from 'react';
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Load,
+  type Loadable,
+  toProblem,
+  useRequest,
+} from '@nexgile/ui';
+import { ChartServicesProvider } from '@nexgile/ui/charts';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createHashRouter,
-  NavLink,
-  Outlet,
+  type RouteObject,
   RouterProvider,
+  useNavigate,
   useParams,
+  useRouteError,
   useSearchParams,
 } from 'react-router';
+import type { EngineState } from '../../preload/contract';
 import { engine } from './engine';
+import { EngineStart, useEngineState } from './engine-state';
 import type { Feature, FeatureRoute } from './feature';
 import { allFeatures } from './features';
+import type { JobSource } from './JobTray';
+import { Layout } from './Layout';
+import { OpenProjectProvider, type ProjectChoice, useOpenProject } from './projects';
+import { SettingsScreen } from './SettingsScreen';
+import { saveFile } from './save-file';
+import { menuEntries } from './SideMenu';
+import { startTheme } from './theme';
+import './frame.css';
+
+startTheme();
 
 type Status = Schemas['CoreStatus'];
 
+const CHART_SERVICES = { saveFile };
+
 export function App() {
+  const state = useEngineState();
+  const [started, setStarted] = useState(state.status === 'ready');
+  if (!started && state.status === 'ready') setStarted(true);
+  return started ? <Started engineState={state} /> : <EngineStart state={state} />;
+}
+
+function Started({ engineState }: { engineState: EngineState }) {
   const status = useRequest((signal) => unwrap(engine.GET('/api/v1/core/status', { signal })), []);
+  const { reload } = status as { reload?: () => void };
+  const wasReady = useRef(true);
+  useEffect(() => {
+    const ready = engineState.status === 'ready';
+    // After an update, the engine may come back with other modules.
+    if (ready && !wasReady.current) reload?.();
+    wasReady.current = ready;
+  }, [engineState.status, reload]);
+  if (status.status !== 'ready') {
+    return (
+      <main className="app-start">
+        <Load state={status} loadingLabel="Starting the engine">
+          {() => null}
+        </Load>
+      </main>
+    );
+  }
+  return <Frame status={status.data} engineState={engineState} />;
+}
+
+/** What the frame needs while it is open. The router itself is made only once. */
+interface FrameState {
+  status: Status;
+  engineState: EngineState;
+  features: readonly Feature[];
+  jobs: JobSource | null;
+  projects: Loadable<readonly ProjectChoice[]> | null;
+}
+
+const FrameContext = createContext<FrameState | null>(null);
+
+function useFrame(): FrameState {
+  const frame = useContext(FrameContext);
+  if (!frame) throw new Error('This part belongs inside the app frame.');
+  return frame;
+}
+
+function Frame({ status, engineState }: { status: Status; engineState: EngineState }) {
+  // A module that is switched off in its `module.toml` has no routes in the engine either.
+  const names = status.modules.filter((it) => it.source === 'real').map((it) => it.name);
+  const key = names.join();
+  const features = useMemo(() => {
+    const on = new Set(key.split(','));
+    return allFeatures.filter((feature) => on.has(feature.module));
+  }, [key]);
+  const router = useMemo(() => createHashRouter(frameRoutes(features)), [features]);
   return (
-    <Load state={status} loadingLabel="Starting the engine">
-      {(data) => <Frame status={data} />}
-    </Load>
+    <FrameProvider state={{ status, engineState, features, jobs: null, projects: null }}>
+      <RouterProvider router={router} />
+    </FrameProvider>
   );
 }
 
-function Frame({ status }: { status: Status }) {
-  const [router] = useState(() => createRouter(status));
-  return <RouterProvider router={router} />;
+/** Everything around the router. Tests use it with made-up modules. */
+export function FrameProvider(props: { state: FrameState; children: React.ReactNode }) {
+  return (
+    <FrameContext value={props.state}>
+      <OpenProjectProvider projects={props.state.projects}>
+        <ChartServicesProvider services={CHART_SERVICES}>{props.children}</ChartServicesProvider>
+      </OpenProjectProvider>
+    </FrameContext>
+  );
 }
 
-function createRouter(status: Status) {
-  // A module that is switched off in its `module.toml` has no routes in the engine either.
-  const on = new Set(status.modules.filter((it) => it.source === 'real').map((it) => it.name));
-  const features = allFeatures.filter((feature) => on.has(feature.module));
+export function frameRoutes(features: readonly Feature[]): RouteObject[] {
   const routes = features.flatMap((feature) => feature.routes);
-  const [home] = routes;
-  return createHashRouter([
+  // Until the home screen is there, the app opens with the first entry of the menu.
+  const [first] = menuEntries(features);
+  const home =
+    routes.find((route) => route.path === '/') ??
+    routes.find((route) => route.path === first?.path);
+  const screens = routes.map((route) => ({
+    path: route.path,
+    handle: { title: route.title },
+    element: <Screen route={route} />,
+    errorElement: <ScreenFailed />,
+  }));
+  return [
     {
-      element: <Layout features={features} sampleDataFrom={status.sample_data_from} />,
+      element: <FrameLayout />,
       children: [
-        { index: true, element: home ? <Screen route={home} /> : <Nothing /> },
-        ...routes.map((route) => ({ path: route.path, element: <Screen route={route} /> })),
-        { path: '*', element: <Nothing /> },
+        ...screens,
+        ...(home && home.path !== '/'
+          ? [
+              {
+                index: true,
+                handle: { title: home.title },
+                element: <Screen route={home} />,
+                errorElement: <ScreenFailed />,
+              },
+            ]
+          : []),
+        { path: '/settings', handle: { title: 'Settings' }, element: <Settings /> },
+        { path: '*', handle: { title: 'Not found' }, element: <NotFound /> },
       ],
     },
-  ]);
+  ];
+}
+
+function FrameLayout() {
+  const { status, engineState, features, jobs } = useFrame();
+  return (
+    <Layout
+      features={features}
+      sampleDataFrom={status.sample_data_from}
+      engineState={engineState}
+      jobs={jobs}
+    />
+  );
+}
+
+function Settings() {
+  return <SettingsScreen status={useFrame().status} />;
 }
 
 function Screen({ route }: { route: FeatureRoute }) {
   const params = useParams() as Record<string, string>;
   const [query] = useSearchParams();
-  return <route.screen params={params} query={query} />;
+  const { projectId: last, open } = useOpenProject();
+  const asked = query.get('project');
+  useEffect(() => {
+    if (asked) open(asked);
+  }, [asked, open]);
+  const projectId = asked ?? last;
+  // Another project gives a new screen, so nothing of the old one stays in its state.
+  return <route.screen key={projectId} params={params} query={query} projectId={projectId} />;
 }
 
-function Layout({
-  features,
-  sampleDataFrom,
-}: {
-  features: readonly Feature[];
-  sampleDataFrom: string[];
-}) {
-  const menu = features
-    .flatMap((feature) => feature.menu ?? [])
-    .sort((a, b) => (a.order ?? 50) - (b.order ?? 50));
+/** One broken screen must not take the menu and the other screens with it. */
+function ScreenFailed() {
+  const navigate = useNavigate();
+  const error = useRouteError();
+  const problem = {
+    ...toProblem(error),
+    detail: 'This screen has stopped because of a mistake in the app.',
+    next_step: 'Your saved data is not affected. Open the screen again.',
+  };
+  return <ErrorState problem={problem} onRetry={() => void navigate(0)} />;
+}
+
+function NotFound() {
+  const navigate = useNavigate();
   return (
-    <>
-      {sampleDataFrom.length > 0 && (
-        <SampleDataNotice>
-          These parts are not built yet and give made-up data: {sampleDataFrom.join(', ')}.
-        </SampleDataNotice>
-      )}
-      <nav aria-label="Main">
-        <ul>
-          {menu.map((entry) => (
-            <li key={entry.path}>
-              <NavLink to={entry.path}>{entry.label}</NavLink>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <main>
-        <Outlet />
-      </main>
-    </>
+    <EmptyState
+      title="There is no such screen"
+      action={<Button onClick={() => void navigate('/')}>Go to the start</Button>}
+    >
+      The part of the app that this link belongs to may be switched off.
+    </EmptyState>
   );
-}
-
-function Nothing() {
-  return <EmptyState title="There is nothing here yet" />;
 }

@@ -1,0 +1,299 @@
+/* The frame around the screens. The screens use the components of @nexgile/ui. */
+
+html {
+  /* The bar at the top stays. What gets the focus must not end up behind it. */
+  scroll-padding-block-start: 5rem;
+}
+
+.app {
+  display: grid;
+  grid-template:
+    'top top' auto
+    'side main' 1fr / 14rem minmax(0, 1fr);
+  min-block-size: 100vh;
+}
+
+.app-start {
+  display: grid;
+  align-content: center;
+  gap: var(--nx-4);
+  max-inline-size: 40rem;
+  min-block-size: 100vh;
+  margin-inline: auto;
+  padding: var(--nx-5);
+}
+
+.app-skip.app-skip {
+  position: fixed;
+  z-index: 30;
+  inset-block-start: var(--nx-2);
+  inset-inline-start: var(--nx-2);
+}
+
+.app-skip:not(:focus) {
+  inline-size: 1px;
+  block-size: 1px;
+  min-block-size: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+}
+
+.app-top {
+  position: sticky;
+  z-index: 20;
+  inset-block-start: 0;
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: var(--nx-3);
+  padding: var(--nx-2) var(--nx-4);
+  border-block-end: var(--nx-line-width) solid var(--nx-line);
+  background: var(--nx-page);
+}
+
+.app-menu-button.app-menu-button {
+  display: none;
+}
+
+.app-project {
+  flex: 0 1 14rem;
+  min-inline-size: 8rem;
+  color: var(--nx-text-2);
+}
+
+/* Search -------------------------------------------------------------------- */
+
+.app-search {
+  position: relative;
+  flex: 0 1 28rem;
+  min-inline-size: 8rem;
+  margin-inline: auto;
+}
+
+.app-search > .nx-icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0.625rem;
+  translate: 0 -50%;
+  color: var(--nx-text-2);
+  pointer-events: none;
+}
+
+.app-search input {
+  inline-size: 100%;
+  min-block-size: 2.25rem;
+  padding: 0.25rem 0.625rem 0.25rem 2rem;
+  border: var(--nx-line-width) solid var(--nx-control-line);
+  border-radius: var(--nx-radius-s);
+  background: var(--nx-surface);
+}
+
+[dir='rtl'] .app-search input {
+  padding-inline: 2rem 0.625rem;
+}
+
+.app-search input::placeholder {
+  color: var(--nx-text-2);
+  opacity: 1;
+}
+
+.app-search-found {
+  position: absolute;
+  inset-block-start: calc(100% + 0.25rem);
+  inset-inline: 0;
+  max-block-size: 70vh;
+  overflow-y: auto;
+  padding: var(--nx-1);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+  background: var(--nx-raised);
+  box-shadow: var(--nx-shadow);
+}
+
+.app-search-found[hidden] {
+  display: none;
+}
+
+.app-search-found p,
+.app-search-kind {
+  padding: var(--nx-1) var(--nx-2);
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+}
+
+.app-search-hit {
+  display: grid;
+  gap: 0 var(--nx-3);
+  padding: var(--nx-2);
+  border-radius: 0.25rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.app-search-hit > span {
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+}
+
+.app-search-hit:hover {
+  background: var(--nx-hover);
+}
+
+.app-search-hit[aria-selected='true'] {
+  background: var(--nx-accent-soft);
+  outline: var(--nx-focus-width) solid var(--nx-focus);
+  outline-offset: calc(-1 * var(--nx-focus-width));
+}
+
+/* Menu ---------------------------------------------------------------------- */
+
+.app-side {
+  position: sticky;
+  inset-block-start: 3.5rem;
+  grid-area: side;
+  align-self: start;
+  display: grid;
+  align-content: start;
+  gap: var(--nx-4);
+  max-block-size: calc(100vh - 3.5rem);
+  overflow-y: auto;
+  padding: var(--nx-4) var(--nx-2);
+}
+
+.app-side h2 {
+  padding-inline: var(--nx-2);
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+  font-weight: 500;
+}
+
+.app-side ul {
+  display: grid;
+  gap: 1px;
+  margin-block-start: var(--nx-1);
+  padding: 0;
+  list-style: none;
+}
+
+.app-side a {
+  display: flex;
+  align-items: start;
+  gap: var(--nx-2);
+  padding: 0.375rem var(--nx-2);
+  border-inline-start: 3px solid transparent;
+  border-radius: 0.25rem;
+  color: var(--nx-text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.app-side a .nx-icon {
+  margin-block-start: 0.15em;
+}
+
+.app-side a:hover {
+  background: var(--nx-hover);
+}
+
+.app-side a:focus-visible {
+  outline-offset: calc(-1 * var(--nx-focus-width));
+}
+
+.app-side a[aria-current='page'] {
+  border-inline-start-color: var(--nx-accent);
+  background: var(--nx-hover);
+  font-weight: 600;
+}
+
+/* Screen -------------------------------------------------------------------- */
+
+.app-main {
+  grid-area: main;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--nx-4);
+  max-inline-size: 90rem;
+  padding: var(--nx-4) var(--nx-5) var(--nx-7);
+}
+
+.app-main:focus {
+  outline: none;
+}
+
+.app-main:focus-visible {
+  outline: var(--nx-focus-width) solid var(--nx-focus);
+  outline-offset: calc(-1 * var(--nx-focus-width));
+}
+
+/* Jobs ---------------------------------------------------------------------- */
+
+.app-jobs {
+  display: grid;
+  gap: var(--nx-4);
+  padding: 0;
+  list-style: none;
+}
+
+.app-jobs > li {
+  display: grid;
+  gap: var(--nx-2);
+  padding-block-end: var(--nx-4);
+  border-block-end: var(--nx-line-width) solid var(--nx-line);
+}
+
+.app-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--nx-2);
+}
+
+/* A narrow window, or a zoom ------------------------------------------------- */
+
+@media (max-width: 56rem) {
+  .app {
+    grid-template: 'top' auto 'main' 1fr / minmax(0, 1fr);
+  }
+
+  .app-top {
+    flex-wrap: wrap;
+  }
+
+  .app-menu-button.app-menu-button {
+    display: inline-flex;
+  }
+
+  .app-side {
+    position: fixed;
+    z-index: 25;
+    inset-block: 3.5rem 0;
+    inset-inline-start: 0;
+    display: none;
+    inline-size: min(18rem, 90vw);
+    border-inline-end: var(--nx-line-width) solid var(--nx-line);
+    background: var(--nx-raised);
+    box-shadow: var(--nx-shadow);
+  }
+
+  .app-side-open {
+    display: grid;
+  }
+
+  .app-main {
+    padding-inline: var(--nx-4);
+  }
+}
+
+/* A low window: the bar would take too much of it. */
+@media (max-height: 30rem) {
+  html {
+    scroll-padding-block-start: var(--nx-4);
+  }
+
+  .app-top {
+    position: relative;
+  }
+}

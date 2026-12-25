@@ -12,8 +12,11 @@ export interface ChartAttachment {
 
 /** What a chart cannot do by itself. The app frame and the screens provide it. */
 export interface ChartServices {
-  /** Saves a file. Left out, the browser's own download is used. */
-  saveFile?: (name: string, content: Blob) => void | Promise<void>;
+  /**
+   * Saves a file. Left out, the browser's own download is used. Answers `false`
+   * when the user changed their mind and nothing was saved.
+   */
+  saveFile?: (name: string, content: Blob) => Promise<boolean>;
   /** Adds the chart to the evidence pack of the model version on the screen. */
   attach?: (attachment: ChartAttachment) => Promise<void>;
 }
@@ -32,7 +35,7 @@ export function useChartServices(): ChartServices {
   return useContext(ServicesContext);
 }
 
-export function downloadFile(name: string, content: Blob): void {
+export async function downloadFile(name: string, content: Blob): Promise<boolean> {
   const url = URL.createObjectURL(content);
   const link = document.createElement('a');
   link.href = url;
@@ -40,4 +43,5 @@ export function downloadFile(name: string, content: Blob): void {
   link.click();
   // The browser needs the address until it has started to read.
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return true;
 }

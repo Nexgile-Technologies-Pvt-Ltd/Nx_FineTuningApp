@@ -147,6 +147,8 @@ export interface ConfirmDialogProps {
   children: ReactNode;
   /** The action in words, never "OK" or "Yes". */
   confirmLabel: string;
+  /** "Cancel" when left out. Say more when that word could be misread: "Keep editing". */
+  cancelLabel?: string;
   danger?: boolean;
   /** The user has to type this name first. Use it only when something is lost for good. */
   typeToConfirm?: string;
@@ -155,7 +157,8 @@ export interface ConfirmDialogProps {
 }
 
 function ConfirmBody(props: ConfirmDialogProps) {
-  const { title, children, confirmLabel, danger, typeToConfirm, onConfirm, onClose } = props;
+  const { title, children, confirmLabel, cancelLabel = 'Cancel', danger } = props;
+  const { typeToConfirm, onConfirm, onClose } = props;
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -183,7 +186,7 @@ function ConfirmBody(props: ConfirmDialogProps) {
       footer={
         <>
           <Button data-autofocus={typeToConfirm === undefined || undefined} onClick={onClose}>
-            Cancel
+            {cancelLabel}
           </Button>
           <Button
             variant={danger ? 'danger' : 'primary'}

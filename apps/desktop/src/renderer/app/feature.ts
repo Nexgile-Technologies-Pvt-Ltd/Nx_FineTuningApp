@@ -53,6 +53,7 @@ export interface FeatureRoute {
   /**
    * Starts with a slash. A part that starts with a colon is a parameter:
    * "/datasets/:id". Start with your module's name, so that paths never clash.
+   * Only the home screen has the path "/".
    */
   path: string;
   /** For the window title. The screen shows its own `PageHeader`. */
@@ -65,6 +66,17 @@ export interface ScreenProps {
   params: Readonly<Record<string, string>>;
   /** What comes after the question mark. */
   query: URLSearchParams;
+  /**
+   * The project that is open, or null when there is none yet. Show and search
+   * only things of this project. When the user opens another project, your
+   * screen starts again from nothing, so no list of the old one can stay.
+   *
+   * A link to something in another project carries `?project=<id>`. The frame
+   * then opens that project.
+   *
+   * The frame always passes it. It is optional only for your own tests.
+   */
+  projectId?: string | null;
 }
 
 export interface SearchScope {
