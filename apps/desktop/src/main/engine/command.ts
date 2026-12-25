@@ -51,7 +51,7 @@ export function engineEnvironment(env: NodeJS.ProcessEnv): Record<string, string
 export function pythonInside(engineFolder: string, platform: NodeJS.Platform): string {
   return platform === 'win32'
     ? path.join(engineFolder, 'python', 'python.exe')
-    : path.join(engineFolder, 'python', 'bin', 'python3');
+    : path.join(engineFolder, 'python', 'bin', 'python3.12');
 }
 
 export interface CommandOptions {

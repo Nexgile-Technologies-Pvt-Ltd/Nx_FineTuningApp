@@ -45,6 +45,29 @@ export function spawnProblem(
   };
 }
 
+/** What Python says when the system refuses to load one of its libraries. */
+const REFUSED_LIBRARY =
+  /DLL load failed|blocked by (?:group|your|an) |failed to map segment|code signature|library load disallowed/i;
+
+export const namesRefusedLibrary = (line: string): boolean => REFUSED_LIBRARY.test(line);
+
+/** One of the engine's files is gone or was changed, which `files.ts` found out. */
+export function damagedFileProblem(file: string, state: 'missing' | 'changed'): StartProblem {
+  if (state === 'missing') {
+    return spawnProblem(
+      Object.assign(new Error('missing'), { code: 'ENOENT' }),
+      file,
+      process.platform,
+    );
+  }
+  return {
+    status: 500,
+    code: 'engine_file_changed',
+    detail: `A file of the app is not as it was installed: ${file}`,
+    next_step: 'Install the app again. Your workspaces stay.',
+  };
+}
+
 export function exitProblem(code: number | null, signal: NodeJS.Signals | null): StartProblem {
   const how = signal
     ? `was stopped by the system (${signal})`

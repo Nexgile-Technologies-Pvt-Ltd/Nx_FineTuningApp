@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -131,6 +132,44 @@ describe('starting', () => {
       code: 'engine_file_missing',
       detail: expect.stringContaining(missing),
     });
+  });
+
+  it.runIf(process.platform !== 'win32')('explains a file that may not run', async () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), 'nx-blocked-')), 'python3.12');
+    writeFileSync(file, '', { mode: 0o644 });
+    const fake = make(
+      'normal',
+      {},
+      { command: () => ({ file, args: [], cwd: tmpdir(), env: {} }) },
+    );
+    fake.engine.start();
+    const { problem } = await fake.reached('failed');
+    expect(problem).toMatchObject({
+      code: 'engine_blocked',
+      detail: expect.stringContaining(file),
+    });
+    expect(problem?.steps?.join()).toContain('for the whole computer');
+  });
+
+  it('explains a library that the system refuses to load', async () => {
+    const line = 'ImportError: DLL load failed while importing x: blocked by group policy.';
+    const script = `console.error(${JSON.stringify(line)}); process.exit(1)`;
+    const command = () => ({
+      file: process.execPath,
+      args: ['-e', script],
+      cwd: tmpdir(),
+      env: { SystemRoot: process.env['SystemRoot'] ?? '' },
+    });
+    const fake = make('normal', {}, { command });
+    fake.engine.start();
+    expect((await fake.reached('failed')).problem?.code).toBe('engine_blocked');
+  });
+
+  it('looks for a missing file before it gives up', async () => {
+    const found = { status: 500, code: 'engine_file_missing', detail: 'x', next_step: 'y' };
+    const fake = make('exits', {}, { diagnose: () => Promise.resolve(found) });
+    fake.engine.start();
+    expect((await fake.reached('failed')).problem).toEqual(found);
   });
 
   it('does not mix the files of two versions', async () => {

@@ -12,6 +12,7 @@ import { detectCapabilities, type Capabilities } from './capabilities';
 import { AttachedEngine } from './engine/attached';
 import { EngineClient } from './engine/client';
 import { engineCommand, readEngineBuild } from './engine/command';
+import { findDamagedFile } from './engine/files';
 import type { EngineLink } from './engine/link';
 import { mixedVersionProblem } from './engine/problems';
 import { cleanEngineLine } from './engine/stderr';
@@ -120,6 +121,7 @@ async function main(): Promise<void> {
       if (clean !== null) log.write('engine', clean);
     },
     onNote: note,
+    diagnose: () => findDamagedFile(path.join(process.resourcesPath, 'engine')),
   });
 
   // `nx dev` runs the engine itself, so that a change of the screens does not restart it.

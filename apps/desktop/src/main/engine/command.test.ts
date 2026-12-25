@@ -17,7 +17,7 @@ const base = {
 describe('the command that starts the engine', () => {
   it('uses the Python inside the app, cut off from any other Python', () => {
     const command = engineCommand({ ...base, env: {} });
-    expect(command.file).toBe(path.join('/opt/app', 'engine', 'python', 'bin', 'python3'));
+    expect(command.file).toBe(path.join('/opt/app', 'engine', 'python', 'bin', 'python3.12'));
     expect(command.args).toEqual([
       '-I',
       '-B',

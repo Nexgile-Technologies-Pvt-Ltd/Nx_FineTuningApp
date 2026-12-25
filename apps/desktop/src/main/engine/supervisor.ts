@@ -4,11 +4,18 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
+import path from 'node:path';
 
 import type { EngineState, Problem } from '../../preload/contract';
 import type { EngineCommand } from './command';
 import type { EngineAddress, EngineLink } from './link';
-import { exitProblem, silentProblem, spawnProblem, type StartProblem } from './problems';
+import {
+  exitProblem,
+  namesRefusedLibrary,
+  silentProblem,
+  spawnProblem,
+  type StartProblem,
+} from './problems';
 import { helloLine, lineReader, parseEngineLine, PROTOCOL, shutdownLine } from './protocol';
 
 export const HEALTH_PATH = '/api/v1/core/health';
@@ -47,6 +54,8 @@ export interface SupervisorOptions {
   timing?: Partial<Timing>;
   /** A line of the engine's standard error. */
   onLog(line: string): void;
+  /** Looks for the cause of a failed start, for example a file that a virus scanner took away. */
+  diagnose?(): Promise<StartProblem | null>;
   /** What happened, for the app's own log. It never holds the token. */
   onNote(note: string): void;
 }
@@ -62,6 +71,8 @@ interface Run {
   child: ChildProcess;
   token: string;
   address: EngineAddress | null;
+  /** The system refused to load a library of the engine. */
+  refused: boolean;
   /** The engine said itself why it cannot start. */
   reported: Problem | null;
   exited: Promise<void>;
@@ -169,6 +180,7 @@ export class EngineSupervisor implements EngineLink {
       child,
       token,
       address: null,
+      refused: false,
       reported: null,
       exited: new Promise((resolve) => {
         finished = resolve;
@@ -189,7 +201,14 @@ export class EngineSupervisor implements EngineLink {
       killTree(child);
       finished();
       this.options.onNote(`The engine stopped (code ${code ?? '-'}, signal ${signal ?? '-'}).`);
-      this.ended(run, run.reported ?? exitProblem(code, signal), run.reported !== null);
+      const problem = run.refused
+        ? spawnProblem(
+            Object.assign(new Error(), { code: 'EACCES' }),
+            path.dirname(command.file),
+            process.platform,
+          )
+        : exitProblem(code, signal);
+      this.ended(run, run.reported ?? problem, run.reported !== null);
     });
     child.stdin?.on('error', () => {});
     child.stdin?.write(helloLine(token));
@@ -199,7 +218,10 @@ export class EngineSupervisor implements EngineLink {
     );
     child.stderr?.on(
       'data',
-      lineReader((line) => this.options.onLog(line)),
+      lineReader((line) => {
+        run.refused ||= namesRefusedLibrary(line);
+        this.options.onLog(line);
+      }),
     );
     this.watchSilence(run);
   }
@@ -315,13 +337,23 @@ export class EngineSupervisor implements EngineLink {
     this.clearTimers();
     if (this.stopping) return;
     this.failures += 1;
-    if (final || this.failures >= this.timing.maxFailures) {
+    if (final) {
       this.fail(problem);
+      return;
+    }
+    if (this.failures >= this.timing.maxFailures) {
+      void this.failWithCause(problem);
       return;
     }
     this.setState({ status: 'restarting', attempt: this.failures });
     const delay = this.timing.delays[Math.min(this.failures - 1, this.timing.delays.length - 1)];
     this.restartTimer = setTimeout(() => this.launch(), delay);
+  }
+
+  private async failWithCause(problem: StartProblem): Promise<void> {
+    const cause = await this.options.diagnose?.().catch(() => null);
+    // The user may have quit in the meantime.
+    if (!this.stopping && !this.run) this.fail(cause ?? problem);
   }
 
   private fail(problem: StartProblem): void {
