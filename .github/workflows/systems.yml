@@ -1,49 +1,30 @@
 name: systems
 
-# The full checks on all three systems, and a start of the desktop window. macOS and Windows minutes cost more
-# than Linux ones, so this runs only for parts that behave differently on each system, and every six hours.
+# A trial on the branch of one developer, started by hand: the tests of `compute` and `serving` on Windows and macOS,
+# and the add-on packs from their real addresses. It never goes to `main`.
 on:
-  push:
-    branches: [main, "systems/**"]
-    paths:
-      - ".github/workflows/systems.yml"
-      - "apps/desktop/build/**"
-      - "apps/desktop/src/main/**"
-      - "apps/desktop/src/preload/**"
-      - "apps/desktop/*"
-      - "engine/nx_engine/__main__.py"
-      - "engine/nx_engine/core/**"
-      - "engine/nx_engine/modules/security/secret_store/**"
-      - "engine/nx_engine/modules/sources/connectors/local.py"
-      - "tools/nx_tasks/**"
-      - "pnpm-lock.yaml"
-      - "uv.lock"
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  issues: write
 
-# One run at a time, and the newest push waits. A push in between is covered by the run after it.
 concurrency:
-  group: systems-${{ github.ref }}
+  group: compute-and-serving
 
 jobs:
-  check:
-    name: Everything (${{ matrix.name }})
+  tests:
+    name: compute and serving (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Ubuntu, os: ubuntu-latest }
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
-      GH_TOKEN: ${{ github.token }}
+      NX_SKIP_ELECTRON: "1"
+      NX_PACK_FOLDER: ${{ github.workspace }}/../packs
     defaults:
       run:
         shell: bash
@@ -57,45 +38,31 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: Keyring, and a sandbox for the window
-        if: runner.os == 'Linux'
-        # Ubuntu 24.04 stops programs from making their own sandbox unless this is set. Electron needs one.
-        run: |
-          sudo apt-get update --quiet
-          sudo apt-get install --yes --no-install-recommends gnome-keyring dbus xvfb
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
-      - run: uv run nx check --all --ci
-      - name: Start the app and test its screens
-        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run nx e2e --window
-      - name: Report unstable tests
-        if: always() && hashFiles('.nx/unstable.json') != ''
-        run: uv run nx report-unstable
-
-  postgres:
-    name: Every engine test on PostgreSQL
-    # Prepares the team server (#29). Modules may still use SQLite only, so this does not turn the run red.
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      NX_TEST_DATABASE: postgres
-      NX_TEST_POSTGRES_URL: postgresql+pg8000://postgres:only-for-tests@localhost/postgres
-      NX_SKIP_ELECTRON: "1"
-    services:
-      postgres:
-        image: postgres:17
+      - name: Tests of the engine
+        run: uv run pytest engine/nx_engine/modules/compute engine/nx_engine/modules/serving -q -n 4 --maxfail=100 -m "not slow"
+      - name: Tests of the screens
+        if: always()
+        run: pnpm --dir apps/desktop exec vitest run src/renderer/features/compute src/renderer/features/serving
+      - name: Install the real packs, and train on Windows
+        if: always()
         env:
-          POSTGRES_PASSWORD: only-for-tests
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-      - run: uv run nx setup --ci
-      - run: uv run pytest engine -q -n 4 -m "not slow"
+          NX_PACK_TESTS: "1"
+        run: uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py -q -rA -p no:xdist ${{ runner.os == 'macOS' && '--deselect engine/nx_engine/modules/compute/tests/test_real_pack.py::test_install_train_and_remove' || '' }}
+      - name: Read documents with the installed pack
+        if: always()
+        run: |
+          pack=$(ls -d "$NX_PACK_FOLDER"/documents/*)
+          reader="$RUNNER_TEMP/reader" && mkdir -p "$reader"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp -r "$pack/python" "$reader/Scripts"
+          else
+            ln -s "$pack/python/bin" "$reader/bin"
+          fi
+          cp -r "$pack/models" "$reader/models"
+          NX_DOCUMENT_READER="$reader" uv run pytest engine/nx_engine/modules/sources/tests/test_reader.py -q -rA -p no:xdist
+      - name: Convert and answer with llama.cpp
+        if: always()
+        env:
+          NX_PACK_TESTS: "1"
+        run: uv run pytest engine/nx_engine/modules/serving -q -rA -p no:xdist -k real
