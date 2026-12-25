@@ -134,7 +134,9 @@ it('counts again while the rules change, then saves them and syncs', async () =>
     media_types: ['application/pdf'],
   };
   expect(calls.find(({ call }) => call.startsWith('PATCH'))?.body).toMatchObject({ rules });
-  expect(calls.at(-1)?.call).toBe(`POST ${HERE}/syncs`);
+  // The last change may still be counted while the rules are saved.
+  const saved = calls.filter(({ call }) => !call.startsWith('GET') && !call.endsWith('/count'));
+  expect(saved.map(({ call }) => call)).toEqual([`PATCH ${HERE}`, `POST ${HERE}/syncs`]);
 });
 
 it('asks what happens to known documents that new rules leave out', async () => {

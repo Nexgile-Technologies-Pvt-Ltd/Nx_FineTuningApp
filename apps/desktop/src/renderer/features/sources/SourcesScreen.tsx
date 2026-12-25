@@ -5,11 +5,11 @@ import {
   DataTable,
   Dialog,
   EmptyState,
-  ErrorState,
   formatDateTime,
   formatNumber,
   Load,
   PageHeader,
+  PlaceLabel,
   type Problem,
   StatusLabel,
   toProblem,
@@ -21,6 +21,7 @@ import type { ScreenProps } from '../../app/feature';
 import { AddFiles } from './AddFiles';
 import { NoProject, projectOf } from './project';
 import { loadSources, startSync } from './requests';
+import { SyncProblem } from './SyncProblem';
 import { FolderForm } from './SourceForm';
 import { isSyncing, unread, useSyncWatch } from './useSyncWatch';
 import { countOf, SyncStateLabel } from './words';
@@ -55,6 +56,12 @@ function Sources({ projectId }: { projectId: string }) {
   const columns: Array<Column<Source>> = [
     { id: 'name', header: 'Source', cell: (row) => row.name, minWidth: 12, grow: 2 },
     { id: 'kind', header: 'Kind', cell: (row) => row.kind_label, minWidth: 10 },
+    {
+      id: 'place',
+      header: 'Where',
+      cell: (row) => <PlaceLabel local={row.is_local} />,
+      minWidth: 9,
+    },
     {
       id: 'documents',
       header: 'Documents ready',
@@ -98,7 +105,7 @@ function Sources({ projectId }: { projectId: string }) {
         Where the documents of this project come from. The app only reads from a source. It never
         changes or deletes a file there.
       </PageHeader>
-      {problem && <ErrorState problem={problem} compact />}
+      {problem && <SyncProblem problem={problem} />}
       <AddFiles projectId={projectId} onSent={reload} />
       <Load
         state={state}

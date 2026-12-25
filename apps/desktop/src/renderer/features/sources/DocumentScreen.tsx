@@ -125,6 +125,11 @@ function Reader(props: { document: Document; wanted: Wanted; number: number }) {
       <PageHeader
         title={document.name}
         trail={<Link to={`/sources/documents?${project}`}>Documents</Link>}
+        actions={
+          <Link to={`/registry/trace?kind=document&id=${document.id}&direction=forward&${project}`}>
+            What was made from it
+          </Link>
+        }
       >
         From {document.source_name}
         {document.folder && `, ${document.folder}`}

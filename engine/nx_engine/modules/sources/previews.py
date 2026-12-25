@@ -136,9 +136,12 @@ class Previews:
         """The list is of no use any more, for example because the source is another place."""
         with self._ports.session() as session:
             row = _row_of(session, source_id)
-            if row is not None:
-                session.delete(row)
-        self._ports.artifacts.release(USE_PREVIEW, source_id)
+            if row is None:
+                return
+            session.delete(row)
+            self._ports.artifacts.release(USE_PREVIEW, source_id)
+        if row.listing_digest is not None:
+            self._ports.artifacts.delete_unused(row.listing_digest)
 
     # Inside
 

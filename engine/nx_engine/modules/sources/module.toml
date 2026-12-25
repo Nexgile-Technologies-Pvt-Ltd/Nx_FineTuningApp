@@ -2,4 +2,4 @@ title = "Sources"
 owner = "dev170"
 enabled = true
 # Modules whose contract this one calls.
-depends_on = ["compute", "security"]
+depends_on = ["compute", "projects", "registry", "security"]

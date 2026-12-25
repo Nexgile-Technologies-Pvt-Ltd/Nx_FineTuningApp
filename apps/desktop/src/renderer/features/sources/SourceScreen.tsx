@@ -7,13 +7,13 @@ import {
   DataTable,
   Dialog,
   EmptyState,
-  ErrorState,
   formatDateTime,
   formatNumber,
   KeyValueList,
   Load,
   Notice,
   PageHeader,
+  PlaceLabel,
   plural,
   type Problem,
   SelectField,
@@ -31,6 +31,7 @@ import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
 import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
+import { SyncProblem } from './SyncProblem';
 import { FolderForm } from './SourceForm';
 import { isSyncing, useSyncWatch } from './useSyncWatch';
 import {
@@ -112,7 +113,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           </>
         }
       />
-      {problem && <ErrorState problem={problem} compact />}
+      {problem && <SyncProblem problem={problem} />}
       <OnlineOnly
         source={source}
         onDownload={async () => {
@@ -144,6 +145,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         <KeyValueList
           items={[
             { label: 'Kind', value: source.kind_label },
+            { label: 'Where', value: <PlaceLabel local={source.is_local} /> },
             ...('folder' in source.settings
               ? [{ label: 'Folder', value: String(source.settings['folder']) }]
               : []),
@@ -195,6 +197,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
         <p>
           The app stops looking for new files there. The files at the source stay as they are.
           Documents that the app has already stored stay as well, because datasets point to them.
+          They are not used for new datasets.
         </p>
       </ConfirmDialog>
     </div>

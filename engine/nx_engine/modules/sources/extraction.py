@@ -43,6 +43,9 @@ NO_CONFIDENCE = "no_confidence"
 NO_TEXT = "no_text"
 
 
+_NOT_READ = frozenset({DocumentState.EXCLUDED.value, DocumentState.DELETED.value})
+
+
 class Extractor:
     def __init__(
         self,
@@ -86,7 +89,9 @@ class Extractor:
     def read(self, document_id: str, settings: ReadSettings | None = None) -> None:
         """Reads one document. Uses the stored reading of the same content if there is one."""
         with self._ports.read_session() as session:
-            row = session.get_one(DocumentRow, document_id)
+            row = session.get(DocumentRow, document_id)
+            if row is None or row.state in _NOT_READ:
+                return  # Deleted or excluded since the list was made.
             source = session.get_one(SourceRow, row.source_id)
             digest, media_type, version = row.digest, row.media_type, row.version
             name = row.name
@@ -94,11 +99,13 @@ class Extractor:
         if digest is None:
             return
         try:
-            result = self._read_content(digest, media_type, chosen, name)
+            result = self._read_content(document_id, digest, media_type, chosen, name)
         except ParseStoppedError:
             return
         with self._ports.session() as session:
-            row = session.get_one(DocumentRow, document_id)
+            row = session.get(DocumentRow, document_id)
+            if row is None or row.state in _NOT_READ:
+                return
             if row.version != version or row.digest != digest:
                 return  # The file changed meanwhile, and its new version is read on its own.
             source = session.get_one(SourceRow, row.source_id)
@@ -108,7 +115,7 @@ class Extractor:
             self._changes.append(change)
 
     def _read_content(
-        self, digest: str, media_type: str, settings: ReadSettings, name: str
+        self, document_id: str, digest: str, media_type: str, settings: ReadSettings, name: str
     ) -> ReadingRow:
         key = settings.key(self._parser.name(media_type))
         with self._ports.read_session() as session:
@@ -150,6 +157,10 @@ class Extractor:
                 }
         row.seconds = time.monotonic() - started
         with self._ports.session() as session:
+            document = session.get(DocumentRow, document_id)
+            if document is None or document.state in _NOT_READ:
+                # Nothing uses the new files, so the store deletes them.
+                return row
             session.merge(row)
             for stored in files:
                 self._ports.artifacts.use(

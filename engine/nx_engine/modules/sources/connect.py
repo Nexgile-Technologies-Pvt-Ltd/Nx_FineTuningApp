@@ -45,6 +45,8 @@ class SourceKind:
     """Names of the values that go to ``security.secrets``."""
     open: Callable[[str, Any, Security], Connector] | None
     """Gets the source ID, the checked settings and the security module."""
+    is_local: bool = True
+    """Works without a connection to another computer, as far as the app can know."""
 
 
 def _open_local(source_id: str, settings: LocalFolderSettings, security: Security) -> Connector:

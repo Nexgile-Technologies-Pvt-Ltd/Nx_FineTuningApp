@@ -56,6 +56,8 @@ class SourceKindInfo(ContractModel):
     settings_schema: dict[str, Any]
     secrets: list[str]
     can_sync: bool
+    is_local: bool
+    """Reading it needs no connection."""
 
 
 class SyncReport(ContractModel):
@@ -99,6 +101,7 @@ class SourceInfo(ContractModel):
     name: str
     kind: str
     kind_label: str
+    is_local: bool
     settings: dict[str, Any]
     rules: RulesModel
     reading: ReadingModel
@@ -256,6 +259,7 @@ def list_kinds() -> list[SourceKindInfo]:
             settings_schema=kind.settings.model_json_schema(),
             secrets=list(kind.secrets),
             can_sync=kind.open is not None,
+            is_local=kind.is_local,
         )
         for name, kind in KINDS.items()
     ]
@@ -567,6 +571,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         name=row.name,
         kind=row.kind,
         kind_label=KINDS[row.kind].label if row.kind in KINDS else row.kind,
+        is_local=row.kind not in KINDS or KINDS[row.kind].is_local,
         settings=row.settings,
         rules=RulesModel(**row.rules),
         reading=ReadingModel(**ReadingChoice.from_dict(row.reading.get("settings", {})).as_dict()),

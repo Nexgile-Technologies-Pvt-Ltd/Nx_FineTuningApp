@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import Gates
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import Sources, SourcesError
 from nx_engine.core import artifacts, db, events, jobs, registry
@@ -28,6 +30,20 @@ from nx_engine.modules.sources.ports import (
 from nx_engine.modules.sources.schedule import Ticker
 from nx_engine.modules.sources.service import SourcesService
 from nx_engine.modules.sources.work import Report, ShouldStop, Task, Works
+
+
+class _Artifacts:
+    """The file store of the core, as this module needs it."""
+
+    put = staticmethod(artifacts.put)
+    open = staticmethod(artifacts.open)
+    use = staticmethod(artifacts.use)
+    release = staticmethod(artifacts.release)
+
+    @staticmethod
+    def delete_unused(digest: str) -> None:
+        with suppress(artifacts.FileInUseError):
+            artifacts.delete(digest)
 
 
 class _Jobs:
@@ -68,10 +84,12 @@ def connect() -> SourcesService:
     ports = Ports(
         session=db.session,
         read_session=db.read_session,
-        artifacts=artifacts,
+        artifacts=_Artifacts(),
         events=events,
         security=registry.get(Security),
         jobs=_Jobs(),
+        gates=lambda: registry.get(Gates),
+        projects=lambda: registry.get(Projects),
         now=utc_now,
     )
     service = SourcesService(ports)
@@ -103,9 +121,11 @@ def connect() -> SourcesService:
     return service
 
 
-def start_schedule() -> None:
-    """From now on, the syncs of the open workspace start by themselves."""
-    _here().ticker.start()
+def begin() -> None:
+    """The workspace is open: other modules can ask, and syncs start by themselves."""
+    here = _here()
+    registry.get(Projects).register(here.service.of_a_project)
+    here.ticker.start()
 
 
 def disconnect() -> None:

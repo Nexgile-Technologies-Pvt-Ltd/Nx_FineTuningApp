@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
@@ -13,6 +14,8 @@ from typing import Any, BinaryIO, cast
 from sqlalchemy import ColumnElement, Select, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.projects import ProjectNotFoundError
+from nx_engine.contracts.registry import GateOpenError
 from nx_engine.contracts.security import LOCAL_USER, Actor
 from nx_engine.contracts.sources import (
     DEFAULT_LIMIT,
@@ -38,6 +41,7 @@ from nx_engine.contracts.sources import (
 from nx_engine.core import registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import filetypes
+from nx_engine.modules.sources.approval import question
 from nx_engine.modules.sources.archives import clean_path
 from nx_engine.modules.sources.connect import (
     UPLOADS,
@@ -48,6 +52,7 @@ from nx_engine.modules.sources.connect import (
 )
 from nx_engine.modules.sources.connectors.base import Connector, ReadStream, match_key, search_key
 from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
+from nx_engine.modules.sources.forget import ORIGINAL_DROPPED, delete_files, drop_versions
 from nx_engine.modules.sources.languages import ReadingChoice
 from nx_engine.modules.sources.models import (
     DocumentRow,
@@ -66,13 +71,16 @@ from nx_engine.modules.sources.ports import (
     Ports,
 )
 from nx_engine.modules.sources.preview import Scope
-from nx_engine.modules.sources.previews import Previews
+from nx_engine.modules.sources.previews import NoPreviewError, Previews
 from nx_engine.modules.sources.problems import readable_size
+from nx_engine.modules.sources.project import SourcesOfAProject
 from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_json
 from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Schedule
 from nx_engine.modules.sources.sync import Limits, Progress, Syncer, has_content, leave_out
+
+log = logging.getLogger(__name__)
 
 MAX_NAME_LENGTH = 200
 KEEP_ENTRIES = timedelta(days=90)
@@ -129,6 +137,7 @@ class SourcesService:
         self._ports = ports
         self._limits = limits or Limits()
         self._previews = Previews(ports, self._connect, self._limits.file_bytes)
+        self.of_a_project = SourcesOfAProject(ports, self._previews)
 
     # The contract
 
@@ -197,6 +206,8 @@ class SourcesService:
             if row.version == 0 and version is None:
                 return None
             found = _get_version(session, row, row.version if version is None else version)
+        if row.state_code == ORIGINAL_DROPPED:
+            return None
         if found.media_type == filetypes.PDF:
             with self._ports.artifacts.open(found.digest) as file:
                 if found.page_count is not None:
@@ -216,6 +227,32 @@ class SourcesService:
             return None
         with self._ports.artifacts.open(digest) as file:
             return PageImage(file.read(), media_type, *size)
+
+    def drop_original(self, document_id: str, *, reason: str, actor: Actor = LOCAL_USER) -> None:
+        now = self._ports.now()
+        with self._ports.session() as session:
+            row = _get_document(session, document_id)
+            had_content = row.digest is not None and row.state_code != ORIGINAL_DROPPED
+            digests = drop_versions(self._ports, session, [row.id])
+            row.state = DocumentState.EXCLUDED
+            row.state_code = ORIGINAL_DROPPED
+            row.state_reason = reason
+            row.state_next_step = "Nothing to do. The app does not read this file again."
+            row.page_count = row.confidence = None
+            row.corrected = False
+            row.changed_at = now
+            self._ports.security.audit.record(
+                "sources.original_dropped",
+                "document",
+                row.id,
+                {"version_count": row.version, "reason": reason},
+                project_id=row.project_id,
+                actor=actor,
+                session=session,
+            )
+        delete_files(self._ports, digests)
+        if had_content:
+            self._announce([_change(row, ChangeKind.EXCLUDED, now)])
 
     # Sources
 
@@ -409,6 +446,12 @@ class SourcesService:
         source = self.get_source(source_id)
         return self._previews.count(source_id, rules or Rules.from_dict(source.rules))
 
+    def _scope_if_known(self, source: SourceRow) -> Scope | None:
+        try:
+            return self.count_scope(source.id)
+        except NoPreviewError:
+            return None
+
     # Sync
 
     def start_sync(self, source_id: str, *, trigger: str = "manual", accept_gone: int = 0) -> str:
@@ -416,10 +459,13 @@ class SourcesService:
 
         ``accept_gone`` is the answer to the question about missing files: so many were
         really deleted. When more are missing by then, the sync asks again.
+
+        Raises ``GateOpenError`` when a person has to decide about this source first.
         """
         source = self.get_source(source_id)
         if source.kind == UPLOADS:
             raise _no_sync()
+        self._ports.gates().require(question(source, self._scope_if_known(source)))
         return self._submit_sync(
             source, {"source_id": source_id, "trigger": trigger, "accept_gone": accept_gone}
         )
@@ -459,11 +505,22 @@ class SourcesService:
                 continue
             if self.sync_now(source) is not None:
                 continue
-            # The first sync of a source is always started by a person, who saw what comes in.
-            if source.sync_job_id is not None:
-                started.append(self.start_sync(source.id, trigger="schedule"))
             self._set_next_sync(source.id, following)
+            # The first sync of a source is always started by a person, who saw what comes in.
+            if source.sync_job_id is None or self._is_archived(source.project_id):
+                continue
+            try:
+                started.append(self.start_sync(source.id, trigger="schedule"))
+            except GateOpenError:
+                # Its place or its rules are new. The question is on the page of decisions.
+                log.info("A scheduled sync waits for a decision about its source")
         return started
+
+    def _is_archived(self, project_id: str) -> bool:
+        try:
+            return self._ports.projects().get(project_id).is_archived
+        except ProjectNotFoundError:
+            return False
 
     def sync_now(self, source: SourceRow) -> JobNow | None:
         """Whether the last sync that was asked for still waits or runs."""
@@ -1002,10 +1059,10 @@ def create() -> Sources:
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
-    from nx_engine.modules.sources.wiring import start_schedule
+    from nx_engine.modules.sources.wiring import begin
 
     if isinstance(registry.get(Sources), SourcesService):
-        start_schedule()
+        begin()
 
 
 def stop() -> None:

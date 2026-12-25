@@ -29,6 +29,7 @@ const source = {
   name: 'Sample share',
   kind: 'local_folder',
   kind_label: 'Folder on this computer',
+  is_local: true,
   settings: { folder: '/made up/share', download_online_files: false },
   rules: { include: [], exclude: ['drafts/**'], media_types: [] },
   reading: { languages: ['en'] },
@@ -365,4 +366,25 @@ it('sets a schedule', async () => {
       schedule: { every: 'week', at: '18:30', weekday: 4 },
     }),
   );
+});
+
+it('shows the way to the decision that a new source needs', async () => {
+  play({
+    'GET /connections': () => [200, list(source)],
+    [`POST /connections/${SOURCE}/syncs`]: () => [
+      409,
+      {
+        code: 'registry.gate_open',
+        status: 409,
+        title: 'Not yet',
+        detail: 'This step needs a decision first.',
+        next_step: 'Open “Decisions”.',
+      },
+    ],
+  });
+  open(SourcesScreen);
+  expect(await screen.findByText('On this computer')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Sync “Sample share” now' }));
+  const link = await screen.findByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
 });

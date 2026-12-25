@@ -430,6 +430,18 @@ class Sources(Protocol):
         """
         ...
 
+    def drop_original(self, document_id: str, *, reason: str) -> None:
+        """Delete the file, the text and the page pictures of every version, for good.
+
+        The document stays in the list with the state ``EXCLUDED`` and the reason, so that
+        lineage still names it. From then on ``get_text`` and ``get_page`` raise
+        ``TextNotAvailableError`` for every version, and no sync takes the file in again.
+
+        Another document with the same content is another document, and keeps its own. Its
+        ID is in ``also_at``.
+        """
+        ...
+
 
 def iter_documents(sources: Sources, filter: DocumentFilter | None = None) -> Iterator[Document]:
     """Every document that matches, fetched page by page."""

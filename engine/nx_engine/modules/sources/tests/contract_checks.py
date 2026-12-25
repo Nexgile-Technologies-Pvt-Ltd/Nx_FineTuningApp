@@ -146,6 +146,22 @@ def check_deleted_version_stays_readable(sources: Sources) -> None:
     assert sources.get_text(deleted.id, version=deleted.version).text
 
 
+def check_a_dropped_original_is_gone(sources: Sources) -> None:
+    doc = next(doc for doc in iter_documents(sources) if doc.also_at)
+    copy = doc.also_at[0]
+    sources.drop_original(doc.id, reason="Its redacted copy is enough.")
+    after = sources.get_document(doc.id)
+    assert after.state is DocumentState.EXCLUDED
+    assert after.state_reason == "Its redacted copy is enough."
+    assert after.name == doc.name
+    for version in (None, doc.version):
+        with pytest.raises(TextNotAvailableError):
+            sources.get_text(doc.id, version=version, allow_unchecked=True)
+        with pytest.raises(TextNotAvailableError):
+            sources.get_page(doc.id, 1, version=version, allow_unchecked=True)
+    assert sources.get_text(copy.document_id).text, "the copy is another document"
+
+
 def check_unknown_ids(sources: Sources) -> None:
     doc = sources.list_documents().items[0]
     with pytest.raises(DocumentNotFoundError) as caught:
@@ -194,6 +210,7 @@ CONTRACT_CHECKS = [
     check_page_images,
     check_not_ready_is_refused,
     check_deleted_version_stays_readable,
+    check_a_dropped_original_is_gone,
     check_unknown_ids,
     check_same_content_in_two_places,
     check_filters,

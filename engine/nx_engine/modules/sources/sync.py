@@ -128,7 +128,7 @@ class _Known:
     @property
     def is_put_aside(self) -> bool:
         """A person excluded it, so a sync leaves it alone, whatever becomes of the file."""
-        return self.state == _EXCLUDED and self.state_code != ProblemCode.OUTSIDE_RULES
+        return _is_put_aside(self)
 
 
 class Syncer:
@@ -357,6 +357,8 @@ class Syncer:
         row = session.get(DocumentRow, known.id) if known is not None else None
         change = None
         message = None
+        if row is not None and _is_put_aside(row):
+            return row  # Somebody excluded it while this sync ran.
         if row is None:
             row = self._new_row(item, key, archive_id, now)
             session.add(row)
@@ -771,6 +773,10 @@ _CHANGE_OF = {
     EntryKind.CHANGED: ChangeKind.CHANGED,
     EntryKind.RESTORED: ChangeKind.RESTORED,
 }
+
+
+def _is_put_aside(row: _Known | DocumentRow) -> bool:
+    return row.state == _EXCLUDED and row.state_code != ProblemCode.OUTSIDE_RULES
 
 
 def with_members(session: Session, row: DocumentRow) -> list[DocumentRow]:

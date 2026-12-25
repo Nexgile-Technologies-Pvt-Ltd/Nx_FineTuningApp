@@ -15,6 +15,8 @@ from typing import Any, BinaryIO
 from nx_engine.contracts.sources import Box, PageMethod, PassageKind
 from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
+from nx_engine.fakes.projects import FakeProjects
+from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.filetypes import PDF, decode_text
@@ -63,6 +65,10 @@ class MemoryArtifacts:
 
     def release(self, object_type: str, object_id: str) -> None:
         self.uses.pop((object_type, object_id), None)
+
+    def delete_unused(self, digest: str) -> None:
+        if digest in self.unused():
+            del self.files[digest]
 
     def unused(self) -> set[str]:
         return set(self.files) - set().union(*self.uses.values())
@@ -136,6 +142,8 @@ class World:
         self.security = FakeSecurity()
         self.clock = FakeClock()
         self.jobs = RecordedJobs()
+        self.gates = FakeGates()
+        self.projects = FakeProjects()
         self.ports = Ports(
             self.database.session,
             self.database.read_session,
@@ -143,6 +151,8 @@ class World:
             self.events,
             self.security,
             self.jobs,
+            lambda: self.gates,
+            lambda: self.projects,
             self.clock,
         )
 

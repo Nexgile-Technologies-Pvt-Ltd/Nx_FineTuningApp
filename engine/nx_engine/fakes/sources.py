@@ -175,6 +175,17 @@ class FakeSources:
         height = round(width * _HEIGHT / _WIDTH)
         return PageImage(_white_png(width, height), "image/png", width, height)
 
+    def drop_original(self, document_id: str, *, reason: str) -> None:
+        self._entry(document_id, None)
+        self._versions[document_id] = [
+            (
+                replace(document, state=DocumentState.EXCLUDED, state_reason=reason),
+                replace(text, text="", passages=()),
+                method,
+            )
+            for document, text, method in self._versions[document_id]
+        ]
+
     # For tests
 
     def add(

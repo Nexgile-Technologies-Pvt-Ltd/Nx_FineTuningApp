@@ -27,6 +27,7 @@ import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { changeSource, startSync } from './requests';
+import { SyncProblem } from './SyncProblem';
 
 type Source = Schemas['SourceInfo'];
 type Preview = Schemas['PreviewInfo'];
@@ -156,6 +157,7 @@ function Choice(props: { source: Source; preview: Preview; again: ReactNode }) {
   const navigate = useNavigate();
   const isFirst = source.last_sync === null;
   const [question, setQuestion] = useState<Problem | null>(null);
+  const [gate, setGate] = useState<Problem | null>(null);
   // Without any rule, so that a type that is left out can be chosen again.
   const all = useCount(source.id, NO_RULES).count;
   const form = useForm({
@@ -182,7 +184,14 @@ function Choice(props: { source: Source; preview: Preview; again: ReactNode }) {
       setQuestion(refused);
       return;
     }
-    await startSync(source.id);
+    try {
+      await startSync(source.id);
+    } catch (error) {
+      const refused = toProblem(error);
+      if (refused.code !== 'registry.gate_open') throw error;
+      setGate(refused);
+      return;
+    }
     void navigate(`/sources/connections/${source.id}?project=${source.project_id}`);
   }
 
@@ -239,6 +248,7 @@ function Choice(props: { source: Source; preview: Preview; again: ReactNode }) {
             spellCheck={false}
             {...form.field('exclude')}
           />
+          {gate && <SyncProblem problem={gate} />}
         </Form>
       </Card>
       <KnownFiles

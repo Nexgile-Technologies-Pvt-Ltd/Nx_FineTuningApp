@@ -15,6 +15,8 @@ from typing import BinaryIO, Protocol
 
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import Gates
 from nx_engine.contracts.security import Security
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
@@ -42,6 +44,10 @@ class Artifacts(Protocol):
         ...
 
     def release(self, object_type: str, object_id: str) -> None: ...
+
+    def delete_unused(self, digest: str) -> None:
+        """Deletes the file at once, unless something still uses it."""
+        ...
 
 
 class Events(Protocol):
@@ -86,6 +92,9 @@ class Ports:
     events: Events
     security: Security
     jobs: Jobs
+    gates: Callable[[], Gates]
+    projects: Callable[[], Projects]
+    """Asked for when they are needed, because both can start after this module."""
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
 
 
