@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from nx_engine.contracts.catalogue import Catalogue, ModelKind
 from nx_engine.contracts.compute import PackKind, RunState, price_name
 from nx_engine.contracts.cost import THIS_COMPUTER, Budget, BudgetScope, Spending
+from nx_engine.contracts.datasets import DatasetVersion
 from nx_engine.contracts.fit import RunKind
 from nx_engine.contracts.pricing import GpuPrice, Money, Pricing, PurchasePath
 from nx_engine.contracts.projects import LineAction, Stage, StageState
@@ -695,3 +696,18 @@ def test_a_run_that_waits_in_the_cluster_says_why_and_when_it_may_begin(
     monkeypatch.undo()
     lab.post(f"/runs/{run['id']}/cancel")
     lab.wait(run["id"])
+
+
+def test_a_look_at_the_choices_asks_nobody(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A person decides about the dataset that somebody wants to use, and not about all of them."""
+    asked: list[bool] = []
+    real = lab.datasets.require_trainable
+
+    def look(version_id: str, *, ask: bool = True) -> DatasetVersion:
+        asked.append(ask)
+        return real(version_id, ask=ask)
+
+    monkeypatch.setattr(lab.datasets, "require_trainable", look)
+    lab.get("/options", project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
+    assert asked
+    assert not any(asked)
