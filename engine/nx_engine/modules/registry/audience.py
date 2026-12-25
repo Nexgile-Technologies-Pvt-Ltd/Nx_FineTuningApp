@@ -7,7 +7,9 @@ person then.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 
 from nx_engine.contracts import datasets as data
@@ -79,20 +81,22 @@ class Audience:
             yield GateEvidence(label="Who can ask it", value=says, is_ok=is_ok, screen_path=path)
 
     def _ask(self, version_id: str) -> Iterator[_Asked]:
-        """For all that it learned from, also through the version that it was made from."""
-        first = version = self._get(version_id)
-        seen = {version.id}
+        """For all that it learned from, also through the version that it was made from, and through
+        teachers of our own. Their answers and scores can hold what they learned."""
+        first = self._get(version_id)
+        seen = {first.id}
         ids: dict[str, None] = {}
-        while True:
+        waiting = deque([first])
+        while waiting:
+            version = waiting.popleft()
             ids |= dict.fromkeys(it.dataset_version_id for it in version.datasets)
-            parent = version.parent_version_id
-            if parent is None or parent in seen:
-                break
-            seen.add(parent)
-            try:
-                version = self._get(parent)
-            except VersionNotFoundError:  # it came from another workspace, without that one
-                break
+            for before in (version.parent_version_id, *(it.model_id for it in version.teachers)):
+                if before is None or before in seen:
+                    continue
+                seen.add(before)
+                # Not found: the model of a provider, or a version of another workspace.
+                with suppress(VersionNotFoundError):
+                    waiting.append(self._get(before))
         for id in ids:
             try:
                 yield _Asked(id, self._datasets.check_audience(id, first.line_id))
