@@ -10,7 +10,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
+from nx_engine.contracts.sources import SourcesError
 from nx_engine.modules.sources import filetypes
+
+
+class ReaderChoiceError(SourcesError):
+    code = "sources.reader_choice_not_valid"
+    status = 422
 
 
 class ReaderKind(StrEnum):
@@ -36,8 +42,8 @@ TYPES: Mapping[FileGroup, frozenset[str]] = {
     FileGroup.WORD: frozenset({filetypes.DOCX}),
     FileGroup.SLIDES: frozenset({filetypes.PPTX}),
     FileGroup.SHEETS: frozenset({filetypes.XLSX}),
-    FileGroup.WEB: frozenset({filetypes.HTML, filetypes.MARKDOWN}),
-    FileGroup.LISTS: frozenset({filetypes.CSV}),
+    FileGroup.WEB: frozenset({filetypes.HTML}),
+    FileGroup.LISTS: frozenset({filetypes.CSV, filetypes.MARKDOWN}),
     FileGroup.PICTURES: filetypes.IMAGES,
 }
 GROUP_LABELS: Mapping[FileGroup, str] = {
@@ -45,8 +51,8 @@ GROUP_LABELS: Mapping[FileGroup, str] = {
     FileGroup.WORD: "Word",
     FileGroup.SLIDES: "PowerPoint",
     FileGroup.SHEETS: "Excel",
-    FileGroup.WEB: "Web pages and Markdown",
-    FileGroup.LISTS: "CSV",
+    FileGroup.WEB: "Web pages",
+    FileGroup.LISTS: "CSV and Markdown",
     FileGroup.PICTURES: "Pictures",
 }
 
@@ -100,12 +106,20 @@ READERS: Mapping[ReaderKind, ReaderAbout] = {
             ReaderKind.SERVER,
             "Tika server of your company",
             "Sends each file to an Apache Tika server that your company runs.",
-            frozenset(FileGroup),
+            frozenset(FileGroup) - {FileGroup.LISTS},
             works_offline=False,
             gives_places=False,
             gaps=(
-                "In a PDF, headings and tables are read as plain text.",
-                "The server does not say how sure it is, so each scan waits for a person.",
+                "Scans and pictures are read only when the server has the program Tesseract. It "
+                "does not say how sure it is, so each of them waits for a person.",
+                "Version 3 reads the headings and tables of a PDF as plain text. Version 4 finds "
+                "them only in a PDF with tags.",
+                "Joined cells lose their place in Word, PowerPoint and web pages. Two tables on "
+                "one Excel sheet become one.",
+                "Slides have no headings, and their boxes come in the order in which they were "
+                "made.",
+                "Text that a PDF hides is read as well. Such a page waits for a person.",
+                "It does not notice when a PDF has other letters inside than the page shows.",
             ),
         ),
     )
@@ -120,3 +134,29 @@ def group_of(media_type: str) -> FileGroup | None:
 def reader_for(media_type: str, choice: Mapping[str, str]) -> ReaderKind:
     group = group_of(media_type)
     return ReaderKind(choice.get(group, ReaderKind.DOCUMENTS)) if group else ReaderKind.DOCUMENTS
+
+
+def checked_choice(choice: Mapping[str, str]) -> dict[str, str]:
+    """Only what differs from the usual, in one order. The app has to work when it is empty."""
+    chosen: dict[str, str] = {}
+    for name in FileGroup:
+        if name not in choice:
+            continue
+        reader = READERS.get(ReaderKind(choice[name])) if choice[name] in list(ReaderKind) else None
+        if reader is None:
+            raise ReaderChoiceError(
+                f"There is no reader “{choice[name]}”.", "Choose a reader from the list."
+            )
+        if name not in reader.reads:
+            raise ReaderChoiceError(
+                f"“{reader.label}” does not read this type: {GROUP_LABELS[name]}.",
+                "Choose another reader for it.",
+            )
+        if reader.kind is not ReaderKind.DOCUMENTS:
+            chosen[name.value] = reader.kind.value
+    unknown = [name for name in choice if name not in list(FileGroup)]
+    if unknown:
+        raise ReaderChoiceError(
+            f"There is no group of files “{unknown[0]}”.", "Choose a group from the list."
+        )
+    return chosen

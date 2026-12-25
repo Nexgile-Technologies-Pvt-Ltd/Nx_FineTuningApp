@@ -98,6 +98,9 @@ class DoclingParser:
         self._folder: Path | None = None
         self._count = 0
 
+    def is_installed(self) -> bool:
+        return self._pack.version() is not None
+
     def name(self, media_type: str, settings: ReadSettings) -> str:
         version = self._pack.version()
         return f"Document reader {version}, rules {RULES}" if version else "none"

@@ -1,7 +1,7 @@
 """Reads the text and the structure of HTML, with the parser of the Python library.
 
-Web pages, Markdown and the answers of a Tika server all arrive as HTML. Nothing in a page is
-loaded or run, and what the browser would not show is left out.
+Web pages, Markdown and the answers of a Tika server (``tika.py``) all arrive as HTML. Nothing in
+a page is loaded or run, and what the browser would not show is left out.
 """
 
 from __future__ import annotations
@@ -66,23 +66,16 @@ class _Input:
 
 
 class Markup(HTMLParser):
-    """``page_classes`` are the classes of a ``div`` that begins a new page."""
+    FIRST_ROW_IS_HEADER = False
+    """For pages that say nowhere which cells are headers."""
 
-    def __init__(
-        self,
-        *,
-        page_classes: frozenset[str] = frozenset(),
-        first_row_is_header: bool = False,
-        max_cells: int = 200_000,
-    ) -> None:
+    def __init__(self, *, max_cells: int = 200_000) -> None:
         super().__init__(convert_charrefs=True)
         self.items: list[Item] = []
-        self.page = 0 if page_classes else 1
+        self.page = 1
         self.cut_tables = 0
         """Tables of which only the first cells were read."""
         self.pictures = 0
-        self._page_classes = page_classes
-        self._first_row_is_header = first_row_is_header
         self._max_cells = max_cells
         self._text: list[str] = []
         self._kind: tuple[str, int | None] = ("paragraph", None)
@@ -105,7 +98,7 @@ class Markup(HTMLParser):
             name = label or given.names[0] or given.names[1]
             if name:
                 value = " ".join("".join(given.value).split())
-                found.append(a_field(name, value, given.kind, page=max(1, given.page)))
+                found.append(a_field(name, value, given.kind, page=given.page))
         return found
 
     def read(self, text: str) -> Markup:
@@ -189,8 +182,6 @@ class Markup(HTMLParser):
             self._around += 1
         elif tag in CONTENT:
             self._inside_content += 1
-        elif tag == "div" and self._page_classes.intersection((given.get("class") or "").split()):
-            self.page += 1
         elif tag in {"textarea", "select"}:
             kind = "choice" if tag == "select" else "text"
             self._typing = self._keep_input(given, kind, [])
@@ -259,7 +250,7 @@ class Markup(HTMLParser):
         self._end_cell()
         grid = self._tables.pop().grid
         self.cut_tables += grid.size >= self._max_cells
-        table = grid.finish(first_row_is_header=self._first_row_is_header)
+        table = grid.finish(first_row_is_header=self.FIRST_ROW_IS_HEADER)
         texts = [cell["text"] for cell in table["cells"] if cell["text"]]
         if self._tables and self._tables[-1].cell is not None:
             # A table in a cell of another one.
@@ -306,7 +297,7 @@ class Markup(HTMLParser):
             self._kind, self._mark = ("paragraph", None), ""
 
     def _put(self, item: Item) -> None:
-        item["parts"][0]["page"] = max(1, self.page)
+        item["parts"][0]["page"] = self.page
         if self._around:
             item["layer"] = "furniture"
         self.items.append(item)

@@ -42,6 +42,7 @@ from nx_engine.modules.sources.extraction import (
     READ_AGAIN,
     keep_text,
     new_text_version,
+    settings_of,
 )
 from nx_engine.modules.sources.held import ask_again
 from nx_engine.modules.sources.languages import ReadingChoice
@@ -54,6 +55,8 @@ from nx_engine.modules.sources.models import (
 )
 from nx_engine.modules.sources.ports import ARTIFACT_TEXT, Ports
 from nx_engine.modules.sources.problems import ProblemCode
+from nx_engine.modules.sources.reader_server import ReaderServer
+from nx_engine.modules.sources.readers import ReaderChoiceError, ReaderKind
 from nx_engine.modules.sources.reading import Reading, from_json, to_json
 from nx_engine.modules.sources.states import (
     BY_PERSON,
@@ -70,6 +73,7 @@ from nx_engine.modules.sources.states import (
 MAX_REASON = 300
 """What one entry of the activity log can hold."""
 _AT_ONCE = 200
+_HAVE_CONTENT = (DocumentState.READY, DocumentState.NEEDS_REVIEW)
 """Decisions that are saved in one step, so that nobody waits long for the database."""
 _HAVE_TEXT = frozenset({LOW_CONFIDENCE, NO_CONFIDENCE, CORRECTIONS})
 """Only these can be accepted as they are. The others have no text that could be right."""
@@ -113,6 +117,8 @@ class HowToRead:
     languages: tuple[str, ...]
     force_ocr: bool = False
     seconds: int = 600
+    reader: str | None = None
+    """Another reader for this document. ``None`` is the one of its source."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,9 +167,12 @@ class ForReview:
 class Review:
     """Makes the decisions. ``SourcesService.review`` is the one of a workspace."""
 
-    def __init__(self, ports: Ports, start_reading: Callable[[str], str]) -> None:
+    def __init__(
+        self, ports: Ports, start_reading: Callable[..., str], server: ReaderServer
+    ) -> None:
         self._ports = ports
         self._start_reading = start_reading
+        self._server = server
 
     # The queue
 
@@ -229,6 +238,7 @@ class Review:
                     ReadingChoice.from_dict(chosen).languages,
                     bool(chosen.get("force_ocr", False)),
                     int(chosen.get("seconds", 600)),
+                    settings_of(source, row.media_type, row.read_again).reader if source else None,
                 )
             ),
             is_reading=row.state == DocumentState.STORED,
@@ -362,6 +372,7 @@ class Review:
         settings = _checked(how)
         with self._ports.session() as session:
             row, _ = self._open(session, document_id, DecisionKind.READ_AGAIN)
+            self._server.check_reader(settings.get("reader"), row.media_type)
             self._ask_to_read(session, row, settings, actor)
             project_id = row.project_id
         return self._start_reading(project_id)
@@ -459,12 +470,44 @@ class Review:
                         change = self._exclude(session, row, words, actor, len(wanted))
                         changes += [change] if change else []
                     elif settings is not None:
+                        if not self._server.can_read(settings.get("reader"), row.media_type):
+                            continue
                         self._ask_to_read(session, row, settings, actor, len(wanted))
                     done += 1
             self._announce(changes)
         job_id = None
         if done and kind is DecisionKind.READ_AGAIN:
             job_id = self._start_reading(project_id)
+        return Result(done, len(wanted) - done, job_id)
+
+    def read_source_again(self, source_id: str, *, actor: Actor | None = None) -> Result:
+        """Reads every document of a source with the settings that the source has now. The texts
+        that are in use stay until a new one is there, and pairs keep the version they point to."""
+        found = select(DocumentRow.id).where(
+            DocumentRow.source_id == source_id, DocumentRow.state.in_(_HAVE_CONTENT)
+        )
+        with self._ports.read_session() as session:
+            source = session.get(SourceRow, source_id)
+            if source is None:
+                raise DecisionError("This source does not exist.", "Load the list again.")
+            wanted = list(session.scalars(found.order_by(DocumentRow.id)))
+        done = 0
+        for some in batched(wanted, _AT_ONCE):
+            with self._ports.session() as session:
+                rows = session.execute(
+                    select(DocumentRow, VersionRow)
+                    .outerjoin(VersionRow, _ITS_VERSION)
+                    .where(DocumentRow.id.in_(some))
+                ).all()
+                for row, version in rows:
+                    if _why_not(DecisionKind.READ_AGAIN, row, version) is not None:
+                        continue
+                    # What a person chose for this document alone stays, except for the reader.
+                    settings = dict((row.read_again or {}).get("settings") or {})
+                    settings.pop("reader", None)
+                    self._ask_to_read(session, row, settings, actor, len(wanted))
+                    done += 1
+        job_id = self._start_reading(source.project_id, source_id) if done else None
         return Result(done, len(wanted) - done, job_id)
 
     # Inside
@@ -533,7 +576,14 @@ class Review:
     ) -> None:
         now = self._ports.now()
         decision = self._decision(row, DecisionKind.READ_AGAIN, actor, now)
-        decision.settings = dict(settings)
+        source = session.get_one(SourceRow, row.source_id)
+        used = settings_of(source, row.media_type, {"settings": settings})
+        decision.settings = {
+            "languages": list(used.languages),
+            "force_ocr": used.force_ocr,
+            "seconds": used.seconds,
+            "reader": str(used.reader),
+        }
         row.read_again = {"settings": dict(settings), "try": True}
         wait_for(row, DocumentState.STORED, now)
         self._save(session, row, decision, actor, together)
@@ -574,6 +624,7 @@ class Review:
                 "languages": ", ".join(decision.settings["languages"]),
                 "force_ocr": decision.settings["force_ocr"],
                 "seconds": decision.settings["seconds"],
+                "reader": decision.settings["reader"],
             }
         self._ports.security.audit.record(
             _ACTIONS[DecisionKind(decision.kind)],
@@ -680,12 +731,19 @@ def _why_not(
 
 
 def _checked(how: HowToRead) -> dict[str, Any]:
-    languages = ReadingChoice.of(how.languages).languages
-    return {
-        "languages": list(languages),
+    settings = {
+        "languages": list(ReadingChoice.of(how.languages).languages),
         "force_ocr": how.force_ocr,
         "seconds": max(60, min(how.seconds, 24 * 60 * 60)),
     }
+    if how.reader is None:
+        return settings
+    if how.force_ocr and how.reader != ReaderKind.DOCUMENTS:
+        raise ReaderChoiceError(
+            "Only the document reader can read every page as a picture.",
+            "Choose the document reader, or leave that out.",
+        )
+    return {**settings, "reader": how.reader}
 
 
 def clean_reason(reason: str) -> str:

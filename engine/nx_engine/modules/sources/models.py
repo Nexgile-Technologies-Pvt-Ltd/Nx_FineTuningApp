@@ -176,6 +176,40 @@ class ReadingRow(Base):
     seconds: Mapped[float]
 
 
+class ReaderServerRow(Base):
+    """The server that reads documents, if a person has confirmed one (SRC-11). There is one for
+    the workspace, and its address is all that the app keeps."""
+
+    __tablename__ = "sources_reader_server"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    address: Mapped[str]
+    is_inside: Mapped[bool]
+    """In the network of the company, and not on the internet."""
+    rule_id: Mapped[str]
+    """The rule of the network guard that lets the app connect to it."""
+    version: Mapped[str]
+    confirmed_by: Mapped[str]
+    confirmed_at: Mapped[datetime]
+
+
+class ComparisonRow(Base):
+    """The same documents, read by two readers (SRC-11). The texts are in ``ReadingRow``."""
+
+    __tablename__ = "sources_comparison"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    readers: Mapped[list[str]] = mapped_column(JSON)
+    """The kinds of the two readers, see ``ReaderKind``."""
+    documents: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    """The documents with their numbers for each reader, see ``Compared``."""
+    state: Mapped[str]
+    job_id: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
 class DecisionRow(Base):
     """What a person decided about a document (SRC-9)."""
 

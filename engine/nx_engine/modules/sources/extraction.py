@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
+from datetime import datetime
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Any
@@ -24,6 +25,7 @@ from nx_engine.contracts.sources import (
     DocumentChange,
     DocumentState,
 )
+from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.connect import UPLOADS
 from nx_engine.modules.sources.connectors.base import Person
 from nx_engine.modules.sources.corrections import apply_again, changes_between
@@ -42,9 +44,11 @@ from nx_engine.modules.sources.parsers import (
     Parser,
     ParserMissingError,
     ParseStoppedError,
+    ReaderAwayError,
     ReadSettings,
 )
 from nx_engine.modules.sources.ports import ARTIFACT_TEXT, USE_READING, USE_VERSION, Ports
+from nx_engine.modules.sources.readers import ReaderKind, reader_for
 from nx_engine.modules.sources.reading import Reading, from_json, to_json
 from nx_engine.modules.sources.states import confidence_limit, doubt_about, settle
 from nx_engine.modules.sources.sync import EntryKind, Progress, SyncState
@@ -78,13 +82,16 @@ class Extractor:
     ) -> None:
         self._ports = ports
         self._parser = parser
-        self._progress = progress or (lambda _: None)
+        self.report = progress or (lambda _: None)
         self._should_stop = should_stop or (lambda: False)
         self._changes: list[DocumentChange] = []
+        self._away: dict[str, ReaderAwayError] = {}
+        """Readers that did not answer. Their documents wait, and the others are read."""
         self.counts: Counter[str] = Counter()
 
     def run(self, project_id: str, source_id: str | None = None) -> None:
-        """Reads every document that is stored and not read yet."""
+        """Reads every document that is stored and not read yet. Raises ``ReaderAwayError`` at
+        the end when a reader could not be asked."""
         found = (
             select(DocumentRow.id)
             .where(
@@ -99,13 +106,15 @@ class Extractor:
         with self._ports.read_session() as session:
             waiting = list(session.scalars(found))
         for done, document_id in enumerate(waiting):
-            self._progress(Progress(done, len(waiting)))
+            self.report(Progress(done, len(waiting)))
             if self._should_stop():
                 break
             self.read(document_id)
         else:
-            self._progress(Progress(len(waiting), len(waiting)))
+            self.report(Progress(len(waiting), len(waiting)))
         self._finish(project_id, source_id)
+        for error in self._away.values():
+            raise error
 
     def read(self, document_id: str) -> None:
         """Reads one document. Uses the stored reading of the same content if there is one."""
@@ -119,14 +128,17 @@ class Extractor:
             digest, media_type, version = row.digest, row.media_type, row.version
             name = row.name
             again = row.read_again or {}
-            settings = settings_of(source, again)
-        if digest is None:
+            settings = settings_of(source, media_type, again)
+        if digest is None or (settings.reader in self._away and media_type != filetypes.TEXT):
             return
         try:
-            result = self._read_content(
+            result = self.read_content(
                 document_id, digest, media_type, settings, name, is_new_try=bool(again.get("try"))
             )
         except ParseStoppedError:
+            return
+        except ReaderAwayError as error:
+            self._away[settings.reader] = error
             return
         if result.text_digest is not None:
             share = self._share_left(source, document_id, version, result.text_digest)
@@ -178,7 +190,7 @@ class Extractor:
                 or was_released(session, now)
             ):
                 return None
-        return share_left(self._load(before.text_digest).text, self._load(text_digest).text)
+        return share_left(self.load(before.text_digest).text, self.load(text_digest).text)
 
     def _hold(self, document_id: str, number: int, result: ReadingRow, share: float) -> None:
         """The document goes back to the text that it had, and the new one waits."""
@@ -253,19 +265,19 @@ class Extractor:
                 return None
             raw_digest, text_digest = before.read_digest, before.text_digest
         assert read_digest is not None
-        changes = changes_between(self._load(raw_digest), self._load(text_digest))
-        corrected = apply_again(self._load(read_digest), changes)
+        changes = changes_between(self.load(raw_digest), self.load(text_digest))
+        corrected = apply_again(self.load(read_digest), changes)
         return (
             self._ports.artifacts.put(BytesIO(to_json(corrected)), ARTIFACT_TEXT)
             if corrected
             else None
         )
 
-    def _load(self, digest: str) -> Reading:
+    def load(self, digest: str) -> Reading:
         with self._ports.artifacts.open(digest) as file:
             return from_json(file.read())
 
-    def _read_content(
+    def read_content(
         self,
         document_id: str,
         digest: str,
@@ -273,9 +285,14 @@ class Extractor:
         settings: ReadSettings,
         name: str,
         *,
-        is_new_try: bool,
+        is_new_try: bool = False,
     ) -> ReadingRow:
-        key = settings.key(self._parser.name(media_type, settings))
+        """Uses the stored reading of the same content, or makes one. No document changes."""
+        try:
+            parser = self._parser.name(media_type, settings)
+        except ParserMissingError as error:
+            return _without_parser(digest, error, self._ports.now())
+        key = settings.key(parser)
         with self._ports.read_session() as session:
             earlier = session.get(ReadingRow, (digest, key))
         # A person who asks again wants another try, for example with more time.
@@ -284,7 +301,7 @@ class Extractor:
         row = ReadingRow(
             digest=digest,
             settings_key=key,
-            parser=self._parser.name(media_type, settings),
+            parser=parser,
             made_at=self._ports.now(),
         )
         files: list[str] = []
@@ -293,13 +310,7 @@ class Extractor:
             with self._ports.artifacts.open(digest) as file:
                 reading = self._parser.parse(file, media_type, digest, settings, self._should_stop)
         except ParserMissingError as error:
-            row.problem = {
-                "code": NO_PARSER,
-                "message": error.message,
-                "next_step": error.next_step,
-            }
-            row.seconds = 0.0
-            return row  # Not kept, because installing the add-on changes the answer.
+            return _without_parser(digest, error, self._ports.now())
         except ParseFailedError as error:
             row.problem = asdict(error.problem)
         else:
@@ -342,6 +353,18 @@ class Extractor:
         for change in self._changes:
             self._ports.events.publish(TOPIC_DOCUMENT_CHANGED, change.as_dict())
         self._changes.clear()
+
+
+def _without_parser(digest: str, error: ParserMissingError, now: datetime) -> ReadingRow:
+    """Not kept, because installing the add-on changes the answer."""
+    return ReadingRow(
+        digest=digest,
+        settings_key="",
+        parser="",
+        made_at=now,
+        seconds=0.0,
+        problem={"code": NO_PARSER, "message": error.message, "next_step": error.next_step},
+    )
 
 
 def _is_still_coming_in(session: Session, row: DocumentRow) -> bool:
@@ -486,7 +509,15 @@ def _note_outcome(session: Session, row: DocumentRow, result: ReadingRow) -> Non
         decision.outcome = f"It was read with a confidence of {row.confidence:.2f}."
 
 
-def settings_of(source: SourceRow, again: Mapping[str, Any] | None = None) -> ReadSettings:
+def settings_of(
+    source: SourceRow, media_type: str, again: Mapping[str, Any] | None = None
+) -> ReadSettings:
     """As the source says, or as a person chose for one document."""
     chosen = {**(source.reading.get("settings") or {}), **((again or {}).get("settings") or {})}
+    readers = chosen.pop("readers", None) or {}
+    if chosen.get("force_ocr"):
+        # Only this one can read every page as a picture.
+        chosen["reader"] = ReaderKind.DOCUMENTS
+    elif not chosen.get("reader"):
+        chosen["reader"] = reader_for(media_type, readers)
     return ReadSettings(**{**chosen, "languages": tuple(chosen.get("languages", ("en",)))})

@@ -93,13 +93,16 @@ class _Line:
 
 
 @dataclass(slots=True)
-class _Page:
+class PdfPage:
     number: int
     width: float
     height: float
     lines: list[_Line] = field(default_factory=list)
     note: str | None = None
     is_picture: bool = False
+    """Also when there is text behind the picture, which the page does not show."""
+    hidden: int = 0
+    """Letters that the page does not show."""
 
     def box(self, lines: Sequence[_Line]) -> Place | None:
         if not self.width or not self.height:
@@ -137,7 +140,7 @@ def read_pdf(
     file: BinaryIO, settings: ReadSettings, check: Callable[[int], None]
 ) -> dict[str, Any]:
     """``check`` is asked after each page, and raises an error to stop."""
-    pages: list[_Page] = []
+    pages: list[PdfPage] = []
     with open_pdf(file) as document:
         count = len(document)
         fields = fields_of(document, settings.max_pages)
@@ -146,7 +149,7 @@ def read_pdf(
         with open_pdf(file) as document:
             began = time.monotonic()
             while True:
-                pages.append(_read_page(document[len(pages)], len(pages) + 1))
+                pages.append(read_page(document[len(pages)], len(pages) + 1))
                 check(len(pages))
                 if len(pages) >= wanted or time.monotonic() - began >= HOLD_SECONDS:
                     break
@@ -168,11 +171,10 @@ def read_pdf(
 # From letters to lines
 
 
-def _read_page(page: Any, number: int) -> _Page:
-    found = _Page(number, *page.get_size())
+def read_page(page: Any, number: int) -> PdfPage:
+    found = PdfPage(number, *page.get_size())
     view = _View(page)
     text = page.get_textpage()
-    hidden = 0
     try:
         word: _Line | None = None  # What is added to now. It ends at each space.
         words: list[_Line] = []
@@ -200,7 +202,7 @@ def _read_page(page: Any, number: int) -> _Page:
                 piece = pdfium.FPDFText_GetTextObject(text.raw, index)
                 painted = pdfium.FPDFTextObj_GetTextRenderMode(piece) not in _UNPAINTED
             if not painted:
-                hidden += 1
+                found.hidden += 1
                 continue
             left, top, right, bottom = view.box(*text.get_charbox(index))
             letters.append(_Letter(letter, left, right))
@@ -215,7 +217,7 @@ def _read_page(page: Any, number: int) -> _Page:
         text.close()
     seen = sum(letter.text.isalnum() for line in found.lines for letter in line.letters)
     picture = _picture_share(page)
-    if seen < FEWEST_LETTERS and (hidden or picture > LARGE_PICTURE):
+    if seen < FEWEST_LETTERS and (found.hidden or picture > LARGE_PICTURE):
         found.is_picture = True
         found.note = (
             "This page is a picture, and this reader has no OCR. "
@@ -247,7 +249,7 @@ def _font(raw: Any, index: int, view: _View) -> tuple[float, float, int, bool]:
     return base, size, weight, is_turned
 
 
-def _end_line(page: _Page, letters: list[_Letter], words: list[_Line]) -> None:
+def _end_line(page: PdfPage, letters: list[_Letter], words: list[_Line]) -> None:
     while letters and letters[-1].text.isspace():
         letters.pop()
     text = _text_of(letters)
@@ -290,7 +292,7 @@ def _picture_share(page: Any) -> float:
     return float(largest / (width * height))
 
 
-def _about(page: _Page) -> dict[str, Any]:
+def _about(page: PdfPage) -> dict[str, Any]:
     text = "".join(line.text for line in page.lines)
     if page.is_picture:
         method, confidence = "none", 0.0
@@ -319,7 +321,7 @@ class _Shape:
     """The sizes of the headings, the largest first."""
 
     @classmethod
-    def of(cls, pages: Sequence[_Page]) -> _Shape:
+    def of(cls, pages: Sequence[PdfPage]) -> _Shape:
         sizes: Counter[float] = Counter()
         weights: Counter[int] = Counter()
         pitches: Counter[float] = Counter()
@@ -357,7 +359,7 @@ def _ends_wide(one: _Line, other: _Line) -> bool:
     return abs(one.left - other.left) < one.size and one.right >= other.right - one.size
 
 
-def _items(page: _Page, shape: _Shape) -> Iterator[Item]:
+def _items(page: PdfPage, shape: _Shape) -> Iterator[Item]:
     at = 0
     lines = page.lines
     while at < len(lines):
@@ -373,7 +375,7 @@ def _items(page: _Page, shape: _Shape) -> Iterator[Item]:
             yield an_item("table", page=page.number, box=box, table=table)
         else:
             for column in columns:
-                part = _Page(page.number, page.width, page.height, column)
+                part = PdfPage(page.number, page.width, page.height, column)
                 yield from _items(part, shape)
         at = end
 
@@ -410,7 +412,7 @@ def _paragraph_end(lines: Sequence[_Line], start: int, shape: _Shape, width: flo
     return end
 
 
-def _paragraph(page: _Page, lines: Sequence[_Line], shape: _Shape) -> Item:
+def _paragraph(page: PdfPage, lines: Sequence[_Line], shape: _Shape) -> Item:
     text = lines[0].text
     for line in lines[1:]:
         if text[-1] == _BROKEN_WORD:

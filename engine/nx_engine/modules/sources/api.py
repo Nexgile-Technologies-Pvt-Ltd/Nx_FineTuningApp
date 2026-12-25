@@ -24,6 +24,7 @@ from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.api_holding import SyncActivity, activity_info
 from nx_engine.modules.sources.api_holding import router as holding_router
+from nx_engine.modules.sources.api_readers import router as readers_router
 from nx_engine.modules.sources.api_review import router as review_router
 from nx_engine.modules.sources.api_sharing import NewSharing
 from nx_engine.modules.sources.api_sharing import router as sharing_router
@@ -35,6 +36,7 @@ from nx_engine.modules.sources.multipart import read_files
 from nx_engine.modules.sources.ports import JobNow
 from nx_engine.modules.sources.preview import Scope, type_label
 from nx_engine.modules.sources.previews import PreviewState
+from nx_engine.modules.sources.readers import FileGroup, ReaderKind
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Every, Schedule
 from nx_engine.modules.sources.service import KnownFiles, SourcesService
@@ -43,6 +45,7 @@ from nx_engine.modules.sources.signin import SignIn, SignInState
 
 router = APIRouter()
 router.include_router(review_router)
+router.include_router(readers_router)
 router.include_router(holding_router)
 router.include_router(sharing_router)
 
@@ -186,6 +189,9 @@ class ReadingModel(ContractModel):
 
     languages: list[str] = Field(default_factory=lambda: ["en"], max_length=20)
     """The languages of scanned pages, the most likely one first."""
+    readers: dict[FileGroup, ReaderKind] | None = None
+    """Which reader reads a group of file types, when it is not the usual one. In a change,
+    `null` leaves them as they are."""
 
 
 class LanguageInfo(ContractModel):
@@ -370,7 +376,7 @@ def add_connection(body: NewSource) -> SourceInfo:
         body.kind,
         body.settings,
         rules=_rules(body.rules),
-        reading=ReadingChoice.of(body.reading.languages),
+        reading=ReadingChoice.of(body.reading.languages, _readers(body.reading)),
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
         allow_addresses=body.allow_addresses,
@@ -390,12 +396,19 @@ def get_connection(source_id: Id) -> SourceInfo:
 def change_connection(source_id: Id, body: SourceChange) -> SourceInfo:
     """Change the name, the settings, the rules or the secrets of a source."""
     service = _service()
+    reading = None
+    if body.reading is not None:
+        readers = _readers(body.reading)
+        if readers is None:
+            before = service.get_source(source_id).reading.get("settings") or {}
+            readers = dict(ReadingChoice.from_dict(before).readers)
+        reading = ReadingChoice.of(body.reading.languages, readers)
     row = service.update_source(
         source_id,
         name=body.name,
         settings=body.settings,
         rules=_rules(body.rules) if body.rules is not None else None,
-        reading=ReadingChoice.of(body.reading.languages) if body.reading is not None else None,
+        reading=reading,
         schedule=Schedule(**body.schedule.model_dump()) if body.schedule is not None else None,
         known_files=body.known_files,
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
@@ -678,6 +691,12 @@ class _BodyStream:
 
     async def _next(self) -> bytes | None:
         return await anext(self._chunks, None)
+
+
+def _readers(model: ReadingModel) -> dict[str, str] | None:
+    if model.readers is None:
+        return None
+    return {group.value: reader.value for group, reader in model.readers.items()}
 
 
 def _rules(model: RulesModel) -> Rules:

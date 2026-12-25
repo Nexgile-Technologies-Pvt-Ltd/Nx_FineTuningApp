@@ -44,6 +44,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.approval import question
 from nx_engine.modules.sources.archives import clean_path
+from nx_engine.modules.sources.comparison import Comparisons
 from nx_engine.modules.sources.connect import (
     UPLOADS,
     InvalidInputError,
@@ -88,6 +89,7 @@ from nx_engine.modules.sources.preview import Scope
 from nx_engine.modules.sources.previews import NoPreviewError, Previews
 from nx_engine.modules.sources.problems import readable_size
 from nx_engine.modules.sources.project import SourcesOfAProject
+from nx_engine.modules.sources.reader_server import ReaderServer
 from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_json
 from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.review import Review
@@ -158,10 +160,14 @@ class SourcesService:
         self._limits = limits or Limits()
         self.connections = Connections(ports)
         self._previews = Previews(ports, self.connections, self._limits.file_bytes)
-        self.review = Review(ports, self.start_reading)
+        self.server = ReaderServer(ports)
+        """The server that reads documents, when the company runs one."""
+        self.review = Review(ports, self.start_reading, self.server)
         """The queue of doubtful documents, and what a person decides about them."""
         self.holding = Holding(ports, self.start_reading)
         """What was held back as unusual, and what a person decides about it."""
+        self.comparisons = Comparisons(ports, self.server)
+        """The same documents, read by two readers."""
         self.sharing = Sharing(ports)
         """Who may see each document, and what a person entered about it."""
         self.of_a_project = SourcesOfAProject(ports, self._previews, self.connections)
@@ -347,6 +353,7 @@ class SourcesService:
         """``allow_addresses`` names the addresses that the user saw, and said yes to.
         ``entered`` says who may see documents whose source does not say it."""
         checked = check_settings(kind, settings).model_dump(mode="json")
+        self.server.check_choice(reading)
         now = self._ports.now()
         row = SourceRow(
             id=new_id(),
@@ -385,7 +392,8 @@ class SourcesService:
         allow_addresses: Collection[str] = (),
         actor: Actor | None = None,
     ) -> SourceRow:
-        """Only what is given changes.
+        """Only what is given changes. Other readers or languages count for files that are read
+        from then on. ``Review.read_source_again`` reads the ones that are here already.
 
         Raises ``KnownFilesError`` when new rules leave out documents that are in the app
         already, and ``known_files`` does not say what happens to them.
@@ -397,6 +405,7 @@ class SourcesService:
             checked = check_settings(current.kind, merged).model_dump(mode="json")
         if schedule is not None and current.kind == UPLOADS:
             raise _no_sync()
+        self.server.check_choice(reading)
         now = self._ports.now()
         left_out: list[DocumentRow] = []
         self.connections.put_secrets(current, secrets or {}, session_only=session_only)

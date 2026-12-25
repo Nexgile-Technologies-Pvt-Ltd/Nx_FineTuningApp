@@ -14,6 +14,7 @@ from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources import corrections
 from nx_engine.modules.sources.corrections import Change, Correction, Match, changed_cells
 from nx_engine.modules.sources.models import DecisionRow
+from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.review import WORDS, DecisionKind, HowToRead, Queue
 from nx_engine.modules.sources.service import SourcesService
 
@@ -68,6 +69,8 @@ class ReadAgain(ContractModel):
     """Read every page as a picture, also when the file has its own text."""
     seconds: int = Field(default=600, ge=60, le=86_400)
     """The time limit for the whole file."""
+    reader: ReaderKind | None = None
+    """Another reader than the source uses, for this document only."""
 
 
 class GroupDecision(ContractModel):
@@ -348,7 +351,7 @@ def _queue(found: Queue) -> ReviewQueue:
 
 
 def _how(body: ReadAgain) -> HowToRead:
-    return HowToRead(tuple(body.languages), body.force_ocr, body.seconds)
+    return HowToRead(tuple(body.languages), body.force_ocr, body.seconds, body.reader)
 
 
 def _change(change: Change) -> dict[str, Any]:

@@ -8,6 +8,10 @@ The document reader needs the folder of a developer (see ``packs.DEVELOPER_FOLDE
 
     NX_DOCUMENT_READER=/path/to/folder uv run python -m nx_engine.modules.sources.parsing.measure
 
+And the reader on a server needs an Apache Tika server on this computer:
+
+    … --reader server --server http://127.0.0.1:9998
+
 ``--only 07 28`` reads some of them. ``--save folder`` keeps every reading as JSON.
 """
 
@@ -26,7 +30,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from nx_engine.contracts.security import Security
 from nx_engine.contracts.sources import PassageKind, Table
 from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.parsers import ParseFailedError, ParserMissingError, ReadSettings
@@ -34,6 +40,7 @@ from nx_engine.modules.sources.parsing import ParserByType
 from nx_engine.modules.sources.parsing.docling import DoclingParser
 from nx_engine.modules.sources.parsing.light import LightParser
 from nx_engine.modules.sources.parsing.packs import DEVELOPER_FOLDER, DeveloperReader
+from nx_engine.modules.sources.parsing.tika import PURPOSE, TikaParser
 from nx_engine.modules.sources.readers import ReaderKind
 from nx_engine.modules.sources.reading import Reading, to_json
 
@@ -199,9 +206,19 @@ def table_of(results: Mapping[str, Result]) -> str:
     return "\n".join(lines)
 
 
+def _only_this_computer(address: str) -> Security:
+    """The stand-in of the network guard, which reaches nothing but this computer."""
+    from nx_engine.fakes.security import FakeSecurity
+
+    security, parts = FakeSecurity(), urlsplit(address)
+    security.egress.allow(str(parts.hostname), parts.port or 80, PURPOSE, internal=True)
+    return security
+
+
 def main() -> None:
     options = argparse.ArgumentParser(description=__doc__)
     options.add_argument("--reader", choices=list(ReaderKind), default=ReaderKind.DOCUMENTS)
+    options.add_argument("--server", default="http://127.0.0.1:9998")
     options.add_argument("--only", nargs="*", default=[])
     options.add_argument("--save", type=Path)
     options.add_argument("--threads", type=int)
@@ -215,7 +232,15 @@ def main() -> None:
         lambda picture: hashlib.sha256(picture.read()).hexdigest(),
         threads=chosen.threads,
     )
-    parser = ParserByType({ReaderKind.DOCUMENTS: documents, ReaderKind.BUILT_IN: LightParser()})
+    parser = ParserByType(
+        {
+            ReaderKind.DOCUMENTS: documents,
+            ReaderKind.BUILT_IN: LightParser(),
+            ReaderKind.SERVER: TikaParser(
+                _only_this_computer(chosen.server), lambda: chosen.server
+            ),
+        }
+    )
     results: dict[str, Result] = {}
     try:
         for wanted in expected:

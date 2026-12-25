@@ -22,6 +22,7 @@ from nx_engine.modules.sources.parsing.light import LightParser
 from nx_engine.modules.sources.parsing.packs import find_reader
 from nx_engine.modules.sources.ports import (
     ARTIFACT_PAGE_IMAGE,
+    JOB_COMPARE,
     JOB_PREVIEW,
     JOB_READ,
     JOB_SYNC,
@@ -99,7 +100,13 @@ def connect() -> SourcesService:
         find_reader(lambda: registry.get(Compute)),
         lambda picture: artifacts.put(picture, ARTIFACT_PAGE_IMAGE),
     )
-    parser = ParserByType({ReaderKind.DOCUMENTS: reader, ReaderKind.BUILT_IN: LightParser()})
+    parser = ParserByType(
+        {
+            ReaderKind.DOCUMENTS: reader,
+            ReaderKind.BUILT_IN: LightParser(),
+            ReaderKind.SERVER: service.server.parser,
+        }
+    )
 
     def sync(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
         done = service.get_sync(service.run_sync(payload, progress=report, should_stop=stop))
@@ -118,7 +125,12 @@ def connect() -> SourcesService:
             raise jobs.JobFailedError(done.error, next_step=done.error_next_step or "Try again.")
         return {"found": done.found if done is not None else 0}
 
-    tasks = {JOB_SYNC: sync, JOB_READ: read, JOB_PREVIEW: preview}
+    def compare(payload: Mapping[str, Any], report: Report, stop: ShouldStop) -> Mapping[str, Any]:
+        extractor = Extractor(ports, parser, progress=report, should_stop=stop)
+        service.comparisons.run(payload, extractor)
+        return {}
+
+    tasks = {JOB_SYNC: sync, JOB_READ: read, JOB_PREVIEW: preview, JOB_COMPARE: compare}
     _open = _Open(service, parser, reader, Works(), Ticker(service.start_due_syncs), tasks)
     return service
 
@@ -148,6 +160,11 @@ def _here() -> _Open:
     return _open
 
 
+def has_document_reader() -> bool:
+    """Whether the add-on that reads every type of file is installed."""
+    return _open is not None and _open.reader.is_installed()
+
+
 def works() -> Works:
     return _here().works
 
@@ -155,7 +172,8 @@ def works() -> Works:
 def begin_work(job_id: str, kind: str, payload: Mapping[str, Any]) -> bool:
     here = _here()
     # One sync of a source at a time, and one reading in all, because it needs much memory.
-    lane = f"{kind}/{payload['source_id']}" if kind != JOB_READ else kind
+    reads = kind in {JOB_READ, JOB_COMPARE}
+    lane = JOB_READ if reads else f"{kind}/{payload['source_id']}"
     return here.works.begin(job_id, lane, _explained(here.tasks[kind]), payload)
 
 

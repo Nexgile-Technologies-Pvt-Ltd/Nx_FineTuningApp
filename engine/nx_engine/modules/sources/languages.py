@@ -1,16 +1,17 @@
-"""The languages that the document reader can read in pictures of text.
+"""What a person chooses for reading files: the languages of scanned pages, and the readers.
 
-The list says which OCR model of the pack covers a language (``parsing/reader/ocr.py``). It was
+The list of languages says which OCR model of the pack covers a language (``parsing/reader/ocr.py``). It was
 taken from Docling 2.159.2 and RapidOCR 3.10.1. There is no model for Hebrew, for example.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from nx_engine.contracts.sources import SourcesError
+from nx_engine.modules.sources.readers import checked_choice
 
 LANGUAGES = {
     "af": "Afrikaans",
@@ -91,9 +92,13 @@ class ReadingChoice:
 
     languages: tuple[str, ...] = ("en",)
     """The languages of scanned pages, the most likely one first."""
+    readers: Mapping[str, str] = field(default_factory=dict)
+    """Which reader reads a group of file types, when it is not the usual one."""
 
     @classmethod
-    def of(cls, languages: Iterable[str]) -> ReadingChoice:
+    def of(
+        cls, languages: Iterable[str], readers: Mapping[str, str] | None = None
+    ) -> ReadingChoice:
         chosen = tuple(dict.fromkeys(languages))
         unknown = [code for code in chosen if code not in LANGUAGES]
         if unknown:
@@ -107,11 +112,11 @@ class ReadingChoice:
                 f"Choose 1 to {MOST} languages for scanned pages.",
                 next_step="Files with their own text are read in every language.",
             )
-        return cls(chosen)
+        return cls(chosen, checked_choice(readers or {}))
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ReadingChoice:
-        return cls(tuple(data.get("languages") or ("en",)))
+        return cls(tuple(data.get("languages") or ("en",)), dict(data.get("readers") or {}))
 
     def as_dict(self) -> dict[str, Any]:
-        return {"languages": list(self.languages)}
+        return {"languages": list(self.languages), "readers": dict(self.readers)}

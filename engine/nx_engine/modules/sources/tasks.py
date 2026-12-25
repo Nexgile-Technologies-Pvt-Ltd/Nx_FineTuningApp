@@ -9,7 +9,7 @@ from typing import Any
 
 from nx_engine.core import jobs
 from nx_engine.core.bridge import in_engine
-from nx_engine.modules.sources.ports import JOB_PREVIEW, JOB_READ, JOB_SYNC
+from nx_engine.modules.sources.ports import JOB_COMPARE, JOB_PREVIEW, JOB_READ, JOB_SYNC
 
 LOOK_EVERY = 0.2
 """Seconds between two looks at the work."""
@@ -39,6 +39,11 @@ def read(job: jobs.Running, payload: dict[str, Any]) -> object:
 @jobs.handler(JOB_PREVIEW, title="Look at a source", resumable=True, parallel=2, on_end=_ended)
 def preview(job: jobs.Running, payload: dict[str, Any]) -> object:
     return _follow(job, JOB_PREVIEW, payload)
+
+
+@jobs.handler(JOB_COMPARE, title="Compare two readers", resumable=True, parallel=2, on_end=_ended)
+def compare(job: jobs.Running, payload: dict[str, Any]) -> object:
+    return _follow(job, JOB_COMPARE, payload)
 
 
 def _follow(job: jobs.Running, kind: str, payload: dict[str, Any]) -> object:

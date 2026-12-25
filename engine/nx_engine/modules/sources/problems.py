@@ -310,6 +310,31 @@ def reader_stopped() -> Problem:
     )
 
 
+def server_stopped() -> Problem:
+    return Problem(
+        ProblemCode.NOT_PARSED,
+        "The Tika server stopped twice while it read this file. The file may be damaged, or too "
+        "large for the memory of the server.",
+        "Choose another reader for this file. Or give the server more memory, then read it again.",
+    )
+
+
+def server_left_out() -> Problem:
+    return Problem(
+        ProblemCode.TOO_LARGE,
+        "The Tika server stopped at a limit of its own, so a part of the text is missing.",
+        "Raise the limit of the server, choose another reader, or split the file.",
+    )
+
+
+def server_takes_less() -> Problem:
+    return Problem(
+        ProblemCode.TOO_LARGE,
+        "The file is larger than the Tika server takes.",
+        "Raise the limit of the server, choose another reader, or split the file.",
+    )
+
+
 def not_parsed() -> Problem:
     return Problem(
         ProblemCode.NOT_PARSED,
