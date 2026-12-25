@@ -60,6 +60,8 @@ TOPIC_VERSION_DAMAGED = "registry.version.damaged"
 TOPIC_HOLD_CHANGED = "registry.version.hold_changed"
 TOPIC_GATE_OPENED = "registry.gate.opened"
 TOPIC_GATE_DECIDED = "registry.gate.decided"
+TOPIC_GATE_CHANGED = "registry.gate.changed"
+"""One of two people approved. The gate is still open."""
 
 
 # Versions
@@ -620,6 +622,26 @@ class GateOverride:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class GateMaker:
+    """Somebody who built, trained, changed or wrote what the gate is about (REG-5)."""
+
+    actor: Actor
+    did: tuple[str, ...]
+    """In words that go on from "They ", for example "trained it" or "changed its dataset"."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GateApproval:
+    """One yes. When a gate needs two people, it stays open after the first one."""
+
+    by: Actor
+    at: datetime
+    reason: str
+    is_outdated: bool = False
+    """The page changed after this approval, so it does not count any more."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class GateDecision:
     """One decision, with an exact copy of what the person saw. Only its end is added later."""
 
@@ -637,12 +659,19 @@ class GateDecision:
     ended_at: datetime | None = None
     """Set when the decision has no effect any more, before its time or without one."""
     end_reason: str | None = None
+    made_by: tuple[GateMaker, ...] = ()
+    """Who built what this is about, as the activity log said it at the decision."""
+    approvals: tuple[GateApproval, ...] = ()
+    """Everybody who said yes, the last one is ``decided_by``. Empty for a refusal, and for
+    decisions from before the app kept them."""
 
     @property
     def same_person(self) -> bool:
-        """The person who asked for the step also decided. In R1 this is the normal case, and
-        every page and evidence pack says so."""
-        return self.requested_by == self.decided_by
+        """Somebody who asked for the step or built it also approved it. In the desktop app this
+        is the normal case, and every page and evidence pack says so. On the team server it
+        cannot happen."""
+        involved = [self.requested_by, *(it.actor for it in self.made_by)]
+        return not self.is_automatic and self.decided_by in involved
 
     def is_valid(self, now: datetime) -> bool:
         return (
@@ -673,9 +702,12 @@ class Gate:
     changed_at: datetime
     """When the request last changed. Later than ``opened_at`` means: look again."""
     decision: GateDecision | None = None
+    approvals: tuple[GateApproval, ...] = ()
+    """Everybody who said yes to an open gate until now, the oldest first."""
+    approvals_needed: int = 1
 
     def as_dict(self) -> dict[str, object]:
-        """The data of ``TOPIC_GATE_OPENED`` and ``TOPIC_GATE_DECIDED``."""
+        """The data of ``TOPIC_GATE_OPENED``, ``_CHANGED`` and ``_DECIDED``."""
         return {
             "gate_id": self.id,
             "kind": self.request.kind.value,
@@ -706,6 +738,8 @@ class GateCheck:
 class GateSetting:
     kind: GateKind
     is_on: bool
+    approvals_needed: int = 1
+    """How many people have to say yes, 1 or 2."""
     reason: str | None = None
     """Why it was turned off or on again. None when nobody changed it."""
     changed_by: Actor | None = None
@@ -1055,7 +1089,7 @@ class Gates(Protocol):
         subjects in the same versions, and covers every problem in the request. When the gate
         is off for the project and the request has no problems, the call notes that nobody
         was asked and returns. In all other cases it stores the question once and raises
-        GateOpenError. Left out, ``actor`` is the local user.
+        GateOpenError. Left out, ``actor`` is whoever is acting now.
         """
         ...
 
@@ -1093,11 +1127,16 @@ class Gates(Protocol):
         reason: str,
         override: GateOverride | None = None,
         actor: Actor | None = None,
-    ) -> GateDecision:
+    ) -> GateDecision | None:
         """Answer one gate. ``seen`` is the ``GateRequest.digest`` of what the person saw.
 
+        None means that the approval is stored, and that a second person has to approve too. One
+        refusal is enough to close the gate. On the team server nobody can approve what they
+        built, trained, changed or asked for themselves.
+
         A request with problems needs an ``override``. Raises GateChangedError when the
-        evidence is another one now, GateRefusedError, GateClosedError, GateNotFoundError.
+        evidence is another one now, GateRefusedError, GateClosedError, GateNotFoundError, and
+        ``security.OwnWorkError``.
         """
         ...
 
@@ -1128,9 +1167,12 @@ class Gates(Protocol):
         *,
         is_on: bool,
         reason: str,
+        approvals_needed: int | None = None,
         actor: Actor | None = None,
     ) -> GateSetting:
-        """Turn a gate on or off for a project. Needs a reason, and is logged."""
+        """Turn a gate on or off for a project, or ask for one or two people. Needs a reason, and
+        is logged. On the team server the gates for a release and for the routing stay on, because
+        nobody may approve their own work there."""
         ...
 
     def provide_owner(self, kind: GateKind, owner: GateOwner) -> None:
@@ -1216,6 +1258,22 @@ def why_not(request: GateRequest, decision: GateDecision | None, now: datetime) 
     return None
 
 
+def check_approvals_needed(wanted: int) -> None:
+    if wanted not in (1, 2):
+        raise GateRefusedError(
+            "One or two people can be asked to approve.", next_step="Choose 1 or 2."
+        )
+
+
+def join_approvals(approvals: Sequence[GateOverride]) -> GateOverride | None:
+    """Two people who allow a step in spite of its problems both answer for it, until the
+    earlier of their two dates."""
+    if not approvals:
+        return None
+    names = dict.fromkeys(one.approver_name.strip() for one in approvals)
+    return GateOverride(approver_name=", ".join(names), ends_at=min(it.ends_at for it in approvals))
+
+
 def check_answer(
     request: GateRequest,
     *,
@@ -1274,6 +1332,7 @@ __all__ = [
     "MAX_LIMIT",
     "MAX_OVERRIDE",
     "TAKES_TRAFFIC",
+    "TOPIC_GATE_CHANGED",
     "TOPIC_GATE_DECIDED",
     "TOPIC_GATE_OPENED",
     "TOPIC_HOLD_CHANGED",
@@ -1289,6 +1348,7 @@ __all__ = [
     "FileChangedError",
     "FileRole",
     "Gate",
+    "GateApproval",
     "GateChange",
     "GateChangedError",
     "GateCheck",
@@ -1296,6 +1356,7 @@ __all__ = [
     "GateDecision",
     "GateEvidence",
     "GateKind",
+    "GateMaker",
     "GateNotFoundError",
     "GateOpenError",
     "GateOverride",
@@ -1350,8 +1411,10 @@ __all__ = [
     "VersionPage",
     "VersionStatus",
     "check_answer",
+    "check_approvals_needed",
     "explain_hold",
     "explain_refusal",
+    "join_approvals",
     "weights_digest",
     "why_not",
 ]

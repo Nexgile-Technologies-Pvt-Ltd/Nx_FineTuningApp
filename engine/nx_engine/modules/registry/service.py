@@ -78,7 +78,6 @@ from nx_engine.contracts.registry import (
     explain_refusal,
 )
 from nx_engine.contracts.security import (
-    LOCAL_USER,
     THE_APP,
     Actor,
     ActorKind,
@@ -86,23 +85,26 @@ from nx_engine.contracts.security import (
     AuditCategory,
     AuditResult,
     Details,
+    Identity,
     Secrets,
     Security,
     SecurityError,
 )
 from nx_engine.contracts.sources import Sources
 from nx_engine.contracts.training import RUN_FINISHED, Training
-from nx_engine.core import artifacts, db, events
+from nx_engine.core import artifacts, db, events, host
 from nx_engine.core import registry as modules
 from nx_engine.core.artifacts import FileMissingError, FileState
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
+from nx_engine.modules.registry.approvers import Approvers
 from nx_engine.modules.registry.card_templates import Templates
 from nx_engine.modules.registry.cards import Cards
 from nx_engine.modules.registry.evidence import Collector
 from nx_engine.modules.registry.gates import GateService, StoreRecord
 from nx_engine.modules.registry.lineage import Lineage
+from nx_engine.modules.registry.makers import Makers
 from nx_engine.modules.registry.models import (
     DatasetLinkRow,
     FileRow,
@@ -114,11 +116,10 @@ from nx_engine.modules.registry.models import (
 from nx_engine.modules.registry.packs import Packs
 from nx_engine.modules.registry.ports import (
     Clock,
-    DeciderRule,
     FileStore,
     OpenSession,
+    People,
     Publish,
-    anyone_may_decide,
     is_plain_path,
     later,
     one_line,
@@ -200,6 +201,8 @@ def _make() -> RegistryService:
         fit=later(lambda: modules.get(Fit)),
         publish=_publish,
         secrets=later(lambda: modules.get(Security).secrets),
+        identity=later(lambda: modules.get(Security).identity),
+        is_team=lambda: host.current().mode == "server",
     )
 
 
@@ -237,7 +240,8 @@ class RegistryService:
         fit: Fit,
         publish: Publish,
         secrets: Secrets,
-        decider_rule: DeciderRule = anyone_may_decide,
+        identity: Identity,
+        is_team: Callable[[], bool] = lambda: False,
         clock: Clock = utc_now,
     ) -> None:
         self._session = session
@@ -248,6 +252,8 @@ class RegistryService:
         self._audit = audit
         self._publish = publish
         self._clock = clock
+        self.approvers = Approvers(identity=identity, people=People(identity), is_team=is_team)
+        makers = Makers(audit, datasets)
         self.lineage = Lineage(
             session=session,
             read_session=read_session,
@@ -261,6 +267,7 @@ class RegistryService:
             read_session=read_session,
             secrets=secrets,
             audit=audit,
+            who=identity.current,
             load_version=lambda open_session, version_id: _version(_load(open_session, version_id)),
             clock=clock,
         )
@@ -269,7 +276,8 @@ class RegistryService:
             read_session=read_session,
             audit=audit,
             publish=publish,
-            decider_rule=decider_rule,
+            approvers=self.approvers,
+            makers=makers,
             clock=clock,
         )
         self.releases = Releases(
@@ -278,9 +286,11 @@ class RegistryService:
             evaluation=evaluation,
             projects=projects,
             datasets=datasets,
+            makers=makers,
             clock=clock,
         )
         self.gates.provide_owner(GateKind.PROMOTION, self.releases)
+        self.gates.provide_makers(GateKind.PROMOTION, self.releases.made_by)
         self.packs = Packs(
             session=session,
             read_session=read_session,
@@ -299,6 +309,7 @@ class RegistryService:
                 fit=fit,
             ),
             audit=audit,
+            who=identity.current,
             clock=clock,
         )
         self.cards = Cards(
@@ -309,10 +320,16 @@ class RegistryService:
             projects=projects,
             datasets=datasets,
             audit=audit,
+            who=identity.current,
             clock=clock,
         )
         self.card_templates = Templates(
-            session=session, read_session=read_session, files=files, audit=audit, clock=clock
+            session=session,
+            read_session=read_session,
+            files=files,
+            audit=audit,
+            who=identity.current,
+            clock=clock,
         )
         self.gates.provide_witness(GateKind.PROMOTION, self._keep_release)
 
@@ -621,7 +638,7 @@ class RegistryService:
             raise StatusChangeRefusedError(
                 "A change of state needs a reason.", next_step="Write one sentence that says why."
             )
-        who = actor or LOCAL_USER
+        who = actor or self.approvers.current()
         needs_release = status in TAKES_TRAFFIC or status is VersionStatus.SHADOW
         problems: tuple[GateProblem, ...] = ()
         if needs_release:
@@ -731,6 +748,7 @@ class RegistryService:
                 traffic_after=change.traffic_after,
                 actor_kind=actor.kind,
                 actor_name=actor.name,
+                actor_id=actor.id,
                 reason=reason,
                 at=change.at,
             )
@@ -778,13 +796,21 @@ class RegistryService:
     # Serve
 
     def hold_back(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
-        who = actor or LOCAL_USER
+        who = actor or self.approvers.current()
         return self._change_hold(
             version_id, Hold(since=self._clock(), reason=_needed(reason), by=who), reason, who
         )
 
     def let_answer(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
-        return self._change_hold(version_id, None, _needed(reason), actor or LOCAL_USER)
+        """On the team server not by somebody who built it (REG-5)."""
+        self.check_not_own_work(version_id)
+        who = actor or self.approvers.current()
+        return self._change_hold(version_id, None, _needed(reason), who)
+
+    def check_not_own_work(self, version_id: str) -> None:
+        """For a step without a gate that lets a version be used."""
+        version = self.get(version_id)
+        self.approvers.check_not_own(version.project_id, self.releases.who_made(version_id))
 
     def _change_hold(
         self, version_id: str, hold: Hold | None, reason: str, actor: Actor
@@ -1133,7 +1159,11 @@ def _hold(row: VersionRow) -> Hold | None:
     return Hold(
         since=row.held_since,
         reason=row.held_reason or "",
-        by=Actor(kind=ActorKind(row.held_by_kind or ActorKind.SYSTEM), name=row.held_by_name or ""),
+        by=Actor(
+            kind=ActorKind(row.held_by_kind or ActorKind.SYSTEM),
+            name=row.held_by_name or "",
+            id=row.held_by_id or "",
+        ),
     )
 
 
@@ -1142,6 +1172,7 @@ def _keep_hold(row: VersionRow, hold: Hold | None) -> None:
     row.held_reason = hold.reason if hold else None
     row.held_by_kind = hold.by.kind if hold else None
     row.held_by_name = hold.by.name if hold else None
+    row.held_by_id = hold.by.id if hold else None
 
 
 def _needed(reason: str) -> str:
@@ -1179,7 +1210,7 @@ def _change(row: StatusChangeRow) -> StatusChange:
         after=VersionStatus(row.after),
         traffic_before=row.traffic_before,
         traffic_after=row.traffic_after,
-        actor=Actor(kind=ActorKind(row.actor_kind), name=row.actor_name),
+        actor=Actor(kind=ActorKind(row.actor_kind), name=row.actor_name, id=row.actor_id),
         reason=row.reason,
         at=row.at,
     )

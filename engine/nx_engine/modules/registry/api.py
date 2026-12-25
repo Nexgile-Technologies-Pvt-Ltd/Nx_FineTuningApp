@@ -133,6 +133,7 @@ def check_files(version_id: Id) -> views.VersionDetail:
 def sign_version(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
     """Sign a version that was made here, for example one from before signatures existed."""
     service = _service()
+    service.check_not_own_work(version_id)
     service.signer.sign_own(version_id, reason=body.reason)
     return views.detail(service, version_id)
 
@@ -143,6 +144,7 @@ def sign_version(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
 def accept_import(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
     """Accept a version from outside that has no signature of a known key."""
     service = _service()
+    service.check_not_own_work(version_id)
     service.signer.accept_import(version_id, reason=body.reason)
     return views.detail(service, version_id)
 

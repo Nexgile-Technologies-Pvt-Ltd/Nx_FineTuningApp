@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.registry import RegistryError
-from nx_engine.contracts.security import LOCAL_USER, Actor, Audit
+from nx_engine.contracts.security import Actor, Audit
 from nx_engine.core.ids import new_id
 from nx_engine.modules.registry.card_pages import COLUMNS, csv_text
 from nx_engine.modules.registry.cards import CardKind, InventoryRow
@@ -297,12 +297,14 @@ class Templates:
         read_session: OpenSession,
         files: FileStore,
         audit: Audit,
+        who: Callable[[], Actor],
         clock: Clock,
     ) -> None:
         self._session = session
         self._read = read_session
         self._files = files
         self._audit = audit
+        self._who = who
         self._clock = clock
 
     def list(self, kind: CardKind | None = None) -> tuple[CardTemplate, ...]:
@@ -323,11 +325,10 @@ class Templates:
         file_name: str,
         data: bytes,
         fields: Mapping[str, str],
-        *,
-        actor: Actor = LOCAL_USER,
     ) -> CardTemplate:
         """Stores the document, with a first guess which field goes into which place."""
         format, places = find_places(kind, file_name, data)
+        actor = self._who()
         row = CardTemplateRow(
             id=new_id(),
             kind=kind.value,
@@ -357,9 +358,8 @@ class Templates:
         template_id: str,
         matches: Mapping[str, str | None],
         fields: Mapping[str, str],
-        *,
-        actor: Actor = LOCAL_USER,
     ) -> CardTemplate:
+        actor = self._who()
         with self._session() as session:
             row = _load(session, template_id)
             if unknown := [it for it in matches if it not in row.matches]:
@@ -371,10 +371,10 @@ class Templates:
             self._record(session, "registry.card_template_changed", row, actor)
             return _template(row)
 
-    def remove(self, template_id: str, *, actor: Actor = LOCAL_USER) -> None:
+    def remove(self, template_id: str) -> None:
         with self._session() as session:
             row = _load(session, template_id)
-            self._record(session, "registry.card_template_removed", row, actor)
+            self._record(session, "registry.card_template_removed", row, self._who())
             session.delete(row)
         self._files.release("registry.card_template", template_id)
 

@@ -6,6 +6,7 @@ from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import (
     MAX_OVERRIDE,
     Gate,
+    GateApproval,
     GateDecision,
     GateKind,
     GateSetting,
@@ -14,6 +15,7 @@ from nx_engine.contracts.registry import (
 from nx_engine.core import registry as modules
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import ContractModel, UtcDatetime, utc_now
+from nx_engine.modules.registry.gates import GateService
 
 
 class SubjectView(ContractModel):
@@ -42,6 +44,20 @@ class ProblemView(ContractModel):
     reason: str
 
 
+class MakerView(ContractModel):
+    name: str
+    did: list[str]
+    """For example "trained it"."""
+
+
+class ApprovalView(ContractModel):
+    name: str
+    at: UtcDatetime
+    reason: str
+    is_outdated: bool
+    """The page changed after this approval, so it does not count any more."""
+
+
 class DecisionView(ContractModel):
     id: str
     gate_id: str
@@ -59,6 +75,7 @@ class DecisionView(ContractModel):
     override_ends_at: UtcDatetime | None
     ended_at: UtcDatetime | None
     end_reason: str | None
+    approvals: list[ApprovalView]
 
 
 class GateSummary(ContractModel):
@@ -74,9 +91,18 @@ class GateSummary(ContractModel):
     opened_at: UtcDatetime
     changed_at: UtcDatetime
     decision: DecisionView | None
+    approvals: list[ApprovalView]
+    """Who said yes until now."""
+    approvals_needed: int
 
 
 class GateView(GateSummary):
+    made_by: list[MakerView]
+    """Who built what this is about. On the team server none of them can approve it."""
+    cannot_approve: str | None
+    """Why whoever looks at the page cannot approve it. None when they can."""
+    is_team: bool
+    """False in the desktop app, where one person asks and decides."""
     project_name: str
     line_id: str | None
     subjects: list[SubjectView]
@@ -93,11 +119,25 @@ class GateView(GateSummary):
 class GateSettingView(ContractModel):
     kind: GateKind
     is_on: bool
+    can_be_off: bool
+    """False on the team server for a release and for the routing (REG-5)."""
+    approvals_needed: int
+    can_ask_two: bool
+    """False in the desktop app, because only one person uses it."""
     is_used: bool
     """False for a gate that nothing asks for yet."""
     reason: str | None
     changed_by: str | None
     changed_at: UtcDatetime | None
+
+
+def approval_view(approval: GateApproval) -> ApprovalView:
+    return ApprovalView(
+        name=approval.by.name,
+        at=approval.at,
+        reason=approval.reason,
+        is_outdated=approval.is_outdated,
+    )
 
 
 def decision_view(decision: GateDecision) -> DecisionView:
@@ -118,6 +158,7 @@ def decision_view(decision: GateDecision) -> DecisionView:
         override_ends_at=None if override is None else override.ends_at,
         ended_at=decision.ended_at,
         end_reason=decision.end_reason,
+        approvals=[approval_view(it) for it in decision.approvals],
     )
 
 
@@ -133,13 +174,20 @@ def gate_summary(gate: Gate) -> GateSummary:
         opened_at=gate.opened_at,
         changed_at=gate.changed_at,
         decision=None if gate.decision is None else decision_view(gate.decision),
+        approvals=[approval_view(it) for it in gate.approvals],
+        approvals_needed=gate.approvals_needed,
     )
 
 
-def gate_view(gate: Gate) -> GateView:
+def gate_view(gates: GateService, gate: Gate) -> GateView:
     request = gate.request
+    is_open = gate.state is GateState.OPEN
+    made_by = gate.decision.made_by if gate.decision else gates.who_made(request)
     return GateView(
         **dict(gate_summary(gate)),
+        made_by=[MakerView(name=it.actor.name, did=list(it.did)) for it in made_by],
+        cannot_approve=gates.why_not_approve(gate, made_by) if is_open else None,
+        is_team=gates.is_team,
         project_name=_project_name(request.project_id),
         line_id=request.line_id,
         subjects=[
@@ -166,10 +214,13 @@ def gate_view(gate: Gate) -> GateView:
     )
 
 
-def setting_view(setting: GateSetting) -> GateSettingView:
+def setting_view(gates: GateService, setting: GateSetting) -> GateSettingView:
     return GateSettingView(
         kind=setting.kind,
         is_on=setting.is_on,
+        can_be_off=gates.can_be_off(setting.kind),
+        approvals_needed=setting.approvals_needed,
+        can_ask_two=gates.is_team,
         is_used=setting.kind is not GateKind.REFRESH,
         reason=setting.reason,
         changed_by=None if setting.changed_by is None else setting.changed_by.name,

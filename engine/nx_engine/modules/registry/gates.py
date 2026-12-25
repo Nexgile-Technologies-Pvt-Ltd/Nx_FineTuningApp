@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from datetime import datetime
+from typing import Any
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
@@ -19,14 +20,17 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
+    TOPIC_GATE_CHANGED,
     TOPIC_GATE_DECIDED,
     TOPIC_GATE_OPENED,
     Gate,
+    GateApproval,
     GateChangedError,
     GateCheck,
     GateClosedError,
     GateDecision,
     GateKind,
+    GateMaker,
     GateNotFoundError,
     GateOpenError,
     GateOverride,
@@ -38,10 +42,11 @@ from nx_engine.contracts.registry import (
     GateState,
     InvalidCursorError,
     check_answer,
+    check_approvals_needed,
+    join_approvals,
     why_not,
 )
 from nx_engine.contracts.security import (
-    LOCAL_USER,
     THE_APP,
     Actor,
     ActorKind,
@@ -51,26 +56,27 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
+from nx_engine.modules.registry.approvers import ANOTHER, Approvers
 from nx_engine.modules.registry.crypto import canonical
+from nx_engine.modules.registry.makers import Makers
 from nx_engine.modules.registry.models import (
+    ApprovalRow,
     DecisionRow,
     DecisionSubjectRow,
     GateRow,
     GateSettingRow,
 )
-from nx_engine.modules.registry.ports import (
-    Clock,
-    DeciderRule,
-    OpenSession,
-    Publish,
-    anyone_may_decide,
-    one_line,
-)
+from nx_engine.modules.registry.ports import Clock, OpenSession, Publish, one_line
 
 _log = logging.getLogger(__name__)
 _request = TypeAdapter(GateRequest)
+_makers = TypeAdapter(tuple[GateMaker, ...])
+_given = TypeAdapter(tuple[GateApproval, ...])
 _CLOSED = "This was decided or withdrawn already."
 _ATTEMPTS = 3
+#: On the team server these always need a person. Whoever could turn them off could otherwise
+#: release their own work.
+_ALWAYS_ON_FOR_A_TEAM = frozenset({GateKind.PROMOTION, GateKind.ROUTING})
 
 
 type StoreRecord = Callable[[Session, GateDecision], None]
@@ -78,6 +84,11 @@ type Witness = Callable[[GateRequest], StoreRecord]
 """Makes the record of an approval. It is called before the decision, while no session is open.
 What it returns stores the record, in the transaction that also stores the decision. When one of
 the two raises, nothing was decided."""
+type FindMakers = Callable[[GateRequest], tuple[GateMaker, ...]]
+
+
+class _ApprovedMeanwhileError(Exception):
+    """Another approval came in between, so this one is the last, and needs its record."""
 
 
 class GateService:
@@ -90,17 +101,28 @@ class GateService:
         read_session: OpenSession,
         audit: Audit,
         publish: Publish,
-        decider_rule: DeciderRule = anyone_may_decide,
+        approvers: Approvers,
+        makers: Makers,
         clock: Clock = utc_now,
     ) -> None:
         self._session = session
         self._read = read_session
         self._audit = audit
         self._publish = publish
-        self._decider_rule = decider_rule
+        self._approvers = approvers
+        self._makers = makers
         self._clock = clock
         self._owners: dict[GateKind, GateOwner] = {}
+        self._find_makers: dict[GateKind, FindMakers] = {}
         self._witnesses: dict[GateKind, Witness] = {}
+
+    @property
+    def is_team(self) -> bool:
+        """On the team server another person has to approve. In the desktop app there is one."""
+        return self._approvers.is_team()
+
+    def can_be_off(self, kind: GateKind) -> bool:
+        return not self.is_team or kind not in _ALWAYS_ON_FOR_A_TEAM
 
     def provide_owner(self, kind: GateKind, owner: GateOwner) -> None:
         self._owners[kind] = owner
@@ -108,6 +130,22 @@ class GateService:
     def provide_witness(self, kind: GateKind, witness: Witness) -> None:
         """From now on an approval of this kind is stored only together with its record."""
         self._witnesses[kind] = witness
+
+    def provide_makers(self, kind: GateKind, find: FindMakers) -> None:
+        """For a gate about something that was made of more than its subjects."""
+        self._find_makers[kind] = find
+
+    def who_made(self, request: GateRequest) -> tuple[GateMaker, ...]:
+        """It asks other modules, so do not call it while a session is open."""
+        return self._find_makers.get(request.kind, self._makers.of)(request)
+
+    def why_not_approve(self, gate: Gate, made_by: Sequence[GateMaker]) -> str | None:
+        """Why whoever is acting now cannot approve this. None when they can."""
+        if any(_same_person(it.by, self._approvers.current()) for it in _counting(gate)):
+            return "You approved this already. Another person has to approve it too."
+        return self._approvers.why_not(
+            project_id=gate.request.project_id, made_by=made_by, asked_by=gate.opened_by
+        )
 
     def _witness(self, request: GateRequest) -> StoreRecord | None:
         found = self._witnesses.get(request.kind)
@@ -121,13 +159,14 @@ class GateService:
             return check.decision
         gate = self.open_gate(request, actor=actor)
         if check.is_allowed:
-            return self._answer(
+            return self._decided_now(
                 gate.id,
                 request.digest,
                 True,
                 check.reason,
                 None,
                 THE_APP,
+                made_by=self.who_made(request),
                 store_record=self._witness(request),
                 is_automatic=True,
             )
@@ -143,7 +182,7 @@ class GateService:
         reason = why_not(request, newest, self._clock())
         if reason is None and newest is not None:
             return GateCheck(is_allowed=True, reason=newest.reason, decision=newest)
-        setting = _setting(session, request.project_id, request.kind)
+        setting = self._setting(session, request.project_id, request.kind)
         if not setting.is_on and not request.problems:
             why = f"This gate is off for the project. {setting.reason or ''}".strip()
             return GateCheck(is_allowed=True, reason=why)
@@ -152,16 +191,16 @@ class GateService:
     def open_gate(self, request: GateRequest, *, actor: Actor | None = None) -> Gate:
         if not request.subjects:
             raise ValueError("a gate needs at least one subject")
-        who = actor or LOCAL_USER
+        who = actor or self._approvers.current()
         for attempt in range(_ATTEMPTS):
             try:
                 with self._session() as session:
                     row = _open_row(session, subject_key(request))
                     if row is not None:
                         self._update(row, request)
-                        return _gate(session, row)
+                        return self._gate(session, row)
                     row = self._add(session, request, who)
-                    gate = _gate(session, row)
+                    gate = self._gate(session, row)
             except IntegrityError:
                 # Somebody else asked the same question at the same moment.
                 if attempt + 1 == _ATTEMPTS:
@@ -183,6 +222,7 @@ class GateService:
             digest=request.digest,
             opened_by_kind=actor.kind,
             opened_by_name=actor.name,
+            opened_by_id=actor.id,
             opened_at=now,
             changed_at=now,
         )
@@ -203,7 +243,7 @@ class GateService:
 
     def get_gate(self, gate_id: str) -> Gate:
         with self._read() as session:
-            gate = _gate(session, _load(session, gate_id))
+            gate = self._gate(session, _load(session, gate_id))
         owner = self._owners.get(gate.request.kind)
         if gate.state is not GateState.OPEN or owner is None:
             return gate
@@ -218,7 +258,7 @@ class GateService:
             row = _load(session, gate_id, lock=True)
             if row.state == GateState.OPEN:
                 self._update(row, request)
-            return _gate(session, row)
+            return self._gate(session, row)
 
     def list_gates(
         self,
@@ -248,7 +288,7 @@ class GateService:
                     | ((GateRow.opened_at == last.opened_at) & (GateRow.id < last.id))
                 )
             rows = session.scalars(query.limit(limit + 1)).all()
-            items = tuple(_gate(session, row) for row in rows[:limit])
+            items = tuple(self._gate(session, row) for row in rows[:limit])
         return GatePage(items=items, next_cursor=items[-1].id if len(rows) > limit else None)
 
     def decisions_about(
@@ -269,21 +309,17 @@ class GateService:
         reason: str,
         override: GateOverride | None = None,
         actor: Actor | None = None,
-    ) -> GateDecision:
-        gate = self.get_gate(gate_id)  # with the evidence of this moment
-        if gate.state is not GateState.OPEN:
-            raise GateClosedError(_CLOSED)
-        who = actor or LOCAL_USER
-        store_record = None
-        if approve and seen == gate.request.digest:
-            check_answer(
-                gate.request, approve=True, reason=reason, override=override, now=self._clock()
-            )
-            # It asks other modules and the secret store, so no session is open here.
-            store_record = self._witness(gate.request)
-        decision = self._answer(
-            gate_id, seen, approve, reason, override, who, store_record=store_record
-        )
+    ) -> GateDecision | None:
+        who = actor or self._approvers.current()
+        for attempt in range(_ATTEMPTS):
+            try:
+                decision = self._decide(gate_id, seen, approve, reason, override, who)
+                break
+            except _ApprovedMeanwhileError:
+                if attempt + 1 == _ATTEMPTS:
+                    raise
+        if decision is None:
+            return None
         owner = self._owners.get(decision.request.kind)
         if owner is not None:
             try:
@@ -291,6 +327,50 @@ class GateService:
             except Exception:
                 # The decision stands. The person can start the step again.
                 _log.exception("The step after decision %s did not start.", decision.id)
+        return decision
+
+    def _decide(
+        self,
+        gate_id: str,
+        seen: str,
+        approve: bool,
+        reason: str,
+        override: GateOverride | None,
+        actor: Actor,
+    ) -> GateDecision | None:
+        gate = self.get_gate(gate_id)  # with the evidence of this moment
+        if gate.state is not GateState.OPEN:
+            raise GateClosedError(_CLOSED)
+        made_by = self.who_made(gate.request)
+        self._approvers.check(
+            actor,
+            project_id=gate.request.project_id,
+            approve=approve,
+            made_by=made_by,
+            asked_by=gate.opened_by,
+        )
+        store_record = None
+        is_last = len(_counting(gate)) + 1 >= gate.approvals_needed
+        if approve and is_last and seen == gate.request.digest:
+            check_answer(
+                gate.request, approve=True, reason=reason, override=override, now=self._clock()
+            )
+            # It asks other modules and the secret store, so no session is open here.
+            store_record = self._witness(gate.request)
+        return self._answer(
+            gate_id,
+            seen,
+            approve,
+            reason,
+            override,
+            actor,
+            made_by=made_by,
+            store_record=store_record,
+        )
+
+    def _decided_now(self, *answer: Any, **more: Any) -> GateDecision:
+        decision = self._answer(*answer, **more)
+        assert decision is not None, "nobody has to approve it"
         return decision
 
     def _answer(
@@ -302,9 +382,10 @@ class GateService:
         override: GateOverride | None,
         actor: Actor,
         *,
+        made_by: tuple[GateMaker, ...],
         store_record: StoreRecord | None = None,
         is_automatic: bool = False,
-    ) -> GateDecision:
+    ) -> GateDecision | None:
         with self._session() as session:
             row = _load(session, gate_id, lock=True)
             if row.state != GateState.OPEN:
@@ -316,46 +397,98 @@ class GateService:
             now = self._clock()
             request = _request.validate_python(row.request)
             check_answer(request, approve=approve, reason=reason, override=override, now=now)
-            opened_by = _actor(row.opened_by_kind, row.opened_by_name)
-            if not is_automatic and (why := self._decider_rule(request, opened_by, actor)):
-                raise GateRefusedError(why, next_step="Ask another person to decide.")
-            if override is not None:
-                override = replace(override, approver_name=override.approver_name.strip())
-            decision = GateDecision(
-                id=new_id(),
-                gate_id=row.id,
-                request=request,
-                is_approved=approve,
-                reason=reason.strip(),
-                requested_by=opened_by,
-                decided_by=actor,
-                decided_at=now,
-                override=override,
-                is_automatic=is_automatic,
-            )
-            _store(session, row.subject_key, row.digest, decision)
-            if store_record is not None:
-                store_record(session, decision)
-            row.state = GateState.APPROVED if approve else GateState.REFUSED
-            subject = request.subjects[0]
-            details: Details = {
-                "decision_id": decision.id,
-                "approved": approve,
-                "reason": one_line(decision.reason),
-                "subject_type": subject.type,
-                "subject_id": subject.id,
-                "subject_version": one_line(subject.version),
-                "evidence_digest": row.digest,
-                "same_person": decision.same_person,
-                "gate_was_off": is_automatic,
-                "problem_count": len(request.problems),
-                "override_by": None if override is None else one_line(override.approver_name),
-                "override_ends_at": None if override is None else override.ends_at.isoformat(),
-            }
-            self._record(session, "registry.gate_decided", row, details, actor)
-            gate = _gate(session, row)
-        self._publish(TOPIC_GATE_DECIDED, gate.as_dict())
-        return decision
+            given: list[ApprovalRow] = []
+            if approve and not is_automatic:
+                given = self._add_approval(session, row, reason, override, actor, now)
+                override = join_approvals([one for it in given if (one := _override(it))])
+            needed = self._setting(session, row.project_id, request.kind).approvals_needed
+            is_waiting = approve and not is_automatic and len(given) < needed
+            if not is_waiting:
+                if store_record is None and approve and request.kind in self._witnesses:
+                    raise _ApprovedMeanwhileError
+                decision = GateDecision(
+                    id=new_id(),
+                    gate_id=row.id,
+                    request=request,
+                    is_approved=approve,
+                    reason=reason.strip(),
+                    requested_by=_actor(row.opened_by_kind, row.opened_by_name, row.opened_by_id),
+                    decided_by=actor,
+                    decided_at=now,
+                    override=override,
+                    is_automatic=is_automatic,
+                    made_by=made_by,
+                    approvals=tuple(_approval(it, row.digest) for it in given),
+                )
+                self._close(session, row, decision, store_record)
+            gate = self._gate(session, row)
+        self._publish(TOPIC_GATE_CHANGED if is_waiting else TOPIC_GATE_DECIDED, gate.as_dict())
+        return None if is_waiting else decision
+
+    def _add_approval(
+        self,
+        session: Session,
+        row: GateRow,
+        reason: str,
+        override: GateOverride | None,
+        actor: Actor,
+        now: datetime,
+    ) -> list[ApprovalRow]:
+        """This one, after those that count already."""
+        given = [it for it in _approvals(session, row.id) if it.digest == row.digest]
+        if any(_same_person(_approval(it, row.digest).by, actor) for it in given):
+            raise GateRefusedError(f"{actor.name} approved this already.", next_step=ANOTHER)
+        approval = ApprovalRow(
+            id=new_id(),
+            gate_id=row.id,
+            digest=row.digest,
+            by_kind=actor.kind,
+            by_name=actor.name,
+            by_id=actor.id,
+            at=now,
+            reason=reason.strip(),
+            approver_name=None if override is None else override.approver_name,
+            override_ends_at=None if override is None else override.ends_at,
+        )
+        session.add(approval)
+        session.flush()
+        details: Details = {
+            "reason": one_line(reason),
+            "evidence_digest": row.digest,
+            "number": len(given) + 1,
+        }
+        self._record(session, "registry.gate_approved", row, details, actor)
+        return [*given, approval]
+
+    def _close(
+        self,
+        session: Session,
+        row: GateRow,
+        decision: GateDecision,
+        store_record: StoreRecord | None,
+    ) -> None:
+        _store(session, row.subject_key, row.digest, decision)
+        if store_record is not None:
+            store_record(session, decision)
+        row.state = GateState.APPROVED if decision.is_approved else GateState.REFUSED
+        subject = decision.request.subjects[0]
+        override = decision.override
+        details: Details = {
+            "decision_id": decision.id,
+            "approved": decision.is_approved,
+            "reason": one_line(decision.reason),
+            "subject_type": subject.type,
+            "subject_id": subject.id,
+            "subject_version": one_line(subject.version),
+            "evidence_digest": row.digest,
+            "same_person": decision.same_person,
+            "approvals": len(decision.approvals),
+            "gate_was_off": decision.is_automatic,
+            "problem_count": len(decision.request.problems),
+            "override_by": None if override is None else one_line(override.approver_name),
+            "override_ends_at": None if override is None else override.ends_at.isoformat(),
+        }
+        self._record(session, "registry.gate_decided", row, details, decision.decided_by)
 
     def withdraw_gate(self, gate_id: str, *, reason: str, actor: Actor | None = None) -> Gate:
         if not reason.strip():
@@ -370,7 +503,7 @@ class GateService:
             row.state = GateState.WITHDRAWN
             details: Details = {"reason": one_line(reason)}
             self._record(session, "registry.gate_withdrawn", row, details, actor)
-            return _gate(session, row)
+            return self._gate(session, row)
 
     def end_decision(
         self, decision_id: str, *, reason: str, actor: Actor | None = None
@@ -391,7 +524,7 @@ class GateService:
         if row.ended_at is not None:
             return
         row.ended_at = self._clock()
-        row.ended_by = (actor or LOCAL_USER).name
+        row.ended_by = (actor or self._approvers.current()).name
         row.end_reason = reason.strip()
         gate = _load(session, row.gate_id)
         details: Details = {"decision_id": row.id, "reason": one_line(reason)}
@@ -401,7 +534,7 @@ class GateService:
 
     def gate_settings(self, project_id: str) -> tuple[GateSetting, ...]:
         with self._read() as session:
-            return tuple(_setting(session, project_id, kind) for kind in GateKind)
+            return tuple(self._setting(session, project_id, kind) for kind in GateKind)
 
     def set_gate(
         self,
@@ -410,6 +543,7 @@ class GateService:
         *,
         is_on: bool,
         reason: str,
+        approvals_needed: int | None = None,
         actor: Actor | None = None,
     ) -> GateSetting:
         if not reason.strip():
@@ -417,17 +551,31 @@ class GateService:
                 "Turning a gate on or off needs a reason.",
                 next_step="Write one sentence that says why.",
             )
-        who = actor or LOCAL_USER
+        if not is_on and not self.can_be_off(kind):
+            raise GateRefusedError(
+                "This gate stays on, because otherwise somebody could release their own work.",
+                next_step="Leave it on. Another person approves each step.",
+            )
+        who = actor or self._approvers.current()
         with self._session() as session:
-            before = _setting(session, project_id, kind).is_on
+            before = self._setting(session, project_id, kind)
+            needed = before.approvals_needed if approvals_needed is None else approvals_needed
+            check_approvals_needed(needed)
+            if needed > 1 and not self.is_team:
+                raise GateRefusedError(
+                    "Only one person uses this app, so nobody could approve as the second one.",
+                    next_step="Ask for one person. On a team server you can ask for two.",
+                )
             session.merge(
                 GateSettingRow(
                     project_id=project_id,
                     kind=kind,
                     is_on=is_on,
+                    approvals_needed=needed,
                     reason=reason.strip(),
                     changed_by_kind=who.kind,
                     changed_by_name=who.name,
+                    changed_by_id=who.id,
                     changed_at=self._clock(),
                 )
             )
@@ -438,8 +586,10 @@ class GateService:
                 f"{project_id}:{kind.value}",
                 {
                     "kind": kind.value,
-                    "is_on_before": before,
+                    "is_on_before": before.is_on,
                     "is_on": is_on,
+                    "approvals_needed_before": before.approvals_needed,
+                    "approvals_needed": needed,
                     "reason": one_line(reason),
                 },
                 category=AuditCategory.POLICY_CHANGE,
@@ -447,7 +597,38 @@ class GateService:
                 actor=who,
                 session=session,
             )
-            return _setting(session, project_id, kind)
+            return self._setting(session, project_id, kind)
+
+    def _setting(self, session: Session, project_id: str, kind: GateKind) -> GateSetting:
+        row = session.get(GateSettingRow, (project_id, kind.value))
+        if row is None:
+            return GateSetting(kind=kind, is_on=True)
+        return GateSetting(
+            kind=kind,
+            is_on=row.is_on or not self.can_be_off(kind),
+            approvals_needed=row.approvals_needed if self.is_team else 1,
+            reason=row.reason,
+            changed_by=_actor(row.changed_by_kind, row.changed_by_name, row.changed_by_id),
+            changed_at=row.changed_at,
+        )
+
+    def _gate(self, session: Session, row: GateRow) -> Gate:
+        decision = None
+        if row.state in (GateState.APPROVED, GateState.REFUSED):
+            found = session.scalar(select(DecisionRow).where(DecisionRow.gate_id == row.id))
+            decision = None if found is None else decision_of(found)
+        kind = GateKind(row.kind)
+        return Gate(
+            id=row.id,
+            state=GateState(row.state),
+            request=_request.validate_python(row.request),
+            opened_by=_actor(row.opened_by_kind, row.opened_by_name, row.opened_by_id),
+            opened_at=row.opened_at,
+            changed_at=row.changed_at,
+            decision=decision,
+            approvals=tuple(_approval(it, row.digest) for it in _approvals(session, row.id)),
+            approvals_needed=self._setting(session, row.project_id, kind).approvals_needed,
+        )
 
     def _record(
         self, session: Session, action: str, row: GateRow, details: Details, actor: Actor | None
@@ -512,13 +693,15 @@ def decision_of(row: DecisionRow) -> GateDecision:
         request=_request.validate_python(row.request),
         is_approved=row.is_approved,
         reason=row.reason,
-        requested_by=_actor(row.requested_by_kind, row.requested_by_name),
-        decided_by=_actor(row.decided_by_kind, row.decided_by_name),
+        requested_by=_actor(row.requested_by_kind, row.requested_by_name, row.requested_by_id),
+        decided_by=_actor(row.decided_by_kind, row.decided_by_name, row.decided_by_id),
         decided_at=row.decided_at,
         override=override,
         is_automatic=row.is_automatic,
         ended_at=row.ended_at,
         end_reason=row.end_reason,
+        made_by=_makers.validate_python(row.made_by or ()),
+        approvals=_given.validate_python(row.approvals or ()),
     )
 
 
@@ -535,12 +718,16 @@ def _store(session: Session, key: str, digest: str, decision: GateDecision) -> N
             reason=decision.reason,
             requested_by_kind=decision.requested_by.kind,
             requested_by_name=decision.requested_by.name,
+            requested_by_id=decision.requested_by.id,
             decided_by_kind=decision.decided_by.kind,
             decided_by_name=decision.decided_by.name,
+            decided_by_id=decision.decided_by.id,
             decided_at=decision.decided_at,
             approver_name=None if override is None else override.approver_name,
             override_ends_at=None if override is None else override.ends_at,
             is_automatic=decision.is_automatic,
+            made_by=_makers.dump_python(decision.made_by, mode="json"),
+            approvals=_given.dump_python(decision.approvals, mode="json"),
         )
     )
     session.flush()
@@ -563,34 +750,37 @@ def _load(session: Session, gate_id: str, *, lock: bool = False) -> GateRow:
     return row
 
 
-def _gate(session: Session, row: GateRow) -> Gate:
-    decision = None
-    if row.state in (GateState.APPROVED, GateState.REFUSED):
-        found = session.scalar(select(DecisionRow).where(DecisionRow.gate_id == row.id))
-        decision = None if found is None else decision_of(found)
-    return Gate(
-        id=row.id,
-        state=GateState(row.state),
-        request=_request.validate_python(row.request),
-        opened_by=_actor(row.opened_by_kind, row.opened_by_name),
-        opened_at=row.opened_at,
-        changed_at=row.changed_at,
-        decision=decision,
-    )
+def _approvals(session: Session, gate_id: str) -> Sequence[ApprovalRow]:
+    return session.scalars(
+        select(ApprovalRow)
+        .where(ApprovalRow.gate_id == gate_id)
+        .order_by(ApprovalRow.at, ApprovalRow.id)
+    ).all()
 
 
-def _setting(session: Session, project_id: str, kind: GateKind) -> GateSetting:
-    row = session.get(GateSettingRow, (project_id, kind.value))
-    if row is None:
-        return GateSetting(kind=kind, is_on=True)
-    return GateSetting(
-        kind=kind,
-        is_on=row.is_on,
+def _approval(row: ApprovalRow, digest: str) -> GateApproval:
+    return GateApproval(
+        by=_actor(row.by_kind, row.by_name, row.by_id),
+        at=row.at,
         reason=row.reason,
-        changed_by=_actor(row.changed_by_kind, row.changed_by_name),
-        changed_at=row.changed_at,
+        is_outdated=row.digest != digest,
     )
 
 
-def _actor(kind: str, name: str) -> Actor:
-    return Actor(kind=ActorKind(kind), name=name)
+def _override(row: ApprovalRow) -> GateOverride | None:
+    if row.approver_name is None or row.override_ends_at is None:
+        return None
+    return GateOverride(approver_name=row.approver_name, ends_at=row.override_ends_at)
+
+
+def _counting(gate: Gate) -> tuple[GateApproval, ...]:
+    return tuple(it for it in gate.approvals if not it.is_outdated)
+
+
+def _same_person(one: Actor, other: Actor) -> bool:
+    """A name can change, and two people can have the same one."""
+    return one.id == other.id if one.id or other.id else one == other
+
+
+def _actor(kind: str, name: str, id: str) -> Actor:
+    return Actor(kind=ActorKind(kind), name=name, id=id)

@@ -33,7 +33,8 @@ def real_registry() -> RegistryService:
 @router.post("/versions/{version_id}/release", openapi_extra={"x-audit": ["registry.gate_opened"]})
 def ask_release(version_id: Id) -> views.GateView:
     """Open the page where a person decides whether this version may answer real users."""
-    return views.gate_view(real_registry().ask_release(version_id))
+    registry = real_registry()
+    return views.gate_view(registry.gates, registry.ask_release(version_id))
 
 
 @router.get("/gates")
@@ -59,7 +60,8 @@ def list_gates(
 @router.get("/gates/{gate_id}")
 def get_gate(gate_id: Id) -> views.GateView:
     """Return what will change and the evidence of this moment, or the decision that was made."""
-    return views.gate_view(real_registry().gates.get_gate(gate_id))
+    gates = real_registry().gates
+    return views.gate_view(gates, gates.get_gate(gate_id))
 
 
 class OverrideRequest(ContractModel):
@@ -77,9 +79,17 @@ class DecisionRequest(ContractModel):
     override: OverrideRequest | None = None
 
 
-@router.post("/gates/{gate_id}/decision", openapi_extra={"x-audit": ["registry.gate_decided"]})
+@router.post(
+    "/gates/{gate_id}/decision",
+    # The right to approve is checked with the decision, together with REG-5.
+    openapi_extra={
+        "x-right": "look",
+        "x-audit": ["registry.gate_approved", "registry.gate_decided"],
+    },
+)
 def decide(gate_id: Id, body: DecisionRequest) -> views.GateView:
-    """Approve or refuse a step, with a reason. The answer is stored with what the person saw."""
+    """Approve or refuse a step, with a reason. The answer is stored with what the person saw. When
+    the gate needs two people, it stays open after the first approval."""
     override = None
     if body.override is not None:
         override = GateOverride(
@@ -89,13 +99,14 @@ def decide(gate_id: Id, body: DecisionRequest) -> views.GateView:
     gates.decide(
         gate_id, seen=body.seen, approve=body.approve, reason=body.reason, override=override
     )
-    return views.gate_view(gates.get_gate(gate_id))
+    return views.gate_view(gates, gates.get_gate(gate_id))
 
 
 @router.post("/gates/{gate_id}/withdraw", openapi_extra={"x-audit": ["registry.gate_withdrawn"]})
 def withdraw_gate(gate_id: Id, body: ReasonRequest) -> views.GateView:
     """Close a question that needs no answer any more."""
-    return views.gate_view(real_registry().gates.withdraw_gate(gate_id, reason=body.reason))
+    gates = real_registry().gates
+    return views.gate_view(gates, gates.withdraw_gate(gate_id, reason=body.reason))
 
 
 @router.post("/decisions/{decision_id}/end", openapi_extra={"x-audit": ["registry.decision_ended"]})
@@ -107,17 +118,26 @@ def end_decision(decision_id: Id, body: ReasonRequest) -> views.DecisionView:
 @router.get("/projects/{project_id}/gates")
 def list_gate_settings(project_id: Id) -> list[views.GateSettingView]:
     """Say which steps of this project wait for a decision."""
-    return [views.setting_view(it) for it in real_registry().gates.gate_settings(project_id)]
+    gates = real_registry().gates
+    return [views.setting_view(gates, it) for it in gates.gate_settings(project_id)]
 
 
 class GateSettingRequest(ContractModel):
     is_on: bool
+    approvals_needed: Annotated[int, Field(ge=1, le=2)] | None = None
+    """Left out, it stays as it is."""
     reason: Reason
 
 
 @router.put("/projects/{project_id}/gates/{kind}", openapi_extra={"x-audit": ["registry.gate_set"]})
 def set_gate(project_id: Id, kind: GateKind, body: GateSettingRequest) -> views.GateSettingView:
     """Turn the decision at one kind of step on or off for this project."""
-    return views.setting_view(
-        real_registry().gates.set_gate(project_id, kind, is_on=body.is_on, reason=body.reason)
+    gates = real_registry().gates
+    setting = gates.set_gate(
+        project_id,
+        kind,
+        is_on=body.is_on,
+        approvals_needed=body.approvals_needed,
+        reason=body.reason,
     )
+    return views.setting_view(gates, setting)

@@ -16,12 +16,14 @@ from nx_engine.contracts.registry import (
     GateDecision,
     GateEvidence,
     GateKind,
+    GateMaker,
     GateProblem,
     GateRefusedError,
     GateRequest,
     GateSubject,
     Health,
     VersionNotFoundError,
+    VersionOrigin,
     VersionStatus,
 )
 from nx_engine.contracts.security import Actor
@@ -33,6 +35,7 @@ from nx_engine.modules.registry.gates import (
     newest_row,
     subject_key,
 )
+from nx_engine.modules.registry.makers import Look, Makers, brought_in, tests, trained
 from nx_engine.modules.registry.models import VersionRow
 from nx_engine.modules.registry.ports import Clock, OpenSession, line_names
 
@@ -52,6 +55,7 @@ class Releases:
         evaluation: Evaluation,
         projects: Projects,
         datasets: Datasets,
+        makers: Makers,
         clock: Clock,
     ) -> None:
         self._read = read_session
@@ -59,6 +63,7 @@ class Releases:
         self._evaluation = evaluation
         self._projects = projects
         self._datasets = datasets
+        self._makers = makers
         self._clock = clock
 
     # May this version serve?
@@ -123,6 +128,26 @@ class Releases:
             return self._request(request.subjects[0].id)
         except VersionNotFoundError:
             return None
+
+    def made_by(self, request: GateRequest) -> tuple[GateMaker, ...]:
+        return self.who_made(request.subjects[0].id)
+
+    def who_made(self, version_id: str) -> tuple[GateMaker, ...]:
+        """Who trained the version, and who changed its datasets or the tests that it passed."""
+        with self._read() as session:
+            row = session.get(VersionRow, version_id)
+            if row is None:
+                raise VersionNotFoundError(f"There is no version with the ID {version_id}.")
+            looks: list[Look] = [trained(row.run_id)]
+            if row.origin == VersionOrigin.IMPORT:
+                looks.append(brought_in(row.id))
+            data = [link.dataset_version_id for link in row.datasets]
+        for id in data:
+            looks += self._makers.dataset(id, "changed its dataset")
+        result = self._tested(version_id)
+        if isinstance(result, GateResult) and result.test_set_id is not None:
+            looks.append(tests(result.test_set_id))
+        return self._makers.find(looks)
 
     def decided(self, decision: GateDecision) -> None:
         """Nothing starts by itself. Serving and the router move the traffic."""

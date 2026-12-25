@@ -168,6 +168,7 @@ class Signer:
         read_session: OpenSession,
         secrets: sec.Secrets,
         audit: sec.Audit,
+        who: Callable[[], sec.Actor],
         load_version: LoadVersion,
         clock: Clock = utc_now,
     ) -> None:
@@ -175,6 +176,7 @@ class Signer:
         self._read = read_session
         self._secrets = secrets
         self._audit = audit
+        self._who = who
         self._load_version = load_version
         self._clock = clock
 
@@ -237,7 +239,7 @@ class Signer:
     ) -> Key:
         """The user says whether the key of another workspace is trusted. Versions that
         came with a signature of a key that is now trusted can be loaded from then on."""
-        who = actor or sec.LOCAL_USER
+        who = actor or self._who()
         with self._session() as session:
             row = _find_key(session, key_id)
             if row.is_own:

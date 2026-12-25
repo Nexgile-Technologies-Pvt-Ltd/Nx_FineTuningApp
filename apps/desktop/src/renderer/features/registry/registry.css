@@ -116,3 +116,9 @@
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
   gap: var(--nx-3);
 }
+
+.registry-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-2);
+}

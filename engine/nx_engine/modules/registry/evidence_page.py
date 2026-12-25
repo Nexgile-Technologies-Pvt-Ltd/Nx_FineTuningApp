@@ -11,9 +11,12 @@ from html import escape
 from io import StringIO
 
 from nx_engine.contracts.evaluation import ReferenceResult, Score
+from nx_engine.modules.registry.approvers import in_words
 from nx_engine.modules.registry.evidence import (
+    BuilderPart,
     ChartPart,
     CostPart,
+    DecisionPart,
     EvidencePack,
     FitPart,
     LineagePart,
@@ -83,6 +86,18 @@ def evidence_page(pack: EvidencePack) -> str:
     return page(title, _body(pack, title))
 
 
+def _builders(built_by: Sequence[BuilderPart]) -> str:
+    if not built_by:
+        return "The activity log names nobody."
+    return "\n".join(f"{it.name} {in_words(it.did)}" for it in built_by)
+
+
+def _approvers(decision: DecisionPart) -> str:
+    if len(decision.approved_by) < 2:
+        return decision.decided_by
+    return "\n".join(f"{it.name}, {when(it.at)}: {it.reason}" for it in decision.approved_by)
+
+
 def _body(pack: EvidencePack, title: str) -> Iterator[str]:
     decision, subject = pack.decision, pack.subject
     yield f"<h1>{escape(title)}</h1>"
@@ -102,8 +117,9 @@ def _body(pack: EvidencePack, title: str) -> Iterator[str]:
     yield facts(
         ("Reason", decision.reason),
         ("Decided", when(decision.decided_at)),
+        ("Built by", _builders(decision.built_by)),
         ("Asked by", decision.requested_by),
-        ("Decided by", decision.decided_by),
+        ("Decided by", _approvers(decision)),
         ("Owner of the version", subject.owner_name),
         ("About the times", pack.clock),
     )

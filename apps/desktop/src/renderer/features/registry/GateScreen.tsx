@@ -118,6 +118,7 @@ function Loaded({ loaded }: { loaded: Gate }) {
           rowId={(row) => `${row.label} ${row.value}`}
         />
       </Card>
+      {!gate.decision && <People gate={gate} />}
       <Card title="What exactly the decision is about">
         <KeyValueList
           items={gate.subjects.map((it) => ({
@@ -206,13 +207,17 @@ export function DecisionFacts({ decision }: { decision: Decision }) {
           value: `${formatDateTime(decision.decided_at)}, by ${decision.decided_by}`,
         },
         { label: 'Reason', value: decision.reason },
+        ...decision.approvals.slice(0, -1).map((it) => ({
+          label: `Also approved by ${it.name}`,
+          value: `${formatDateTime(it.at)}. ${it.reason}`,
+        })),
         ...(decision.is_automatic
           ? []
           : [
               {
                 label: 'Who asked for it',
                 value: decision.same_person
-                  ? `${decision.requested_by}. The same person asked and decided.`
+                  ? `${decision.requested_by}. No second person looked at it.`
                   : decision.requested_by,
               },
             ]),
@@ -235,6 +240,35 @@ export function DecisionFacts({ decision }: { decision: Decision }) {
       ]}
     />
   );
+}
+
+/** Who built it, who asked, and who said yes until now. */
+function People({ gate }: { gate: Gate }) {
+  const { made_by, approvals } = gate;
+  if (!made_by.length && !approvals.length && gate.approvals_needed === 1) return null;
+  const good = approvals.filter((it) => !it.is_outdated).length;
+  return (
+    <Card title="Who built it, and who approves it">
+      <KeyValueList
+        items={[
+          ...made_by.map((it) => ({ label: it.name, value: sentence(it.did) })),
+          ...approvals.map((it) => ({
+            label: `Approved by ${it.name}`,
+            value: `${formatDateTime(it.at)}. ${it.reason}${it.is_outdated ? ' Something changed since then, so it does not count any more.' : ''}`,
+          })),
+          ...(gate.approvals_needed > 1 && gate.state === 'open'
+            ? [{ label: 'Approvals', value: `${good} of ${gate.approvals_needed}` }]
+            : []),
+        ]}
+      />
+    </Card>
+  );
+}
+
+/** ["trained it", "changed its tests"] becomes "Trained it and changed its tests." */
+function sentence(did: readonly string[]): string {
+  const text = new Intl.ListFormat('en').format(did);
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
 type Choice = 'approve' | 'override' | 'refuse';
@@ -287,20 +321,30 @@ function Answer(props: {
     },
   });
   const { choice } = form.values;
+  const approval = hasProblems
+    ? {
+        value: 'override' as const,
+        label: 'Allow it for a limited time, in spite of the problems',
+        hint: 'A named person answers for it. After the last day it has no effect any more.',
+      }
+    : { value: 'approve' as const, label: 'Approve' };
   return (
     <Card title="Your decision">
       <Form form={form} submitLabel={SUBMIT[choice || 'approve']}>
-        <p>You asked for this step and decide about it yourself. The record says so.</p>
+        {!gate.is_team && (
+          <p>
+            You are the only person here, so you decide about your own work. The record says so.
+          </p>
+        )}
+        {gate.cannot_approve && (
+          <Notice tone="info" title="You cannot approve this">
+            {gate.cannot_approve}
+          </Notice>
+        )}
         <RadioField<Choice>
           label="Decision"
           options={[
-            hasProblems
-              ? {
-                  value: 'override',
-                  label: 'Allow it for a limited time, in spite of the problems',
-                  hint: 'A named person answers for it. After the last day it has no effect any more.',
-                }
-              : { value: 'approve', label: 'Approve' },
+            ...(gate.cannot_approve ? [] : [approval]),
             { value: 'refuse', label: 'Refuse' },
           ]}
           {...form.field('choice')}

@@ -18,7 +18,6 @@ from nx_engine.contracts.registry import (
     GateOpenError,
     GateOverride,
     GateRefusedError,
-    GateRequest,
     Gates,
     GateState,
     LoadPurpose,
@@ -29,14 +28,15 @@ from nx_engine.contracts.registry import (
 )
 from nx_engine.contracts.security import (
     THE_APP,
-    Actor,
     AuditCategory,
     AuditUnavailableError,
+    Right,
 )
 from nx_engine.fakes.registry import sample_new_version
 from nx_engine.modules.registry.models import VersionRow
+from nx_engine.modules.registry.ports import Person
 
-from .gate_suite import DANA, Clock, GateContractSuite, GateHarness, Owner, request
+from .gate_suite import ANA, LENA, OMAR, Clock, GateContractSuite, GateHarness, Owner, request
 from .support import World
 
 
@@ -58,6 +58,17 @@ class TestGateService(GateContractSuite):
 
         return GateHarness(gates=world.service.gates, clock=clock, reopen=reopen)
 
+    @pytest.fixture
+    def team(self, clock: Clock, tmp_path: Path) -> GateHarness:
+        server = World(tmp_path / "team.db", clock=clock, is_team=True)
+        server.security.identity.people = lambda project_id: [  # type: ignore[attr-defined]
+            Person(actor=it, mail=None, rights=frozenset({Right.APPROVE}))
+            for it in (ANA, OMAR, LENA)
+        ]
+        return GateHarness(
+            gates=server.service.gates, clock=clock, reopen=lambda: server.service.gates
+        )
+
 
 # The release of a version, and every way that could go around it
 
@@ -74,13 +85,15 @@ def approve(world: World, version: Version, days: float | None = None) -> GateDe
     if days is not None:
         ends = world.service.gates.get_gate(gate.id).opened_at + timedelta(days=days)
         override = GateOverride(approver_name="Dana Sample", ends_at=ends)
-    return world.service.gates.decide(
+    decision = world.service.gates.decide(
         gate.id,
         seen=gate.request.digest,
         approve=True,
         reason="Better on household claims.",
         override=override,
     )
+    assert decision is not None
+    return decision
 
 
 def every_way_into_service(world: World, version: Version) -> dict[str, bool]:
@@ -283,24 +296,6 @@ def test_without_the_activity_log_nothing_is_decided(world: World, version: Vers
         approve(world, version)
     world.security.audit.available = True
     assert world.service.gates.get_gate(gate.id).state is GateState.OPEN
-
-
-def test_the_decider_can_be_somebody_else(tmp_path: Path) -> None:
-    """The place where the second approver of R2 comes in (#163)."""
-
-    def not_your_own(request: GateRequest, asked_by: Actor, decides: Actor) -> str | None:
-        return "You asked for this step yourself." if asked_by == decides else None
-
-    world = World(tmp_path / "nx.db", decider_rule=not_your_own)
-    version = world.service.register(sample_new_version("run-1"))
-    world.evaluation.set_gate(version.id, GateStatus.PASSED)
-    with pytest.raises(GateRefusedError, match="yourself"):
-        approve(world, version)
-    gate = world.service.ask_release(version.id)
-    decision = world.service.gates.decide(
-        gate.id, seen=gate.request.digest, approve=True, reason="I looked at it.", actor=DANA
-    )
-    assert not decision.same_person
 
 
 def test_a_step_that_fails_after_the_decision_does_not_undo_it(world: World) -> None:

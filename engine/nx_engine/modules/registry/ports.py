@@ -6,16 +6,16 @@ start of the app puts in the real parts.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, BinaryIO, Protocol, cast
 
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.contracts.registry import GateRequest
-from nx_engine.contracts.security import Actor
+from nx_engine.contracts.security import Actor, Identity, Right
 from nx_engine.core.artifacts import FileState
 from nx_engine.core.errors import NotAvailableError
 
@@ -28,14 +28,32 @@ type Publish = Callable[[str, Mapping[str, object]], None]
 
 type Clock = Callable[[], datetime]
 
-type DeciderRule = Callable[[GateRequest, Actor, Actor], str | None]
-"""Gets the request, who asked and who wants to decide. Says why this person may not decide,
-or None. The second approver of R2 (#163) comes in here."""
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Person:
+    """Somebody who may do something in a project of the team server."""
+
+    actor: Actor
+    mail: str | None
+    rights: frozenset[Right]
+    is_shared: bool = False
+    """An admin marked the account as used by several people."""
 
 
-def anyone_may_decide(request: GateRequest, asked_by: Actor, decides: Actor) -> str | None:
-    """R1 has one person, who asks and decides. Each decision says so."""
-    return None
+class People:
+    """Who is there in a project. ``Identity.people`` is asked for on #20. Until it is there,
+    nobody is known: whoever is signed in can approve in the app, and an answer from
+    elsewhere counts for nobody."""
+
+    def __init__(self, identity: Identity) -> None:
+        self._identity = identity
+
+    def of(self, project_id: str) -> Sequence[Person]:
+        ask = getattr(self._identity, "people", None)
+        return () if ask is None else tuple(ask(project_id))
+
+    def find(self, person_id: str, project_id: str) -> Person | None:
+        return next((it for it in self.of(project_id) if it.actor.id == person_id), None)
 
 
 _MAX_IN_LOG = 300

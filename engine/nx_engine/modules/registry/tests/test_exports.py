@@ -70,6 +70,7 @@ class Setting:
             datasets=world.datasets,
             evaluation=cast(Evaluation, self.evaluation),
             audit=world.security.audit,
+            who=world.security.identity.current,
         )
 
     def new(self, **changes: object) -> NewVersion:

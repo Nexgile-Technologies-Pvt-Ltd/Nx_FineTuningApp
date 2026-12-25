@@ -49,6 +49,7 @@ from nx_engine.contracts.registry import (
     Direction,
     FileRole,
     Gate,
+    GateApproval,
     GateChangedError,
     GateCheck,
     GateClosedError,
@@ -97,11 +98,12 @@ from nx_engine.contracts.registry import (
     VersionPage,
     VersionStatus,
     check_answer,
+    check_approvals_needed,
     explain_hold,
     explain_refusal,
     why_not,
 )
-from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor
+from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, OwnWorkError
 
 IS_FAKE = True
 
@@ -803,7 +805,9 @@ class FakeGates:
         reason: str,
         override: GateOverride | None = None,
         actor: Actor | None = None,
-    ) -> GateDecision:
+    ) -> GateDecision | None:
+        """A person with an ID cannot approve what they asked for, as on the team server."""
+        who = actor or LOCAL_USER
         with self._lock:
             gate = self.get_gate(gate_id)
             if gate.state is not GateState.OPEN:
@@ -813,6 +817,19 @@ class FakeGates:
             check_answer(
                 gate.request, approve=approve, reason=reason, override=override, now=self.now()
             )
+            if approve:
+                if who.id and who.id == gate.opened_by.id:
+                    raise OwnWorkError(f"{who.name} asked for this decision.")
+                if who in (it.by for it in gate.approvals if not it.is_outdated):
+                    raise GateRefusedError(
+                        f"{who.name} approved this already.", next_step="Ask another person."
+                    )
+                approval = GateApproval(by=who, at=self.now(), reason=reason.strip())
+                gate = replace(gate, approvals=(*gate.approvals, approval))
+                self.gates[gate.id] = gate
+                needed = self._setting(gate.request.project_id, gate.request.kind).approvals_needed
+                if sum(not it.is_outdated for it in gate.approvals) < needed:
+                    return None
             decision = self._decide(gate, approve, reason, override, actor)
         if gate.request.kind in self.owners:
             self.owners[gate.request.kind].decided(decision)
@@ -864,6 +881,7 @@ class FakeGates:
         *,
         is_on: bool,
         reason: str,
+        approvals_needed: int | None = None,
         actor: Actor | None = None,
     ) -> GateSetting:
         if not reason.strip():
@@ -871,14 +889,22 @@ class FakeGates:
                 "Turning a gate on or off needs a reason.",
                 next_step="Write one sentence that says why.",
             )
+        needed = self._setting(project_id, kind).approvals_needed
+        if approvals_needed is not None:
+            needed = approvals_needed
+        check_approvals_needed(needed)
         setting = GateSetting(
             kind=kind,
             is_on=is_on,
+            approvals_needed=needed,
             reason=reason.strip(),
             changed_by=actor or LOCAL_USER,
             changed_at=self.now(),
         )
         self._settings[project_id, kind] = setting
+        for gate in list(self.gates.values()):
+            if (gate.request.project_id, gate.request.kind) == (project_id, kind):
+                self.gates[gate.id] = replace(gate, approvals_needed=needed)
         return setting
 
     def provide_owner(self, kind: GateKind, owner: GateOwner) -> None:
@@ -897,13 +923,15 @@ class FakeGates:
             opened_by=actor or LOCAL_USER,
             opened_at=now,
             changed_at=now,
+            approvals_needed=self._setting(request.project_id, request.kind).approvals_needed,
         )
         self.gates[gate.id] = gate
         return gate
 
     def _bring_up_to_date(self, gate: Gate, request: GateRequest) -> Gate:
         if gate.request.digest != request.digest:
-            gate = replace(gate, request=request, changed_at=self.now())
+            old = tuple(replace(it, is_outdated=True) for it in gate.approvals)
+            gate = replace(gate, request=request, changed_at=self.now(), approvals=old)
             self.gates[gate.id] = gate
         return gate
 
@@ -928,6 +956,7 @@ class FakeGates:
             decided_at=self.now(),
             override=override,
             is_automatic=automatic,
+            approvals=tuple(it for it in gate.approvals if approve and not it.is_outdated),
         )
         self.decisions[decision.id] = decision
         state = GateState.APPROVED if approve else GateState.REFUSED

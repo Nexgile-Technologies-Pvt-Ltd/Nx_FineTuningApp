@@ -52,7 +52,7 @@ from nx_engine.contracts.registry import (
     Version,
     VersionDamagedError,
 )
-from nx_engine.contracts.security import LOCAL_USER, Actor, Audit, AuditCategory, Security
+from nx_engine.contracts.security import Actor, Audit, AuditCategory, Security
 from nx_engine.core import artifacts, db
 from nx_engine.core import registry as modules
 from nx_engine.core.errors import NotAvailableError
@@ -175,6 +175,7 @@ class Exporter:
         datasets: Datasets,
         evaluation: Evaluation,
         audit: Audit,
+        who: Callable[[], Actor],
         clock: Clock = utc_now,
     ) -> None:
         self._registry = registry
@@ -186,6 +187,7 @@ class Exporter:
         self._datasets = datasets
         self._evaluation = evaluation
         self._audit = audit
+        self._who = who
         self._clock = clock
 
     # What can be in it
@@ -279,8 +281,9 @@ class Exporter:
 
     # Making it
 
-    def prepare(self, version_id: str, wanted: Wanted, *, actor: Actor = LOCAL_USER) -> Export:
+    def prepare(self, version_id: str, wanted: Wanted) -> Export:
         """Puts everything together. Nothing is sent yet, and the size is known afterwards."""
+        actor = self._who()
         if wanted.blind_reason is not None and not (wanted.tests and wanted.blind_reason.strip()):
             raise InvalidVersionError(
                 "The blind cases need the test sets and a reason.",
@@ -666,4 +669,5 @@ def exporter() -> Exporter:
         datasets=modules.get(Datasets),
         evaluation=modules.get(Evaluation),
         audit=modules.get(Security).audit,
+        who=modules.get(Security).identity.current,
     )

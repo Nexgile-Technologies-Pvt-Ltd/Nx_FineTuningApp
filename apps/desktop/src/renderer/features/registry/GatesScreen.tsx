@@ -151,6 +151,19 @@ function Settings({ projectId }: { projectId: string }) {
 function SettingsTable({ projectId, loaded }: { projectId: string; loaded: readonly Setting[] }) {
   const [settings, setSettings] = useState(loaded);
   const [chosen, setChosen] = useState<Setting | null>(null);
+  const [people, setPeople] = useState<Setting | null>(null);
+  const isTeam = settings.some((it) => it.can_ask_two);
+
+  async function save(kind: GateKind, body: Schemas['GateSettingRequest']) {
+    const changed = await unwrap(
+      engine.PUT('/api/v1/registry/projects/{project_id}/gates/{kind}', {
+        params: { path: { project_id: projectId, kind } },
+        body,
+      }),
+    );
+    setSettings((all) => all.map((one) => (one.kind === changed.kind ? changed : one)));
+  }
+
   const columns: ReadonlyArray<Column<Setting>> = [
     { id: 'kind', header: 'Step', cell: (row) => gateKindWords(row.kind), minWidth: 14 },
     {
@@ -163,6 +176,17 @@ function SettingsTable({ projectId, loaded }: { projectId: string; loaded: reado
           <StatusLabel tone="warn">Off</StatusLabel>
         ),
     },
+    ...(isTeam
+      ? [
+          {
+            id: 'people',
+            header: 'Who has to approve',
+            cell: (row: Setting) =>
+              row.approvals_needed > 1 ? 'Two other people' : 'One other person',
+            minWidth: 11,
+          },
+        ]
+      : []),
     {
       id: 'why',
       header: 'Last change',
@@ -178,14 +202,28 @@ function SettingsTable({ projectId, loaded }: { projectId: string; loaded: reado
       id: 'change',
       header: 'Change',
       cell: (row) => (
-        <Button
-          size="small"
-          aria-label={`Turn ${row.is_on ? 'off' : 'on'}: ${gateKindWords(row.kind)}`}
-          onClick={() => setChosen(row)}
-        >
-          {row.is_on ? 'Turn off' : 'Turn on'}
-        </Button>
+        <span className="registry-buttons">
+          {row.can_be_off && (
+            <Button
+              size="small"
+              aria-label={`Turn ${row.is_on ? 'off' : 'on'}: ${gateKindWords(row.kind)}`}
+              onClick={() => setChosen(row)}
+            >
+              {row.is_on ? 'Turn off' : 'Turn on'}
+            </Button>
+          )}
+          {row.can_ask_two && (
+            <Button
+              size="small"
+              aria-label={`${askWords(row)}: ${gateKindWords(row.kind)}`}
+              onClick={() => setPeople(row)}
+            >
+              {askWords(row)}
+            </Button>
+          )}
+        </span>
       ),
+      minWidth: 9,
     },
   ];
   return (
@@ -202,13 +240,7 @@ function SettingsTable({ projectId, loaded }: { projectId: string; loaded: reado
           title={`Turn ${chosen.is_on ? 'off' : 'on'}: ${gateKindWords(chosen.kind)}`}
           submitLabel={chosen.is_on ? 'Turn off' : 'Turn on'}
           onSubmit={async (reason) => {
-            const changed = await unwrap(
-              engine.PUT('/api/v1/registry/projects/{project_id}/gates/{kind}', {
-                params: { path: { project_id: projectId, kind: chosen.kind } },
-                body: { is_on: !chosen.is_on, reason },
-              }),
-            );
-            setSettings((all) => all.map((one) => (one.kind === changed.kind ? changed : one)));
+            await save(chosen.kind, { is_on: !chosen.is_on, reason });
             setChosen(null);
           }}
           onClose={() => setChosen(null)}
@@ -223,6 +255,27 @@ function SettingsTable({ projectId, loaded }: { projectId: string; loaded: reado
           )}
         </ReasonDialog>
       )}
+      {people && (
+        <ReasonDialog
+          title={`${askWords(people)}: ${gateKindWords(people.kind)}`}
+          submitLabel={askWords(people)}
+          onSubmit={async (reason) => {
+            const approvals_needed = people.approvals_needed > 1 ? 1 : 2;
+            await save(people.kind, { is_on: people.is_on, approvals_needed, reason });
+            setPeople(null);
+          }}
+          onClose={() => setPeople(null)}
+        >
+          <p>
+            {people.approvals_needed > 1
+              ? 'From now on one approval is enough, also for questions that are open now.'
+              : 'From now on two people have to approve, also for questions that are open now. Neither of them can have built it.'}
+          </p>
+        </ReasonDialog>
+      )}
     </>
   );
 }
+
+const askWords = (setting: Setting) =>
+  setting.approvals_needed > 1 ? 'Ask one person' : 'Ask two people';

@@ -26,10 +26,15 @@ from nx_engine.contracts.registry import (
     GateState,
     GateSubject,
 )
-from nx_engine.contracts.security import LOCAL_USER, Actor, ActorKind
+from nx_engine.contracts.security import LOCAL_USER, Actor, ActorKind, OwnWorkError
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, SAMPLE_PROJECT_ID
 
 DANA = Actor(kind=ActorKind.USER, name="Dana Sample")
+ANA, OMAR, LENA = (
+    Actor(kind=ActorKind.USER, name=f"{name} Sample", id=f"person-{name.lower()}")
+    for name in ("Ana", "Omar", "Lena")
+)
+"""People of a team server. Made up, like all names here."""
 OTHER_PROJECT_ID = "01900000-0000-7000-8000-000000000002"
 OVERLAP = GateProblem(id="datasets.overlap", reason="Two rows are also blind test cases.")
 TOO_SMALL = GateProblem(id="datasets.too_small", reason="It has only 12 rows.")
@@ -97,13 +102,15 @@ class GateHarness:
         return caught.value.gate_id
 
     def approve(self, wanted: GateRequest, **more: object) -> GateDecision:
-        return self.gates.decide(
+        decision = self.gates.decide(
             self.ask(wanted),
             seen=wanted.digest,
             approve=True,
             reason="Looks right.",
             **more,  # type: ignore[arg-type]
         )
+        assert decision is not None
+        return decision
 
     def override(self, days: float = 30) -> GateOverride:
         return GateOverride(
@@ -112,7 +119,81 @@ class GateHarness:
 
 
 class GateContractSuite:
-    """Subclass it and give a fixture ``harness``."""
+    """Subclass it and give the fixtures ``harness``, and ``team`` for the team server."""
+
+    def test_two_people_have_to_approve(self, team: GateHarness) -> None:
+        team.gates.set_gate(
+            SAMPLE_PROJECT_ID, GateKind.DATASET, is_on=True, approvals_needed=2, reason="A rule."
+        )
+        gate_id = team.ask(request(), ANA)
+        seen = request().digest
+        gates = team.gates
+        assert not gates.decide(gate_id, seen=seen, approve=True, reason="Good.", actor=OMAR)
+        gate = gates.get_gate(gate_id)
+        assert (gate.state, gate.approvals_needed) == (GateState.OPEN, 2)
+        assert [(it.by, it.reason, it.is_outdated) for it in gate.approvals] == [
+            (OMAR, "Good.", False)
+        ]
+        assert not gates.check_gate(request()).is_allowed
+        with pytest.raises(GateRefusedError, match="already"):
+            gates.decide(gate_id, seen=seen, approve=True, reason="Once more.", actor=OMAR)
+        decision = gates.decide(gate_id, seen=seen, approve=True, reason="Yes.", actor=LENA)
+        assert decision is not None
+        assert [it.by for it in decision.approvals] == [OMAR, LENA]
+        assert decision.decided_by == LENA
+        assert gates.check_gate(request()).is_allowed
+
+    def test_one_refusal_is_enough(self, team: GateHarness) -> None:
+        gates = team.gates
+        gates.set_gate(
+            SAMPLE_PROJECT_ID, GateKind.DATASET, is_on=True, approvals_needed=2, reason="A rule."
+        )
+        gate_id, seen = team.ask(request(), ANA), request().digest
+        gates.decide(gate_id, seen=seen, approve=True, reason="Good.", actor=OMAR)
+        decision = gates.decide(gate_id, seen=seen, approve=False, reason="No.", actor=LENA)
+        assert decision is not None
+        assert (decision.is_approved, decision.approvals) == (False, ())
+
+    def test_the_first_approval_is_for_what_that_person_saw(self, team: GateHarness) -> None:
+        gates = team.gates
+        gates.set_gate(
+            SAMPLE_PROJECT_ID, GateKind.DATASET, is_on=True, approvals_needed=2, reason="A rule."
+        )
+        gate_id = team.ask(request(), ANA)
+        gates.decide(gate_id, seen=request().digest, approve=True, reason="Good.", actor=OMAR)
+        changed = request(evidence=(GateEvidence(label="Rows", value="7"),))
+        assert team.ask(changed) == gate_id
+        assert [it.is_outdated for it in gates.get_gate(gate_id).approvals] == [True]
+        assert not gates.decide(
+            gate_id, seen=changed.digest, approve=True, reason="Good.", actor=LENA
+        )
+        decision = gates.decide(
+            gate_id, seen=changed.digest, approve=True, reason="Still good.", actor=OMAR
+        )
+        assert decision is not None
+        assert [it.by for it in decision.approvals] == [LENA, OMAR]
+
+    def test_nobody_approves_what_they_asked_for(self, team: GateHarness) -> None:
+        gate_id = team.ask(request(), ANA)
+        with pytest.raises(OwnWorkError):
+            team.gates.decide(
+                gate_id, seen=request().digest, approve=True, reason="Good.", actor=ANA
+            )
+        assert team.gates.get_gate(gate_id).state is GateState.OPEN
+        assert team.gates.decide(
+            gate_id, seen=request().digest, approve=True, reason="Good.", actor=OMAR
+        )
+
+    @pytest.mark.parametrize("people", [0, 3])
+    def test_one_or_two_people(self, team: GateHarness, people: int) -> None:
+        with pytest.raises(GateRefusedError, match="One or two"):
+            team.gates.set_gate(
+                SAMPLE_PROJECT_ID,
+                GateKind.DATASET,
+                is_on=True,
+                approvals_needed=people,
+                reason="A rule.",
+            )
 
     def test_a_step_waits_for_a_decision_and_then_goes_on(self, harness: GateHarness) -> None:
         wanted = request()
@@ -140,6 +221,7 @@ class GateContractSuite:
         decision = harness.gates.decide(
             gate_id, seen=other.digest, approve=True, reason="A reason.", actor=DANA
         )
+        assert decision is not None
         assert (decision.requested_by, decision.decided_by) == (LOCAL_USER, DANA)
         assert not decision.same_person
 

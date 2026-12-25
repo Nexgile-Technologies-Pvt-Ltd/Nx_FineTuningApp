@@ -90,13 +90,15 @@ def new_version(world: World, run_id: str, cost: int = 2_000_000) -> Version:
 
 def release(world: World, version: Version, override: GateOverride | None = None) -> GateDecision:
     gate = world.service.ask_release(version.id)
-    return world.service.gates.decide(
+    decision = world.service.gates.decide(
         gate.id,
         seen=gate.request.digest,
         approve=True,
         reason="Better on Spanish claims.",
         override=override,
     )
+    assert decision is not None
+    return decision
 
 
 def the_pack(world: World, version: Version) -> Pack:

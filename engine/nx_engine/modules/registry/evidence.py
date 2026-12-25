@@ -48,6 +48,7 @@ from nx_engine.contracts.registry import (
 )
 from nx_engine.core.errors import AppError
 from nx_engine.core.types import ContractModel
+from nx_engine.modules.registry.approvers import in_words
 from nx_engine.modules.registry.cards import CardTexts
 from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.models import VersionRow
@@ -108,6 +109,18 @@ class Subject(ContractModel):
     files: list[SubjectFile]
 
 
+class BuilderPart(ContractModel):
+    name: str
+    did: list[str]
+    """For example "trained it". From the activity log."""
+
+
+class ApprovalPart(ContractModel):
+    name: str
+    at: datetime
+    reason: str
+
+
 class DecisionPart(ContractModel):
     id: str
     statement: str
@@ -122,6 +135,10 @@ class DecisionPart(ContractModel):
     override_ends_at: datetime | None
     problems: list[GateProblem]
     """What stood against the release. Not empty only with an override."""
+    built_by: tuple[BuilderPart, ...] = ()
+    """Everybody who trained the version, or changed its dataset or its tests. Packs from before
+    the app kept this say nothing here."""
+    approved_by: tuple[ApprovalPart, ...] = ()
 
 
 class SeenPart(ContractModel):
@@ -299,6 +316,13 @@ class Facts:
                 override_by=None if override is None else override.approver_name,
                 override_ends_at=None if override is None else override.ends_at,
                 problems=list(request.problems),
+                built_by=tuple(
+                    BuilderPart(name=it.actor.name, did=list(it.did)) for it in decision.made_by
+                ),
+                approved_by=tuple(
+                    ApprovalPart(name=it.by.name, at=it.at, reason=it.reason)
+                    for it in decision.approvals
+                ),
             ),
             seen=SeenPart(
                 digest=request.digest,
@@ -321,14 +345,15 @@ class Facts:
 
 
 def who_decided(decision: GateDecision, owner_name: str) -> str:
+    built = " ".join(f"{it.actor.name} {in_words(it.did)}." for it in decision.made_by)
     if decision.is_automatic:
         return (
             "Nobody decided about this release. The gate was off for this project, so the app "
-            "let the version pass after its tests."
+            f"let the version pass after its tests. {built}".strip()
         )
     if decision.same_person:
         name = decision.decided_by.name
-        if name == owner_name:
+        if name == owner_name or decision.decided_by in [it.actor for it in decision.made_by]:
             return (
                 f"The same person built and approved this version: {name}. "
                 "No second person looked at it."
@@ -338,9 +363,10 @@ def who_decided(decision: GateDecision, owner_name: str) -> str:
             f"looked at it. The owner of the version is {owner_name}."
         )
     return (
-        f"{decision.requested_by.name} asked for this release, and {decision.decided_by.name} "
-        "decided about it."
-    )
+        f"{built} {decision.requested_by.name} asked for this release, and "
+        f"{in_words([it.by.name for it in decision.approvals] or [decision.decided_by.name])} "
+        "approved it."
+    ).strip()
 
 
 def _decision_risks(decision: GateDecision) -> Iterator[Risk]:

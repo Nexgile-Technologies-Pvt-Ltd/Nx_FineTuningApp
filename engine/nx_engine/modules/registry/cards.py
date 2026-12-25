@@ -34,7 +34,7 @@ from nx_engine.contracts.registry import (
     Version,
     VersionStatus,
 )
-from nx_engine.contracts.security import LOCAL_USER, Actor, Audit, AuditCategory
+from nx_engine.contracts.security import Actor, Audit, AuditCategory
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import ContractModel, UtcDatetime
 from nx_engine.modules.registry.gates import StoreRecord
@@ -279,6 +279,7 @@ class Cards:
         projects: Projects,
         datasets: Datasets,
         audit: Audit,
+        who: Callable[[], Actor],
         clock: Clock,
     ) -> None:
         self._session = session
@@ -288,6 +289,7 @@ class Cards:
         self._projects = projects
         self._datasets = datasets
         self._audit = audit
+        self._who = who
         self._clock = clock
 
     # The texts
@@ -317,10 +319,9 @@ class Cards:
             row = session.get(CardTextRow, (CardKind.DATASET.value, dataset_version_id))
             return CardTexts() if row is None else _texts(row)
 
-    def change_texts(
-        self, kind: CardKind, subject_id: str, texts: CardTexts, *, actor: Actor = LOCAL_USER
-    ) -> None:
+    def change_texts(self, kind: CardKind, subject_id: str, texts: CardTexts) -> None:
         """Takes the place of all four texts. The copies of earlier releases stay."""
+        actor = self._who()
         if kind is CardKind.MODEL:
             version = self._load_version(subject_id)
             project_id, label = version.project_id, version.name

@@ -24,7 +24,7 @@ from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.registry.models import Base
-from nx_engine.modules.registry.ports import Clock, DeciderRule, anyone_may_decide
+from nx_engine.modules.registry.ports import Clock
 from nx_engine.modules.registry.service import RegistryService
 
 from .contract_suite import Harness
@@ -80,7 +80,7 @@ class World:
         *,
         datasets: FakeDatasets | None = None,
         clock: Clock = utc_now,
-        decider_rule: DeciderRule = anyone_may_decide,
+        is_team: bool = False,
     ) -> None:
         self.database = Database(path)
         self.engine = self.database.engine
@@ -112,7 +112,8 @@ class World:
             fit=self.fit,
             secrets=self.security.secrets,
             clock=clock,
-            decider_rule=decider_rule,
+            identity=self.security.identity,
+            is_team=lambda: is_team,
         )
 
     def publish(self, topic: str, data: Mapping[str, object]) -> None:

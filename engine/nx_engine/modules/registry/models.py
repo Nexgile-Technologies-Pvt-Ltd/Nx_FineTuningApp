@@ -91,6 +91,7 @@ class VersionRow(Base):
     held_reason: Mapped[str | None]
     held_by_kind: Mapped[str | None]
     held_by_name: Mapped[str | None]
+    held_by_id: Mapped[str | None]
 
     files: Mapped[list[FileRow]] = relationship(
         order_by="FileRow.position", cascade="all, delete-orphan", lazy="selectin"
@@ -154,6 +155,7 @@ class StatusChangeRow(Base):
     traffic_after: Mapped[int]
     actor_kind: Mapped[str]
     actor_name: Mapped[str]
+    actor_id: Mapped[str] = mapped_column(default="", server_default="")
     reason: Mapped[str]
     at: Mapped[datetime]
 
@@ -275,6 +277,7 @@ class GateRow(Base):
     digest: Mapped[str]
     opened_by_kind: Mapped[str]
     opened_by_name: Mapped[str]
+    opened_by_id: Mapped[str] = mapped_column(default="", server_default="")
     opened_at: Mapped[datetime]
     changed_at: Mapped[datetime]
 
@@ -293,8 +296,10 @@ class DecisionRow(Base):
     reason: Mapped[str]
     requested_by_kind: Mapped[str]
     requested_by_name: Mapped[str]
+    requested_by_id: Mapped[str] = mapped_column(default="", server_default="")
     decided_by_kind: Mapped[str]
     decided_by_name: Mapped[str]
+    decided_by_id: Mapped[str] = mapped_column(default="", server_default="")
     decided_at: Mapped[datetime]
     approver_name: Mapped[str | None]
     override_ends_at: Mapped[datetime | None]
@@ -302,6 +307,28 @@ class DecisionRow(Base):
     ended_at: Mapped[datetime | None]
     ended_by: Mapped[str | None]
     end_reason: Mapped[str | None]
+    made_by: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    """Who built what it is about. None for a decision from before the app kept it."""
+    approvals: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+
+
+class ApprovalRow(Base):
+    """One person said yes. A gate that needs two people stays open after the first."""
+
+    __tablename__ = "registry_approvals"
+    __table_args__ = (Index("ix_registry_approvals_gate", "gate_id", "at"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    gate_id: Mapped[str] = mapped_column(ForeignKey("registry_gates.id"))
+    digest: Mapped[str]
+    """What the person saw. The approval counts for nothing else."""
+    by_kind: Mapped[str]
+    by_name: Mapped[str]
+    by_id: Mapped[str]
+    at: Mapped[datetime]
+    reason: Mapped[str]
+    approver_name: Mapped[str | None]
+    override_ends_at: Mapped[datetime | None]
 
 
 class DecisionSubjectRow(Base):
@@ -322,9 +349,11 @@ class GateSettingRow(Base):
     project_id: Mapped[str] = mapped_column(primary_key=True)
     kind: Mapped[str] = mapped_column(primary_key=True)
     is_on: Mapped[bool]
+    approvals_needed: Mapped[int] = mapped_column(default=1, server_default="1")
     reason: Mapped[str]
     changed_by_kind: Mapped[str]
     changed_by_name: Mapped[str]
+    changed_by_id: Mapped[str] = mapped_column(default="", server_default="")
     changed_at: Mapped[datetime]
 
 

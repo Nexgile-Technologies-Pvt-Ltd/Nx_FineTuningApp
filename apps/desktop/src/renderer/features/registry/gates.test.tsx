@@ -30,6 +30,11 @@ const gate: Schemas['GateView'] = {
   screen_path: '/registry/versions/v',
   seen: 'digest-1',
   override_ends_before: '2027-03-01T09:00:00Z',
+  approvals: [],
+  approvals_needed: 1,
+  made_by: [{ name: 'Local user', did: ['trained it', 'changed its tests'] }],
+  cannot_approve: null,
+  is_team: false,
 };
 
 const decision: Schemas['DecisionView'] = {
@@ -48,6 +53,7 @@ const decision: Schemas['DecisionView'] = {
   override_ends_at: null,
   ended_at: null,
   end_reason: null,
+  approvals: [],
 };
 
 const failed: Schemas['GateView'] = {
@@ -108,14 +114,15 @@ it('approves only with a reason, and says that it is the same person', async () 
   });
   showGate();
   await screen.findByRole('heading', { name: gate.title });
-  expect(screen.getByText(/You asked for this step and decide about it yourself/)).toBeTruthy();
+  expect(screen.getByText(/you decide about your own work/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save the decision' }));
   await screen.findByText('Write a reason.');
+  expect(screen.getByText('Trained it and changed its tests.')).toBeTruthy();
   expect(sent(request, 'POST')).toEqual([]);
   fireEvent.click(screen.getByLabelText('Approve'));
   fill('Reason', ' Better on claims. ');
   fireEvent.click(screen.getByRole('button', { name: 'Save the decision' }));
-  await screen.findByText(/The same person asked and decided/);
+  await screen.findByText(/No second person looked at it/);
   expect(sent(request, 'POST')).toEqual([
     { seen: 'digest-1', approve: true, reason: 'Better on claims.' },
   ]);
@@ -172,6 +179,9 @@ it('turns a gate off only with a reason', async () => {
   const setting = (kind: string, more: object = {}) => ({
     kind,
     is_on: true,
+    can_be_off: true,
+    approvals_needed: 1,
+    can_ask_two: false,
     is_used: kind !== 'refresh',
     reason: null,
     changed_by: null,
@@ -202,4 +212,99 @@ it('turns a gate off only with a reason', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
   await screen.findByText(/Only my files\. \(Local user/);
   expect(sent(request, 'PUT')).toEqual([{ is_on: false, reason: 'Only my files.' }]);
+});
+
+// On the team server
+
+it('lets nobody approve their own work, and says why', async () => {
+  const why = 'Ana Sample trained it, so another person has to approve it.';
+  const own = { ...gate, is_team: true, cannot_approve: why };
+  const refused = { ...own, state: 'refused', decision: { ...decision, is_approved: false } };
+  const request = playEngine({
+    [`GET /gates/${ID}`]: [[200, own]],
+    [`POST /gates/${ID}/decision`]: [[200, refused]],
+  });
+  showGate();
+  await screen.findByText(why);
+  expect(screen.queryByLabelText('Approve')).toBeNull();
+  expect(screen.queryByText(/you decide about your own work/)).toBeNull();
+  fireEvent.click(screen.getByLabelText('Refuse'));
+  fill('Reason', 'I found a mistake.');
+  fireEvent.click(screen.getByRole('button', { name: 'Refuse' }));
+  await screen.findByText('The decision');
+  expect(sent(request, 'POST')[0].approve).toBe(false);
+});
+
+it('shows who approved until now, and what does not count any more', async () => {
+  const approval = { at: '2026-12-01T09:30:00Z', reason: 'Good on claims.', is_outdated: false };
+  const waiting = {
+    ...gate,
+    is_team: true,
+    approvals_needed: 2,
+    approvals: [
+      { ...approval, name: 'Omar Sample', is_outdated: true },
+      { ...approval, name: 'Lena Sample' },
+    ],
+  };
+  playEngine({
+    [`GET /gates/${ID}`]: [[200, waiting]],
+    [`POST /gates/${ID}/decision`]: [
+      [
+        200,
+        {
+          ...waiting,
+          state: 'approved',
+          decision: {
+            ...decision,
+            decided_by: 'Fay Sample',
+            same_person: false,
+            approvals: [
+              { ...approval, name: 'Lena Sample' },
+              { ...approval, name: 'Fay Sample' },
+            ],
+          },
+        },
+      ],
+    ],
+  });
+  showGate();
+  await screen.findByText('1 of 2');
+  expect(screen.getByText(/Something changed since then, so it does not count/)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Approve'));
+  fill('Reason', 'Yes.');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the decision' }));
+  await screen.findByText('Also approved by Lena Sample');
+});
+
+it('asks for two people with a reason, and keeps the gate for a release on', async () => {
+  const setting = {
+    kind: 'promotion',
+    is_on: true,
+    can_be_off: false,
+    approvals_needed: 1,
+    can_ask_two: true,
+    is_used: true,
+    reason: null,
+    changed_by: null,
+    changed_at: null,
+  };
+  const request = playEngine({
+    'GET /gates': [[200, { items: [], next_cursor: null }]],
+    [`GET /projects/${PROJECT}/gates`]: [[200, [setting]]],
+    [`PUT /projects/${PROJECT}/gates/promotion`]: [[200, { ...setting, approvals_needed: 2 }]],
+  });
+  render(
+    <MemoryRouter>
+      <GatesScreen params={{}} query={new URLSearchParams()} projectId={PROJECT} />
+    </MemoryRouter>,
+  );
+  await screen.findByText('One other person');
+  expect(screen.queryByRole('button', { name: /Turn off/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Ask two people/ }));
+  fill('Reason', 'A rule of the bank.');
+  fireEvent.click(screen.getByRole('button', { name: 'Ask two people' }));
+  await screen.findByText('Two other people');
+  expect(sent(request, 'PUT')).toEqual([
+    { is_on: true, approvals_needed: 2, reason: 'A rule of the bank.' },
+  ]);
 });

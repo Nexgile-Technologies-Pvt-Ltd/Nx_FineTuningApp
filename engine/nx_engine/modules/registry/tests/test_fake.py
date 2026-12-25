@@ -41,6 +41,10 @@ class TestFakeGates(GateContractSuite):
         gates = fake.FakeGates(on=True, clock=clock)
         return GateHarness(gates=gates, clock=clock, reopen=lambda: gates)
 
+    @pytest.fixture
+    def team(self, harness: GateHarness) -> GateHarness:
+        return harness
+
 
 def test_the_gates_of_the_stand_in_are_off_until_a_test_wants_them() -> None:
     assert fake.FakeGates().require(request()).is_automatic

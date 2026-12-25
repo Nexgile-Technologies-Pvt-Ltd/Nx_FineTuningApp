@@ -13,7 +13,7 @@ import csv
 import hashlib
 import re
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -31,7 +31,7 @@ from nx_engine.contracts.registry import (
     InvalidVersionError,
     RegistryError,
 )
-from nx_engine.contracts.security import LOCAL_USER, Actor, Audit, AuditCategory
+from nx_engine.contracts.security import Actor, Audit, AuditCategory
 from nx_engine.core.artifacts import FileState
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import ContractModel
@@ -208,6 +208,7 @@ class Packs:
         signer: Signer,
         collector: Collector,
         audit: Audit,
+        who: Callable[[], Actor],
         clock: Clock,
     ) -> None:
         self._session = session
@@ -216,6 +217,7 @@ class Packs:
         self._signer = signer
         self._collector = collector
         self._audit = audit
+        self._who = who
         self._clock = clock
 
     # Made with the decision
@@ -362,8 +364,9 @@ class Packs:
 
     # Charts that a person attached
 
-    def attach(self, version_id: str, new: NewChart, *, actor: Actor = LOCAL_USER) -> AttachedChart:
+    def attach(self, version_id: str, new: NewChart) -> AttachedChart:
         """The same chart again takes the place of the older one."""
+        actor = self._who()
         picture = _picture(new.png_base64)
         if not new.title.strip() or not new.finding.strip():
             raise InvalidVersionError("A chart needs a title and a finding.")
@@ -415,8 +418,9 @@ class Packs:
         with self._read() as session:
             return tuple(_attached(row) for row in _chart_rows(session, version_id))
 
-    def detach(self, chart_id: str, *, actor: Actor = LOCAL_USER) -> None:
+    def detach(self, chart_id: str) -> None:
         """Packs that were made before keep the chart."""
+        actor = self._who()
         with self._session() as session:
             row = session.get(ChartRow, chart_id)
             if row is None:
