@@ -1,6 +1,7 @@
 """The tables of every module on SQLite and on PostgreSQL, so that the team server (R2) needs no rewrite."""
 
 import importlib
+import re
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -104,19 +105,20 @@ def test_a_row_that_is_there_already_can_be_skipped_or_changed(database: Databas
         db.use(None)
 
 
-ONLY_SQLITE = {"curation", "router"}
-"""Their owners know (#10, #19). Take a module out when it is done."""
+ONLY_SQLITE = {"curation", "evaluation", "router"}
+"""Their owners know (#10, #16, #19). Take a module out when it is done."""
 
 
 def test_no_module_works_only_with_sqlite() -> None:
+    only_sqlite = r"sqlalchemy\.dialects|strftime\('|func\.(julianday|json_each)"
     found = {
         module.name
         for module in all_modules()
         for file in module.migrations.parent.rglob("*.py")
         if not {"tests", "migrations"} & set(file.parts)
-        and "sqlalchemy.dialects" in file.read_text(encoding="utf-8")
+        and re.search(only_sqlite, file.read_text(encoding="utf-8"))
     }
-    assert found <= ONLY_SQLITE, "use `insert` of `nx_engine.core.db`, it works with both"
+    assert found <= ONLY_SQLITE, "use `nx_engine.core.sql`, it works with both"
 
 
 def test_the_example_module_passes_its_own_tests_on_postgres(empty_postgres: str) -> None:
