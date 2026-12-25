@@ -10,13 +10,11 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from fastapi.testclient import TestClient
 
-from nx_engine.contracts.catalogue import Catalogue, LocalModel, ModelKind
-from nx_engine.contracts.curation import Chunk, Curation
+from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets, Message, NewRow, RowKind, RowOrigin, Split
 from nx_engine.contracts.evaluation import (
-    Evaluation,
     EvaluationRun,
     Subject,
     SubjectKind,
@@ -27,139 +25,28 @@ from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.security import AuditFilter, Security
 from nx_engine.core import db, registry
-from nx_engine.fakes.catalogue import FakeCatalogue, make_model
-from nx_engine.fakes.curation import FakeCuration, make_chunk
+from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, FakeDatasets
 from nx_engine.fakes.evaluation import (
     CLAIMS_TEST_SET_ID,
     SMALL_TEST_SET_ID,
-    FakeEvaluation,
-    make_score,
 )
 from nx_engine.fakes.llm import FakeCall, FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.fit.models import ComparisonRow
 from nx_engine.modules.fit.options.passages import PassageSearch, words_of
 from nx_engine.modules.fit.service import FitService
-
-URL = "/api/v1/fit"
-
-
-class ScriptedEvaluation(FakeEvaluation):
-    """Gives each kind of subject its own result, not only each model."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.by_kind: dict[SubjectKind, tuple[int, int, int | None]] = {}
-        """Cases that passed, cases without an answer, and the cost of 200 cases."""
-
-    def _finished(self, run: EvaluationRun) -> EvaluationRun:
-        done = super()._finished(run)
-        passed, errors, cost = self.by_kind.get(run.subject.kind, (176, 0, 40_000))
-        performance = replace(
-            done.performance,
-            cost_micros=cost,
-            cost_per_1000_cases_micros=None if cost is None else cost * 5,
-            currency=None if cost is None else "USD",
-        )
-        return replace(done, score=make_score(passed, 200, errors=errors), performance=performance)
-
-
-class Options:
-    """Does what the screen does."""
-
-    def __init__(self, client: TestClient, evaluation: ScriptedEvaluation) -> None:
-        self.client = client
-        self.evaluation = evaluation
-
-    def body(self, **changes: Any) -> dict[str, Any]:
-        return {
-            "line_id": CLAIMS_LINE_ID,
-            "test_set_id": CLAIMS_TEST_SET_ID,
-            "model_id": LOCAL,
-            "small_models": [SMALL],
-            **changes,
-        }
-
-    def prompt(self, text: str) -> str:
-        answer = self.client.post(f"{URL}/prompts", json={"line_id": CLAIMS_LINE_ID, "text": text})
-        assert answer.status_code == 201, answer.text
-        return str(answer.json()["id"])
-
-    def plan(self, **changes: Any) -> dict[str, Any]:
-        answer = self.client.post(f"{URL}/options/plan", json=self.body(**changes))
-        assert answer.status_code == 200, answer.text
-        return dict(answer.json())
-
-    def post(self, **changes: Any) -> Any:
-        return self.client.post(f"{URL}/options", json=self.body(**{"seen_cost": None, **changes}))
-
-    def start(self, **changes: Any) -> dict[str, Any]:
-        answer = self.post(**changes)
-        assert answer.status_code == 202, answer.text
-        return dict(answer.json())
-
-    def subjects(self) -> list[Subject]:
-        return [run.subject for run in self.evaluation.runs.values()]
-
-
-LOCAL, SMALL, HOSTED = "sample-local", "sample-small", "claude-opus-5-6"
-
-
-class Here(FakeCatalogue):
-    """The two open models are on this computer, unless a test takes their files away."""
-
-    files = True
-
-    def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
-        if self.files and model_id in (LOCAL, SMALL):
-            return cast(LocalModel, object())
-        return super().local_files(model_id, to_train=to_train)
-
-
-WATER = "A branch may approve water damage up to 5,000 euros."
-
-
-def chunks(*texts: str, **changes: Any) -> list[Chunk]:
-    return [
-        make_chunk(text, project_id=CLAIMS_PROJECT_ID, document_id=f"document-{number}", **changes)
-        for number, text in enumerate(texts)
-    ]
-
-
-@pytest.fixture
-def options(client: TestClient) -> Options:
-    """The module with made-up models on this computer, results by option, and four passages."""
-    services = registry.current()
-    evaluation = ScriptedEvaluation()
-    models = (
-        make_model(LOCAL, name="Sample Local 30B", parameters=30_000_000_000),
-        make_model(SMALL, name="Sample Small 3B", parameters=3_000_000_000),
-        make_model(HOSTED, name="Sample Hosted", kind=ModelKind.HOSTED, parameters=None),
-        make_model("sample-unpriced", kind=ModelKind.HOSTED, parameters=None),
-    )
-    catalogue = Here(models)
-    services.provide(Evaluation, evaluation)
-    services.provide(Catalogue, catalogue)
-    services.provide(
-        Curation,
-        FakeCuration(
-            chunks(WATER, WATER, "Book trains in second class.", "領収書は三十日以内に提出します。")
-        ),
-    )
-    services.provide(Llm, FakeLlm(catalogue, answer=lambda _: "Decide the claim in one word."))
-    services.provide(Datasets, FakeDatasets())
-    forget()
-    return Options(client, evaluation)
-
-
-def forget() -> FitService:
-    """The service takes its neighbours once. Let it take the ones of the test."""
-    service = cast(FitService, registry.get(Fit))
-    for name in ("comparisons", "prompts"):
-        vars(service).pop(name, None)
-    return service
-
+from nx_engine.modules.fit.tests.world import (
+    HOSTED,
+    LOCAL,
+    SMALL,
+    URL,
+    WATER,
+    Here,
+    Options,
+    chunks,
+    forget,
+)
 
 # --- the acceptance criteria
 

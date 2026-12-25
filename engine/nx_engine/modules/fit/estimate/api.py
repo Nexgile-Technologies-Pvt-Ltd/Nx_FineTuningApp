@@ -53,8 +53,8 @@ def preview_estimate(body: FitEstimateRequest) -> FitEstimate:
 
 @router.post("", status_code=201, openapi_extra={"x-audit": ["fit.estimate_saved"]})
 def save_estimate(body: FitEstimateRequest) -> FitEstimate:
-    """Save an estimate. From now on it decides whether a run of this line may start."""
-    return _fit().save_estimate(body.line_id, body.inputs)
+    """Save an estimate. The next answer of the fit check uses it, and a run needs its saving."""
+    return _fit().estimates.save(body.line_id, body.inputs)
 
 
 @router.get("")

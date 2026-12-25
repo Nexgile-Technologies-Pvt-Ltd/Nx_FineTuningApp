@@ -190,3 +190,40 @@ class ComparisonRow(Base):
     cancelled_at: Mapped[datetime | None]
 
     __table_args__ = (Index("ix_fit_comparisons_line", "line_id", "id"),)
+
+
+class VerdictRow(Base):
+    """One answer of the fit check, with everything that it rests on. It never changes."""
+
+    __tablename__ = "fit_verdicts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    line_id: Mapped[str]
+    decided_at: Mapped[datetime]
+    rules_version: Mapped[str]
+    verdict: Mapped[str]
+    headline: Mapped[str]
+    facts: Mapped[dict[str, Any]] = mapped_column(JSON)
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON)
+    findings: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    decided_by: Mapped[str]
+    """The name of the rule."""
+    next_step: Mapped[dict[str, Any]] = mapped_column(JSON)
+    missing: Mapped[list[str]] = mapped_column(JSON)
+    warnings: Mapped[list[str]] = mapped_column(JSON)
+    scores: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+
+    __table_args__ = (Index("ix_fit_verdicts_line", "line_id", "id"),)
+
+
+class LimitsRow(Base):
+    """The limits of the rules that a project has set. Without a row, the usual ones count."""
+
+    __tablename__ = "fit_limits"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    usable_examples: Mapped[int]
+    test_cases: Mapped[int]
+    reason: Mapped[str]
+    changed_at: Mapped[datetime]

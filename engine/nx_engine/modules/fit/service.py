@@ -29,14 +29,13 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from . import gate
-from .estimate.inputs import FitEstimateInputs
-from .estimate.payback import FitOutcome
-from .estimate.result import FitEstimate
 from .estimate.service import EstimateService
 from .options.prompts import Examples, PromptService
 from .options.service import ComparisonService
 from .overrides import Overrides
 from .usage.service import UsageService
+from .verdict.gather import Finder
+from .verdict.service import VerdictService
 
 
 def create() -> FitService:
@@ -132,22 +131,40 @@ class FitService:
     def _overrides(self) -> Overrides:
         return Overrides(registry.get(Security).audit, self._now, self._new_id)
 
-    def save_estimate(self, line_id: str, inputs: FitEstimateInputs) -> FitEstimate:
-        estimate = self.estimates.save(line_id, inputs)
-        if estimate.result.outcome is FitOutcome.PAYS:
-            with db.session() as session:
-                self._overrides.close_all(
-                    session, line_id, "The answer changed: the estimate now shows a saving."
-                )
-        return estimate
+    @cached_property
+    def verdict_service(self) -> VerdictService:
+        """The answers of the fit check, and the limits of its rules."""
+        projects = registry.get(Projects)
+        return VerdictService(
+            projects=projects,
+            audit=registry.get(Security).audit,
+            finder=Finder(
+                projects=projects,
+                datasets=registry.get(Datasets),
+                evaluation=registry.get(Evaluation),
+                catalogue=registry.get(Catalogue),
+                estimates=self.estimates,
+                comparisons=self.comparisons,
+                prompts=self.prompts,
+            ),
+            estimates=self.estimates,
+            overrides=self._overrides,
+            now=self._now,
+            new_id=self._new_id,
+        )
 
     # may a run start?
 
     def may_start(self, line_id: str, kind: RunKind) -> StartDecision:
-        answer = gate.from_estimate(self.estimates.latest(line_id))
+        answer = self._answer(line_id)
         if isinstance(answer, StartDecision):
             return answer
         return gate.with_override(answer, line_id, self._overrides)
+
+    def _answer(self, line_id: str) -> StartDecision | gate.No:
+        """The newest verdict decides. A newer estimate without a saving stops a run as well."""
+        verdict = self.latest_verdict(line_id)
+        return gate.from_verdict(verdict, self.estimates.latest(line_id))
 
     # overrides
 
@@ -156,7 +173,7 @@ class FitService:
     ) -> Override:
         """Let a named person go on in spite of the "no" that this line has now."""
         line = registry.get(Projects).require_writable(line_id)
-        answer = gate.from_estimate(self.estimates.latest(line_id))
+        answer = self._answer(line_id)
         if isinstance(answer, StartDecision):
             raise FitError(
                 "nothing_to_overrule",
@@ -185,10 +202,11 @@ class FitService:
     def overrides(self, line_id: str) -> tuple[Override, ...]:
         return self._overrides.of_line(line_id)
 
-    # verdicts: they come with #63 (E06.5)
+    # verdicts
 
     def latest_verdict(self, line_id: str) -> FitVerdict | None:
-        return None
+        found = self.verdict_service.latest(line_id)
+        return found.verdict if found else None
 
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
-        return ()
+        return tuple(one.verdict for one in self.verdict_service.of_line(line_id))

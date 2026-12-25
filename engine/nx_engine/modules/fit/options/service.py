@@ -111,6 +111,8 @@ class Option:
     prompt_id: str | None = None
     not_tested: str | None = None
     switched_off: bool = False
+    broken: bool = False
+    """It should have been tested, but its run could not start."""
     downloads: tuple[Download, ...] = ()
     run_id: str | None = None
 
@@ -514,7 +516,7 @@ class ComparisonService:
                 options[place] = replace(one, run_id=run.id)
             except (EvaluationError, CatalogueError, FitError) as problem:
                 reason = f"It could not start. {problem.detail} {problem.next_step}"
-                options[place] = replace(one, not_tested=reason)
+                options[place] = replace(one, not_tested=reason, broken=True)
         with db.session() as session:
             saved = session.get(ComparisonRow, comparison_id)
             if saved is not None:
@@ -669,6 +671,7 @@ def _write_option(option: Option) -> dict[str, Any]:
         "prompt_id": option.prompt_id,
         "not_tested": option.not_tested,
         "switched_off": option.switched_off,
+        "broken": option.broken,
         "downloads": [[one.id, one.name, one.bytes] for one in option.downloads],
         "run_id": option.run_id,
     }
@@ -684,6 +687,7 @@ def _read_options(row: ComparisonRow) -> list[Option]:
             prompt_id=saved["prompt_id"],
             not_tested=saved["not_tested"],
             switched_off=saved["switched_off"],
+            broken=saved.get("broken", False),
             downloads=tuple(
                 Download(id=place[0], name=place[1], bytes=place[2]) for place in saved["downloads"]
             ),

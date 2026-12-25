@@ -66,6 +66,13 @@ class Estimates:
         assert answer.status_code == 201, answer.text
         return dict(answer.json())
 
+    def decide(self) -> dict[str, Any]:
+        """Ask for the answer, without any answer to the questions."""
+        body = {"line_id": CLAIMS_LINE_ID, "answers": {}}
+        answer = self.client.post(f"{URL}/verdicts", json=body)
+        assert answer.status_code == 201, answer.text
+        return dict(answer.json())
+
     def get(self, estimate_id: str) -> dict[str, Any]:
         return dict(self.client.get(f"{URL}/estimates/{estimate_id}").json())
 
@@ -93,8 +100,10 @@ def estimates(client: TestClient) -> Estimates:
 
 @pytest.fixture
 def no(estimates: Estimates) -> dict[str, Any]:
-    """An estimate without a saving."""
-    return estimates.save(replaces=HAIKU)
+    """An estimate without a saving, and the "no" that follows from it."""
+    estimate = estimates.save(replaces=HAIKU)
+    assert estimates.decide()["verdict"] == "no_payback"
+    return estimate
 
 
 # --- the acceptance criteria
@@ -124,14 +133,14 @@ def test_a_run_without_a_saving_needs_a_recorded_override(
     fit = registry.get(Fit)
     assert no["result"]["outcome"] == "does_not_pay"
     blocked = estimates.start()
-    assert (blocked["allowed"], blocked["code"]) == (False, "no_saving")
+    assert (blocked["allowed"], blocked["code"]) == (False, "verdict_is_no")
     assert blocked["estimate_id"] == no["id"]
     assert "6,263 USD a month" in blocked["reason"]
     assert "34.9 billion tokens a month" in blocked["reason"]
     for kind in RunKind:
         with pytest.raises(RunBlockedError) as refused:
             fit.may_start(CLAIMS_LINE_ID, kind).require()
-        assert refused.value.code == "fit.no_saving"
+        assert refused.value.code == "fit.verdict_is_no"
 
     override = estimates.overrule().json()
 
@@ -242,6 +251,7 @@ def test_a_saved_estimate_is_kept_and_a_preview_is_not(estimates: Estimates) -> 
     assert estimates.get(first["id"]) == first
     logged = registry.get(Security).audit.search(AuditFilter(action="fit.estimate_saved"))
     assert [entry.object_id for entry in logged.entries] == [second["id"], first["id"]]
+    estimates.decide()
     # a run keeps this ID, so that the estimate can be compared with the real cost later
     assert registry.get(Fit).may_start(CLAIMS_LINE_ID, RunKind.TUNE).estimate_id == second["id"]
 
@@ -270,7 +280,9 @@ def test_an_unknown_volume_is_asked_for_with_the_volume_that_pays_back(
     # 6,263.40 + 300 ÷ 12 USD a month, at 7.20 USD for 1M tokens
     assert found["detail"] == "It pays back from 873 million tokens a month."
     estimates.save(volume=None)
-    assert estimates.start()["code"] == "saving_unknown"
+    shown = {one["rule"]: one for one in estimates.decide()["findings"]}
+    assert shown["saving_is_positive"]["outcome"] == "unknown"
+    assert shown["saving_is_positive"]["points_to"] == "not_yet"
 
 
 def test_an_unknown_price_is_asked_for(estimates: Estimates) -> None:
@@ -337,7 +349,9 @@ def test_a_saving_only_in_the_high_case_is_uncertain(estimates: Estimates) -> No
     assert found["outcome"] == "uncertain"
     assert found["headline"] == "It is uncertain whether tuning pays back."
     assert "only in the high case, with 1.2 billion tokens a month" in found["detail"]
-    assert estimates.start()["code"] == "saving_uncertain"
+    decided = estimates.decide()
+    assert decided["verdict"] == "no_payback"
+    assert decided["headline"] == "Do not fine-tune. It is not certain that it would pay back."
 
 
 def test_a_dataset_that_grew_marks_the_estimate(estimates: Estimates) -> None:
@@ -363,9 +377,6 @@ def test_a_dataset_that_grew_marks_the_estimate(estimates: Estimates) -> None:
     assert len(found["changed_since"]) == 1
     assert "newer version" in found["changed_since"][0]
     assert found["result"] == saved["result"]
-    start = estimates.start()
-    assert start["allowed"] is True
-    assert start["notes"][0] == "The estimate is out of date."
 
 
 def test_a_new_price_marks_the_estimate(estimates: Estimates) -> None:
@@ -393,10 +404,12 @@ def test_a_new_price_marks_the_estimate(estimates: Estimates) -> None:
 # --- overrides
 
 
-def test_a_line_without_an_estimate_is_blocked_and_cannot_be_overruled(
+def test_a_line_without_an_answer_is_blocked_and_cannot_be_overruled(
     estimates: Estimates,
 ) -> None:
-    assert estimates.start()["code"] == "no_estimate"
+    assert estimates.start()["code"] == "no_verdict"
+    estimates.save()
+    assert estimates.start()["code"] == "no_verdict"
     refused = estimates.overrule()
     assert (refused.status_code, refused.json()["code"]) == (409, "fit.nothing_to_overrule")
 
@@ -419,21 +432,6 @@ def test_an_override_needs_a_name_a_reason_and_an_end(
     assert estimates.start()["allowed"] is False
 
 
-def test_an_estimate_with_a_saving_closes_the_override(
-    estimates: Estimates, no: dict[str, Any]
-) -> None:
-    assert no
-    estimates.overrule()
-    estimates.save()
-    assert estimates.start()["code"] == "fits"
-    listed = estimates.client.get(f"{URL}/overrides", params={"line_id": CLAIMS_LINE_ID}).json()
-    assert [one["active"] for one in listed] == [False]
-    assert listed[0]["closed_because"].startswith("The answer changed")
-    # the old override does not come back with the next "no"
-    estimates.save(replaces=HAIKU)
-    assert estimates.start()["allowed"] is False
-
-
 def test_an_override_can_be_ended_and_replaced(estimates: Estimates, no: dict[str, Any]) -> None:
     assert no
     first = estimates.overrule().json()
@@ -444,7 +442,7 @@ def test_an_override_can_be_ended_and_replaced(estimates: Estimates, no: dict[st
     assert again.json()["code"] == "fit.override_over"
     ended = estimates.client.post(f"{url}/{second['id']}/end", json={"reason": "Not needed."})
     assert (ended.status_code, ended.json()["active"]) == (200, False)
-    assert estimates.start()["code"] == "no_saving"
+    assert estimates.start()["code"] == "verdict_is_no"
 
 
 @pytest.fixture
@@ -465,9 +463,12 @@ def test_an_override_that_ended_blocks_again(
 ) -> None:
     from nx_engine.contracts.fit import OverrideReason
     from nx_engine.modules.fit.estimate.inputs import FitEstimateInputs
+    from nx_engine.modules.fit.verdict.facts import FitTaskAnswers
 
     service, move = clock
-    service.save_estimate(CLAIMS_LINE_ID, FitEstimateInputs.model_validate(inputs(replaces=HAIKU)))
+    values = FitEstimateInputs.model_validate(inputs(replaces=HAIKU))
+    service.estimates.save(CLAIMS_LINE_ID, values)
+    service.verdict_service.decide(CLAIMS_LINE_ID, FitTaskAnswers())
     service.overrule(
         CLAIMS_LINE_ID,
         approver="Sample Approver",

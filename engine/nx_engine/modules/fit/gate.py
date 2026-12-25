@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from nx_engine.contracts.fit import Override, StartDecision, Verdict
+from nx_engine.contracts.fit import FitVerdict, Override, StartDecision, Verdict
 
 from .estimate.payback import FitOutcome
 from .estimate.result import FitEstimate
@@ -25,31 +25,48 @@ class No:
     decision: StartDecision
 
 
-def from_estimate(estimate: FitEstimate | None) -> StartDecision | No:
-    if estimate is None:
+def from_verdict(verdict: FitVerdict | None, estimate: FitEstimate | None) -> StartDecision | No:
+    if verdict is None:
         return StartDecision(
             allowed=False,
-            code="no_estimate",
-            reason="Nobody has worked out yet whether tuning pays back for this task.",
-            next_step="Open the fit check of this model line and save an estimate.",
+            code="no_verdict",
+            reason="Nobody has checked yet whether tuning is worth it for this task.",
+            next_step="Open the fit check of this model line and answer the questions.",
         )
-    result = estimate.result
-    notes = ("The estimate is out of date.", *estimate.changed_since)
+    outdated = ("The answer is out of date.", *verdict.changed_since)
     decision = StartDecision(
-        allowed=result.outcome is FitOutcome.PAYS,
-        code="fits",
-        reason=result.headline,
-        estimate_id=estimate.id,
-        notes=notes if estimate.changed_since else (),
+        allowed=not verdict.is_no,
+        code="verdict_is_no" if verdict.is_no else "fits",
+        reason=f"{verdict.headline} {verdict.decided_by.detail}".strip()
+        if verdict.is_no
+        else verdict.headline,
+        next_step=verdict.next_step.text if verdict.is_no else "",
+        verdict_id=verdict.id,
+        estimate_id=estimate.id if estimate else None,
+        notes=outdated if verdict.changed_since else (),
     )
-    if decision.allowed:
+    if not decision.allowed:
+        return No(verdict.verdict, decision)
+    if estimate is None or estimate.result.outcome is FitOutcome.PAYS:
         return decision
+    return _without_saving(decision, estimate)
+
+
+def _without_saving(decision: StartDecision, estimate: FitEstimate) -> No:
+    """The answer was yes, and an estimate that is newer shows no saving (FIT-6)."""
+    result = estimate.result
     reason = f"{result.headline} {result.detail}".strip()
     if result.outcome is FitOutcome.UNKNOWN:
         reason = f"It is not known whether tuning pays back. {reason}"
-    no = replace(decision, code=_CODES[result.outcome], reason=reason, next_step=result.next_step)
-    verdict = Verdict.NOT_YET if result.outcome is FitOutcome.UNKNOWN else Verdict.NO_PAYBACK
-    return No(verdict, no)
+    no = replace(
+        decision,
+        allowed=False,
+        code=_CODES[result.outcome],
+        reason=reason,
+        next_step=result.next_step,
+    )
+    unknown = result.outcome is FitOutcome.UNKNOWN
+    return No(Verdict.NOT_YET if unknown else Verdict.NO_PAYBACK, no)
 
 
 def with_override(no: No, line_id: str, overrides: Overrides) -> StartDecision:

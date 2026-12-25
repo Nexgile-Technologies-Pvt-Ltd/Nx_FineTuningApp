@@ -57,10 +57,14 @@ Verdict = FitAnswer
 `Verdict` too, and two types with one name get long names there."""
 
 
-class Outcome(StrEnum):
+class FitRuleOutcome(StrEnum):
     PASSED = "passed"  # nothing here speaks against tuning
     FAILED = "failed"
     UNKNOWN = "unknown"  # nobody could answer it. This leads to "not yet", never to a guess
+
+
+Outcome = FitRuleOutcome
+"""The name to use, as with `Verdict`."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -160,8 +164,9 @@ class StartDecision:
 
     allowed: bool
     code: str
-    """``fits``, ``overruled``, ``verdict_is_no``, ``no_verdict`` or ``override_ended``. From the
-    estimate: ``no_estimate``, ``saving_unknown``, ``saving_uncertain`` or ``no_saving``."""
+    """``fits``, ``overruled``, ``verdict_is_no``, ``no_verdict`` or ``override_ended``. When the
+    verdict was a "yes" and a newer estimate shows no saving: ``saving_unknown``,
+    ``saving_uncertain`` or ``no_saving``."""
     reason: str
     next_step: str = ""
     verdict_id: str | None = None
