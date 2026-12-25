@@ -36,7 +36,7 @@ from nx_engine.modules.datasets.estimate import Estimate, ask_now, count_up, spr
 from nx_engine.modules.datasets.fill import NothingToFillError, new_ones
 from nx_engine.modules.datasets.mix import MixSettings, RefusalTopic, room
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord
-from nx_engine.modules.datasets.runs import WORDS, Job, Outcome, Run, RunKind, Step, words_for
+from nx_engine.modules.datasets.runs import WORDS, WORK, Job, Outcome, Run, RunKind, Step, words_for
 from nx_engine.modules.datasets.sources_of import teacher_of
 
 if TYPE_CHECKING:
@@ -125,6 +125,10 @@ class Refusals:
         if settings.model_id is not None:
             self._datasets.require_allowed(
                 settings.model_id, self.purpose, version.project_id, version.line_id
+            )
+            # Here, and not only at the start of the run: until then no example is added.
+            self._datasets.require_teacher(
+                version_id, settings.model_id, self.purpose, WORK[RunKind.REFUSALS]
             )
         with self._datasets.session() as session:
             found, dataset = self._datasets.find_draft(session, version_id)
