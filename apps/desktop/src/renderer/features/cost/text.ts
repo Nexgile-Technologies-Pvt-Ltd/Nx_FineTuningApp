@@ -20,6 +20,10 @@ export function sum(total: Total): string {
   return total.entries > 0 ? 'Free' : 'No costs';
 }
 
+/** The title above a sum: "$5.00 in all", but only "Free" or "No price yet". */
+export const inAll = (total: { amounts: Schemas['Money'][] }, text: string): string =>
+  total.amounts.length > 0 ? `${text} in all` : text;
+
 export const GROUPS: ReadonlyArray<{ value: GroupBy; label: string }> = [
   { value: 'project', label: 'Project' },
   { value: 'line', label: 'Model line' },

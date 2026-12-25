@@ -18,7 +18,7 @@ import {
 import { useState } from 'react';
 import { engine } from '../../app/engine';
 import type { Chosen, CostQuery } from './CostScreen';
-import { filterFor, GROUPS, type GroupBy, rowLabel, sum, type Total } from './text';
+import { filterFor, GROUPS, type GroupBy, inAll, rowLabel, sum, type Total } from './text';
 
 export function Totals({ query, onOpen }: { query: CostQuery; onOpen: (row: Chosen) => void }) {
   const [group, setGroup] = useState<GroupBy>('project');
@@ -47,7 +47,7 @@ export function Totals({ query, onOpen }: { query: CostQuery; onOpen: (row: Chos
     >
       {({ rows, total }) => (
         <div className="nx-stack">
-          <Card title={`${sum(total)} in all`}>
+          <Card title={inAll(total, sum(total))}>
             <p>
               {plural(total.entries, 'cost', 'costs')},{' '}
               {formatCompact(Number(total.input_tokens) + Number(total.output_tokens))} tokens,{' '}
