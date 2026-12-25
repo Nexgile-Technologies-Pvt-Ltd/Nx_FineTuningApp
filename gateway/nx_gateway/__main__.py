@@ -4,7 +4,8 @@ The engine writes one line of JSON to the standard input:
 
     {"token": "<control token>", "folder": "<where the gateway keeps its settings>"}
 
-The token comes this way because other programs can read the arguments of a process.
+On a team server it may add `"certificate": "<a folder with tls.crt and tls.key>"`. Agents then
+use HTTPS. The token comes this way because other programs can read the arguments of a process.
 The gateway then writes ``gateway.json`` into the folder, with its process ID and the
 port of its control door, and prints the same as one line. It keeps running when the
 engine stops.
@@ -22,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from nx_gateway.certificate import Certificate
 from nx_gateway.control import Control
 from nx_gateway.conversations import ConversationsFile
 from nx_gateway.journal import Journal
@@ -35,11 +37,11 @@ STATE_FILE = "gateway.json"
 MIN_TOKEN_LENGTH = 32
 
 
-async def serve(token: str, folder: Path) -> None:
+async def serve(token: str, folder: Path, certificate: Certificate | None = None) -> None:
     runtime = Runtime(token)
     for handler in logging.getLogger().handlers:
         handler.setFormatter(MaskingFormatter(runtime.masker))
-    listener = Listener(PublicApp(runtime))
+    listener = Listener(PublicApp(runtime), certificate)
     file = SettingsFile(folder, token)
     if (settings := file.load()) is not None:
         runtime.apply(Bundle(settings=settings))
@@ -111,7 +113,8 @@ def main() -> int:
         )
         return 2
     folder.mkdir(parents=True, exist_ok=True)
-    asyncio.run(serve(token, folder))
+    certificate = Certificate(Path(given)) if (given := start.get("certificate")) else None
+    asyncio.run(serve(token, folder, certificate))
     return 0
 
 
