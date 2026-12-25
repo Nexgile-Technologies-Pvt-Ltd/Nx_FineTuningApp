@@ -22,6 +22,7 @@ from nx_engine.contracts.traces import (
     Origin,
     Part,
     PartKind,
+    TraceGrade,
     TraceMessage,
     Traces,
     Withdrawal,
@@ -122,6 +123,7 @@ def test_the_module_can_be_missing() -> None:
     assert stored.problem(CLAIMS_PROJECT_ID) == "This app cannot store live requests yet."
     assert of_the_day(stored) == []
     assert stored.get("t-1") is None
+    stored.note_grade("t-1", LiveScore(is_good=False, reason=""))
 
 
 # The sample, from the delivery of the gateway to the judge
@@ -134,6 +136,7 @@ class Reader:
         self.texts: list[str] = []
         self.local: list[bool] = []
         self.problem: str | None = None
+        self.says: bool | None = True
 
     def live_scorer(self, line_id: str) -> LiveScorer:
         return LiveScorer(problem=self.problem)
@@ -144,8 +147,8 @@ class Reader:
         self.texts += [*(it.content for it in messages), answer]
         self.local.append(rest["local_only"])
         return LiveScore(
-            is_good=True,
-            reason="",
+            is_good=self.says,
+            reason="SAMPLE: The answer to Anna leaves out the date.",
             reference_key="r",
             reference_name="Sample: Reference",
             judge_key="j",
@@ -251,3 +254,31 @@ def test_capture_is_turned_off(office: Office) -> None:
     assert watch.words_problem == "No agent of this project is captured."
     with pytest.raises(LiveSampleNotValidError, match="No agent of this project"):
         office.world.score_live_answers()
+
+
+def test_a_score_reaches_the_failures_of_the_agent_without_a_text(office: Office) -> None:
+    office.judge.says = False
+    office.request("bad", ConsentSign.YES, "Sample: first question.")
+    office.next_day()
+    assert office.traces.grades == {
+        "bad": TraceGrade(grader="j", grader_name="Sample: Judge", is_good=False)
+    }
+    office.judge.says = None
+    office.request("no result", ConsentSign.YES, "Sample: second question.")
+    office.next_day()
+    assert list(office.traces.grades) == ["bad"], "without a result there is nothing to say"
+
+
+def test_a_problem_with_the_failures_does_not_stop_the_sample(
+    office: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(trace_id: str, grade: TraceGrade) -> None:
+        raise RuntimeError("Sample: the table is locked.")
+
+    monkeypatch.setattr(office.traces, "note_grade", broken)
+    office.request("one", ConsentSign.YES, "Sample: first question.")
+    office.request("two", ConsentSign.YES, "Sample: second question.")
+    office.next_day()
+    [point] = office.world.service.points(CLAIMS_LINE_ID, TrafficKind.QUALITY)
+    assert point.size == 2
+    assert "did not reach the failures" in caplog.text

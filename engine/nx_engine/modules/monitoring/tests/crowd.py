@@ -181,6 +181,7 @@ class StoredRequests:
         self.kept: dict[str, LiveTrace] = {}
         self.by_day: dict[datetime, list[str]] = defaultdict(list)
         self.broken: Exception | None = None
+        self.graded: dict[str, LiveScore] = {}
 
     def problem(self, project_id: str) -> str | None:
         return self.why_none
@@ -202,6 +203,9 @@ class StoredRequests:
 
     def get(self, trace_id: str) -> LiveTrace | None:
         return self.kept.get(trace_id)
+
+    def note_grade(self, trace_id: str, score: LiveScore) -> None:
+        self.graded[trace_id] = score
 
 
 class Judge:

@@ -64,6 +64,10 @@ class LiveTraces(Protocol):
         """None when it may not be read any more."""
         ...
 
+    def note_grade(self, trace_id: str, score: LiveScore) -> None:
+        """A bad answer then shows up among the failures of its agent (TRC-7)."""
+        ...
+
 
 class LiveScoring(Protocol):
     """The two calls of `evaluation` that score an answer to a real user."""

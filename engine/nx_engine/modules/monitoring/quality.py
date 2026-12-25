@@ -6,6 +6,7 @@ a crash, and each one is scored once. No text is kept here.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
@@ -48,6 +49,8 @@ from nx_engine.modules.monitoring.comparisons import (
 from nx_engine.modules.monitoring.judge import MOST_ERRORS, Share, difference, limits
 from nx_engine.modules.monitoring.models import LiveSampleRow, TrafficRow, TrafficStartRow
 from nx_engine.modules.monitoring.traffic import DAY, LONGEST, MIN_SCORED
+
+_log = logging.getLogger(__name__)
 
 GIVE_UP_AFTER = timedelta(days=7)
 """An answer that could not be scored for so long is left out (proposed)."""
@@ -176,7 +179,17 @@ class Quality:
             if self._closing.cancelled:
                 return None
             self._keep_score(row.id, score)
+            if score is not None:
+                self._tell_the_agent(row.trace_id, score)
         return None
+
+    def _tell_the_agent(self, trace_id: str, score: LiveScore) -> None:
+        """A bad answer shows up among the failures of its agent. The score is kept already, so a
+        problem there stops nothing here."""
+        try:
+            self._parts.traces.note_grade(trace_id, score)
+        except Exception:
+            _log.exception("A score of the live sample did not reach the failures of its agent")
 
     def _keep_score(self, sample_id: str, score: LiveScore | None) -> None:
         with self._session() as session:
