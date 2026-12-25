@@ -27,26 +27,33 @@ from nx_engine.contracts.cost import (
     CostFilter,
     CostScope,
     EntryPage,
+    GpuTime,
     GroupBy,
     LedgerEntry,
+    NetSaving,
     Receipt,
     Reservation,
     Totals,
 )
+from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.pricing import PRICES_CHANGED, Money, Pricing
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry
+from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import Audit, AuditCategory, Security
 from nx_engine.core import db, events, registry
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
-from . import budgets, ledger, rules
+from . import budgets, gpu_time, ledger, rules
 from .finance.live import LiveTimes
+from .finance.month import Month
 from .finance.service import Finance
 from .line import CostOfALine
 from .models import BudgetRow, EntryRow, ReservationRow
+from .savings.read import Sources
+from .savings.service import NetSavings
 
 type Publish = Callable[[str, dict[str, Any]], None]
 
@@ -66,15 +73,23 @@ def create() -> CostService:
         registry.get(Projects),
         registry.get(Security).audit,
         publish=events.publish,
-        versions=_real_versions,
+        sources=Sources(
+            fit=lambda: _real("fit", Fit),
+            router=lambda: _real("router", Router),
+            versions=lambda: _real("registry", Registry),
+        ),
     )
 
 
-def _real_versions() -> Registry | None:
-    """The model registry, unless it is off or played by a stand-in. What finance gets is never
-    made up."""
+def _real[C](module: str, contract: type[C]) -> C | None:
+    """Another module, unless it is off or played by a stand-in. What finance gets is never made
+    up. ``fit`` and ``router`` use this module themselves, so they are asked for only when they are
+    needed, and are not in `module.toml`."""
     active = registry.current()
-    return active.get(Registry) if active.source("registry") == "real" else None
+    return active.get(contract) if active.source(module) == "real" else None
+
+
+NOTHING_ELSE = Sources(fit=lambda: None, router=lambda: None, versions=lambda: None)
 
 
 def start() -> None:
@@ -112,7 +127,7 @@ class CostService:
         now: Callable[[], datetime] = utc_now,
         new_id: Callable[[], str] = new_id,
         publish: Publish = lambda topic, data: None,
-        versions: Callable[[], Registry | None] = lambda: None,
+        sources: Sources = NOTHING_ELSE,
     ) -> None:
         self._pricing = pricing
         self._projects = projects
@@ -121,13 +136,21 @@ class CostService:
         self._new_id = new_id
         self._publish = publish
         self._engine_run = new_id()
-        self.finance = Finance(projects, audit, LiveTimes(projects, versions), now)
+        self.finance = Finance(projects, audit, LiveTimes(projects, sources.versions), now)
+        self.net_savings = NetSavings(projects, audit, sources, now)
 
     # the ledger
 
     def record(self, entry: CostEntry) -> Receipt:
         with self._changes() as change:
             return self._record(change, entry)
+
+    def record_gpu_time(self, time: GpuTime) -> tuple[Receipt, ...]:
+        with self._changes() as change:
+            return tuple(self._record(change, entry) for entry in gpu_time.entries_of(time))
+
+    def savings(self, line_id: str, month: str) -> NetSaving:
+        return self.net_savings.of_line(line_id, Month.read(month)).saving
 
     def correct(self, entry_id: str, amount: Money, reason: str) -> LedgerEntry:
         with self._changes() as change:

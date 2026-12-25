@@ -1,0 +1,77 @@
+{
+  "note": "Made up. No real customer, model or price. The result below was worked out by hand, see docs/decisions/E07.3.md.",
+  "month": "2026-12",
+  "days": 31,
+  "spread_months": 12,
+  "baselines": {
+    "claims": {
+      "frozen_on": "2026-10-20",
+      "input_usd_per_1m": "2.00",
+      "cached_input_usd_per_1m": "0.50",
+      "output_usd_per_1m": "10.00",
+      "cached_share_of_input": "0.4"
+    },
+    "fraud": {
+      "frozen_on": "2026-11-02",
+      "input_usd_per_1m": "0.10",
+      "cached_input_usd_per_1m": null,
+      "output_usd_per_1m": "0.40",
+      "cached_share_of_input": "0"
+    }
+  },
+  "requests_each_day": [
+    { "line": "claims", "result": "answered", "count": 10, "input": 1000000, "cached": 100000, "output": 100000 },
+    { "line": "claims", "result": "interrupted", "count": 1, "input": 900000, "cached": 0, "output": 100000 },
+    { "line": "fraud", "result": "answered", "count": 4, "input": 875000, "cached": null, "output": 125000 }
+  ],
+  "answered_by_another_model": {
+    "line": "claims",
+    "days": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "input": 100000,
+    "output": 10000
+  },
+  "gpu_hours_each_day": [
+    { "busy_seconds": 3600, "tokens": { "claims": 6000000, "fraud": 2000000 } },
+    { "busy_seconds": 3600, "tokens": { "claims": 3000000, "fraud": 1000000 } },
+    { "busy_seconds": 3600, "tokens": { "claims": 3000000, "fraud": 1000000 } },
+    { "busy_seconds": 0, "tokens": { "claims": 0, "fraud": 0 } },
+    { "busy_seconds": 0, "tokens": { "claims": 0, "fraud": 0 } }
+  ],
+  "gpu_usd_per_hour": "4.00",
+  "costs_of_making_the_model": [
+    { "line": "claims", "activity": "training", "day": "2026-10-25", "usd": "48.00" },
+    { "line": "claims", "activity": "generation", "day": "2026-11-05", "usd": "24.00" },
+    { "line": "claims", "activity": "training", "day": "2026-12-10", "usd": "12.00" },
+    { "line": "claims", "activity": "evaluation", "day": "2026-12-11", "usd": "6.00" }
+  ],
+  "result_by_hand_usd": {
+    "claims": {
+      "old_cost": "883.50",
+      "answers_cost": "255.75",
+      "gross": "627.75",
+      "training": "5.00",
+      "examples": "2.00",
+      "evaluation": "0.50",
+      "idle_gpus": "124.00",
+      "failed_answers": "26.85",
+      "lost_cache": "139.50",
+      "net": "329.90"
+    },
+    "fraud": {
+      "old_cost": "17.05",
+      "answers_cost": "93.00",
+      "gross": "-75.95",
+      "training": "0",
+      "idle_gpus": "124.00",
+      "failed_answers": "0",
+      "lost_cache": null,
+      "net": "-199.95"
+    },
+    "all": {
+      "old_cost": "900.55",
+      "answers_cost": "348.75",
+      "gross": "551.80",
+      "net": "129.95"
+    }
+  }
+}

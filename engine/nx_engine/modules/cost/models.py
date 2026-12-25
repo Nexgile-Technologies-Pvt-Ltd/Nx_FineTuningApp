@@ -61,6 +61,7 @@ class EntryRow(Base):
     requests: Mapped[int | None]
     gpu_count: Mapped[int | None]
     gpu_time: Mapped[int | None]  # seconds on each GPU
+    idle: Mapped[bool | None]  # GPUs that answer: waited or worked. None: not measured
     usage_estimated: Mapped[bool] = mapped_column(default=False)
     measured: Mapped[bool] = mapped_column(default=False)
 
@@ -219,3 +220,13 @@ class LiveTimeRow(Base):
             postgresql_where=text("ended_at IS NULL"),
         ),
     )
+
+
+class SpreadRow(Base):
+    """Over how many months the cost of making a model is spread. One row, or none yet."""
+
+    __tablename__ = "cost_spread"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    months: Mapped[int]
+    changed_at: Mapped[datetime]

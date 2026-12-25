@@ -26,6 +26,8 @@ from nx_engine.contracts.cost import (
     CostFilter,
     CostScope,
     CostSource,
+    GpuLineUse,
+    GpuTime,
     GroupBy,
     SourceKind,
     Spending,
@@ -230,6 +232,33 @@ class CostContractSuite:
             with pytest.raises(CostError) as refused:
                 ledger.record(wrong)
             assert refused.value.code == f"cost.{code}"
+
+    # the GPUs that answer
+
+    def test_gpu_time_is_split_between_the_lines_and_counts_once(self, ledger: Cost) -> None:
+        time = GpuTime(
+            key="server-1",
+            started_at=TODAY,
+            seconds=3600,
+            busy_seconds=1800,
+            gpu=SAMPLE_GPU,
+            path=SAMPLE_OWN_GPU,
+            lines=(GpuLineUse("l1", 300), GpuLineUse("l2", 100)),
+            source=CostSource(SourceKind.JOB, "server-1"),
+        )
+        for already_there in (False, True):
+            receipts = ledger.record_gpu_time(time)
+            assert [it.already_recorded for it in receipts] == [already_there] * 4
+        by_line = ledger.totals(GroupBy.LINE)
+        assert [it.gpu_seconds for it in by_line.rows] == [1350 + 900, 450 + 900]
+        waited = ledger.totals(GroupBy.LINE, CostFilter(idle=True))
+        assert [it.gpu_seconds for it in waited.rows] == [900, 900]
+        assert ledger.totals(GroupBy.NOTHING).total.amounts == (usd("4"),)
+
+    def test_only_gpus_can_wait(self, ledger: Cost) -> None:
+        with pytest.raises(CostError) as refused:
+            ledger.record(replace(request("r1"), idle=True))
+        assert refused.value.code == "cost.idle_without_gpu"
 
     # the budgets
 

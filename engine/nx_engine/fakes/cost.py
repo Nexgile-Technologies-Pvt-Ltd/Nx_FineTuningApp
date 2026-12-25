@@ -7,6 +7,8 @@ It follows the real rules, so that a budget really stops your code in a test:
     cost = FakeCost()                    # no budgets: everything is allowed
     cost = FakeCost(with_samples=True)   # made-up entries and one made-up budget
     cost.readable = False                # the ledger cannot be read: paid work is refused
+
+``savings`` gives a made-up saving for every line and month, except for ``NO_BASELINE_LINE``.
 """
 
 from __future__ import annotations
@@ -29,11 +31,16 @@ from nx_engine.contracts.cost import (
     CostFilter,
     CostScope,
     CostSource,
+    Deduction,
+    DeductionKind,
     EntryPage,
+    GpuTime,
     GroupBy,
     LedgerEntry,
+    NetSaving,
     Receipt,
     Reservation,
+    SavingState,
     SourceKind,
     Totals,
 )
@@ -49,12 +56,13 @@ from nx_engine.fakes.pricing import (
     SAMPLE_UNPRICED,
     FakePricing,
 )
-from nx_engine.modules.cost import rules
+from nx_engine.modules.cost import gpu_time, rules
 
 IS_FAKE = True
 
 SAMPLE_PROJECT = "01900000-0000-7000-8000-000000000001"  # the same as in the projects stand-in
 SAMPLE_LINE = "01900000-0000-7000-8000-000000000011"
+NO_BASELINE_LINE = "01900000-0000-7000-8000-000000000099"  # `NEW_LINE_ID` in the stand-in of fit
 
 
 @dataclass
@@ -98,6 +106,43 @@ class FakeCost:
         rules.check_entry(entry)
         use = rules.work_out_amount(entry, self._pricing)
         return Receipt(self._add(entry, use.amount, use.basis, use.price_id, use.notes), False)
+
+    def record_gpu_time(self, time: GpuTime) -> tuple[Receipt, ...]:
+        return tuple(self.record(entry) for entry in gpu_time.entries_of(time))
+
+    def savings(self, line_id: str, month: str) -> NetSaving:
+        if line_id == NO_BASELINE_LINE:
+            return NetSaving(
+                line_id=line_id,
+                month=month,
+                state=SavingState.NO_BASELINE,
+                reason="Sample: nobody has frozen what this work cost before.",
+                next_step="Freeze a baseline.",
+            )
+
+        def usd(units: int) -> Money:
+            return Money(units * 1_000_000, "USD")
+
+        parts = (
+            (DeductionKind.TRAINING, 100),
+            (DeductionKind.IDLE_GPUS, 80),
+            (DeductionKind.FAILED_ANSWERS, 5),
+            (DeductionKind.LOST_CACHE, 15),
+        )
+        return NetSaving(
+            line_id=line_id,
+            month=month,
+            state=SavingState.REPORTED,
+            reason="Sample: the tuned model saved 300.00 USD after all costs.",
+            requests=40_000,
+            old_cost=usd(800),
+            answers_cost=usd(300),
+            gross=usd(500),
+            deductions=tuple(
+                Deduction(kind=kind, amount=usd(units), detail="Sample") for kind, units in parts
+            ),
+            net=usd(300),
+        )
 
     def correct(self, entry_id: str, amount: Money, reason: str) -> LedgerEntry:
         original = self.get(entry_id)

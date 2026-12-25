@@ -138,7 +138,7 @@ def first_time(session: Session, where: Where = ()) -> datetime | None:
 
 def read_sum(session: Session, where: Where, through: int | None = None) -> Sum:
     found = Sum()
-    for added in _add_up(session, where, through):
+    for added in add_up(session, where, through):
         if added.currency is not None:
             found.picos[added.currency] = added.picos
         found.entries += added.entries
@@ -157,7 +157,7 @@ def read_charges(session: Session, part: Part) -> list[Charge]:
             EntryRow.occurred_at >= month.start,
             EntryRow.occurred_at < month.end,
         ]
-        for added in _add_up(session, inside, part.through, _OWNERS):
+        for added in add_up(session, inside, part.through, _OWNERS):
             business_unit, cost_centre, project_id, line_id, activity = added.owner
             rows.setdefault(added.owner, {})[added.currency] = Charge(
                 original_month=month,
@@ -199,7 +199,7 @@ def _months(session: Session, where: Where) -> Iterator[Month]:
         at = first_time(session, [*where, EntryRow.occurred_at >= month.end])
 
 
-def _add_up(
+def add_up(
     session: Session, where: Where, through: int | None, owners: Sequence[Any] = ()
 ) -> Iterator[_Added]:
     """Add up in the database, with whole numbers only."""

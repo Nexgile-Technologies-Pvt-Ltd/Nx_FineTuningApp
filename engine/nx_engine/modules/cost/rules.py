@@ -155,6 +155,8 @@ def matches(entry: LedgerEntry, chosen: CostFilter) -> bool:
         return False
     if chosen.known_at is not None and entry.recorded_at > chosen.known_at:
         return False
+    if chosen.idle is not None and entry.entry.idle is not chosen.idle:
+        return False
     return all(
         wanted is None or wanted == (value or "")
         for wanted, value in (
@@ -202,6 +204,12 @@ def check_entry(entry: CostEntry) -> None:
             "entry_without_use",
             "This cost names neither an amount nor what was used.",
             "Send the tokens or the GPU time, or the amount on the bill.",
+        )
+    if entry.idle is not None and not isinstance(entry.usage, GpuUsage):
+        raise CostError(
+            "idle_without_gpu",
+            "Only GPU time can be time in which a server waited.",
+            "Send the time with `record_gpu_time`.",
         )
 
 

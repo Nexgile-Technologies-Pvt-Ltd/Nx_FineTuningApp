@@ -44,6 +44,9 @@ class CostEntryView(ContractModel):
     requests: int | None
     gpu_count: int | None
     gpu_seconds: BigInt | None
+    idle: bool | None = Field(
+        description="True for GPU time in which a model server waited for requests."
+    )
     notes: list[str]
     note: str
     corrects: Id | None
@@ -93,6 +96,7 @@ def entry_viewer() -> Callable[[LedgerEntry], CostEntryView]:
             requests=tokens.requests if tokens else None,
             gpu_count=gpus.gpu_count if gpus else None,
             gpu_seconds=gpus.gpu_seconds if gpus else None,
+            idle=sent.idle,
             notes=list(entry.notes),
             note=sent.note,
             corrects=entry.corrects,

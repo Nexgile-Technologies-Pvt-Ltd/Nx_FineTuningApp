@@ -47,7 +47,10 @@ _GROUP_COLUMNS: dict[GroupBy, InstrumentedAttribute[Any]] = {
 
 
 def digest(entry: CostEntry) -> str:
-    content = json.dumps(asdict(entry), sort_keys=True, default=str, ensure_ascii=True)
+    fields = asdict(entry)
+    if entry.idle is None:  # as before this field was there, so that a repeat stays a repeat
+        del fields["idle"]
+    content = json.dumps(fields, sort_keys=True, default=str, ensure_ascii=True)
     kind = type(entry.usage).__name__
     return hashlib.sha256(f"{kind}:{content}".encode()).hexdigest()
 
@@ -109,6 +112,7 @@ def write_row(
         requests=tokens.requests if tokens else None,
         gpu_count=gpus.gpu_count if gpus else None,
         gpu_time=gpus.seconds if gpus else None,
+        idle=entry.idle,
         usage_estimated=entry.usage_estimated,
         measured=entry.measured_amount is not None,
         basis=use.basis.value,
@@ -159,6 +163,7 @@ def read_entry(row: EntryRow) -> CostEntry:
         usage_estimated=row.usage_estimated,
         measured_amount=read_amount(row) if row.measured and row.corrects is None else None,
         note=row.note,
+        idle=row.idle,
     )
 
 
@@ -201,6 +206,8 @@ def conditions(chosen: CostFilter | None) -> list[ColumnElement[bool]]:
     ):
         if wanted is not None:
             found.append(column == wanted if wanted else column.is_(None))
+    if chosen.idle is not None:
+        found.append(EntryRow.idle.is_(chosen.idle))
     if chosen.open_only:
         found += [EntryRow.corrects.is_(None), EntryRow.amount_micros.is_(None)]
         found.append(~_was_corrected(chosen))

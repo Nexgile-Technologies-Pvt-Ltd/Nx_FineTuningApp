@@ -31,11 +31,13 @@ from nx_engine.core.web import PageQuery
 from . import rules
 from .finance import api as finance
 from .names import CostOwner, names
+from .savings import api as savings
 from .service import CostService
 from .views import CostEntryView, entry_viewer, money
 
 router = APIRouter()
 router.include_router(finance.router)
+router.include_router(savings.router)
 
 Amount = Annotated[
     str,
@@ -157,6 +159,10 @@ def _filter(
         UtcDatetime | None, Query(description="Leave out what was recorded after this time.")
     ] = None,
     open_only: Annotated[bool, Query(description="Only costs without a price.")] = False,
+    idle: Annotated[
+        bool | None,
+        Query(description="True: only GPU time in which a model server waited. False: worked."),
+    ] = None,
 ) -> CostFilter:
     return CostFilter(
         start=start,
@@ -170,6 +176,7 @@ def _filter(
         activity=activity,
         known_at=known_at,
         open_only=open_only,
+        idle=idle,
     )
 
 

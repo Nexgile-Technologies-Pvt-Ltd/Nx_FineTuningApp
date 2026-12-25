@@ -66,6 +66,7 @@ from nx_engine.modules.cost.finance.reports import (
 )
 from nx_engine.modules.cost.finance.service import MonthOpened, digest
 from nx_engine.modules.cost.line import CostOfALine
+from nx_engine.modules.cost.savings.read import Sources
 from nx_engine.modules.cost.service import CostService
 
 URL = "/api/v1/cost"
@@ -93,7 +94,7 @@ class World:
             self.projects,
             self.audit,
             now=lambda: self.now,
-            versions=lambda: self.versions,
+            sources=Sources(fit=lambda: None, router=lambda: None, versions=lambda: self.versions),
         )
         self.finance = self.cost.finance
 

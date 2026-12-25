@@ -15,6 +15,11 @@ price book. For every paid piece of work, take three steps::
 A long run does this again and again, for the next few minutes each time. When the answer is no, it
 saves a checkpoint and then stops.
 
+A server that answers with a tuned model costs money while it waits, too. Send its GPU time with
+``record_gpu_time``, at least once an hour. The ledger splits it between the model lines on it.
+
+``savings(line_id, month)`` says what a tuned model saved after everything that it cost.
+
 Work that fails or is cancelled halfway still records what it used up to then.
 """
 
@@ -133,6 +138,52 @@ class CostEntry:
 
     note: str = ""
 
+    idle: bool | None = None
+    """Only for the GPUs that answer requests: True while they waited for one, False while they
+    worked, None when nobody measured it. ``record_gpu_time`` fills it in."""
+
+
+@dataclass(frozen=True, slots=True)
+class GpuLineUse:
+    """One model line on a server."""
+
+    line_id: str
+    tokens: int
+    """What the server read and wrote for this line in this time: input and output tokens."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GpuTime:
+    """The GPUs that a model server held for a while, whether it worked or waited."""
+
+    key: str
+    """Your own ID for this piece of time, such as the ID of the server and its start. It counts
+    once."""
+
+    started_at: datetime
+    seconds: int
+    """How long the server held the GPUs. At most an hour, so that prices and months stay right."""
+
+    busy_seconds: int | None
+    """The part in which it worked on at least one request. None when nobody measured it."""
+
+    gpu: str
+    """As in the price book."""
+
+    path: str
+    """The way of buying. ``THIS_COMPUTER`` for the GPU in this computer."""
+
+    gpu_count: int = 1
+    lines: tuple[GpuLineUse, ...] = ()
+    """Every model line that was loaded on this server, also one without a single request."""
+
+    source: CostSource
+    """The job or the model server."""
+
+
+MAX_GPU_TIME = 3600
+"""Seconds in one ``GpuTime``."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LedgerEntry:
@@ -199,6 +250,9 @@ class CostFilter:
 
     open_only: bool = False
     """Only the entries whose price is still unknown."""
+
+    idle: bool | None = None
+    """True: only the GPU time in which a server waited for requests. False: in which it worked."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -344,6 +398,84 @@ class Reservation:
     amount: Money | None = None
 
 
+# --------------------------------------------------------------------------- net savings
+
+
+class SavingState(StrEnum):
+    REPORTED = "reported"
+    NO_BASELINE = "no_baseline"
+    """Nobody has frozen what the work cost before, so there is nothing to compare with."""
+    TRAFFIC_UNKNOWN = "traffic_unknown"
+    """The router is off, so nobody knows which requests the tuned model answered."""
+
+
+class DeductionKind(StrEnum):
+    """What a gross saving leaves out (FIN-3)."""
+
+    TRAINING = "training"
+    EXAMPLES = "examples"  # making training examples
+    EVALUATION = "evaluation"
+    IDLE_GPUS = "idle_gpus"
+    FAILED_ANSWERS = "failed_answers"  # and the answers that another model gave instead
+    LOST_CACHE = "lost_cache"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Deduction:
+    kind: DeductionKind
+    amount: Money | None
+    """None: it cannot be told apart. Show "not available", never zero."""
+    detail: str
+
+
+class RealSaving(StrEnum):
+    """Where the real net saving is, seen from the number that is shown."""
+
+    LOWER = "lower"
+    HIGHER = "higher"
+    THE_SAME = "the_same"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SavingCaveat:
+    """Something that a reader has to know. Say "at most" when the real saving is lower."""
+
+    text: str
+    real_saving: RealSaving
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NetSaving:
+    """What a model line saved in one month. All amounts are rounded, and add up exactly::
+
+    gross = old_cost - answers_cost
+    net = gross - every deduction with an amount
+    """
+
+    line_id: str
+    month: str
+    """Such as ``2026-12``, in UTC."""
+    state: SavingState
+    reason: str
+    """In one sentence, also why there is no number."""
+    next_step: str = ""
+    is_over: bool = True
+    """False while the month still runs."""
+    requests: int = 0
+    old_cost: Money | None = None
+    answers_cost: Money | None = None
+    gross: Money | None = None
+    deductions: tuple[Deduction, ...] = ()
+    net: Money | None = None
+    """Below zero when the tuned model cost more than the model before it."""
+    caveats: tuple[SavingCaveat, ...] = ()
+
+    @property
+    def is_at_most(self) -> bool:
+        """A cost is missing, so the real net saving is lower than ``net``."""
+        return any(it.real_saving is RealSaving.LOWER for it in self.caveats)
+
+
 # --------------------------------------------------------------------------- interface
 
 
@@ -359,6 +491,19 @@ class Cost(Protocol):
 
         A key that comes back with other content is refused with ``entry_key_reused``.
         """
+        ...
+
+    def record_gpu_time(self, time: GpuTime) -> tuple[Receipt, ...]:
+        """Add the GPU time of a model server, as one entry or more for each model line on it.
+
+        Time in which it worked is split by tokens. Time in which it waited is split into equal
+        parts, because each line kept it running. Without lines it belongs to no line.
+        """
+        ...
+
+    def savings(self, line_id: str, month: str) -> NetSaving:
+        """What the tuned model of a line saved in a month such as ``2026-12``, after everything
+        that it cost. Without a frozen baseline there is no number."""
         ...
 
     def correct(self, entry_id: str, amount: Money, reason: str) -> LedgerEntry:

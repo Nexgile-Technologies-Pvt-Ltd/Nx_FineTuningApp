@@ -64,7 +64,7 @@ RUN_NAMES = {
 def costs_file(report: CostMonthReport) -> str:
     """One row for each kind of cost and owner. The amounts have all their digits, so that they add
     up to the ledger."""
-    return _write(COSTS_HEADER, (_cost_row(report.month, charge) for charge in report.charges))
+    return write_csv(COSTS_HEADER, (_cost_row(report.month, charge) for charge in report.charges))
 
 
 def _cost_row(month: str, charge: CostCharge) -> list[object]:
@@ -72,13 +72,13 @@ def _cost_row(month: str, charge: CostCharge) -> list[object]:
         month,
         charge.original_month,
         charge.business_unit_code,
-        _name(charge.business_unit or NOT_ASSIGNED),
+        cell_name(charge.business_unit or NOT_ASSIGNED),
         charge.cost_centre_code,
-        _name(charge.cost_centre or NOT_ASSIGNED),
+        cell_name(charge.cost_centre or NOT_ASSIGNED),
         charge.project.id if charge.project else "",
-        _name(charge.project.label if charge.project else NOT_ASSIGNED),
+        cell_name(charge.project.label if charge.project else NOT_ASSIGNED),
         charge.line.id if charge.line else "",
-        _name(charge.line.label if charge.line else NOT_ASSIGNED),
+        cell_name(charge.line.label if charge.line else NOT_ASSIGNED),
         charge.activity_code,
         ACTIVITY_NAMES[charge.activity],
         charge.entries,
@@ -98,9 +98,9 @@ def lines_file(report: CostMonthReport) -> str:
             "yes" if line.counts else "no",
             line.reason,
             line.project.id,
-            _name(line.project.label),
+            cell_name(line.project.label),
             line.line.id,
-            _name(line.line.label),
+            cell_name(line.line.label),
             line.days_live,
             " ".join(line.versions),
             "",
@@ -114,16 +114,16 @@ def lines_file(report: CostMonthReport) -> str:
             "yes" if run.counts else "no",
             run.reason,
             run.project.id if run.project else "",
-            _name(run.project.label if run.project else NOT_ASSIGNED),
+            cell_name(run.project.label if run.project else NOT_ASSIGNED),
             run.line.id if run.line else "",
-            _name(run.line.label if run.line else NOT_ASSIGNED),
+            cell_name(run.line.label if run.line else NOT_ASSIGNED),
             "",
             run.version or "",
             run.job_id,
         ]
         for run in report.runs
     ]
-    return _write(LINES_HEADER, rows)
+    return write_csv(LINES_HEADER, rows)
 
 
 def only(file: str, wanted: dict[str, str]) -> str:
@@ -132,8 +132,8 @@ def only(file: str, wanted: dict[str, str]) -> str:
         return file
     rows = csv.reader(io.StringIO(file, newline=""))
     header = next(rows)
-    cells = {header.index(name): _name(value or NOT_ASSIGNED) for name, value in wanted.items()}
-    return _write(header, (row for row in rows if all(row[at] == cells[at] for at in cells)))
+    cells = {header.index(name): cell_name(value or NOT_ASSIGNED) for name, value in wanted.items()}
+    return write_csv(header, (row for row in rows if all(row[at] == cells[at] for at in cells)))
 
 
 def amounts_in(file: str) -> dict[str, Decimal]:
@@ -145,7 +145,7 @@ def amounts_in(file: str) -> dict[str, Decimal]:
     return found
 
 
-def _write(header: Iterable[str], rows: Iterable[Iterable[object]]) -> str:
+def write_csv(header: Iterable[str], rows: Iterable[Iterable[object]]) -> str:
     text = io.StringIO(newline="")
     writer = csv.writer(text, lineterminator="\r\n")
     writer.writerow(header)
@@ -153,6 +153,6 @@ def _write(header: Iterable[str], rows: Iterable[Iterable[object]]) -> str:
     return text.getvalue()
 
 
-def _name(text: str) -> str:
+def cell_name(text: str) -> str:
     """A spreadsheet runs a cell that starts like a formula, and people choose these names."""
     return f"'{text}" if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
