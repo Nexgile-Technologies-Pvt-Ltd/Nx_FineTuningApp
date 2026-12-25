@@ -1146,6 +1146,18 @@ class CheckpointVersionError(TrainingError):
     next_step = "Update the app, or start this run again from its first step."
 
 
+def seal_checkpoint(folder: Path, **state: Any) -> CheckpointState:
+    """Say that the folder is complete. Call it when every other file is there."""
+    files = {
+        path.relative_to(folder).as_posix(): file_digest(path)
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and path.name != CHECKPOINT_FILE
+    }
+    new = CheckpointState(files=files, **state)
+    write_atomic(folder / CHECKPOINT_FILE, new.model_dump_json(by_alias=True, indent=2) + "\n")
+    return new
+
+
 def read_checkpoint(folder: Path) -> CheckpointState | None:
     """Compares every file with its digest. None when something is missing or was damaged.
     Raises `CheckpointVersionError`."""

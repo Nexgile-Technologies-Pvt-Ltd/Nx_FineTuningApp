@@ -17,6 +17,7 @@ export type Plan = Schemas['LaunchPlan'];
 export type CandidatePlan = Schemas['CandidatePlan'];
 export type Choices = Schemas['LaunchChoices'];
 export type Settings = NonNullable<Choices['stages'][number]['settings']>;
+export type ForkOptions = Schemas['ForkOptions'];
 export type Difference = Schemas['Differences']['differences'][number];
 export type Event = Schemas['EventList']['events'][number];
 export type StepEvent = Extract<Event, { type: 'step' }>;

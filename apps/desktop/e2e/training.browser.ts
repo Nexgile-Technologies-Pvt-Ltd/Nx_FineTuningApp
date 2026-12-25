@@ -101,6 +101,17 @@ test('three candidates: plan, one confirmation, live values and the comparison',
   await page.getByRole('tab', { name: 'Run file' }).press('Enter');
   await expect(page.getByText('schema: nx.run/v1')).toBeVisible();
 
+  // A fork goes on from the best checkpoint of this run, with another learning rate.
+  await page.getByRole('button', { name: 'Fork run' }).press('Enter');
+  await expect(page.getByLabel('Go on from')).toContainText('Step 42, validation loss 0.7235');
+  await page.getByLabel('Learning rate', { exact: true }).fill('1e-4');
+  await page.getByRole('button', { name: 'Start the fork' }).press('Enter');
+  await expect(page.getByText('Goes on from step 42 of an earlier run')).toBeVisible();
+  await expect(page.getByText('from 2e-4 to 1e-4')).toBeVisible();
+  await expect(page.getByText(/^Went on from step 42 on/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Checked at step 42: loss 0.7235, the lowest so far.')).toBeVisible();
+  await page.getByRole('link', { name: 'an earlier run' }).press('Enter');
+
   // One failed, and the others went on.
   await page.getByRole('link', { name: 'All candidates' }).press('Enter');
   const table = page

@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,33 +19,30 @@ from typing import Any
 import sqlalchemy as sa
 
 from nx_engine import __version__
-from nx_engine.contracts.catalogue import Catalogue, Purpose
+from nx_engine.contracts.catalogue import Catalogue, LocalModel, Purpose
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     Compute,
     ComputeRun,
+    DoesNotFitError,
+    Estimate,
     Override,
 )
-from nx_engine.contracts.cost import (
-    THIS_COMPUTER,
-    BudgetRefusedError,
-    Cost,
-    CostEntry,
-    CostSource,
-    SourceKind,
-)
+from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.fit import Fit, RunKind
-from nx_engine.contracts.pricing import GpuUsage
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
 from nx_engine.contracts.security import AuditCategory, AuditResult, Security
 from nx_engine.contracts.training import (
+    CHECKPOINT_FILE,
+    RUN_FINISHED,
     Difference,
     EndEvent,
     EndState,
     Event,
     EventReader,
+    Parent,
     ResultFile,
     Run,
     RunFolder,
@@ -54,29 +52,44 @@ from nx_engine.contracts.training import (
     RunState,
     RunStateError,
     StartEvent,
-    TargetKind,
     Training,
     TrainingError,
     compare_environments,
     dump_run_file,
     file_digest,
     load_run_file,
+    read_checkpoint,
     read_record,
 )
-from nx_engine.core import db, registry
+from nx_engine.core import db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
+from . import money
 from .choices import LaunchChoices
+from .forks import (
+    KeptCheckpoint,
+    changed_fields,
+    checkpoint_folder,
+    copy_checkpoint,
+    kept_checkpoints,
+    require_fit,
+    require_steps_left,
+    with_changes,
+)
 from .line import TrainingOfALine
 from .models import LaunchRow, RunRow
-from .plan import Planner, check_target, problem_of, scope_of, upper_amount
-from .prepare import prepare_run_folder
+from .plan import Planner, check_target, problem_of, upper_amount
+from .prepare import check_dataset, prepare_run_folder
 
 log = logging.getLogger(__name__)
 
+RESUMABLE = frozenset({RunState.PAUSED, RunState.FAILED})
 FINAL = frozenset({RunState.SUCCEEDED, RunState.FAILED, RunState.CANCELLED})
 RESULT_NAMES = ("adapter_model.safetensors", "adapters.safetensors", "adapter_config.json")
+OUT_OF_MONEY = "budget"
+"""The code of a run that was paused because its budget has no more room."""
+LOOK_EVERY_S = 10.0
 OPEN_LOGS = 8
 """Event files that are kept read in memory, for the screens that follow a run."""
 
@@ -92,6 +105,12 @@ def start() -> None:
     registry.get(Projects).register(
         TrainingOfALine(lambda line_id: training.rows(line_id=line_id), training.folder)
     )
+    training.watch()
+
+
+def stop() -> None:
+    """The engine calls this before the workspace closes. The workers go on."""
+    service().stop_watching()
 
 
 def service() -> TrainingService:
@@ -107,6 +126,10 @@ class TrainingService:
         self._folder = folder
         self._logs: OrderedDict[str, _EventLog] = OrderedDict()
         self._lock = threading.RLock()
+        self._closing = threading.Event()
+        self._watcher: threading.Thread | None = None
+        self._held_here: set[str] = set()
+        """Runs whose money was held since this engine started."""
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -230,9 +253,8 @@ class TrainingService:
                 if candidate.override_reason
                 else None
             )
-            amount = (planned.cost_high_micros, planned.currency)
             # A problem is kept with the run, and the next candidate still starts.
-            self._start(run_ids[-1], override=override, amount=amount)
+            self._start(run_ids[-1], override=override)
         return launch_id, [self.get_run(run_id) for run_id in run_ids]
 
     def repeat(self, run_id: str) -> Run:
@@ -244,6 +266,64 @@ class TrainingService:
             spec, project_id=row.project_id, line_id=row.line_id, repeats_run_id=run_id
         )
         problem = self._start(new, override=None)
+        if problem is not None:
+            raise problem
+        return self.get_run(new)
+
+    def checkpoints(self, run_id: str) -> list[KeptCheckpoint]:
+        """Those that a fork can begin with, the newest first."""
+        return kept_checkpoints(self.folder(run_id), self.events(run_id))
+
+    def fork(
+        self,
+        run_id: str,
+        *,
+        stage: int,
+        step: int,
+        changes: Mapping[str, Any],
+        override: Override | None = None,
+    ) -> Run:
+        """Start a new run that goes on from a checkpoint of this one. `changes` maps fields of
+        the run file, such as `stages[0].settings.epochs`, to their new values."""
+        row = self.row(run_id)
+        old = load_run_file(row.run_file)
+        if stage >= len(old.stages):
+            raise TrainingError(f"This run has no stage {stage + 1}.")
+        source = checkpoint_folder(self.folder(run_id), stage, step)
+        if not (source / CHECKPOINT_FILE).is_file():
+            raise TrainingError(
+                f"The checkpoint of step {step} is not on this computer any more. A run keeps "
+                "only its newest checkpoints and the best one.",
+                code="training.checkpoint_not_found",
+                status=404,
+                next_step="Choose one of the checkpoints that are still there.",
+            )
+        spec = with_changes(old, {"name": f"{row.name[:160]}, from step {step}"} | dict(changes))
+        changed = changed_fields(old, spec)
+        changed.pop("name", None)
+        require_fit(changed, stage)
+        require_steps_left(spec, stage, step, self.events(run_id))
+        if read_checkpoint(source) is None:
+            raise TrainingError(
+                f"The checkpoint of step {step} is damaged, so no run can go on from it.",
+                code="training.checkpoint_damaged",
+                status=409,
+                next_step="Choose another checkpoint.",
+            )
+        self._check_line(row.project_id, row.line_id)
+        if override is None:
+            estimate = self._estimate(spec, row.target_id)
+            if estimate.is_blocked:
+                raise DoesNotFitError(estimate.headline, estimate=estimate)
+        begin = _Begin(run_id, stage, Parent(run_id=run_id, checkpoint_step=step, changes=changed))
+        new = self._add_run(
+            spec,
+            project_id=row.project_id,
+            line_id=row.line_id,
+            target_id=row.target_id,
+            begin=begin,
+        )
+        problem = self._start(new, override=override, begin=begin)
         if problem is not None:
             raise problem
         return self.get_run(new)
@@ -267,6 +347,7 @@ class TrainingService:
         launch_id: str | None = None,
         target_id: str | None = None,
         repeats_run_id: str | None = None,
+        begin: _Begin | None = None,
     ) -> str:
         run_id = new_id()
         try:
@@ -276,7 +357,7 @@ class TrainingService:
                 raise
             model_name = spec.base_model.id
         with db.session() as session:
-            if repeats_run_id is None:
+            if repeats_run_id is None and begin is None:
                 repeats_run_id = session.scalar(
                     sa.select(RunRow.id)
                     .where(RunRow.digest == spec.digest, RunRow.project_id == project_id)
@@ -297,6 +378,11 @@ class TrainingService:
                     state=RunState.QUEUED.value,
                     target_id=target_id or spec.target.id or LOCAL_TARGET_ID,
                     repeats_run_id=repeats_run_id,
+                    parent_run_id=begin.run_id if begin else None,
+                    parent_step=begin.parent.checkpoint_step if begin else None,
+                    changes={name: list(pair) for name, pair in begin.parent.changes.items()}
+                    if begin
+                    else {},
                     created_at=utc_now(),
                 )
             )
@@ -308,13 +394,17 @@ class TrainingService:
                     "model": spec.base_model.id,
                     "run_file_digest": spec.digest,
                     "dataset_version": spec.stages[0].dataset.version_id,
-                },
+                }
+                | ({"parent_run_id": begin.run_id} if begin else {}),
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
                 project_id=project_id,
                 session=session,
             )
-        self._log_line(line_id, run_id, Outcome.STARTED, f"Training of {model_name} started.", None)
+        summary = f"Training of {model_name} started"
+        if begin:
+            summary += f" from step {begin.parent.checkpoint_step} of an earlier run"
+        self._log_line(line_id, run_id, Outcome.STARTED, f"{summary}.", None)
         return run_id
 
     def _start(
@@ -322,53 +412,31 @@ class TrainingService:
         run_id: str,
         *,
         override: Override | None,
-        amount: tuple[int | None, str | None] = (None, None),
+        begin: _Begin | None = None,
     ) -> Exception | None:
         """Checks everything once more, prepares the folder and hands the run to `compute`.
         A problem ends the run with its reason, and is returned."""
         row = self.row(run_id)
         spec = load_run_file(row.run_file)
-        reservation: str | None = None
         try:
-            decision = self._catalogue.licence_check(
-                spec.base_model.id,
-                Purpose.BASE,
-                project_id=row.project_id,
-                line_id=row.line_id,
-                job_id=run_id,
-            )
-            if not decision.allowed:
-                raise TrainingError(
-                    decision.reason,
-                    code=f"catalogue.{decision.code.value}",
-                    next_step=decision.next_step,
-                )
-            model = self._catalogue.local_files(spec.base_model.id)
+            model = self._check_model(row, spec)
             check_target(spec, self._catalogue.get_model(spec.base_model.id), model.folder)
-            if model.revision != spec.base_model.commit:
-                raise TrainingError(
-                    f"The files of {row.model_name} on this computer are not of the commit that "
-                    "the run file names.",
-                    code="training.model_commit_conflict",
-                    status=409,
-                    next_step="Download this commit of the model, or start a new run with the "
-                    "files that are here.",
-                )
-            held = self._cost.reserve(
-                scope_of(row.project_id, row.line_id, run_id),
-                upper_amount(*amount, self.planner.target(row.target_id)),
-                key=run_id,
-                model=spec.base_model.id,
-            )
-            if not held.decision.allowed:
-                raise BudgetRefusedError(held.decision)
-            reservation = held.id
+            self._hold_first(row, spec)
             folder = self.folder(run_id)
+            start = (
+                copy_checkpoint(
+                    self.folder(begin.run_id), folder, begin.stage, begin.parent.checkpoint_step
+                )
+                if begin
+                else None
+            )
             inputs = prepare_run_folder(
                 folder,
                 spec,
                 self._datasets,
                 code_version=__version__,
+                parent=begin.parent if begin else None,
+                start_checkpoint=start,
                 base_weights_digest=model.weights_digest,
             )
             for stage in spec.stages:
@@ -379,7 +447,6 @@ class TrainingService:
                 run_id,
                 sample=inputs.sample,
                 base_weights_digest=inputs.base_weights_digest,
-                reservation_id=reservation,
             )
             self._compute.submit(
                 spec.model_dump(mode="json", by_alias=True),
@@ -402,6 +469,127 @@ class TrainingService:
                 log.exception("run %s could not be started", run_id)
             return error
         return None
+
+    def _check_model(self, row: RunRow, spec: RunSpec) -> LocalModel:
+        """The base model may still be used, and its files are those that the run file names."""
+        decision = self._catalogue.licence_check(
+            spec.base_model.id,
+            Purpose.BASE,
+            project_id=row.project_id,
+            line_id=row.line_id,
+            job_id=row.id,
+        )
+        if not decision.allowed:
+            raise TrainingError(
+                decision.reason,
+                code=f"catalogue.{decision.code.value}",
+                next_step=decision.next_step,
+            )
+        model = self._catalogue.local_files(spec.base_model.id)
+        if model.revision != spec.base_model.commit:
+            raise TrainingError(
+                f"The files of {row.model_name} on this computer are not of the commit that "
+                "the run file names.",
+                code="training.model_commit_conflict",
+                status=409,
+                next_step="Download this commit of the model, or start a new run with the "
+                "files that are here.",
+            )
+        return model
+
+    # --- money ------------------------------------------------------------------------
+
+    def _hold_first(self, row: RunRow, spec: RunSpec) -> None:
+        estimate = self._estimate(spec, row.target_id)
+        amount = upper_amount(
+            estimate.cost.high_micros, estimate.cost.currency, self.planner.target(row.target_id)
+        )
+        self._change(
+            row.id,
+            planned_seconds=estimate.time.high_seconds,
+            planned_micros=amount.micros if amount else None,
+            currency=amount.currency if amount else None,
+        )
+        self._hold(self.row(row.id), running=False)
+
+    def _estimate(self, spec: RunSpec, target_id: str) -> Estimate:
+        return self._compute.estimate(spec.model_dump(mode="json", by_alias=True), target_id)
+
+    def _hold(self, row: RunRow, *, running: bool) -> None:
+        if values := money.hold(self._cost, row, running=running):
+            self._change(row.id, **values)
+        self._held_here.add(row.id)
+
+    def _settle(self, run_id: str, gpu_seconds: int) -> None:
+        row = self.row(run_id)
+        spec = load_run_file(row.run_file)
+        self._change(run_id, **money.settle(self._cost, row, spec, gpu_seconds))
+        self._held_here.discard(run_id)
+
+    def _keep_in_budget(self, row: RunRow) -> None:
+        """Holds the next part of a run that takes longer than planned, or pauses the run."""
+        try:
+            if row.id not in self._held_here:
+                self._hold(row, running=True)
+                row = self.row(row.id)
+            seen = self.events(row.id)
+            used = seen[-1].elapsed_s if seen else 0.0
+            if values := money.hold_more(self._cost, row, used):
+                self._change(row.id, **values)
+        except BudgetRefusedError as error:
+            self._pause_for_budget(row, error.decision)
+
+    def _pause_for_budget(self, row: RunRow, decision: BudgetDecision) -> None:
+        self._security.audit.record(
+            "training.run_paused",
+            "run",
+            row.id,
+            {"code": decision.code},
+            category=AuditCategory.JOB,
+            project_id=row.project_id,
+        )
+        self._change(
+            row.id,
+            code=OUT_OF_MONEY,
+            reason=f"The run is saved and paused, because its budget has no more room. "
+            f"{decision.reason}",
+            next_step=f"{decision.next_step} Then resume the run.",
+        )
+        self._compute.pause(row.id)
+
+    # --- look after runs --------------------------------------------------------------
+
+    def watch(self) -> None:
+        """Look at the open runs now and then, also when no screen asks for them."""
+        self._closing.clear()
+        self._watcher = threading.Thread(target=self._watch, name="training", daemon=True)
+        self._watcher.start()
+
+    def stop_watching(self) -> None:
+        self._closing.set()
+        if self._watcher is not None:
+            self._watcher.join()
+
+    def _watch(self) -> None:
+        while not self._closing.wait(LOOK_EVERY_S):
+            try:
+                self.look_after_runs()
+            except Exception:
+                log.exception("the open runs could not be looked at")
+
+    def look_after_runs(self) -> None:
+        """Writes down what ended, and keeps each running one in its budget."""
+        states = [RunState.QUEUED.value, RunState.RUNNING.value]
+        with db.read_session() as session:
+            ids = list(session.scalars(sa.select(RunRow.id).where(RunRow.state.in_(states))))
+        for run_id in ids:
+            try:
+                self.refresh(run_id)
+                row = self.row(run_id)
+                if row.state == RunState.RUNNING and row.code != OUT_OF_MONEY:
+                    self._keep_in_budget(row)
+            except Exception:
+                log.exception("the run %s could not be looked at", run_id)
 
     # --- follow -----------------------------------------------------------------------
 
@@ -464,7 +652,12 @@ class TrainingService:
         state = RunState(now.state.value)
         if state in FINAL:
             self._end_from(run_id, state, now)
-        elif state.value != row.state or now.reason != row.reason:
+            return
+        changed = state.value != row.state
+        if row.code == OUT_OF_MONEY and state in (RunState.RUNNING, RunState.PAUSED):
+            if changed:  # The reason is the budget, and `compute` does not know it.
+                self._change(run_id, state=state.value, started_at=now.started_at)
+        elif changed or now.reason != row.reason:
             self._change(
                 run_id,
                 state=state.value,
@@ -472,6 +665,8 @@ class TrainingService:
                 next_step=now.next_step,
                 started_at=now.started_at,
             )
+        if changed and state is RunState.PAUSED:
+            self._settle(run_id, now.gpu_seconds)
 
     def events(self, run_id: str, *, after_seq: int = 0) -> Sequence[Event]:
         self.row(run_id)
@@ -520,9 +715,25 @@ class TrainingService:
         return self._steer(run_id, "paused", self._compute.pause, {RunState.RUNNING})
 
     def resume(self, run_id: str) -> Run:
-        return self._steer(
-            run_id, "resumed", self._compute.resume, {RunState.PAUSED, RunState.FAILED}
-        )
+        """Go on from the last checkpoint. Refused when the run could not work any more."""
+        run = self.get_run(run_id)
+        self._need(run, "resumed", RESUMABLE)
+        row = self.row(run_id)
+        self._check_line(row.project_id, row.line_id)
+        try:
+            self._compute.get_run(run_id)
+        except Exception as error:
+            if problem_of(error) is None:
+                raise
+            raise RunStateError(
+                "This run never began, so there is nothing to go on from.",
+                next_step="Start it again from its run file.",
+            ) from None
+        self._check_model(row, run.spec)
+        for number, stage in enumerate(run.spec.stages):
+            check_dataset(stage, number, self._datasets)
+        self._hold(row, running=True)
+        return self._steer(run_id, "resumed", self._compute.resume, RESUMABLE)
 
     def cancel(self, run_id: str) -> Run:
         return self._steer(
@@ -537,11 +748,10 @@ class TrainingService:
         run_id: str,
         verb: str,
         call: Callable[[str], ComputeRun],
-        states: set[RunState],
+        states: Collection[RunState],
     ) -> Run:
         run = self.get_run(run_id)
-        if run.state not in states:
-            raise RunStateError(f"This run is {run.state.value}, so it cannot be {verb}.")
+        self._need(run, verb, states)
         self._security.audit.record(
             f"training.run_{verb}", "run", run_id, {}, project_id=run.project_id
         )
@@ -558,6 +768,11 @@ class TrainingService:
                 result_files=[],
             )
         return self.get_run(run_id)
+
+    @staticmethod
+    def _need(run: Run, verb: str, states: Collection[RunState]) -> None:
+        if run.state not in states:
+            raise RunStateError(f"This run is {run.state.value}, so it cannot be {verb}.")
 
     # --- the end ----------------------------------------------------------------------
 
@@ -622,6 +837,15 @@ class TrainingService:
                 project_id=row.project_id,
                 session=session,
             )
+            events.publish(
+                RUN_FINISHED,
+                {
+                    "run_id": run_id,
+                    "line_id": row.line_id,
+                    "project_id": row.project_id,
+                    "state": state.value,
+                },
+            )
         summary = {
             RunState.SUCCEEDED: f"Training of {row.model_name} is finished.",
             RunState.FAILED: f"Training of {row.model_name} failed.",
@@ -634,28 +858,7 @@ class TrainingService:
             summary,
             reason if state is not RunState.SUCCEEDED else None,
         )
-        self._settle(row, gpu_seconds)
-
-    def _settle(self, row: RunRow, gpu_seconds: int) -> None:
-        """Records the GPU time, and frees the money that was held."""
-        if gpu_seconds <= 0:
-            if row.reservation_id is not None:
-                self._cost.release(row.reservation_id)
-            return
-        spec = load_run_file(row.run_file)
-        entry = CostEntry(
-            key=f"training:{row.id}",
-            occurred_at=row.started_at or row.created_at,
-            scope=scope_of(row.project_id, row.line_id, row.id),
-            source=CostSource(SourceKind.JOB, row.id),
-            item=spec.base_model.id,
-            path=THIS_COMPUTER if spec.target.kind is not TargetKind.SSH else row.target_id,
-            usage=GpuUsage(1, gpu_seconds),
-        )
-        if row.reservation_id is not None:
-            self._cost.settle(row.reservation_id, entry)
-        else:
-            self._cost.record(entry)
+        self._settle(run_id, gpu_seconds)
 
     def _collect(self, run_id: str) -> list[dict[str, Any]]:
         """The files that make a model version: the adapter of the last stage that ended, or
@@ -704,6 +907,15 @@ class TrainingService:
                 reason=reason,
             ),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _Begin:
+    """Where a fork begins."""
+
+    run_id: str
+    stage: int
+    parent: Parent
 
 
 class _EventLog:

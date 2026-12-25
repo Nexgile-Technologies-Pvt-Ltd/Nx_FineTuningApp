@@ -28,6 +28,7 @@ from nx_engine.contracts.compute import (
 )
 from nx_engine.contracts.training import (
     ControlCommand,
+    EventReader,
     ExitCode,
     RunFolder,
     clear_control,
@@ -74,6 +75,8 @@ class WorkerCompute(FakeCompute):
         self.scenarios: dict[str, str] = {}
         """Model ID to the scenario of the fake worker."""
         self.too_large: set[str] = set()
+        self.planned: tuple[int, int] | None = None
+        """Seconds and micros of the estimate, when a test needs others."""
         self.speed = 100_000.0
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.arguments: dict[str, list[str]] = {}
@@ -81,6 +84,13 @@ class WorkerCompute(FakeCompute):
 
     def estimate(self, run_spec: RunSpec | Workload, target_id: str = LOCAL_TARGET_ID) -> Estimate:
         found = super().estimate(run_spec, target_id)
+        if self.planned:
+            seconds, micros = self.planned
+            found = replace(
+                found,
+                time=replace(found.time, high_seconds=seconds),
+                cost=replace(found.cost, high_micros=micros),
+            )
         if not isinstance(run_spec, Workload) and self._model(run_spec) in self.too_large:
             return replace(
                 found, fit=FitResult.DOES_NOT_FIT, headline="Needs 40 GB, and 22 GB are free."
@@ -154,10 +164,17 @@ class WorkerCompute(FakeCompute):
                     run,
                     state=state or RunState.FAILED,
                     ended_at=None if state is RunState.PAUSED else datetime.now(UTC),
-                    gpu_seconds=60,
+                    gpu_seconds=self._working_time(run),
                 )
         self._next()
         return super().get_run(run_id)
+
+    @staticmethod
+    def _working_time(run: ComputeRun) -> int:
+        """Of the whole run, with the time before a pause."""
+        assert run.run_dir is not None
+        events = EventReader(RunFolder(run.run_dir).events).read()
+        return round(events[-1].elapsed_s) if events else 0
 
     def pause(self, run_id: str) -> ComputeRun:
         folder = self.runs[run_id].run_dir

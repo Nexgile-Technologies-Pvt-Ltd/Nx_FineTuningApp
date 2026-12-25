@@ -94,3 +94,20 @@ def test_three_tiny_models(
         written = RunFolder(db.current().path.parent / "runs" / run["id"]).events
         shown = lab.get(f"/runs/{run['id']}/events")["events"]
         assert len(shown) == len(written.read_text(encoding="utf-8").splitlines())
+
+    # A fork of the first one goes on from a checkpoint that the real worker wrote.
+    parent = ended[0]
+    kept = lab.get(f"/runs/{parent['id']}/checkpoints")["checkpoints"]
+    step = kept[-1]["step"]
+    assert 0 < step < 6
+    changes = {"stages[0].settings.learning_rate": 0.002}
+    body = {"step": step, "changes": changes}
+    fork = lab.wait(lab.post(f"/runs/{parent['id']}/fork", body, status=201)["id"])
+    assert fork["state"] == "succeeded", fork
+    events = lab.get(f"/runs/{fork['id']}/events")["events"]
+    rates = [event["learning_rate"] for event in events if event["type"] == "step"]
+    assert len(rates) == 6 - step
+    assert max(rates) <= 0.002
+    record = lab.get(f"/runs/{fork['id']}/record")
+    assert record["parent"]["run_id"] == parent["id"]
+    assert record["parent"]["changes"] == {"stages[0].settings.learning_rate": [0.01, 0.002]}

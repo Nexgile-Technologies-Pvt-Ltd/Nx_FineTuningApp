@@ -40,11 +40,12 @@ from nx_engine.contracts.training import (
     load_run_file,
     read_checkpoint,
     read_record,
+    seal_checkpoint,
     write_control,
 )
 
 from nx_trainer import stage
-from nx_trainer.checkpoints import rotate, seal
+from nx_trainer.checkpoints import rotate
 from nx_trainer.testing import make_run_folder, of, sample_rows
 
 type Rows = list[tuple[int, ...]]
@@ -228,7 +229,7 @@ def _killed_while(place: str) -> Iterator[None]:
     def before_the_seal(folder: Path, **state: Any) -> Any:
         if state["step"] == 6:
             raise Killed
-        return seal(folder, **state)
+        return seal_checkpoint(folder, **state)
 
     def before_old_ones_go(*arguments: Any) -> None:
         if (arguments[0] / "checkpoint-6").exists():
@@ -250,7 +251,7 @@ def _killed_while(place: str) -> Iterator[None]:
             case "files":
                 patch.setattr(stage.StageRun, "save", in_the_files)
             case "seal":
-                patch.setattr(stage, "seal", before_the_seal)
+                patch.setattr(stage, "seal_checkpoint", before_the_seal)
             case "old ones":
                 patch.setattr(stage, "rotate", before_old_ones_go)
             case "before the result":
@@ -622,6 +623,10 @@ def test_a_fork_that_gets_worse_gives_the_checkpoint_it_began_with(
     code, events = train(folder)
     assert code == ExitCode.SUCCEEDED
     assert "fork_did_not_help" in codes(events)
+    first = of(ValidationEvent, events)[0]
+    assert (first.step, first.best) == (step, True), "the loss that the fork had to beat"
+    assert first.loss is not None
+    assert first.loss < 100
     assert the_end(events).best_step == step
 
 

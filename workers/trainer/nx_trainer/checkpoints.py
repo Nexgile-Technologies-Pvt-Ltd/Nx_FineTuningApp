@@ -16,26 +16,12 @@ from typing import Any
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     CheckpointState,
-    file_digest,
     read_checkpoint,
-    write_atomic,
 )
 
 
 def folder_bytes(folder: Path) -> int:
     return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
-
-
-def seal(folder: Path, **state: Any) -> CheckpointState:
-    """Say that the folder is complete."""
-    files = {
-        path.relative_to(folder).as_posix(): file_digest(path)
-        for path in sorted(folder.rglob("*"))
-        if path.is_file() and path.name != CHECKPOINT_FILE
-    }
-    new = CheckpointState(files=files, **state)
-    write_atomic(folder / CHECKPOINT_FILE, new.model_dump_json(by_alias=True, indent=2) + "\n")
-    return new
 
 
 def step_of(folder: Path) -> int:

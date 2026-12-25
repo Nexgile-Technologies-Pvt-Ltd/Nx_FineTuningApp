@@ -34,6 +34,7 @@ from nx_engine.contracts.training import (
     file_digest,
     finite,
     read_checkpoint,
+    seal_checkpoint,
     write_atomic,
 )
 
@@ -43,7 +44,6 @@ from nx_trainer.checkpoints import (
     folder_bytes,
     read_json,
     rotate,
-    seal,
     step_of,
 )
 from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
@@ -291,6 +291,16 @@ class StageRun:
                     f"step {state.step}.",
                     "Fork the first run again with more epochs, or from an older checkpoint.",
                 )
+            if tracker.best_step is not None:
+                # The first run measured it. Without it, nobody sees what the fork has to beat.
+                session.event(
+                    ValidationEvent,
+                    stage=self.number,
+                    step=tracker.best_step,
+                    loss=tracker.best_loss,
+                    best=True,
+                    checks_without_improvement=0,
+                )
         session.best_step = tracker.best_step
 
     def _has_ended(self) -> bool:
@@ -473,7 +483,7 @@ class StageRun:
             raise self._disk_full(stage_folder)
         try:
             write(folder)
-            seal(
+            seal_checkpoint(
                 folder,
                 run_id=session.inputs.run_id,
                 run_file_digest=session.inputs.run_file_digest,

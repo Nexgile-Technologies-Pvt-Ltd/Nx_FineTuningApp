@@ -41,7 +41,7 @@ import {
 } from './data';
 import { RunActions } from './RunActions';
 import './training.css';
-import { gpuUse, PHASE, sentence } from './words';
+import { fieldName, gpuUse, PHASE, sentence, settingValue } from './words';
 
 type TabId = 'events' | 'file' | 'result' | 'repeat';
 
@@ -107,6 +107,7 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
           This run used made-up rows or made-up values. Its numbers say nothing about quality.
         </SampleDataNotice>
       )}
+      {run.parent_run_id && <Origin run={run} />}
       <Reason run={run} />
       {live.problem && (
         <Notice
@@ -141,6 +142,28 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         {tab === 'repeat' && <DifferencesTab run={run} />}
       </Tabs>
     </div>
+  );
+}
+
+/** Where a fork comes from, and what is not as in its parent. */
+function Origin({ run }: { run: Run }) {
+  const changes = Object.entries(run.changes) as [string, [unknown, unknown]][];
+  return (
+    <Card title="Fork">
+      <p>
+        Goes on from step {formatNumber(run.parent_step)} of{' '}
+        <Link to={`/training/runs/${run.parent_run_id}`}>an earlier run</Link>
+        {changes.length === 0 ? ', with the same settings.' : ', with these changes:'}
+      </p>
+      {changes.length > 0 && (
+        <KeyValueList
+          items={changes.map(([field, [old, now]]) => ({
+            label: fieldName(field),
+            value: `from ${settingValue(field, old)} to ${settingValue(field, now)}`,
+          }))}
+        />
+      )}
+    </Card>
   );
 }
 

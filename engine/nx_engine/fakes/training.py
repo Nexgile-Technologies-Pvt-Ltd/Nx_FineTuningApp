@@ -53,12 +53,14 @@ from nx_engine.contracts.training import (
     GpuUse,
     MemoryEvent,
     Method,
+    Parent,
     PhaseEvent,
     PhaseName,
     ResultFile,
     RowsEvent,
     Run,
     RunFolder,
+    RunInputs,
     RunNotFoundError,
     RunRecord,
     RunSpec,
@@ -72,7 +74,10 @@ from nx_engine.contracts.training import (
     TargetKind,
     ValidationEvent,
     WarningEvent,
+    load_run_file,
+    read_checkpoint,
     read_control,
+    seal_checkpoint,
     write_atomic,
 )
 
@@ -85,6 +90,14 @@ _START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _GIB = 1024**3
 _DEVICE = DeviceInfo(
     kind="nvidia", name="Sample GPU 24 GB", memory_bytes=24 * _GIB, driver="sample"
+)
+
+SAMPLE_ENVIRONMENT = Environment(
+    code_version="sample",
+    python="sample",
+    system="sample",
+    packages={"sample-package": "0"},
+    devices=(_DEVICE,),
 )
 
 
@@ -347,13 +360,7 @@ def sample_record(spec: RunSpec, run_id: str, events: Sequence[Event]) -> RunRec
         datasets=tuple(stage.dataset for stage in spec.stages),
         weights_bits=spec.precision.weights_bits,
         compute=ComputeFormat.BF16,
-        environment=Environment(
-            code_version="sample",
-            python="sample",
-            system="sample",
-            packages={"sample-package": "0"},
-            devices=(_DEVICE,),
-        ),
+        environment=SAMPLE_ENVIRONMENT,
         started_at=events[0].at,
         ended_at=last.at,
         working_seconds=last.elapsed_s,
@@ -509,6 +516,7 @@ def replay(
     """Write the recorded events into the run folder as if they happened now. Everything is
     marked as sample data, even when the recording comes from a real run."""
     before = EventReader(folder.events).read()
+    writes = _CheckpointFiles(folder)
     passed = 0.0
 
     def clock() -> float:
@@ -516,9 +524,11 @@ def replay(
 
     todo = list(recorded)
     elapsed_before = 0.0
+    begins_at = _last_checkpoint(before) if before else writes.fork_point()
     if before:
         elapsed_before = before[-1].elapsed_s
-        todo = list(_after_last_checkpoint(before, todo))
+    if before or begins_at != (0, 0):
+        todo = list(_after_checkpoint(*begins_at, todo, is_fork=not before))
     run_id = folder.path.name
     with EventWriter(
         folder.events, clock=clock, elapsed_before=elapsed_before, sample=True
@@ -533,6 +543,7 @@ def replay(
             if command is not None:
                 pausing = command is ControlCommand.PAUSE
                 if step:
+                    writes.add(stage, step)
                     writer.write(
                         CheckpointEvent,
                         stage=stage,
@@ -559,17 +570,17 @@ def replay(
             }
             if isinstance(event, StartEvent):
                 values["run_id"] = run_id
-                if before:
-                    values["resumed_from_step"] = _last_checkpoint(before)[1] or None
+                values["resumed_from_step"] = begins_at[1] or None
+            if isinstance(event, CheckpointEvent):
+                writes.add(event.stage, event.step)
             if isinstance(event, StepEvent):
                 stage, step = event.stage, event.step
             new = writer.write(type(event), **values)
             written.append(new)  # type: ignore[arg-type]
     if folder.run_file.exists():
-        from nx_engine.contracts.training import load_run_file
-
         record = sample_record(load_run_file(folder.run_file), run_id, written)
         if record is not None:
+            record = record.model_copy(update={"parent": writes.parent})
             write_atomic(folder.record, record.model_dump_json(by_alias=True, indent=2) + "\n")
     if not todo or not isinstance(todo[-1], EndEvent):
         return 1  # a crash
@@ -583,9 +594,53 @@ def _last_checkpoint(events: Sequence[Event]) -> tuple[int, int]:
     return 0, 0
 
 
-def _after_last_checkpoint(before: Sequence[Event], recorded: Sequence[Event]) -> Iterator[Event]:
-    """What a resumed worker would write: a new start, then the steps after the checkpoint."""
-    stage, step = _last_checkpoint(before)
+class _CheckpointFiles:
+    """Folders that look like checkpoints, so that a run can be forked. They hold no weights."""
+
+    def __init__(self, folder: RunFolder) -> None:
+        self._folder = folder
+        self._spec: RunSpec | None = None
+        self._inputs: RunInputs | None = None
+        if folder.run_file.exists() and folder.inputs.exists():
+            self._spec = load_run_file(folder.run_file)
+            self._inputs = RunInputs.model_validate_json(folder.inputs.read_bytes())
+
+    def fork_point(self) -> tuple[int, int]:
+        if self._inputs is None or self._inputs.start_checkpoint is None:
+            return 0, 0
+        state = read_checkpoint(self._folder.resolve(self._inputs.start_checkpoint))
+        return (state.stage, state.step) if state else (0, 0)
+
+    @property
+    def parent(self) -> Parent | None:
+        return self._inputs.parent if self._inputs else None
+
+    def add(self, stage: int, step: int) -> None:
+        if self._spec is None or self._inputs is None:
+            return
+        folder = self._folder.checkpoints / f"stage-{stage}" / f"checkpoint-{step}"
+        write_atomic(folder / "sample.txt", "This is sample data. It holds no weights.\n")
+        seal_checkpoint(
+            folder,
+            run_id=self._inputs.run_id,
+            run_file_digest=self._inputs.run_file_digest,
+            base_model=self._spec.base_model,
+            weights_bits=self._spec.precision.weights_bits,
+            adapter=self._spec.adapter.model_dump(mode="json"),
+            stage=stage,
+            step=step,
+            tokens=0,
+            forward_tokens=0,
+            tracker={},
+            environment=SAMPLE_ENVIRONMENT,
+        )
+
+
+def _after_checkpoint(
+    stage: int, step: int, recorded: Sequence[Event], *, is_fork: bool
+) -> Iterator[Event]:
+    """What a resumed worker would write: a new start, then the steps after the checkpoint. A
+    fork begins with the check of its checkpoint, when that was the best one."""
     for event in recorded:
         if isinstance(event, StartEvent | EndEvent):
             yield event
@@ -593,11 +648,12 @@ def _after_last_checkpoint(before: Sequence[Event], recorded: Sequence[Event]) -
             if event.stage is None or event.stage >= stage:
                 yield event
         elif isinstance(event, RowsEvent):
-            if event.stage > stage or step == 0:
+            if event.stage >= stage:
                 yield event
         else:
             at = (event.stage or 0, event.step or 0)
-            if at > (stage, step):
+            begins = isinstance(event, ValidationEvent) and event.best and is_fork
+            if at > (stage, step) or (at == (stage, step) and begins):
                 yield event
 
 

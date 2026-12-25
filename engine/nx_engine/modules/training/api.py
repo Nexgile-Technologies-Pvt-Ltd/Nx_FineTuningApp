@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import Field
 
-from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.compute import Compute, Override
 from nx_engine.contracts.datasets import Datasets, DatasetsError, DatasetVersion, RowKind, Split
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import LOCAL_USER
@@ -35,6 +35,7 @@ from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices
 from .compare import CandidateResult, common_cause, result_of
 from .defaults import DEFAULTS
+from .forks import KeptCheckpoint
 from .models import LaunchRow, RunRow
 from .plan import LaunchPlan, PlanProblem, WeightsChoice
 from .service import changes_of, service
@@ -121,6 +122,25 @@ class EventList(ContractModel):
     """In the order in which they were written."""
     more: bool
     """True when there are more after these. Ask again with the last `seq`."""
+
+
+class ForkOptions(ContractModel):
+    """What a fork of this run can begin with, and the values that it can change."""
+
+    checkpoints: list[KeptCheckpoint]
+    stages: list[Settings]
+    dropout: float
+    validation: Validation
+
+
+class NewFork(Choices):
+    stage: Annotated[int, Field(ge=0, le=3)] = 0
+    step: Annotated[int, Field(ge=1)]
+    changes: dict[str, Any] = Field(default_factory=dict)
+    """Fields as they are written in the run file, such as `stages[0].settings.epochs`, to their
+    new values."""
+    override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
+    """Why the run should start although it probably does not fit on the GPU."""
 
 
 class Differences(ContractModel):
@@ -354,6 +374,37 @@ def get_differences(run_id: Id) -> Differences:
 def list_result_files(run_id: Id) -> list[ResultFile]:
     """List the files of the result, with their digests."""
     return list(service().result_files(run_id))
+
+
+@router.get("/runs/{run_id}/checkpoints")
+def list_checkpoints(run_id: Id) -> ForkOptions:
+    """List the checkpoints that are still there, and the settings that a fork can change."""
+    training = service()
+    spec = load_run_file(training.run_file(run_id))
+    return ForkOptions(
+        checkpoints=training.checkpoints(run_id),
+        stages=[stage.settings for stage in spec.stages],
+        dropout=spec.adapter.dropout,
+        validation=spec.validation,
+    )
+
+
+@router.post(
+    "/runs/{run_id}/fork",
+    status_code=201,
+    openapi_extra={"x-audit": ["training.run_started"]},
+)
+def fork_run(run_id: Id, body: NewFork) -> RunView:
+    """Start a new run that goes on from a checkpoint of this one, with changed settings."""
+    override = (
+        Override(reason=body.override_reason, actor=LOCAL_USER.name)
+        if body.override_reason
+        else None
+    )
+    run = service().fork(
+        run_id, stage=body.stage, step=body.step, changes=body.changes, override=override
+    )
+    return _view_of(run)
 
 
 @router.post("/runs/{run_id}/repeat", status_code=201)

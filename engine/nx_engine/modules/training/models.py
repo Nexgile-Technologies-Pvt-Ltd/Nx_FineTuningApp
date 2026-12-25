@@ -15,7 +15,11 @@ class Base(DeclarativeBase):
     """The tables of this module. Every table name starts with `training_`."""
 
     metadata = db.metadata_for("training")
-    type_annotation_map = db.TYPES | {dict[str, Any]: JSON(), list[dict[str, Any]]: JSON()}
+    type_annotation_map = db.TYPES | {
+        dict[str, Any]: JSON(),
+        list[dict[str, Any]]: JSON(),
+        list[str]: JSON(),
+    }
 
 
 class LaunchRow(Base):
@@ -61,7 +65,17 @@ class RunRow(Base):
     """For a fork: field name to its old and its new value."""
     repeats_run_id: Mapped[str | None]
     base_weights_digest: Mapped[str | None]
+    planned_seconds: Mapped[int | None]
+    planned_micros: Mapped[int | None]
+    """The upper estimate for the whole run. `money.py` uses these."""
+    currency: Mapped[str | None]
     reservation_id: Mapped[str | None]
+    held_micros: Mapped[int | None]
+    """What is held now, for the time since the last payment."""
+    part_started_at: Mapped[datetime | None]
+    more_reservations: Mapped[list[str]] = mapped_column(default=list)
+    settled_seconds: Mapped[int] = mapped_column(default=0)
+    """GPU time that is paid. A run pays at each pause, and at its end."""
     result_files: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
     sample: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime]

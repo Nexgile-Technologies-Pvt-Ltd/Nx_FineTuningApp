@@ -113,3 +113,36 @@ export function weightsWords(choice: {
     ...(saved ? [`saves ${formatBytes(saved)}`] : []),
   ].join(', ');
 }
+
+const FIELDS: Record<string, string> = {
+  epochs: 'Epochs',
+  max_steps: 'Most steps',
+  learning_rate: 'Learning rate',
+  scheduler: 'Course of the learning rate',
+  warmup_ratio: 'Warm-up',
+  weight_decay: 'Weight decay',
+  max_grad_norm: 'Limit of the gradients',
+  gradient_checkpointing: 'Save memory',
+  beta: 'Beta',
+  dropout: 'Dropout',
+  early_stopping: 'Stop early',
+  patience: 'Checks without a lower loss',
+};
+const SHARES: ReadonlySet<string> = new Set(['warmup_ratio', 'dropout']);
+
+const lastPart = (field: string) => field.split('.').at(-1) ?? field;
+
+/** `stages[0].settings.learning_rate` as people say it. A field without words keeps its name. */
+export function fieldName(field: string): string {
+  const name = FIELDS[lastPart(field)] ?? field;
+  const stage = /^stages\[(\d+)\]/.exec(field)?.[1];
+  return stage && stage !== '0' ? `${name} in part ${Number(stage) + 1}` : name;
+}
+
+export function settingValue(field: string, value: unknown): string {
+  if (value === null || value === undefined) return 'nothing';
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (typeof value !== 'number') return String(value);
+  if (SHARES.has(lastPart(field))) return `${formatNumber(value * 100)}%`;
+  return value !== 0 && Math.abs(value) < 0.001 ? value.toExponential() : formatNumber(value);
+}

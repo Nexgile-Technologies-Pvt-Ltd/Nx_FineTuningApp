@@ -1,4 +1,4 @@
-/** Pause, resume, cancel and repeat a run. */
+/** Pause, resume, cancel, repeat and fork a run. */
 import { unwrap } from '@nexgile/api-client';
 import { Button, ConfirmDialog, ErrorState } from '@nexgile/ui';
 import { useState } from 'react';
@@ -33,6 +33,11 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
       {!ENDED.has(run.state) && (
         <Button icon="close" onClick={() => setAsking(true)}>
           Cancel run
+        </Button>
+      )}
+      {(ENDED.has(run.state) || run.state === 'paused') && (
+        <Button icon="copy" onClick={() => void navigate(`/training/runs/${run.id}/fork`)}>
+          Fork run
         </Button>
       )}
       {ENDED.has(run.state) && (
@@ -76,8 +81,8 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
         }}
       >
         <p>
-          The run stops for good. Its best checkpoint so far is kept, and it cannot go on from there
-          later. To stop only for a while, pause it.
+          The run stops for good. Its best checkpoint so far is kept, and a fork can go on from
+          there. To stop only for a while, pause it.
         </p>
       </ConfirmDialog>
     </>

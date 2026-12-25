@@ -10,6 +10,7 @@ import {
   type CandidatePlan,
   type CandidateResult,
   type Event,
+  type ForkOptions,
   type LaunchDetail,
   type Options,
   type Plan,
@@ -682,4 +683,148 @@ it('starts a run from the text of a run file, and shows what is wrong in it', as
   answer = [201, run()];
   fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
   await waitFor(() => expect(router.state.location.pathname).toBe(`/training/runs/${id}`));
+});
+
+function forkOptions(values: Partial<ForkOptions> = {}): ForkOptions {
+  const sft = options.default_settings.sft;
+  if (!sft) throw new Error('no settings');
+  const kept = (stage: number, step: number, loss: number, best = false) => ({
+    stage,
+    step,
+    bytes: '300000000',
+    saved_at: '2026-12-25T09:20:00Z',
+    validation_loss: loss,
+    best,
+  });
+  return {
+    checkpoints: [kept(0, 60, 0.75), kept(0, 42, 0.7235, true)],
+    stages: [sft],
+    dropout: 0,
+    validation: options.default_validation,
+    ...values,
+  };
+}
+
+it('forks from the best checkpoint, and sends only what was changed', async () => {
+  const ended = run({ state: 'succeeded', name: 'Sample first run' });
+  const fork = run({ id: '01900000-0000-7000-8000-0000000000f2' });
+  const sent = vi.fn<(body: unknown) => Answer>(() => [201, fork]);
+  playEngine({
+    [`GET /runs/${ended.id}`]: () => [200, ended],
+    [`GET /runs/${ended.id}/checkpoints`]: () => [200, forkOptions()],
+    [`POST /runs/${ended.id}/fork`]: sent,
+    [`GET /runs/${fork.id}`]: () => [200, fork],
+    [`GET /runs/${fork.id}/events`]: () => [200, { state: 'running', events: [], more: false }],
+  });
+  const router = open(`/training/runs/${ended.id}/fork`);
+  const begin = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Go on from' });
+  expect(begin.selectedOptions[0]?.textContent).toMatch(
+    /^Step 42, validation loss 0\.7235, the best one, saved /,
+  );
+  type('Learning rate', '0');
+  fireEvent.click(screen.getByRole('button', { name: 'Start the fork' }));
+  expect(await screen.findByText('Enter a number from 1e-9 to 1.')).toBeTruthy();
+  expect(sent).not.toHaveBeenCalled();
+  type('Learning rate', '1e-4');
+  type('Epochs', '5');
+  type('Dropout', '7');
+  fireEvent.click(screen.getByRole('button', { name: 'Start the fork' }));
+  await waitFor(() => expect(router.state.location.pathname).toBe(`/training/runs/${fork.id}`));
+  expect(sent.mock.calls[0]?.[0]).toEqual({
+    stage: 0,
+    step: 42,
+    changes: {
+      'stages[0].settings.learning_rate': 0.0001,
+      'stages[0].settings.epochs': 5,
+      'adapter.dropout': 0.07,
+    },
+  });
+});
+
+it('asks for a reason when a fork probably does not fit', async () => {
+  const ended = run({ state: 'cancelled' });
+  const answers: Answer[] = [
+    [
+      422,
+      {
+        type: 'about:blank',
+        title: 'x',
+        status: 422,
+        code: 'compute.does_not_fit',
+        detail: 'Needs 40 GB, and 22 GB are free.',
+        next_step: 'Give a reason.',
+      },
+    ],
+    [201, run()],
+  ];
+  const sent = vi.fn<(body: unknown) => Answer>(() => answers.shift() ?? [500, {}]);
+  playEngine({
+    [`GET /runs/${ended.id}`]: () => [200, ended],
+    [`GET /runs/${ended.id}/checkpoints`]: () => [200, forkOptions()],
+    [`POST /runs/${ended.id}/fork`]: sent,
+  });
+  open(`/training/runs/${ended.id}/fork`);
+  await screen.findByRole('combobox', { name: 'Go on from' });
+  expect(screen.queryByLabelText(/Start it anyway/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Start the fork' }));
+  expect(await screen.findByText('Needs 40 GB, and 22 GB are free.')).toBeTruthy();
+  type('Start it anyway, because', 'Other programs are closed.');
+  fireEvent.click(screen.getByRole('button', { name: 'Start the fork' }));
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+  expect(sent.mock.calls[1]?.[0]).toMatchObject({
+    changes: {},
+    override_reason: 'Other programs are closed.',
+  });
+});
+
+it('says so when there is no checkpoint to fork from', async () => {
+  const failed = run({ state: 'failed' });
+  playEngine({
+    [`GET /runs/${failed.id}`]: () => [200, failed],
+    [`GET /runs/${failed.id}/checkpoints`]: () => [200, forkOptions({ checkpoints: [] })],
+  });
+  open(`/training/runs/${failed.id}/fork`);
+  expect(await screen.findByText('This run has no checkpoint')).toBeTruthy();
+});
+
+it('shows where a fork comes from, and what is not as before', async () => {
+  const parent = '01900000-0000-7000-8000-0000000000f9';
+  const fork = run({
+    state: 'paused',
+    reason: 'The run is saved and paused, because its budget has no more room.',
+    next_step: 'Raise the limit. Then resume the run.',
+    parent_run_id: parent,
+    parent_step: 42,
+    changes: {
+      'stages[0].settings.learning_rate': [0.0002, 0.0001],
+      'stages[1].settings.epochs': [1, 2],
+      'adapter.dropout': [0, 0.07],
+      'validation.early_stopping': [true, false],
+    },
+  });
+  playEngine({
+    [`GET /runs/${fork.id}`]: () => [200, fork],
+    [`GET /runs/${fork.id}/events`]: () => [200, { state: 'paused', events: [], more: false }],
+  });
+  const router = open(`/training/runs/${fork.id}`);
+  const link = await screen.findByRole('link', { name: 'an earlier run' });
+  expect(link.getAttribute('href')).toBe(`/training/runs/${parent}`);
+  expect(link.parentElement?.textContent).toBe(
+    'Goes on from step 42 of an earlier run, with these changes:',
+  );
+  for (const [name, value] of [
+    ['Learning rate', 'from 2e-4 to 1e-4'],
+    ['Epochs in part 2', 'from 1 to 2'],
+    ['Dropout', 'from 0% to 7%'],
+    ['Stop early', 'from on to off'],
+  ] as const) {
+    expect(screen.getByText(name)).toBeTruthy();
+    expect(screen.getByText(value)).toBeTruthy();
+  }
+  expect(screen.getByText(/its budget has no more room/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Resume run' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Fork run' }));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/training/runs/${fork.id}/fork`),
+  );
 });
