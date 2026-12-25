@@ -16,16 +16,20 @@ from nx_engine.contracts.monitoring import (
     AlertKind,
     CheckFinding,
     CheckState,
+    HealthState,
     InputKind,
     InputMove,
     LineNotWatchedError,
     LineWatch,
     LiveCheck,
+    LiveHealth,
     LiveSampleSettings,
     NothingToCheckError,
     PartResult,
     PointState,
     StartKind,
+    StepBackRules,
+    StepBackWatch,
     TrafficKind,
     TrafficPoint,
     TrafficStart,
@@ -153,6 +157,32 @@ _TRAFFIC = replace(
 )
 
 
+_HEALTH = LiveHealth(
+    version_id=LIVE_VERSION_ID,
+    version_name="v3",
+    state=HealthState.WORKS,
+    reason="Sample: 118 of 120 requests in the last 10 minutes got an answer from it.",
+    since=_NOW - timedelta(minutes=10),
+    requests=120,
+    failed=2,
+    p95_seconds=1.4,
+)
+
+
+def _no_step_back(line_id: str, line_name: str) -> StepBackWatch:
+    return StepBackWatch(
+        line_id=line_id,
+        line_name=line_name,
+        rules=StepBackRules(),
+        looked_at=_NOW,
+        problem=None,
+        next_step=None,
+        versions=(),
+        open=None,
+        earlier=(),
+    )
+
+
 class FakeMonitoring:
     """Keeps everything in memory."""
 
@@ -188,6 +218,12 @@ class FakeMonitoring:
         self.traffics: dict[str, TrafficWatch] = {
             CLAIMS_LINE_ID: _TRAFFIC,
             FRAUD_LINE_ID: _no_traffic(FRAUD_LINE_ID, "Sample: Fraud notes"),
+        }
+        self.step_backs: dict[str, StepBackWatch] = {
+            CLAIMS_LINE_ID: replace(
+                _no_step_back(CLAIMS_LINE_ID, "Sample: Claims triage"), versions=(_HEALTH,)
+            ),
+            FRAUD_LINE_ID: _no_step_back(FRAUD_LINE_ID, "Sample: Fraud notes"),
         }
         self.kept_points: dict[str, list[TrafficPoint]] = {CLAIMS_LINE_ID: [_INPUTS, _QUALITY]}
         self.kept_checks: list[LiveCheck] = [_CHECK]
@@ -299,3 +335,8 @@ class FakeMonitoring:
             for point in self.kept_points.get(line_id, [])
             if point.kind is kind and version_id in (None, point.version_id)
         ][:limit]
+
+    def step_back(self, line_id: str) -> StepBackWatch:
+        if line_id not in self.step_backs:
+            raise LineNotWatchedError
+        return self.step_backs[line_id]

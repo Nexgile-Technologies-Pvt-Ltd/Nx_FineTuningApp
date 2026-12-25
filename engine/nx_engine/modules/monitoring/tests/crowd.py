@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import random
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -22,17 +22,27 @@ from nx_engine.contracts.llm import CancelToken, Message
 from nx_engine.contracts.pricing import Money, TokenUsage
 from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
+    Candidate,
     Decision,
     DecisionEntry,
     DecisionFilter,
     DecisionPage,
+    ModelKind,
     Result,
+    RouteRequest,
+    Target,
+    Verdict,
 )
 from nx_engine.core.ids import new_id
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
-from nx_engine.fakes.registry import LIVE_VERSION_ID
-from nx_engine.fakes.router import CLAIMS_AGENT_ID, SERVICE_AGENT_ID, FakeRouter
+from nx_engine.fakes.registry import LIVE_VERSION_ID, FakeRegistry
+from nx_engine.fakes.router import (
+    CLAIMS_AGENT_ID,
+    FRONTIER_TARGET_ID,
+    SERVICE_AGENT_ID,
+    FakeRouter,
+)
 from nx_engine.modules.monitoring.ports import LiveTrace
 
 QUESTIONS = {
@@ -70,15 +80,72 @@ class Crowd:
 
 
 class LoggedRouter(FakeRouter):
-    """The log of the router, sorted by hour, because the simulation writes many entries."""
+    """The log of the router, sorted by hour, because the simulation writes many entries. Its
+    policy asks the live version of a line first, and then the models in ``next_models``."""
 
-    def __init__(self) -> None:
+    def __init__(self, registry: FakeRegistry) -> None:
         super().__init__(with_log=False)
+        self.registry = registry
+        self.next_models = [FRONTIER_TARGET_ID]
+        for version in registry.versions.values():
+            self.targets[version.id] = Target(
+                id=version.id,
+                name=f"Sample: Claims triage {version.name}",
+                kind=ModelKind.TUNED,
+                line_id=version.line_id,
+                version_id=version.id,
+            )
+            self.passed.add(version.id)
         self.by_hour: dict[datetime, list[DecisionEntry]] = defaultdict(list)
         self.broken: Exception | None = None
 
+    def decide(self, request: RouteRequest) -> Decision:
+        """As the gateway: a version that may not serve gets nothing."""
+        agent = self.get_agent(request.agent_id)
+        assert agent.project_id
+        live = self.registry.live(CLAIMS_LINE_ID)
+        order = [*([] if live is None else [live.id]), *self.next_models]
+        candidates: list[Candidate] = []
+        chosen = None
+        for target_id in order:
+            target = self.targets[target_id]
+            verdict, reason = Verdict.CHOSEN, "It came first."
+            if target.version_id is not None:
+                check = self.registry.can_serve(target.version_id)
+                if not check.allowed:
+                    verdict, reason = Verdict.REFUSED, " ".join(check.reasons)
+            if verdict is Verdict.CHOSEN and chosen is not None:
+                verdict, reason = Verdict.NOT_NEEDED, "Another came first."
+            elif verdict is Verdict.CHOSEN:
+                chosen = target_id
+            candidates.append(
+                Candidate(
+                    target_id=target_id,
+                    target_name=target.name,
+                    kind=target.kind,
+                    verdict=verdict,
+                    reason_code="sample.in_order",
+                    reason=reason,
+                    version_id=target.version_id,
+                )
+            )
+        return self._decision(request.agent_id, request.task, candidates, chosen)
+
     def log(self, entry: DecisionEntry) -> None:
+        self.entries.append(entry)
         self.by_hour[entry.at.replace(minute=0, second=0, microsecond=0)].append(entry)
+
+    def _select(self, where: DecisionFilter | None) -> Iterable[DecisionEntry]:
+        """Only the hours that are asked for, because this is read twice in each minute."""
+        kept = self.entries
+        if where is not None and where.since is not None:
+            first = where.since.replace(minute=0, second=0, microsecond=0)
+            hours = sorted(hour for hour in self.by_hour if hour >= first)
+            self.entries = [entry for hour in hours for entry in self.by_hour[hour]]
+        try:
+            return list(super()._select(where))
+        finally:
+            self.entries = kept
 
     def list_decisions(
         self,
@@ -89,6 +156,8 @@ class LoggedRouter(FakeRouter):
     ) -> DecisionPage:
         if self.broken is not None:
             raise self.broken
+        if where is not None and (where.results or where.until is None):
+            return super().list_decisions(where, cursor=cursor, limit=limit)
         assert where is not None and where.since is not None and where.until is not None
         assert where.until - where.since == timedelta(hours=1)
         found = [

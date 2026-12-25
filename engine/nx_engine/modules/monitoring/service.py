@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -40,6 +41,7 @@ from nx_engine.contracts.monitoring import (
     NothingToCheckError,
     PartResult,
     StartKind,
+    StepBackWatch,
     TrafficKind,
     TrafficPoint,
     TrafficWatch,
@@ -68,7 +70,8 @@ from nx_engine.contracts.security import (
     AuditResult,
     Security,
 )
-from nx_engine.core import db, events
+from nx_engine.contracts.serving import Serving
+from nx_engine.core import db, events, jobs
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
@@ -79,12 +82,15 @@ from nx_engine.modules.monitoring.live import TICK_SECONDS as TRAFFIC_TICK_SECON
 from nx_engine.modules.monitoring.live import LiveTraffic
 from nx_engine.modules.monitoring.models import (
     AlertRow,
+    BackStepRow,
     CheckRow,
     ExpectedRow,
     LiveSampleRow,
     RoundRow,
     ScheduleRow,
     StartRow,
+    StepBackRow,
+    StepBackRulesRow,
     TrafficDayRow,
     TrafficPointRow,
     TrafficRow,
@@ -108,6 +114,8 @@ from nx_engine.modules.monitoring.schedule import (
     next_after,
     this_computer,
 )
+from nx_engine.modules.monitoring.stepback import TICK_SECONDS as STEP_BACK_TICK_SECONDS
+from nx_engine.modules.monitoring.stepback import StepBackParts, StepBacks
 
 _log = logging.getLogger(__name__)
 
@@ -133,12 +141,14 @@ class Parts:
     registry: Registry
     evaluation: Evaluation
     router: Router
+    serving: Serving
     cost: Cost
     traces: LiveTraces
     scoring: LiveScoring
     audit: Audit
     publish: Publish
     clock: Clock = utc_now
+    as_the_app: Callable[[], AbstractContextManager[object]] = nullcontext
     wall_clock: WallClock = this_computer
 
 
@@ -170,6 +180,23 @@ class MonitoringService:
                 audit=parts.audit,
                 publish=parts.publish,
                 clock=parts.clock,
+            ),
+            self.alert_book,
+        )
+        self.step_backs = StepBacks(
+            StepBackParts(
+                session=parts.session,
+                read_session=parts.read_session,
+                projects=parts.projects,
+                registry=parts.registry,
+                router=parts.router,
+                serving=parts.serving,
+                audit=parts.audit,
+                publish=parts.publish,
+                clock=parts.clock,
+                as_the_app=parts.as_the_app,
+                checks=self._checks_of,
+                check_again=self._check_again,
             ),
             self.alert_book,
         )
@@ -529,6 +556,8 @@ class MonitoringService:
             self._alert(check)
             self._tell(row)
         self._write_run_log(check)
+        if check.state is CheckState.WORSE:
+            self.step_backs.wake()
 
     def _alert(self, check: LiveCheck) -> None:
         name = f"{self._line_name(check.line_id)}, {check.version_name}"
@@ -563,6 +592,22 @@ class MonitoringService:
         elif check.state is CheckState.FINE:
             kinds = [AlertKind.WORSE, AlertKind.NOT_RUN]
             self.alert_book.end(check.version_id, kinds, "A later check was fine.")
+
+    def _checks_of(self, version_id: str) -> list[LiveCheck]:
+        query = (
+            select(CheckRow)
+            .where(CheckRow.version_id == version_id)
+            .order_by(CheckRow.id.desc())
+            .limit(10)
+        )
+        with self._read() as session:
+            return [_to_check(row) for row in session.scalars(query)]
+
+    def _check_again(self, version: Version) -> None:
+        """A step back needs two bad tests in a row, so the second one starts at once."""
+        with self._session() as session:
+            self._add_check(session, version, due_at=self._now(), by_hand=False)
+        self.wake()
 
     def _write_run_log(self, check: LiveCheck) -> None:
         said = {
@@ -642,8 +687,10 @@ class MonitoringService:
     def _check_release(self, line: ModelLine) -> None:
         for version in self._live(line.id):
             answer = self._parts.registry.can_serve(version.id)
-            if answer.allowed:
+            if answer.allowed or version.held is not None:
                 reason = "It may answer real users again."
+                if version.held is not None:
+                    reason = "It is held back, so it answers nobody."
                 self.alert_book.end(version.id, [AlertKind.MAY_NOT_SERVE], reason)
                 continue
             self.alert_book.raise_alert(
@@ -734,6 +781,12 @@ class MonitoringService:
             return WatchState.NEEDS_ATTENTION, alerts[0].title + "."
         if not schedule.is_on:
             return WatchState.OFF, f"Somebody turned the checks off: {schedule.off_reason}"
+        for version in live:
+            if version.held is not None:
+                return (
+                    WatchState.NEEDS_ATTENTION,
+                    f"{version.name} is held back: {version.held.reason}",
+                )
         now = self._now()
         if self.has_stopped:
             return WatchState.OVERDUE, "The app has stopped checking. Restart it."
@@ -835,6 +888,17 @@ class MonitoringService:
         self._line(line_id)
         return self.live_traffic.points(line_id, kind, version_id=version_id, limit=limit)
 
+    def step_back(self, line_id: str) -> StepBackWatch:
+        return self.step_backs.watch(self._line(line_id))
+
+    def close_alert(self, alert_id: str, *, reason: str, actor: Actor) -> WatchAlert:
+        """The one about a step back is closed together with it, because closing it says the
+        same: a person has looked."""
+        alert = self.alert_book.get(alert_id)
+        if alert.kind is AlertKind.STEPPED_BACK and alert.is_open and alert.line_id is not None:
+            self.step_backs.close_by_alert(alert.line_id, reason=reason, actor=actor)
+        return self.alert_book.close(alert_id, reason=reason, actor=actor)
+
     # What `projects` asks before it deletes a line
 
     def count_for(self, line_id: str) -> dict[str, int]:
@@ -849,6 +913,7 @@ class MonitoringService:
                     ("alerts", AlertRow),
                     ("days of live traffic", TrafficDayRow),
                     ("scored live answers", LiveSampleRow),
+                    ("steps back", StepBackRow),
                 )
             }
 
@@ -948,6 +1013,9 @@ _OF_A_LINE = (
     TrafficStartRow,
     TrafficPointRow,
     ExpectedRow,
+    BackStepRow,
+    StepBackRow,
+    StepBackRulesRow,
 )
 
 
@@ -976,8 +1044,11 @@ def start() -> None:
     checks = Ticker(_service.tick, TICK_SECONDS)
     # Of its own, because the scores of a day can take many minutes.
     traffic = Ticker(_service.live_traffic.tick, TRAFFIC_TICK_SECONDS)
-    _tickers = (checks, traffic)
+    # Of its own as well, because a version that fails cannot wait for a test to end.
+    steps = Ticker(_service.step_backs.tick, STEP_BACK_TICK_SECONDS)
+    _tickers = (checks, traffic, steps)
     _service.wake, _service.live_traffic.wake = checks.wake, traffic.wake
+    _service.step_backs.wake = steps.wake
     modules.get(Projects).register(MonitorStage(_service))
     for ticker in _tickers:
         ticker.start()
@@ -1001,11 +1072,13 @@ def _make() -> MonitoringService:
             registry=later(lambda: modules.get(Registry)),
             evaluation=later(lambda: modules.get(Evaluation)),
             router=later(lambda: modules.get(Router)),
+            serving=later(lambda: modules.get(Serving)),
             cost=later(lambda: modules.get(Cost)),
             traces=NoTraces(),
             scoring=later(lambda: modules.get(Evaluation)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
+            as_the_app=lambda: jobs.as_caller(None),
         )
     )
 

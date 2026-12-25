@@ -246,3 +246,70 @@ class ExpectedRow(Base):
     set_at: Mapped[datetime]
     set_by: Mapped[str]
     until: Mapped[datetime]
+
+
+# The way back (MON-6)
+
+
+class StepBackRulesRow(Base):
+    """Only for a model line whose rules somebody changed."""
+
+    __tablename__ = "monitoring_step_back_rules"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class StepBackRow(Base):
+    """From the first failure to the moment at which a person looked at it."""
+
+    __tablename__ = "monitoring_step_backs"
+    __table_args__ = (
+        # While one is open, the app only steps further back.
+        Index(
+            "uq_monitoring_step_backs_open",
+            "line_id",
+            unique=True,
+            sqlite_where=text("closed_at IS NULL"),
+            postgresql_where=text("closed_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    state: Mapped[str]
+    live_version_id: Mapped[str | None]
+    """The one that is live as far as the app did it. Another one was released by a person."""
+    opened_at: Mapped[datetime]
+    closed_at: Mapped[datetime | None]
+    closed_by: Mapped[str | None]
+    close_reason: Mapped[str | None]
+
+
+class BackStepRow(Base):
+    """Stored before the step is taken, so that a crash in between loses nothing."""
+
+    __tablename__ = "monitoring_back_steps"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    step_back_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    version_id: Mapped[str]
+    version_name: Mapped[str]
+    rule: Mapped[str]
+    reason: Mapped[str]
+    cause: Mapped[str]
+    cause_detail: Mapped[str]
+    way: Mapped[str]
+    to_name: Mapped[str]
+    to_version_id: Mapped[str | None]
+    to_model_ids: Mapped[list[str]] = mapped_column(JSON)
+    """The models that answer while the version is held back."""
+    passed_over: Mapped[str | None]
+    state: Mapped[str]
+    problem: Mapped[str | None]
+    switch_id: Mapped[str | None]
+    """The switch in ``serving``."""
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]

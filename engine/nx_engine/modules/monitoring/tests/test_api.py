@@ -10,7 +10,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.evaluation import Evaluation
-from nx_engine.contracts.monitoring import AlertKind, Monitoring
+from nx_engine.contracts.monitoring import AlertKind, FailureCause, FailureRule, Monitoring
 from nx_engine.contracts.projects import Projects
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
@@ -19,6 +19,7 @@ from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.monitoring.alerts import Problem
+from nx_engine.modules.monitoring.failures import Finding
 from nx_engine.modules.monitoring.service import the_service
 
 URL = "/api/v1/monitoring"
@@ -190,3 +191,54 @@ def test_the_live_traffic_of_an_unknown_line(client: TestClient) -> None:
         answer = client.get(f"{URL}/lines/{new_id()}/{path}")
         assert answer.status_code == 404
         assert answer.json()["code"] == "monitoring.line_not_found"
+
+
+# The way back
+
+
+def test_the_step_back_of_a_line(client: TestClient) -> None:
+    until(lambda: client.get(f"{LINE}/step-back").json()["looked_at"] is not None)
+    body = client.get(f"{LINE}/step-back").json()
+    assert body["rules"]["is_on"] is True
+    assert [it["version_name"] for it in body["versions"]] == ["v3"]
+    assert (body["open"], body["earlier"]) == (None, [])
+    assert client.get(f"{URL}/lines/{new_id()}/step-back").status_code == 404
+
+
+def test_the_rules_are_changed_and_checked(client: TestClient) -> None:
+    rules = client.get(f"{LINE}/step-back").json()["rules"]
+    better = rules | {"minutes": 5, "slowest_seconds": 8.5, "quality_drop": None}
+    answer = client.put(f"{LINE}/step-back/rules", json=better)
+    assert (answer.status_code, answer.json()["rules"]) == (200, better)
+    for wrong in ({"minutes": 1}, {"is_on": False}, {"most_errors": 2}):
+        refused = client.put(f"{LINE}/step-back/rules", json=rules | wrong)
+        assert refused.status_code == 422
+        assert refused.json()["code"] == "monitoring.step_back_rules_not_valid"
+        assert refused.json()["next_step"]
+    assert client.get(f"{LINE}/step-back").json()["rules"] == better
+
+
+def test_a_step_back_is_closed_with_a_reason(client: TestClient) -> None:
+    """The version stands still for two minutes in the fake `serving`, so the test plays it."""
+    steps = the_service().step_backs
+    line = modules.get(Projects).get_line(CLAIMS_LINE_ID)
+    finding = Finding(
+        rule=FailureRule.ERRORS,
+        reason="Made up: 90 of 100 requests got no answer from it.",
+        cause=FailureCause.NOT_KNOWN,
+        cause_detail="Made up.",
+    )
+    with steps._lock:
+        steps._only_alert(line, LIVE_VERSION_ID, "v3", finding, "Nothing else is there.")
+    found = client.get(f"{LINE}/step-back").json()["open"]
+    assert (found["state"], found["steps"][0]["to"]) == ("alert_only", "nothing")
+    [alert] = [it for it in client.get(f"{URL}/alerts").json() if it["kind"] == "stepped_back"]
+    path = f"{URL}/step-backs/{found['id']}/close"
+    assert client.post(path, json={"reason": ""}).status_code == 422
+    closed = client.post(path, json={"reason": "I restarted it.", "let_answer": True})
+    assert (closed.status_code, closed.json()["state"]) == (200, "closed")
+    assert client.get(f"{LINE}/step-back").json()["earlier"][0]["id"] == found["id"]
+    assert alert["id"] not in [it["id"] for it in client.get(f"{URL}/alerts").json()]
+    assert (
+        client.post(f"{URL}/step-backs/{new_id()}/close", json={"reason": "x"}).status_code == 404
+    )

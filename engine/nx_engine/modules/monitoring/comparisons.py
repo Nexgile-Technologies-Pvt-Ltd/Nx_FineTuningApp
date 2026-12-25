@@ -222,13 +222,15 @@ def percent(share: float) -> str:
     return f"{share * 100:.0f}%"
 
 
-def reason_of(error: Exception, log: str, line_id: str) -> Stop:
+def reason_of(
+    error: Exception, log: str, line_id: str, next_step: str = "It is tried again in an hour."
+) -> Stop:
     detail = getattr(error, "detail", None)
     if detail is None:
         _log.exception(log, line_id, exc_info=error)
     return Stop(
         str(detail or "The app had an error. The log of the engine has more."),
-        str(getattr(error, "next_step", "It is tried again in an hour.")),
+        str(getattr(error, "next_step", next_step)),
     )
 
 

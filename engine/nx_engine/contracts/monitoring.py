@@ -20,6 +20,13 @@ the tests ask::
 A change in what people ask and a change in how good the answers are stay apart: they have
 their own points and their own alerts.
 
+When a live version clearly fails, it steps back by itself (MON-6)::
+
+    registry.get(Monitoring).step_back(line_id)    does it fail, what was done, who has to look
+
+First the version that was live before answers again, then the next model of the routing policy.
+There is no way forward without a person.
+
 Rates are fractions from 0 to 1. Times are UTC.
 """
 
@@ -40,6 +47,9 @@ TOPIC_CHECK = "monitoring.check"
 """Data: `check_id`, `line_id`, `version_id`, `state`. Each time a check changes its state."""
 TOPIC_TRAFFIC = "monitoring.traffic"
 """Data: `line_id`. The comparison of the live traffic has a new point, or other settings."""
+TOPIC_STEP_BACK = "monitoring.step_back"
+"""Data: `line_id`, `step_back_id`, `state`. The app steps back from a live version, or a person
+has looked."""
 
 DEFAULT_LIMIT = 50
 
@@ -189,6 +199,10 @@ class AlertKind(StrEnum):
     """Fewer answers to real users are as good as those of the reference."""
     QUALITY_NOT_SCORED = "quality_not_scored"
     """The sample of live answers could not be scored, for example because its budget is used up."""
+    STEPPED_BACK = "stepped_back"
+    """A live version clearly failed, and the app stepped back from it, or could not."""
+    FAILURES_NOT_SEEN = "failures_not_seen"
+    """Nobody can see whether the live versions fail, so the app would not step back."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -365,6 +379,173 @@ class TrafficWatch:
     """Those that hold now."""
 
 
+# The way back
+
+
+class FailureRule(StrEnum):
+    """What shows that a live version clearly fails."""
+
+    ERRORS = "errors"
+    """Too many requests got no answer from it."""
+    LATENCY = "latency"
+    """Its answers take too long."""
+    QUALITY = "quality"
+    """Its answers got clearly worse."""
+    NOT_RUNNING = "not_running"
+    """No model server runs it any more."""
+
+
+class FailureCause(StrEnum):
+    """Where the failure comes from, as far as the app can see it."""
+
+    VERSION = "version"
+    """The answers themselves are bad."""
+    SERVER = "server"
+    """Its model server stopped or cannot be reached, for example because the GPU is full."""
+    COMPUTER = "computer"
+    """Versions of other model lines fail at the same time, so it is the computer, its GPU or
+    its network."""
+    LOAD = "load"
+    """More requests come at once than it can answer."""
+    NOT_KNOWN = "not_known"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StepBackRules:
+    """When the app steps back from a live version by itself. The numbers are proposed."""
+
+    is_on: bool = True
+    """When it is off, the app only gives an alert."""
+    off_reason: str | None = None
+    """Why somebody turned it off. The screens show it until it is on again."""
+    minutes: int = 10
+    """The app looks at so many minutes. A version that always fails is left within this time."""
+    fewest_requests: int = 20
+    """With fewer in this time the app says "too few", and does nothing."""
+    most_errors: float = 0.25
+    """The share of failed requests that has to be clearly passed."""
+    slowest_seconds: float | None = None
+    """95 of 100 answers have to be faster. None: the time is not looked at."""
+    quality_drop: float | None = 0.1
+    """So much smaller the share of good answers has to be, since the start. None: not looked at."""
+
+
+class HealthState(StrEnum):
+    WORKS = "works"
+    FAILS = "fails"
+    NOT_CLEAR = "not_clear"
+    """Above a limit, and it may be chance, or over already."""
+    TOO_FEW = "too_few"
+    """Too few requests to say anything. This is not "it works"."""
+    HELD_BACK = "held_back"
+    """It gets no requests, until a person lets it answer again."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LiveHealth:
+    """How one version has answered real users in the last minutes."""
+
+    version_id: str
+    version_name: str
+    state: HealthState
+    reason: str
+    """One sentence."""
+    since: datetime
+    requests: int
+    failed: int
+    p95_seconds: float | None = None
+    """95 of 100 answers were faster."""
+
+
+class StepBackTo(StrEnum):
+    LAST_GOOD_VERSION = "last_good_version"
+    """The version that was live before, and may still answer real users."""
+    BEFORE_THE_MOVE = "before_the_move"
+    """A new version had a part of the traffic. What had it before gets all of it again."""
+    NEXT_MODEL = "next_model"
+    """The version is held back, so the router takes the next model of its policy."""
+    NOTHING = "nothing"
+    """Nothing else can answer, so the app only gives an alert."""
+
+
+class BackStepState(StrEnum):
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackStep:
+    """One step from what fails to what answers instead."""
+
+    id: str
+    version_id: str
+    """What failed. For the next model of the policy, this is its ID in the router."""
+    version_name: str
+    rule: FailureRule
+    reason: str
+    """What was seen, with the numbers."""
+    cause: FailureCause
+    cause_detail: str
+    to: StepBackTo
+    to_name: str
+    """What answers instead: a version, or the models of the policy. Empty for "nothing"."""
+    to_version_id: str | None
+    passed_over: str | None
+    """Why a better way back was not possible."""
+    state: BackStepState
+    problem: str | None
+    """Why the step failed."""
+    started_at: datetime
+    ended_at: datetime | None = None
+
+
+class StepBackState(StrEnum):
+    MOVING = "moving"
+    STEPPED_BACK = "stepped_back"
+    """Something else answers. It stays so until a person has looked."""
+    ALERT_ONLY = "alert_only"
+    """It fails, and nothing else can answer."""
+    CLOSED = "closed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StepBack:
+    """All steps from the first failure to the moment at which a person looked at it. While it is
+    open, the app only steps further back."""
+
+    id: str
+    line_id: str
+    state: StepBackState
+    summary: str
+    """What happened, in one sentence."""
+    steps: tuple[BackStep, ...]
+    """The first one first."""
+    opened_at: datetime
+    closed_at: datetime | None = None
+    closed_by: str | None = None
+    close_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StepBackWatch:
+    """What the app sees of the live versions of a line, and what it did."""
+
+    line_id: str
+    line_name: str
+    rules: StepBackRules
+    looked_at: datetime | None
+    """None before the first look."""
+    problem: str | None
+    """Why nobody can see whether they fail."""
+    next_step: str | None
+    versions: tuple[LiveHealth, ...]
+    open: StepBack | None
+    """The one that a person has to look at."""
+    earlier: tuple[StepBack, ...]
+    """The closed ones, the newest first."""
+
+
 # One line
 
 
@@ -447,6 +628,19 @@ class LiveSampleNotValidError(InvalidError):
     code = "monitoring.live_sample_not_valid"
 
 
+class StepBackRulesNotValidError(InvalidError):
+    code = "monitoring.step_back_rules_not_valid"
+
+
+class StepBackNotFoundError(NotFoundError):
+    code = "monitoring.step_back_not_found"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "There is no such step back.", next_step="Open the model line, and look at its list."
+        )
+
+
 # The calls
 
 
@@ -489,4 +683,9 @@ class Monitoring(Protocol):
         limit: int = DEFAULT_LIMIT,
     ) -> Sequence[TrafficPoint]:
         """One for each day, the newest first."""
+        ...
+
+    def step_back(self, line_id: str) -> StepBackWatch:
+        """Whether the live versions clearly fail, and what the app did about it. Raises
+        LineNotWatchedError."""
         ...

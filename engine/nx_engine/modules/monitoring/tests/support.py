@@ -47,6 +47,7 @@ from nx_engine.modules.monitoring.schedule import WallClock
 from nx_engine.modules.monitoring.service import MonitoringService, Parts
 
 from .crowd import Crowd, Judge, LoggedRouter, StoredRequests, Street
+from .road import PlayedServing
 
 NOON = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 FLOOR = 0.8
@@ -190,7 +191,8 @@ class World:
         self.registry = FakeRegistry()
         self.evaluation = Exam()
         self.security = FakeSecurity()
-        self.router = LoggedRouter()
+        self.router = LoggedRouter(self.registry)
+        self.serving = PlayedServing(self.registry, self.clock)
         self.stored = StoredRequests()
         self.cost = FakeCost(now=self.clock)
         self.judge = Judge(self.cost, self.clock)
@@ -210,6 +212,7 @@ class World:
                 registry=self.registry,
                 evaluation=self.evaluation,
                 router=self.router,
+                serving=self.serving,
                 cost=self.cost,
                 traces=self.stored,
                 scoring=self.judge,

@@ -17,6 +17,9 @@ from nx_engine.contracts.monitoring import (
     LineWatch,
     LiveCheck,
     LiveSampleSettings,
+    StepBack,
+    StepBackRules,
+    StepBackWatch,
     TrafficKind,
     TrafficPoint,
     TrafficStart,
@@ -154,7 +157,7 @@ class CloseAlertRequest(ContractModel):
 @router.post("/alerts/{alert_id}/close", openapi_extra={"x-audit": ["monitoring.alert_closed"]})
 def close_alert(alert_id: Id, body: CloseAlertRequest) -> WatchAlert:
     """Close an alert with a reason. When the problem comes up again, it makes a new one."""
-    return the_service().alert_book.close(alert_id, reason=body.reason, actor=_who())
+    return the_service().close_alert(alert_id, reason=body.reason, actor=_who())
 
 
 # Live traffic (MON-3)
@@ -283,3 +286,55 @@ def start_comparison_anew(line_id: Id, body: NewStartRequest) -> LiveTrafficView
     service = the_service()
     service.live_traffic.start_anew(line_id, body.kind, body.reason, actor=_who())
     return _view(service.traffic(line_id))
+
+
+# The way back (MON-6)
+
+
+@router.get("/lines/{line_id}/step-back", openapi_extra={"x-right": "look"})
+def get_step_back(line_id: Id) -> StepBackWatch:
+    """Say whether the live versions clearly fail, what the app did, and who has to look."""
+    return the_service().step_back(line_id)
+
+
+class StepBackRulesRequest(ContractModel):
+    """When the app steps back from a live version by itself."""
+
+    is_on: bool
+    off_reason: str | None = Field(default=None, max_length=2000)
+    minutes: int
+    fewest_requests: int
+    most_errors: float
+    """The share of failed requests that has to be clearly passed, from 0 to 1."""
+    slowest_seconds: float | None
+    """95 of 100 answers have to be faster. Empty: the time is not looked at."""
+    quality_drop: float | None
+    """So much smaller the share of good answers has to be. Empty: it is not looked at."""
+
+
+@router.put(
+    "/lines/{line_id}/step-back/rules",
+    openapi_extra={"x-right": "set_rules", "x-audit": ["monitoring.step_back_rules_changed"]},
+)
+def set_step_back_rules(line_id: Id, body: StepBackRulesRequest) -> StepBackWatch:
+    """Change when the app steps back by itself, or let it only give an alert."""
+    service = the_service()
+    service.step_backs.set_rules(line_id, StepBackRules(**body.model_dump()), actor=_who())
+    return service.step_back(line_id)
+
+
+class CloseStepBackRequest(ContractModel):
+    reason: str = Field(min_length=1, max_length=2000)
+    let_answer: bool = False
+    """The version that is held back gets requests again."""
+
+
+@router.post(
+    "/step-backs/{step_back_id}/close",
+    openapi_extra={"x-right": "approve", "x-audit": ["monitoring.step_back_closed"]},
+)
+def close_step_back(step_back_id: Id, body: CloseStepBackRequest) -> StepBack:
+    """Say that you have looked at it. Only this ends the lock after a step back."""
+    return the_service().step_backs.close(
+        step_back_id, reason=body.reason, let_answer=body.let_answer, actor=_who()
+    )

@@ -9,6 +9,7 @@ import pytest
 
 from nx_engine.contracts.monitoring import (
     CheckState,
+    HealthState,
     LineNotWatchedError,
     Monitoring,
     NothingToCheckError,
@@ -21,6 +22,7 @@ from nx_engine.fakes.monitoring import FakeMonitoring
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 
 from .crowd import Crowd
+from .road import Road
 from .support import GOOD, World
 
 
@@ -30,6 +32,8 @@ def _real(tmp_path: Path) -> Monitoring:
     world.live_days(8, Crowd())
     world.tick()
     world.check(*GOOD)
+    Road(world).drive(11)
+    world.tick()
     return world.service
 
 
@@ -100,3 +104,16 @@ def test_a_line_without_live_traffic(monitoring: Monitoring) -> None:
         monitoring.traffic(new_id())
     with pytest.raises(LineNotWatchedError):
         monitoring.points(new_id(), TrafficKind.INPUTS)
+
+
+def test_whether_the_live_versions_fail(monitoring: Monitoring) -> None:
+    now = monitoring.step_back(CLAIMS_LINE_ID)
+    [health] = now.versions
+    assert (health.version_name, health.state) == ("v3", HealthState.WORKS)
+    assert 0 <= health.failed < health.requests
+    assert health.p95_seconds is not None
+    assert now.rules.is_on and now.looked_at is not None
+    assert (now.problem, now.open, now.earlier) == (None, None, ())
+    assert monitoring.step_back(FRAUD_LINE_ID).versions == ()
+    with pytest.raises(LineNotWatchedError):
+        monitoring.step_back(new_id())

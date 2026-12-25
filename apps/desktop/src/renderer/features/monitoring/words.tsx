@@ -112,6 +112,8 @@ const ALERT: Record<Alert['kind'], string> = {
   inputs_not_read: 'Live requests could not be read',
   quality_fell: 'The live answers got worse',
   quality_not_scored: 'Live answers were not scored',
+  stepped_back: 'A live version failed',
+  failures_not_seen: 'Nobody can see failures',
 };
 
 const ABOUT_TRAFFIC: ReadonlyArray<Alert['kind']> = [

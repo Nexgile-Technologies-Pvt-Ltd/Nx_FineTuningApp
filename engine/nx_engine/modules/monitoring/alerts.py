@@ -123,6 +123,13 @@ class Alerts:
                 self._tell(row)
             return to_alert(row)
 
+    def get(self, alert_id: str) -> WatchAlert:
+        with self._read() as session:
+            row = session.get(AlertRow, alert_id)
+        if row is None:
+            raise AlertNotFoundError
+        return to_alert(row)
+
     def list_alerts(self, *, line_id: str | None, only_open: bool, limit: int) -> list[WatchAlert]:
         query = select(AlertRow).order_by(AlertRow.last_at.desc(), AlertRow.id.desc()).limit(limit)
         if line_id is not None:
