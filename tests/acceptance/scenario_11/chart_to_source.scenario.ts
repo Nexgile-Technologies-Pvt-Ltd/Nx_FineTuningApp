@@ -15,10 +15,6 @@ import {
 const test = withEngine(new URL('engine.py', import.meta.url), {
   models: 'they answer with the sentence of the document, except where a version should be wrong',
   training: 'it needs a graphics card, so a made-up program takes its place',
-  evaluation: 'a test case from a dataset does not keep its passage yet, so the scenario adds it',
-  ...(process.env.NX_DOCUMENT_READER
-    ? {}
-    : { 'document reader': 'a small one takes the lines out of the made-up PDFs' }),
 });
 test.describe.configure({ mode: 'serial', timeout: 45_000 });
 
@@ -130,15 +126,25 @@ const TRAILS: Trail[] = [
       (screens) => screens.getByRole('link', { name: 'Open the document at this place' }).first(),
     ],
     stored: 'li:has(a:text("Open the document at this place")) blockquote',
-    // The screen of the document has the page and the passage, but no mark yet (dev24, #11).
     arrives: async (screens, stored) => {
       await expect(screens).toHaveURL(/#\/sources\/documents\//);
       const number = new URL(screens.url().replace('#/', '')).searchParams.get('page');
       await expect(screens.getByRole('img', { name: `Page ${number} of ` })).toBeVisible();
       const text = screens.getByRole('region', { name: `Text of page ${number}` });
-      const sentences = words(stored).split(/(?<=\.) /);
-      expect(sentences.length).toBeGreaterThan(3);
-      await expect(text).toContainText(sentences.at(-1) ?? '');
+      const parts = async (which: string): Promise<string[]> =>
+        (await text.locator(`.sources-passage${which} .sources-passage-text`).allInnerTexts()).map(
+          words,
+        );
+      await expect(text.locator('.sources-passage[data-chosen]').first()).toBeInViewport();
+      const marked = await parts('[data-chosen]');
+      for (const part of marked) expect(words(stored)).toContain(part);
+      for (const part of await parts(':not([data-chosen])')) {
+        expect(words(stored)).not.toContain(part);
+      }
+      // The picture of the page has a frame around the same parts.
+      const frames = screens.locator('.sources-place[data-chosen]');
+      await expect(frames).toHaveCount(marked.length);
+      await expect(frames.first()).toBeInViewport();
     },
     back: 2,
   },
@@ -213,6 +219,7 @@ test('a case keeps its passage when the document is deleted', async ({ engine, s
   expect((await documentNamed(engine, document.name)).state).toBe('deleted');
   await inDocument(screens).click();
   await expect(panel.locator('mark')).toHaveText(passage, { useInnerText: true });
+  await expect(panel).toContainText('This document was deleted at its source.');
   await screens.keyboard.press('Escape');
 
   // Somebody deletes for good what the app has read of another document.
