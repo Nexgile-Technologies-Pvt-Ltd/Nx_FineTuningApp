@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from nx_engine.contracts.datasets import Citation
 from nx_engine.contracts.evaluation import (
     Assessment,
     EvaluationRun,
@@ -38,16 +40,20 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID, FakeProjects
 from nx_engine.fakes.registry import (
     LIVE_VERSION_ID,
     ROLLBACK_VERSION_ID,
+    FakeGates,
     FakeRegistry,
     sample_new_version,
 )
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.monitoring.models import Base
+from nx_engine.modules.monitoring.ports import later
 from nx_engine.modules.monitoring.schedule import WallClock
 from nx_engine.modules.monitoring.service import MonitoringService, Parts
 
 from .crowd import Crowd, Judge, LoggedRouter, StoredRequests, Street
+from .library import Library
 from .road import PlayedServing
+from .school import School
 
 NOON = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 FLOOR = 0.8
@@ -87,6 +93,8 @@ class Exam(FakeEvaluation):
         self.results: dict[str, tuple[Part, ...]] = {}
         self.more_rules: tuple[RuleResult, ...] = ()
         self.broken: Exception | None = None
+        self.cited: list[Citation] = []
+        """What the open cases of the test set were made from, one passage for each."""
         self.no_limits: Exception | None = None
         self.started: list[EvaluationRun] = []
 
@@ -103,13 +111,15 @@ class Exam(FakeEvaluation):
     ) -> EvaluationRun:
         if self.broken is not None:
             raise self.broken
-        assert not include_blind, "a check at a set time never uses the blind cases"
-        assert ask_again, "stored answers of an earlier test would hide that it got worse"
+        if trigger != "A refresh":
+            assert not include_blind, "a check at a set time never uses the blind cases"
+            assert ask_again, "stored answers of an earlier test would hide that it got worse"
         known = set(self.runs)
         run = super().run(
             test_set_id,
             subject,
             test_set_version=test_set_version,
+            include_blind=include_blind,
             ask_again=ask_again,
             trigger=trigger,
             idempotency_key=idempotency_key,
@@ -154,6 +164,19 @@ class Exam(FakeEvaluation):
             policy_version=1,
         )
 
+    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+        lines = super().export_test_set(test_set_id, version)
+        yield next(lines)
+        if test_set_id != CLAIMS_TEST_SET_ID:
+            return
+        for number, it in enumerate(self.cited, 1):
+            passage = {
+                "document_id": it.document_id,
+                "document_version": it.document_version,
+                "chunk_digest": it.chunk_digest,
+            }
+            yield json.dumps({"id": f"sample-{number}", "passages": [passage]})
+
     @property
     def open_runs(self) -> list[EvaluationRun]:
         return [run for run in self.runs.values() if not run.is_finished]
@@ -196,6 +219,9 @@ class World:
         self.stored = StoredRequests()
         self.cost = FakeCost(now=self.clock)
         self.judge = Judge(self.cost, self.clock)
+        self.library = Library(self.registry)
+        self.school = School(self.registry, self.clock)
+        self.gates = FakeGates(on=True, clock=self.clock)
         self.street = Street(self.router, self.stored, self.judge)
         self.events: list[tuple[str, dict[str, object]]] = []
         self.service = self.new_service()
@@ -213,6 +239,11 @@ class World:
                 evaluation=self.evaluation,
                 router=self.router,
                 serving=self.serving,
+                gates=self.gates,
+                training=self.school,
+                datasets=self.library.datasets,
+                curation=later(lambda: self.library.curation),
+                sources=self.library.sources,
                 cost=self.cost,
                 traces=self.stored,
                 scoring=self.judge,

@@ -133,6 +133,7 @@ function Line({ watch, checks, alerts, stepBack, reload }: LineProps) {
         actions={
           <>
             <Link to={`/monitoring/lines/${watch.line_id}/traffic`}>Live traffic</Link>
+            <Link to={`/monitoring/lines/${watch.line_id}/refresh`}>Refresh</Link>
             <Button onClick={() => setEditing(true)}>Change the schedule</Button>
             <Button busy={busy} blockedReason={blocked()} onClick={checkNow}>
               Check now

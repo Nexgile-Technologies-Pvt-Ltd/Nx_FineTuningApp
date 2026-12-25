@@ -55,19 +55,35 @@ class MonitorStage:
             reason=watch.reason,
             next_step=_NEXT_STEPS.get(watch.state),
             screen_path=f"/monitoring/lines/{line_id}",
-            active_runs=_active(watch),
+            active_runs=(*_active(watch), *self._refreshing(line_id)),
         )
+
+    def _refreshing(self, line_id: str) -> tuple[ActiveRun, ...]:
+        refresh = self._service.refreshes.current(line_id)
+        if refresh is None:
+            return ()
+        name = f"Refresh of {refresh.from_version_name}"
+        return (ActiveRun(run_id=refresh.id, name=name, started_at=refresh.started_at),)
 
     def blockers(self, line_id: str, action: LineAction) -> Sequence[LineBlocker]:
         running = self._service.watch(line_id).running
-        if running is None:
-            return ()
-        return (
-            LineBlocker(
-                reason=f"A check of {running.version_name} waits or runs.",
-                next_step="Wait until it has ended, or stop its test run.",
-            ),
-        )
+        refresh = self._service.refreshes.current(line_id)
+        found = []
+        if running is not None:
+            found.append(
+                LineBlocker(
+                    reason=f"A check of {running.version_name} waits or runs.",
+                    next_step="Wait until it has ended, or stop its test run.",
+                )
+            )
+        if refresh is not None:
+            found.append(
+                LineBlocker(
+                    reason=f"A refresh of {refresh.from_version_name} is not finished.",
+                    next_step="Open the refresh of this model line, and stop it.",
+                )
+            )
+        return found
 
     def holdings(self, line_id: str) -> Sequence[LineHolding]:
         return tuple(

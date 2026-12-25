@@ -313,3 +313,93 @@ class BackStepRow(Base):
     """The switch in ``serving``."""
     started_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
+
+
+# Refreshes (MON-4, MON-5, MON-8)
+
+
+class RefreshLineRow(Base):
+    """What the app remembers about the documents behind the live version of a model line."""
+
+    __tablename__ = "monitoring_refresh_lines"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    settings: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """None until somebody changes a rule."""
+    allowed_by: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """Who let its candidates go live without a question."""
+    handled: Mapped[dict[str, str]] = mapped_column(JSON)
+    """The changes that a refresh has dealt with already, by document."""
+    handled_check: Mapped[str | None]
+    changed_since: Mapped[datetime | None]
+    changed_count: Mapped[int]
+    looked_at: Mapped[datetime | None]
+
+
+class RefreshRow(Base):
+    """Each thing that a refresh has started is stored here before the next look at it."""
+
+    __tablename__ = "monitoring_refreshes"
+    __table_args__ = (
+        Index(
+            "uq_monitoring_refreshes_open",
+            "line_id",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    project_id: Mapped[str]
+    trigger: Mapped[str]
+    trigger_detail: Mapped[str]
+    started_by: Mapped[dict[str, Any]] = mapped_column(JSON)
+    from_version_id: Mapped[str]
+    from_version_name: Mapped[str]
+    from_the_start: Mapped[bool]
+    """Somebody asked for a training from the base model."""
+    without: Mapped[list[str]] = mapped_column(JSON)
+    """Documents whose rows are left out."""
+    keep_percent: Mapped[int]
+    state: Mapped[str]
+    step: Mapped[str]
+    reason: Mapped[str | None]
+    next_step: Mapped[str | None]
+    screen_path: Mapped[str | None]
+    can_go_on: Mapped[bool]
+    may_go_on: Mapped[bool]
+    """A person has said so for this step."""
+    tries: Mapped[int]
+    next_at: Mapped[datetime | None]
+    gate_id: Mapped[str | None]
+    work_id: Mapped[str | None]
+    """A job of ``curation`` or ``datasets``."""
+    dataset_version_id: Mapped[str | None]
+    has_rows: Mapped[bool]
+    was_checked: Mapped[bool]
+    goes_on: Mapped[bool | None]
+    run_id: Mapped[str | None]
+    tried_runs: Mapped[list[str]] = mapped_column(JSON)
+    version_id: Mapped[str | None]
+    exams: Mapped[dict[str, str]] = mapped_column(JSON)
+    """The test runs of the candidate."""
+    evaluation_run_id: Mapped[str | None]
+    switch_id: Mapped[str | None]
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+
+
+class RefreshNoteRow(Base):
+    """One line of the log of a refresh."""
+
+    __tablename__ = "monitoring_refresh_notes"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    refresh_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    at: Mapped[datetime]
+    step: Mapped[str]
+    text: Mapped[str]

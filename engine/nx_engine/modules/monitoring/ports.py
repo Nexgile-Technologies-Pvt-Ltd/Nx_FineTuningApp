@@ -96,6 +96,11 @@ class NoTraces:
         return None
 
 
+def amount(count: int, one: str) -> str:
+    """For example "1 row" and "1,200 rows"."""
+    return f"{count:,} {one}" if count == 1 else f"{count:,} {one}s"
+
+
 def one_line(text: str) -> str:
     """The activity log takes one short line. The whole text stays in the table."""
     line = " ".join(text.split())

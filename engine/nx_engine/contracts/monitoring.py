@@ -27,12 +27,18 @@ When a live version clearly fails, it steps back by itself (MON-6)::
 First the version that was live before answers again, then the next model of the routing policy.
 There is no way forward without a person.
 
+When documents change, or when a live version fails its test, a refresh trains a new candidate
+from what changed and a sample of the earlier rows (MON-4, MON-5, MON-8)::
+
+    registry.get(Monitoring).plan_refresh(line_id)     what changed, and what a refresh would do
+    registry.get(Monitoring).start_refresh(line_id)    do it, up to the question for the release
+
 Rates are fractions from 0 to 1. Times are UTC.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -50,6 +56,9 @@ TOPIC_TRAFFIC = "monitoring.traffic"
 TOPIC_STEP_BACK = "monitoring.step_back"
 """Data: `line_id`, `step_back_id`, `state`. The app steps back from a live version, or a person
 has looked."""
+
+TOPIC_REFRESH = "monitoring.refresh"
+"""Data: `line_id`, `refresh_id`, `state`. Each time a refresh gets further, waits or ends."""
 
 DEFAULT_LIMIT = 50
 
@@ -582,6 +591,187 @@ class LineWatch:
     """The open ones."""
 
 
+# A refresh
+
+
+class RefreshTrigger(StrEnum):
+    PERSON = "person"
+    DOCUMENTS = "documents"
+    """Documents behind the live version changed."""
+    TEST = "test"
+    """The live version did worse in a test at a set time."""
+
+
+class RefreshStep(StrEnum):
+    """In this order. A step that has nothing to do is left out."""
+
+    APPROVAL = "approval"
+    """Only when nobody started it by hand: a person allows the cost."""
+    TEST_CASES = "test_cases"
+    """Test cases from changed documents need a decision first."""
+    PASSAGES = "passages"
+    PAIRS = "pairs"
+    DATASET = "dataset"
+    TRAINING = "training"
+    TEST = "test"
+    RELEASE = "release"
+
+
+class RefreshState(StrEnum):
+    RUNNING = "running"
+    WAITING = "waiting"
+    """For a person, a budget, or the next try. ``Refresh.reason`` says for what."""
+    CANDIDATE = "candidate"
+    """It has ended well: the candidate waits for a decision about its release."""
+    LIVE = "live"
+    """It has ended well, and the candidate went live by a rule of the model line."""
+    NOT_NEEDED = "not_needed"
+    """There was nothing new to learn."""
+    WORSE = "worse"
+    """The candidate did not pass its test. The live version stays."""
+    FAILED = "failed"
+    """Three tries did not help."""
+    CANCELLED = "cancelled"
+
+    @property
+    def has_ended(self) -> bool:
+        return self not in (RefreshState.RUNNING, RefreshState.WAITING)
+
+
+class DocumentEffect(StrEnum):
+    CHANGED = "changed"
+    GONE = "gone"
+    """Deleted at the source, or taken out by a person or a rule."""
+    NOT_READABLE = "not_readable"
+    """There is a newer version, and it cannot be used yet."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChangedDocument:
+    id: str
+    name: str
+    effect: DocumentEffect
+    detail: str
+    rows: int
+    """The rows that cite it. Not all of them have to be affected."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RefreshRules:
+    is_automatic: bool = False
+    """Start by itself when documents change, or when the live version fails a test."""
+    wait_hours: int = 24
+    """After the first change, so that the changes of a day come into one refresh (proposed)."""
+    days_between: int = 7
+    """At least so many days from one automatic refresh to the next (proposed)."""
+    keep_percent: int = 20
+    """This share of the earlier rows is trained again, so that the model does not forget
+    (proposed)."""
+    goes_live_alone: bool = False
+    """A candidate that passes everything goes live and nobody is asked. Off unless a person
+    turned it on for this model line, with a reason."""
+    alone_reason: str | None = None
+    alone_allowed_by: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RefreshPlan:
+    """What a refresh would do now. Looking at it changes nothing."""
+
+    line_id: str
+    version_id: str | None
+    """The live version that it would go on from."""
+    version_name: str | None
+    documents: tuple[ChangedDocument, ...]
+    documents_total: int
+    """Behind the live version, changed or not."""
+    rows_total: int
+    rows_of_changed: int
+    """Rows that cite a changed document. Most of them can still hold."""
+    rows_out: int
+    """These do not hold any more."""
+    rows_new: int
+    """Rows in newer frozen dataset versions that the live version has not learnt from."""
+    rows_kept: int
+    """The sample of earlier rows. All that still hold for a start from the base model."""
+    passages_new: int
+    """Passages in changed documents that nobody has written a row for."""
+    documents_uncut: int
+    """Changed documents whose new version was not cut into passages yet."""
+    goes_on: bool
+    """True: the training goes on from the live version. False: it starts from the base model,
+    with all rows that still hold."""
+    start_reason: str
+    """Why it goes on, or why it starts from the base model."""
+    problem: str | None = None
+    """Why it cannot start."""
+    next_step: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RefreshNote:
+    """One line of the log of a refresh."""
+
+    at: datetime
+    step: RefreshStep
+    text: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Refresh:
+    id: str
+    line_id: str
+    project_id: str
+    trigger: RefreshTrigger
+    trigger_detail: str
+    """Which documents or which test, or the reason of the person. That can be empty."""
+    started_by: str
+    from_version_id: str
+    from_version_name: str
+    goes_on: bool | None
+    """True: the training went on from the live version. False: it began with the base model.
+    None: that is not decided yet."""
+    state: RefreshState
+    step: RefreshStep
+    reason: str | None
+    """What it waits for, or how it ended."""
+    next_step: str | None
+    screen_path: str | None
+    """Where a person does what it waits for."""
+    can_go_on: bool
+    """A person can say that their part is done, or that it goes on without it."""
+    tries: int
+    next_at: datetime | None
+    dataset_version_id: str | None
+    run_id: str | None
+    version_id: str | None
+    """The candidate."""
+    evaluation_run_id: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    notes: tuple[RefreshNote, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RefreshWatch:
+    line_id: str
+    rules: RefreshRules
+    current: Refresh | None
+    """The one that runs or waits. A model line has at most one."""
+    last: Refresh | None
+    """The newest one that has ended."""
+    changed_since: datetime | None
+    """When the app first saw a change after the last refresh, in a document behind the live
+    version."""
+    changed_count: int
+    looked_at: datetime | None
+    """When the app last compared the documents with the live version. None before the first
+    time."""
+    due_at: datetime | None
+    """When the next one starts by itself. A person still has to allow it, unless the gate is
+    off. None when none is planned."""
+
+
 # Errors
 
 
@@ -641,6 +831,25 @@ class StepBackNotFoundError(NotFoundError):
         )
 
 
+class RefreshRulesNotValidError(InvalidError):
+    code = "monitoring.refresh_rules_not_valid"
+
+
+class RefreshNotPossibleError(ConflictError):
+    """There is nothing to refresh, or something is in the way."""
+
+    code = "monitoring.refresh_not_possible"
+
+
+class RefreshNotFoundError(NotFoundError):
+    code = "monitoring.refresh_not_found"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "There is no such refresh.", next_step="Open the model line, and look at its list."
+        )
+
+
 # The calls
 
 
@@ -688,4 +897,33 @@ class Monitoring(Protocol):
     def step_back(self, line_id: str) -> StepBackWatch:
         """Whether the live versions clearly fail, and what the app did about it. Raises
         LineNotWatchedError."""
+        ...
+
+    def refresh(self, line_id: str) -> RefreshWatch:
+        """The rules, and the refresh that runs or ran last. Raises LineNotWatchedError."""
+        ...
+
+    def plan_refresh(
+        self,
+        line_id: str,
+        *,
+        from_the_start: bool = False,
+        without_documents: Collection[str] = (),
+    ) -> RefreshPlan:
+        """What changed since the live version was trained, and what ``start_refresh`` would do
+        about it. It reads every row of its datasets, so ask for it only when somebody looks.
+        Raises LineNotWatchedError."""
+        ...
+
+    def start_refresh(
+        self,
+        line_id: str,
+        *,
+        reason: str = "",
+        from_the_start: bool = False,
+        without_documents: Collection[str] = (),
+    ) -> Refresh:
+        """Train a new candidate for whoever is acting now. With ``from_the_start`` it begins with
+        the base model, because a model that goes on does not forget. No row that cites one of
+        ``without_documents`` is used. Raises RefreshNotPossibleError and LineNotWatchedError."""
         ...

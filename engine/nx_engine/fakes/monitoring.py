@@ -2,20 +2,22 @@
 
 One model line has a live version whose last check was fine, and live traffic without a change. A
 test can change `watches`, `traffics` and `kept_points`, or call
-`fake.raise_sample(AlertKind.WORSE)`.
+`fake.raise_sample(AlertKind.WORSE)`. A refresh runs until a test calls `fake.end_refresh()`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from nx_engine.contracts.monitoring import (
     DEFAULT_LIMIT,
     AlertKind,
+    ChangedDocument,
     CheckFinding,
     CheckState,
+    DocumentEffect,
     HealthState,
     InputKind,
     InputMove,
@@ -27,6 +29,15 @@ from nx_engine.contracts.monitoring import (
     NothingToCheckError,
     PartResult,
     PointState,
+    Refresh,
+    RefreshNote,
+    RefreshNotPossibleError,
+    RefreshPlan,
+    RefreshRules,
+    RefreshState,
+    RefreshStep,
+    RefreshTrigger,
+    RefreshWatch,
     StartKind,
     StepBackRules,
     StepBackWatch,
@@ -183,6 +194,53 @@ def _no_step_back(line_id: str, line_name: str) -> StepBackWatch:
     )
 
 
+_PLAN = RefreshPlan(
+    line_id=CLAIMS_LINE_ID,
+    version_id=LIVE_VERSION_ID,
+    version_name="v3",
+    documents=(
+        ChangedDocument(
+            id="01900000-0000-7000-8001-000000000003",
+            name="Sample guide 3.pdf",
+            effect=DocumentEffect.CHANGED,
+            detail="Version 1 is now version 2.",
+            rows=10,
+        ),
+    ),
+    documents_total=12,
+    rows_total=120,
+    rows_of_changed=10,
+    rows_out=1,
+    rows_new=1,
+    rows_kept=24,
+    passages_new=0,
+    documents_uncut=0,
+    goes_on=True,
+    start_reason="Sample: the training goes on from v3.",
+)
+
+
+def _nothing_live(line_id: str) -> RefreshPlan:
+    return RefreshPlan(
+        line_id=line_id,
+        version_id=None,
+        version_name=None,
+        documents=(),
+        documents_total=0,
+        rows_total=0,
+        rows_of_changed=0,
+        rows_out=0,
+        rows_new=0,
+        rows_kept=0,
+        passages_new=0,
+        documents_uncut=0,
+        goes_on=False,
+        start_reason="",
+        problem="No version is live.",
+        next_step="Release a version. Until then train a new one.",
+    )
+
+
 class FakeMonitoring:
     """Keeps everything in memory."""
 
@@ -224,6 +282,23 @@ class FakeMonitoring:
                 _no_step_back(CLAIMS_LINE_ID, "Sample: Claims triage"), versions=(_HEALTH,)
             ),
             FRAUD_LINE_ID: _no_step_back(FRAUD_LINE_ID, "Sample: Fraud notes"),
+        }
+        self.plans: dict[str, RefreshPlan] = {
+            CLAIMS_LINE_ID: _PLAN,
+            FRAUD_LINE_ID: _nothing_live(FRAUD_LINE_ID),
+        }
+        self.refreshes: dict[str, RefreshWatch] = {
+            line_id: RefreshWatch(
+                line_id=line_id,
+                rules=RefreshRules(),
+                current=None,
+                last=None,
+                changed_since=_NOW if plan.documents else None,
+                changed_count=len(plan.documents),
+                looked_at=_NOW,
+                due_at=None,
+            )
+            for line_id, plan in self.plans.items()
         }
         self.kept_points: dict[str, list[TrafficPoint]] = {CLAIMS_LINE_ID: [_INPUTS, _QUALITY]}
         self.kept_checks: list[LiveCheck] = [_CHECK]
@@ -340,3 +415,87 @@ class FakeMonitoring:
         if line_id not in self.step_backs:
             raise LineNotWatchedError
         return self.step_backs[line_id]
+
+    def refresh(self, line_id: str) -> RefreshWatch:
+        if line_id not in self.refreshes:
+            raise LineNotWatchedError
+        return self.refreshes[line_id]
+
+    def plan_refresh(
+        self,
+        line_id: str,
+        *,
+        from_the_start: bool = False,
+        without_documents: Collection[str] = (),
+    ) -> RefreshPlan:
+        if line_id not in self.plans:
+            raise LineNotWatchedError
+        plan = self.plans[line_id]
+        if plan.version_id is None:
+            return plan
+        if self.refreshes[line_id].current is not None:
+            why = "A refresh of this model line runs already."
+            return replace(plan, problem=why, next_step="Look at how far it is, or stop it.")
+        if from_the_start or without_documents:
+            kept = plan.rows_total - plan.rows_out
+            why = "Sample: the training starts from the base model."
+            return replace(plan, goes_on=False, rows_kept=kept, start_reason=why)
+        return plan
+
+    def start_refresh(
+        self,
+        line_id: str,
+        *,
+        reason: str = "",
+        from_the_start: bool = False,
+        without_documents: Collection[str] = (),
+    ) -> Refresh:
+        """It stays at its training until a test calls ``end_refresh``."""
+        plan = self.plan_refresh(
+            line_id, from_the_start=from_the_start, without_documents=without_documents
+        )
+        if plan.problem is not None or plan.version_id is None or plan.version_name is None:
+            raise RefreshNotPossibleError(plan.problem or "", next_step=plan.next_step or "")
+        said = reason or "Sample person started it."
+        refresh = Refresh(
+            id=new_id(),
+            line_id=line_id,
+            project_id=CLAIMS_PROJECT_ID,
+            trigger=RefreshTrigger.PERSON,
+            trigger_detail=said,
+            started_by="Sample person",
+            from_version_id=plan.version_id,
+            from_version_name=plan.version_name,
+            goes_on=plan.goes_on,
+            state=RefreshState.RUNNING,
+            step=RefreshStep.TRAINING,
+            reason="Sample: the candidate is trained.",
+            next_step=None,
+            screen_path=None,
+            can_go_on=False,
+            tries=0,
+            next_at=None,
+            dataset_version_id=None,
+            run_id=None,
+            version_id=None,
+            evaluation_run_id=None,
+            started_at=_NOW,
+            ended_at=None,
+            notes=(RefreshNote(at=_NOW, step=RefreshStep.TEST_CASES, text=said),),
+        )
+        watch = self.refreshes[line_id]
+        self.refreshes[line_id] = replace(watch, current=refresh, changed_since=None)
+        return refresh
+
+    def end_refresh(
+        self,
+        state: RefreshState = RefreshState.CANDIDATE,
+        reason: str = "Sample: v4 is ready, and waits for a decision about its release.",
+        line_id: str = CLAIMS_LINE_ID,
+    ) -> Refresh:
+        """The one that runs ends like this."""
+        watch = self.refreshes[line_id]
+        assert watch.current is not None, "start one first"
+        ended = replace(watch.current, state=state, reason=reason, ended_at=_NOW)
+        self.refreshes[line_id] = replace(watch, current=None, last=ended)
+        return ended

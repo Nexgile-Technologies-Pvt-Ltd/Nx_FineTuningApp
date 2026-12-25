@@ -28,3 +28,25 @@
   margin: var(--nx-3) 0 0;
   padding-inline-start: var(--nx-5);
 }
+
+/* The steps of a refresh, one after the other. */
+.monitoring-way {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-2) var(--nx-5);
+  margin: var(--nx-4) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.monitoring-way li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nx-1);
+  color: var(--nx-quiet);
+}
+
+.monitoring-way li[aria-current] {
+  color: var(--nx-text);
+  font-weight: 600;
+}

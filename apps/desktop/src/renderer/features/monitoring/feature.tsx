@@ -3,6 +3,7 @@ import { AlertBell } from './AlertBell';
 import { CheckScreen } from './CheckScreen';
 import { LineScreen } from './LineScreen';
 import { MonitoringScreen } from './MonitoringScreen';
+import { RefreshScreen } from './RefreshScreen';
 import { TrafficScreen } from './TrafficScreen';
 import './monitoring.css';
 
@@ -13,6 +14,11 @@ export default defineFeature({
     { path: '/monitoring', title: 'Live checks', screen: MonitoringScreen },
     { path: '/monitoring/lines/:id', title: 'Checks of a model line', screen: LineScreen },
     { path: '/monitoring/lines/:id/traffic', title: 'Live traffic', screen: TrafficScreen },
+    {
+      path: '/monitoring/lines/:id/refresh',
+      title: 'Refresh of a model line',
+      screen: RefreshScreen,
+    },
     { path: '/monitoring/checks/:id', title: 'Check', screen: CheckScreen },
   ],
   topBar: AlertBell,

@@ -71,7 +71,8 @@ class PlayedServing(FakeServing):
         allow_break: bool = False,
         reason: str | None = None,
     ) -> Switch:
-        assert allow_break, "nobody is there who could say yes to a short break"
+        by_rule = "had allowed this" in (reason or "")
+        assert allow_break or by_rule, "nobody is there who could say yes to a short break"
         if self.refuses is not None:
             raise self.refuses
         self.asked.append((version_id, reason))

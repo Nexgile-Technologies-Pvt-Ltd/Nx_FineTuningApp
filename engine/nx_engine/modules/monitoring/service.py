@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -20,6 +20,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.cost import Cost
+from nx_engine.contracts.curation import Curation
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import (
     Evaluation,
     EvaluationRun,
@@ -40,6 +42,9 @@ from nx_engine.contracts.monitoring import (
     Monitoring,
     NothingToCheckError,
     PartResult,
+    Refresh,
+    RefreshPlan,
+    RefreshWatch,
     StartKind,
     StepBackWatch,
     TrafficKind,
@@ -59,7 +64,7 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
-from nx_engine.contracts.registry import Registry, Version
+from nx_engine.contracts.registry import TOPIC_GATE_DECIDED, Gates, Registry, Version
 from nx_engine.contracts.router import Router
 from nx_engine.contracts.security import (
     LOCAL_USER,
@@ -71,6 +76,8 @@ from nx_engine.contracts.security import (
     Security,
 )
 from nx_engine.contracts.serving import Serving
+from nx_engine.contracts.sources import Sources
+from nx_engine.contracts.training import Training
 from nx_engine.core import db, events, jobs
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
@@ -86,6 +93,9 @@ from nx_engine.modules.monitoring.models import (
     CheckRow,
     ExpectedRow,
     LiveSampleRow,
+    RefreshLineRow,
+    RefreshNoteRow,
+    RefreshRow,
     RoundRow,
     ScheduleRow,
     StartRow,
@@ -107,6 +117,9 @@ from nx_engine.modules.monitoring.ports import (
     later,
     one_line,
 )
+from nx_engine.modules.monitoring.refresh import TICK_SECONDS as REFRESH_TICK_SECONDS
+from nx_engine.modules.monitoring.refresh import Refreshes, RefreshParts
+from nx_engine.modules.monitoring.refresh_data import DataParts
 from nx_engine.modules.monitoring.schedule import (
     Ticker,
     WallClock,
@@ -142,12 +155,19 @@ class Parts:
     evaluation: Evaluation
     router: Router
     serving: Serving
+    gates: Gates
+    training: Training
+    datasets: Datasets
+    curation: Curation
+    sources: Sources
     cost: Cost
     traces: LiveTraces
     scoring: LiveScoring
     audit: Audit
     publish: Publish
     clock: Clock = utc_now
+    who: Callable[[], Actor] = lambda: LOCAL_USER
+    """Whoever is acting now."""
     as_the_app: Callable[[], AbstractContextManager[object]] = nullcontext
     wall_clock: WallClock = this_computer
 
@@ -197,6 +217,32 @@ class MonitoringService:
                 as_the_app=parts.as_the_app,
                 checks=self._checks_of,
                 check_again=self._check_again,
+            ),
+            self.alert_book,
+        )
+        self.refreshes = Refreshes(
+            RefreshParts(
+                session=parts.session,
+                read_session=parts.read_session,
+                projects=parts.projects,
+                registry=parts.registry,
+                gates=parts.gates,
+                evaluation=parts.evaluation,
+                training=parts.training,
+                serving=parts.serving,
+                data=DataParts(
+                    registry=parts.registry,
+                    datasets=parts.datasets,
+                    curation=parts.curation,
+                    sources=parts.sources,
+                    evaluation=parts.evaluation,
+                ),
+                audit=parts.audit,
+                publish=parts.publish,
+                clock=parts.clock,
+                as_the_app=parts.as_the_app,
+                checks=self._checks_of,
+                is_stepping_back=self.step_backs.is_open,
             ),
             self.alert_book,
         )
@@ -891,6 +937,40 @@ class MonitoringService:
     def step_back(self, line_id: str) -> StepBackWatch:
         return self.step_backs.watch(self._line(line_id))
 
+    def refresh(self, line_id: str) -> RefreshWatch:
+        return self.refreshes.watch(self._line(line_id))
+
+    def plan_refresh(
+        self,
+        line_id: str,
+        *,
+        from_the_start: bool = False,
+        without_documents: Collection[str] = (),
+    ) -> RefreshPlan:
+        return self.refreshes.plan(
+            self._line(line_id),
+            from_the_start=from_the_start,
+            without_documents=without_documents,
+        )
+
+    def start_refresh(
+        self,
+        line_id: str,
+        *,
+        reason: str = "",
+        from_the_start: bool = False,
+        without_documents: Collection[str] = (),
+        actor: Actor | None = None,
+    ) -> Refresh:
+        self._line(line_id)
+        return self.refreshes.start(
+            line_id,
+            reason=reason,
+            from_the_start=from_the_start,
+            without_documents=without_documents,
+            actor=actor or self._parts.who(),
+        )
+
     def close_alert(self, alert_id: str, *, reason: str, actor: Actor) -> WatchAlert:
         """The one about a step back is closed together with it, because closing it says the
         same: a person has looked."""
@@ -914,6 +994,7 @@ class MonitoringService:
                     ("days of live traffic", TrafficDayRow),
                     ("scored live answers", LiveSampleRow),
                     ("steps back", StepBackRow),
+                    ("refreshes", RefreshRow),
                 )
             }
 
@@ -1016,6 +1097,9 @@ _OF_A_LINE = (
     BackStepRow,
     StepBackRow,
     StepBackRulesRow,
+    RefreshNoteRow,
+    RefreshRow,
+    RefreshLineRow,
 )
 
 
@@ -1023,6 +1107,7 @@ _OF_A_LINE = (
 
 _service: MonitoringService | None = None
 _tickers: tuple[Ticker, ...] = ()
+_stop_listening: Callable[[], None] | None = None
 
 
 def create() -> Monitoring:
@@ -1039,23 +1124,30 @@ def the_service() -> MonitoringService:
 
 def start() -> None:
     """The start of the engine calls this. What was missed while it was closed is due now."""
-    global _service, _tickers
+    global _service, _tickers, _stop_listening
     _service = _make()
     checks = Ticker(_service.tick, TICK_SECONDS)
     # Of its own, because the scores of a day can take many minutes.
     traffic = Ticker(_service.live_traffic.tick, TRAFFIC_TICK_SECONDS)
     # Of its own as well, because a version that fails cannot wait for a test to end.
     steps = Ticker(_service.step_backs.tick, STEP_BACK_TICK_SECONDS)
-    _tickers = (checks, traffic, steps)
+    # Reading the rows of a large dataset holds up neither of them.
+    refreshes = Ticker(_service.refreshes.tick, REFRESH_TICK_SECONDS)
+    _tickers = (checks, traffic, steps, refreshes)
     _service.wake, _service.live_traffic.wake = checks.wake, traffic.wake
     _service.step_backs.wake = steps.wake
+    _service.refreshes.wake = refreshes.wake
+    _stop_listening = events.subscribe(TOPIC_GATE_DECIDED, _service.refreshes.look_again)
     modules.get(Projects).register(MonitorStage(_service))
     for ticker in _tickers:
         ticker.start()
 
 
 def stop() -> None:
-    global _service, _tickers
+    global _service, _tickers, _stop_listening
+    if _stop_listening is not None:
+        _stop_listening()
+        _stop_listening = None
     if _service is not None:
         _service.live_traffic.close()
     for ticker in _tickers:
@@ -1073,11 +1165,17 @@ def _make() -> MonitoringService:
             evaluation=later(lambda: modules.get(Evaluation)),
             router=later(lambda: modules.get(Router)),
             serving=later(lambda: modules.get(Serving)),
+            gates=later(lambda: modules.get(Gates)),
+            training=later(lambda: modules.get(Training)),
+            datasets=later(lambda: modules.get(Datasets)),
+            curation=later(lambda: modules.get(Curation)),
+            sources=later(lambda: modules.get(Sources)),
             cost=later(lambda: modules.get(Cost)),
             traces=NoTraces(),
             scoring=later(lambda: modules.get(Evaluation)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
+            who=lambda: modules.get(Security).identity.current(),
             as_the_app=lambda: jobs.as_caller(None),
         )
     )

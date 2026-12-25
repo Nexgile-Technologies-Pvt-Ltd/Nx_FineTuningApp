@@ -661,6 +661,10 @@ class StepBacks:
                     return f"Somebody let {version.name} answer again."
         return None
 
+    def is_open(self, line_id: str) -> bool:
+        """The app stepped back, and no person has looked yet."""
+        return self._open(line_id) is not None
+
     def close(self, step_back_id: str, *, reason: str, let_answer: bool, actor: Actor) -> StepBack:
         """A person has looked. With ``let_answer``, the version that was held back gets
         requests again. What was seen until now does not count any more."""

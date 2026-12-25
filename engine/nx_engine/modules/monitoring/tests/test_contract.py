@@ -9,11 +9,14 @@ import pytest
 
 from nx_engine.contracts.monitoring import (
     CheckState,
+    DocumentEffect,
     HealthState,
     LineNotWatchedError,
     Monitoring,
     NothingToCheckError,
     PointState,
+    RefreshNotPossibleError,
+    RefreshTrigger,
     TrafficKind,
     WatchState,
 )
@@ -33,6 +36,10 @@ def _real(tmp_path: Path) -> Monitoring:
     world.tick()
     world.check(*GOOD)
     Road(world).drive(11)
+    world.library.change(3, p4="The limit is 40 days now.")
+    world.library.cut()
+    world.library.add_rows(3, 4)
+    world.service.refreshes.tick()
     world.tick()
     return world.service
 
@@ -117,3 +124,36 @@ def test_whether_the_live_versions_fail(monitoring: Monitoring) -> None:
     assert monitoring.step_back(FRAUD_LINE_ID).versions == ()
     with pytest.raises(LineNotWatchedError):
         monitoring.step_back(new_id())
+
+
+def test_a_refresh_starts_from_what_changed(monitoring: Monitoring) -> None:
+    plan = monitoring.plan_refresh(CLAIMS_LINE_ID)
+    assert (plan.version_name, plan.problem) == ("v3", None)
+    assert [it.effect for it in plan.documents] == [DocumentEffect.CHANGED]
+    assert (plan.rows_out, plan.rows_new, plan.goes_on) == (1, 1, True)
+    assert plan.rows_kept < plan.rows_total
+    before = monitoring.refresh(CLAIMS_LINE_ID)
+    assert (before.current, before.last, before.changed_count) == (None, None, 1)
+    assert not before.rules.is_automatic and not before.rules.goes_live_alone
+    started = monitoring.start_refresh(CLAIMS_LINE_ID, reason="The new guide is out.")
+    assert (started.trigger, started.from_version_name) == (RefreshTrigger.PERSON, "v3")
+    current = monitoring.refresh(CLAIMS_LINE_ID).current
+    assert current is not None and current.id == started.id
+    assert not current.state.has_ended
+    with pytest.raises(RefreshNotPossibleError):
+        monitoring.start_refresh(CLAIMS_LINE_ID)
+
+
+def test_a_new_start_uses_all_rows_that_hold(monitoring: Monitoring) -> None:
+    plan = monitoring.plan_refresh(CLAIMS_LINE_ID, from_the_start=True)
+    assert not plan.goes_on
+    assert plan.rows_kept == plan.rows_total - plan.rows_out
+
+
+def test_nothing_to_refresh_without_a_live_version(monitoring: Monitoring) -> None:
+    assert monitoring.plan_refresh(FRAUD_LINE_ID).problem == "No version is live."
+    with pytest.raises(RefreshNotPossibleError):
+        monitoring.start_refresh(FRAUD_LINE_ID)
+    for call in (monitoring.refresh, monitoring.plan_refresh, monitoring.start_refresh):
+        with pytest.raises(LineNotWatchedError):
+            call(new_id())

@@ -61,3 +61,13 @@ def test_a_line_with_a_running_check_is_not_deleted(world: World) -> None:
     assert {it.kind: it.count for it in stage.holdings(CLAIMS_LINE_ID)} == {"checks": 1}
     stage.delete_line(CLAIMS_LINE_ID)
     assert list(stage.holdings(CLAIMS_LINE_ID)) == []
+
+
+def test_a_line_with_an_open_refresh_is_not_deleted(world: World) -> None:
+    stage = MonitorStage(world.service)
+    world.library.change(3, p4="The limit is 40 days now.")
+    world.service.start_refresh(CLAIMS_LINE_ID)
+    [blocker] = stage.blockers(CLAIMS_LINE_ID, LineAction.DELETE)
+    assert blocker.reason == "A refresh of v3 is not finished."
+    [run] = stage.stage_status(CLAIMS_LINE_ID, Stage.MONITOR).active_runs
+    assert run.name == "Refresh of v3"
