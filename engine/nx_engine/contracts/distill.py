@@ -1,0 +1,369 @@
+"""What the `distill` module offers the other modules: small models that learn from a teacher.
+
+Owner: dev12 (E13).
+
+A distillation is one run with several steps: test the teacher and the untuned student, let the
+teacher answer the prompts, filter the answers into a dataset version, train the student with the
+normal trainer, and compare. It starts from one file, with the same format `nx.run/v1` as every
+other run. Two things are different in it:
+
+* the dataset of its stage is empty, because the teacher has not written it yet, and
+* it has a section `distillation` with the teacher, the prompts and the budget.
+
+    spec = load_distil_file(text)               # raises RunFileError and names each wrong field
+    run = registry.get(Distill).launch(spec, project_id=project_id, line_id=line_id)
+
+When the answers are a frozen dataset version, `DistilSpec.with_dataset` makes the `RunSpec` that
+`training` gets.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated, Any, Literal, Protocol, Self, runtime_checkable
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
+
+from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.training import (
+    Commit,
+    DatasetRef,
+    Digest,
+    FieldProblem,
+    Method,
+    Number,
+    RunFileError,
+    RunSpec,
+    Text,
+    dump_run_file,
+    field_problems,
+    load_run_file,
+    parse_run_spec,
+)
+
+DISTIL_CHANGED = "distill.run.changed"
+"""The topic when a distillation takes a step or ends, with `run_id`, `line_id`, `project_id`,
+`state` and `step`. It can come more than once for the same step."""
+
+MAX_ANSWERS_PER_PROMPT = 8
+
+
+class DistillError(Exception):
+    """Every error names a stable code, a plain sentence and a next step."""
+
+    code = "distill.error"
+    status = 422
+    next_step = "Try again. If it happens again, open the distillation and look at its steps."
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        code: str | None = None,
+        next_step: str | None = None,
+        status: int | None = None,
+    ) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        if code is not None:
+            self.code = code
+        if next_step is not None:
+            self.next_step = next_step
+        if status is not None:
+            self.status = status
+
+
+class DistilRunNotFoundError(DistillError):
+    code = "distill.run_not_found"
+    status = 404
+    next_step = "Go back to the list of distillations and choose one that is there."
+
+
+class PromptSetNotFoundError(DistillError):
+    code = "distill.prompt_set_not_found"
+    status = 404
+    next_step = "Choose the prompts again."
+
+
+# --------------------------------------------------------------------------------------
+# 1. The run file
+# --------------------------------------------------------------------------------------
+
+
+class _Part(BaseModel):
+    """Part of the run file. Unknown fields are refused, so a typing mistake cannot pass."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
+
+
+class TeacherChoice(_Part):
+    id: Text
+    """The ID in the catalogue."""
+
+    commit: Commit | None = None
+    """The fixed version of open weights. None for a hosted model, which has none."""
+
+
+class PromptChoice(_Part):
+    set_id: Text
+    digest: Digest
+    """Over the texts of all prompts in the set, so that a changed set is noticed."""
+
+    use: Annotated[int, Field(ge=1)]
+    """How many prompts of the set the teacher answers. Fewer than all of them is a sample, which
+    `seed` chooses. A larger sample contains the smaller one."""
+
+
+class BudgetChoice(_Part):
+    amount: Annotated[str, Field(pattern=r"^\d{1,9}(\.\d{1,6})?$")]
+    """With a decimal point, such as "25.00". It covers the teacher and the training."""
+
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+
+    @property
+    def money(self) -> Money:
+        return Money.from_decimal(Decimal(self.amount), self.currency)
+
+
+class Distillation(_Part):
+    """The section `distillation` of a run file."""
+
+    method: Literal["written_answers"] = "written_answers"
+    """The student learns from texts that the teacher wrote."""
+
+    teacher: TeacherChoice
+    prompts: PromptChoice
+    budget: BudgetChoice
+    answers_per_prompt: Annotated[int, Field(ge=1, le=MAX_ANSWERS_PER_PROMPT)] = 1
+    longest_answer: Annotated[int, Field(ge=16, le=32_768)] = 1024
+    """Tokens. An answer that does not end before this limit is left out."""
+
+    temperature: Annotated[Number, Field(ge=0, le=2)] = 0.0
+    """0 always takes the most likely word. Several answers to one prompt need more than 0."""
+
+    keep_reasoning: StrictBool = False
+    """Whether the student also learns the reasoning steps that the teacher shows."""
+
+    show_passages: StrictBool = True
+    """The teacher sees the passage that a prompt cites. The student never does, unless the
+    passage is part of the prompt."""
+
+    @model_validator(mode="after")
+    def _samples_differ(self) -> Self:
+        if self.answers_per_prompt > 1 and self.temperature == 0:
+            raise ValueError(
+                "temperature must be more than 0 for several answers to one prompt, because "
+                "they would all be the same"
+            )
+        return self
+
+
+_NO_DATASET = DatasetRef(version_id="not-written-yet", digest="0" * 64)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DistilSpec:
+    """Everything somebody chose for one distillation."""
+
+    run: RunSpec
+    """The training part. Its dataset is a placeholder, and nobody else should read it."""
+
+    distillation: Distillation
+
+    @classmethod
+    def build(cls, distillation: Distillation, **training: Any) -> DistilSpec:
+        """Put a spec together. `training` holds the fields of the run file besides `stages`, and
+        `settings` for its one stage. Raises `RunFileError`."""
+        settings = training.pop("settings", {})
+        return cls.parse(
+            {
+                "schema": "nx.run/v1",
+                **training,
+                "stages": [{"method": "sft", "dataset": None, "settings": settings}],
+                "distillation": distillation.model_dump(mode="json"),
+            }
+        )
+
+    @classmethod
+    def parse(cls, data: Mapping[str, Any]) -> DistilSpec:
+        """Check the fields of a file. Raises `RunFileError` with the name of each wrong one."""
+        rest = dict(data)
+        section = rest.pop("distillation", None)
+        problems: list[FieldProblem] = []
+        distillation = None
+        if not isinstance(section, Mapping):
+            problems.append(FieldProblem("distillation", "is missing"))
+        else:
+            try:
+                distillation = Distillation.model_validate(dict(section))
+            except ValidationError as error:
+                problems += [
+                    FieldProblem(f"distillation.{found.field}".rstrip("."), found.problem)
+                    for found in field_problems(error)
+                ]
+        stages = rest.get("stages")
+        if not isinstance(stages, Sequence) or len(stages) != 1 or not isinstance(stages[0], dict):
+            problems.append(FieldProblem("stages", "needs exactly one stage"))
+            raise RunFileError(problems)
+        stage = dict(stages[0])
+        if stage.get("method", Method.SFT) != Method.SFT:
+            problems.append(FieldProblem("stages[0].method", "must be sft"))
+        if stage.pop("dataset", None) is not None:
+            problems.append(
+                FieldProblem(
+                    "stages[0].dataset",
+                    "must be empty, because the teacher writes the dataset during the run",
+                )
+            )
+        rest["stages"] = [{**stage, "dataset": _NO_DATASET.model_dump()}]
+        try:
+            run = parse_run_spec(rest)
+        except RunFileError as error:
+            raise RunFileError(
+                [*problems, *error.problems], code=error.code, next_step=error.next_step
+            ) from None
+        if problems or distillation is None:
+            raise RunFileError(problems)
+        return cls(run=run, distillation=distillation)
+
+    def dump(self) -> str:
+        """The text of the run file. Every field is written, with its value of today."""
+        data = yaml.safe_load(dump_run_file(self.run))
+        data["stages"][0]["dataset"] = None
+        data["distillation"] = self.distillation.model_dump(mode="json")
+        return yaml.safe_dump(
+            data, sort_keys=False, allow_unicode=True, default_flow_style=False, width=1000
+        )
+
+    @property
+    def digest(self) -> str:
+        """The same for two files that make the same choices, whatever their layout."""
+        return "sha256:" + hashlib.sha256(self.dump().encode()).hexdigest()
+
+    def with_dataset(self, dataset: DatasetRef) -> RunSpec:
+        """The run file for `training`, on the dataset version that holds the answers."""
+        stage = self.run.stages[0].model_copy(update={"dataset": dataset})
+        changes: dict[str, Any] = {"stages": (stage,)}
+        if "distillation" in RunSpec.model_fields:
+            # TODO(#14): dev111 adds this field, so that the file still names the teacher.
+            changes["distillation"] = self.distillation.model_dump(mode="json")
+        return self.run.model_copy(update=changes)
+
+
+def load_distil_file(source: str | bytes | Path) -> DistilSpec:
+    """Read a run file with a section `distillation`. Raises `RunFileError`.
+
+    `training` reads the text first, so that the same rules hold here: no secrets, no repeated
+    fields and no tricks of YAML. It names no field when the text itself is the problem.
+    """
+    raw = source.read_bytes() if isinstance(source, Path) else source
+    try:
+        load_run_file(raw)
+    except RunFileError as error:
+        if any(not found.field or found.field.startswith("line ") for found in error.problems):
+            raise
+    text = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
+    return DistilSpec.parse(yaml.safe_load(text))
+
+
+def is_distil_file(source: str) -> bool:
+    """Whether this text belongs here, and not to the launch screen of `training`. A file that
+    already names its dataset is an ordinary training, wherever the answers came from."""
+    try:
+        data = yaml.safe_load(source)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(data, dict) or data.get("distillation") is None:
+        return False
+    stages = data.get("stages")
+    first = stages[0] if isinstance(stages, list) and stages else None
+    return not (isinstance(first, dict) and first.get("dataset"))
+
+
+# --------------------------------------------------------------------------------------
+# 2. A run
+# --------------------------------------------------------------------------------------
+
+
+class DistilStep(StrEnum):
+    TEST = "test"
+    """The teacher and the untuned student answer the test set."""
+
+    ANSWERS = "answers"
+    """The teacher answers the prompts."""
+
+    DATASET = "dataset"
+    """The answers are filtered, mixed with expert rows and frozen."""
+
+    TRAINING = "training"
+    REPORT = "report"
+    """The student is tested and compared."""
+
+
+class DistilState(StrEnum):
+    """The job states of docs/architecture.md."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    PAUSED = "paused"
+    """Somebody paused it, or it waits for an answer. `reason` and `next_step` say which."""
+
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+    @property
+    def is_final(self) -> bool:
+        return self in (DistilState.SUCCEEDED, DistilState.FAILED, DistilState.CANCELLED)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DistilRun:
+    id: str
+    project_id: str
+    line_id: str
+    name: str
+    spec: DistilSpec
+    state: DistilState
+    step: DistilStep
+    code: str | None = None
+    """A stable name for `reason`."""
+
+    reason: str | None = None
+    next_step: str | None = None
+    dataset_version_id: str | None = None
+    """The version with the answers of the teacher."""
+
+    training_run_id: str | None = None
+    created_at: datetime
+    ended_at: datetime | None = None
+    sample: bool = False
+
+
+@runtime_checkable
+class Distill(Protocol):
+    """The interface. `nx_engine.fakes.distill.FakeDistill` is a working stand-in."""
+
+    def launch(self, spec: DistilSpec, *, project_id: str, line_id: str) -> DistilRun:
+        """Check the plan once more and start. Raises `DistillError`, or the error of the module
+        that refuses it, such as the licence gate or the fit check."""
+        ...
+
+    def get_run(self, run_id: str) -> DistilRun:
+        """Raises `DistilRunNotFoundError`."""
+        ...
+
+    def list_runs(self, line_id: str) -> Sequence[DistilRun]:
+        """Newest first."""
+        ...
+
+    def cancel(self, run_id: str) -> DistilRun:
+        """Stop the step that runs now. What was paid for stays, such as answers."""
+        ...

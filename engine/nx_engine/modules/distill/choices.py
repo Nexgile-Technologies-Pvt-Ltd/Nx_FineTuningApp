@@ -1,0 +1,148 @@
+"""What somebody chooses for a distillation, and the run file that it gives.
+
+The screen and a program send the same choices, and both go through `build_spec`. So the same
+choices always give the same file.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from nx_engine.contracts.catalogue import ModelEntry, ModelKind
+from nx_engine.contracts.compute import LOCAL_TARGET_ID, Gpu, GpuVendor
+from nx_engine.contracts.compute import Target as ComputeTarget
+from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
+from nx_engine.contracts.distill import (
+    MAX_ANSWERS_PER_PROMPT,
+    BudgetChoice,
+    Distillation,
+    DistillError,
+    DistilSpec,
+    PromptChoice,
+    TeacherChoice,
+)
+from nx_engine.contracts.training import (
+    Adapter,
+    Checkpoints,
+    Precision,
+    Settings,
+    TargetKind,
+    Validation,
+)
+from nx_engine.core.types import Id
+
+from .sets import PromptSet
+
+
+class Choices(BaseModel):
+    """Base class. A field that is not known is refused, so a typing mistake cannot pass."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class DistilChoices(Choices):
+    """A teacher, a student, prompts and a budget are enough. The rest has defaults."""
+
+    project_id: Id
+    line_id: Id
+    teacher_id: str
+    student_id: str
+    prompt_set_id: Id
+    budget: BudgetChoice
+    name: Annotated[str, Field(min_length=1, max_length=100)] = "Distillation"
+    use_prompts: Annotated[int, Field(ge=1)] | None = None
+    """A sample of this size. None means all prompts of the set."""
+    accept_part: bool = False
+    """Start although the budget may cover only a part of the prompts. The run then stops and
+    asks when the money for the teacher is used up."""
+
+    answers_per_prompt: Annotated[int, Field(ge=1, le=MAX_ANSWERS_PER_PROMPT)] = 1
+    longest_answer: Annotated[int, Field(ge=16, le=32_768)] = 1024
+    temperature: Annotated[float, Field(ge=0, le=2)] | None = None
+    """None means 0 for one answer, and 0.7 for several."""
+    keep_reasoning: bool = False
+    show_passages: bool = True
+
+    adapter: Adapter = Adapter()
+    precision: Precision = Precision()
+    settings: Settings = Settings()
+    validation: Validation = Validation()
+    checkpoints: Checkpoints = Checkpoints()
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
+    target_id: str = "local"
+    """Where the student trains: a target of `compute`. `local` is this computer."""
+    override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
+    """Starts it although the estimate says that the training does not fit."""
+
+
+SEVERAL_ANSWERS_TEMPERATURE = 0.7
+"""With several answers to one prompt they have to differ (proposed)."""
+
+
+def build_spec(
+    choices: DistilChoices,
+    *,
+    teacher: ModelEntry,
+    student: ModelEntry,
+    prompts: PromptSet,
+    target: ComputeTarget,
+) -> DistilSpec:
+    if student.revision is None:
+        raise DistillError(
+            f"The catalogue has no fixed commit for {student.name}, so the run could not be "
+            "repeated later.",
+            code="distill.model_without_commit",
+            next_step="Import the model again, or choose another student.",
+        )
+    temperature = choices.temperature
+    if temperature is None:
+        temperature = SEVERAL_ANSWERS_TEMPERATURE if choices.answers_per_prompt > 1 else 0.0
+    use = min(choices.use_prompts or prompts.count, prompts.count)
+    return DistilSpec.build(
+        Distillation(
+            teacher=TeacherChoice(
+                id=teacher.id,
+                commit=None if teacher.kind is ModelKind.HOSTED else teacher.revision,
+            ),
+            prompts=PromptChoice(set_id=prompts.id, digest=prompts.digest, use=use),
+            budget=choices.budget,
+            answers_per_prompt=choices.answers_per_prompt,
+            longest_answer=choices.longest_answer,
+            temperature=temperature,
+            keep_reasoning=choices.keep_reasoning,
+            show_passages=choices.show_passages,
+        ),
+        name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
+        base_model={"id": student.id, "commit": student.revision},
+        adapter=choices.adapter.model_dump(mode="json"),
+        precision=choices.precision.model_dump(mode="json"),
+        settings=choices.settings.model_dump(mode="json"),
+        validation=choices.validation.model_dump(mode="json"),
+        checkpoints=choices.checkpoints.model_dump(mode="json"),
+        seed=choices.seed,
+        target=_target(target),
+    )
+
+
+def _target(target: ComputeTarget) -> dict[str, str]:
+    """What the run file says about the place. It has no names or addresses."""
+    if target.kind is not ComputeTargetKind.LOCAL:
+        return {"kind": TargetKind.SSH.value, "id": target.id}
+    gpu = best_gpu(target)
+    if gpu is None:
+        return {"kind": TargetKind.LOCAL_CPU.value}
+    apple = gpu.vendor is GpuVendor.APPLE
+    return {"kind": (TargetKind.LOCAL_APPLE if apple else TargetKind.LOCAL_NVIDIA).value}
+
+
+def target_id_of(spec: DistilSpec) -> str:
+    """The target of `compute` that a run file means."""
+    target = spec.run.target
+    return target.id or LOCAL_TARGET_ID if target.kind is TargetKind.SSH else LOCAL_TARGET_ID
+
+
+def best_gpu(target: ComputeTarget) -> Gpu | None:
+    able = [gpu for gpu in target.gpus if gpu.can_train]
+    return max(able, key=lambda gpu: gpu.memory_total_bytes or 0, default=None)

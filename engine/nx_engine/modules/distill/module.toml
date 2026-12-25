@@ -4,4 +4,19 @@ owner = "dev12"
 # `uv run nx dev --enable distill` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "catalogue", "llm", "datasets", "training"]
+depends_on = [
+    "catalogue",
+    "compute",
+    "cost",
+    "curation",
+    "datasets",
+    "evaluation",
+    "fit",
+    "llm",
+    "pricing",
+    "projects",
+    "registry",
+    "security",
+    "sources",
+    "training",
+]

@@ -1,0 +1,491 @@
+"""What would happen, before anything starts.
+
+The plan names everything that stands in the way, with a way out for each: the licence of the
+teacher, a teacher that no computer here can run, a budget that is too small. It has one estimate
+for the teacher and the training together. Nothing is saved and nothing is sent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+
+from nx_engine.contracts.catalogue import (
+    Catalogue,
+    CatalogueError,
+    LicenceDecision,
+    ModelEntry,
+    ModelKind,
+    ModelUse,
+    Purpose,
+    RunsHere,
+    UnknownModelError,
+)
+from nx_engine.contracts.compute import LOCAL_TARGET_ID, Compute, Estimate
+from nx_engine.contracts.compute import Target as ComputeTarget
+from nx_engine.contracts.distill import DistillError, DistilSpec
+from nx_engine.contracts.evaluation import Evaluation, TestSet
+from nx_engine.contracts.fit import Fit, RunKind
+from nx_engine.contracts.llm import Llm, Place
+from nx_engine.contracts.pricing import Pricing
+from nx_engine.core.types import BigInt, Id, utc_now
+
+from .choices import DistilChoices, best_gpu, build_spec, target_id_of
+from .estimate import teacher_estimate, training_estimate
+from .money import (
+    Answer,
+    DistilEstimate,
+    DistilProblem,
+    budget_problem,
+    estimate_of,
+    prompts_in_words,
+)
+from .sets import PromptSet, PromptSets, Sizes
+
+FEW_PROMPTS = 100
+"""Below this the student sees too little of the task (proposed)."""
+
+SMALL_MODEL = 200_000_000
+"""Parameters. Above this, training without a GPU would take days, so `training` refuses it."""
+
+ALTERNATIVES = 3
+"""So many other teachers are offered when the chosen one cannot answer."""
+
+NO_TEST_SET = DistilProblem(
+    code="distill.no_test_set",
+    detail="This model line has no test set. A distillation begins with a test of the teacher and "
+    "the untuned student, before anything is paid for.",
+    next_step="Add a test set under Evaluation.",
+)
+
+
+class DistilModelOption(Answer):
+    """A model that can be chosen as teacher or student, with what matters for the choice."""
+
+    id: str
+    name: str
+    kind: ModelKind
+    licence: str | None
+    parameters: BigInt | None
+    context_tokens: int | None
+    blocked_reason: str | None
+    """Why it cannot be chosen: its licence, a rule or a missing approval."""
+    blocked_next_step: str | None
+    place: Place
+    place_detail: str
+    stays_here: bool
+    """The texts do not leave this computer."""
+    runs_here: RunsHere
+    runs_here_reason: str
+    files_here: bool
+    """False when its files have to be downloaded first. True for a model behind a connection."""
+    sample_data: bool
+
+
+class DistilPlan(Answer):
+    can_start: bool
+    problems: list[DistilProblem]
+    warnings: list[str]
+    run_file: str
+    digest: str
+    """Send it back to start exactly this."""
+    can_override: bool
+    """True when only the memory estimate of the training stands in the way."""
+    can_accept_part: bool
+    """True when `accept_part` would remove the problem with the budget."""
+    teacher: DistilModelOption
+    student: DistilModelOption
+    alternatives: list[DistilModelOption]
+    """Teachers that are allowed and can answer now, when the chosen one cannot."""
+    prompt_set_id: Id
+    test_set_id: Id | None
+    test_set_name: str | None
+    target_name: str
+    estimate: DistilEstimate
+    sample: bool
+
+
+def problem_of(error: Exception) -> DistilProblem | None:
+    """Every module raises errors with a code, a sentence and a next step. Others are bugs."""
+    code, detail = getattr(error, "code", None), getattr(error, "detail", None)
+    if not isinstance(code, str) or not isinstance(detail, str):
+        return None
+    return DistilProblem(
+        code=code, detail=detail, next_step=getattr(error, "next_step", None) or "Try again."
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Planner:
+    catalogue: Catalogue
+    compute: Compute
+    evaluation: Evaluation
+    fit: Fit
+    llm: Llm
+    pricing: Pricing
+    prompts: PromptSets
+    now: Callable[[], datetime] = utc_now
+
+    # --- what can be chosen ---------------------------------------------------
+
+    def teachers(self, project_id: str, line_id: str) -> list[DistilModelOption]:
+        """Every chat model that the rules of the project do not hide. Those that cannot be a
+        teacher are in the list too, with the reason."""
+        return [
+            self._option(model, Purpose.TEACHER, project_id, line_id)
+            for model in self.catalogue.list_models(project_id=project_id)
+            if model.use is ModelUse.CHAT
+        ]
+
+    def students(self, project_id: str, line_id: str) -> list[DistilModelOption]:
+        return [
+            self._option(model, Purpose.BASE, project_id, line_id)
+            for model in self.catalogue.list_models(project_id=project_id)
+            if model.use is ModelUse.CHAT and model.kind is not ModelKind.HOSTED
+        ]
+
+    def _option(
+        self, model: ModelEntry, purpose: Purpose, project_id: str, line_id: str
+    ) -> DistilModelOption:
+        decision = self._decision(model.id, purpose, project_id, line_id)
+        route = self.llm.find_route(model.id)
+        here = self.catalogue.runs_here(model.id)
+        return DistilModelOption(
+            id=model.id,
+            name=model.name,
+            kind=model.kind,
+            licence=decision.terms_name,
+            parameters=model.parameters.value,
+            context_tokens=model.context_length.value,
+            blocked_reason=None if decision.allowed else decision.reason,
+            blocked_next_step=None if decision.allowed else decision.next_step,
+            place=route.place,
+            place_detail=route.detail,
+            stays_here=route.stays_here,
+            runs_here=here.result,
+            runs_here_reason=here.reason,
+            files_here=route.place is Place.CONNECTION or self._missing(model) is None,
+            sample_data=model.sample_data,
+        )
+
+    def _decision(
+        self, model_id: str, purpose: Purpose, project_id: str, line_id: str
+    ) -> LicenceDecision:
+        return self.catalogue.licence_check(
+            model_id, purpose, project_id=project_id, line_id=line_id, only_look=True
+        )
+
+    def _missing(self, model: ModelEntry, *, to_train: bool = False) -> DistilProblem | None:
+        """Why the files cannot be used, such as "download it first"."""
+        if model.kind is ModelKind.HOSTED:
+            return None
+        try:
+            self.catalogue.local_files(model.id, to_train=to_train)
+        except CatalogueError as error:
+            return problem_of(error)
+        return None
+
+    # --- the plan -------------------------------------------------------------
+
+    def plan(self, choices: DistilChoices) -> DistilPlan:
+        """Raises only when a model, the prompts or the target do not exist."""
+        spec = build_spec(
+            choices,
+            teacher=self._model(choices.teacher_id),
+            student=self._model(choices.student_id),
+            prompts=self.prompts.get(choices.prompt_set_id),
+            target=self._target(choices.target_id),
+        )
+        return self.check(
+            spec,
+            project_id=choices.project_id,
+            line_id=choices.line_id,
+            accept_part=choices.accept_part,
+            override_reason=choices.override_reason,
+        )
+
+    def check(
+        self,
+        spec: DistilSpec,
+        *,
+        project_id: str,
+        line_id: str,
+        accept_part: bool = False,
+        override_reason: str | None = None,
+    ) -> DistilPlan:
+        """The plan of a run file, whether the screen made it or somebody brought it."""
+        choice = spec.distillation
+        teacher, student = self._model(choice.teacher.id), self._model(spec.run.base_model.id)
+        prompts = self.prompts.find(choice.prompts, line_id)
+        target = self._target(target_id_of(spec))
+        sizes = self.prompts.sizes(prompts.id, choice.prompts.use, spec.run.seed)
+        shown = self._option(teacher, Purpose.TEACHER, project_id, line_id)
+
+        problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
+        teacher_can_answer = not problems
+        training = training_estimate(spec, student, sizes, self.compute, target.id)
+        problems += self._student_problems(spec, student, project_id, line_id, target)
+        test_set = self._test_set(line_id)
+        if test_set is None:
+            problems.append(NO_TEST_SET)
+        may_start = self.fit.may_start(line_id, RunKind.DISTIL)
+        if not may_start.allowed:
+            problems.append(
+                DistilProblem(
+                    code=f"fit.{may_start.code}",
+                    detail=may_start.reason,
+                    next_step=may_start.next_step,
+                )
+            )
+        costs = teacher_estimate(
+            choice, sizes, self.llm.find_route(teacher.id), self.pricing, self.now()
+        )
+        estimate = estimate_of(choice, sizes, costs, training)
+        budget = None
+        if teacher_can_answer:
+            budget = budget_problem(choice, costs, estimate, accept_part=accept_part)
+        if budget is not None:
+            problems.append(budget)
+        blocked = training is not None and training.is_blocked and not override_reason
+        can_override = blocked and not problems
+        if blocked and training is not None:
+            problems.append(
+                DistilProblem(
+                    code="compute.does_not_fit",
+                    detail=training.headline,
+                    next_step=training.suggestion.text
+                    if training.suggestion
+                    else "Choose a smaller student.",
+                )
+            )
+        licence = [
+            self._decision(model.id, purpose, project_id, line_id).warnings
+            for model, purpose in ((teacher, Purpose.TEACHER), (student, Purpose.BASE))
+        ]
+        warnings = [*may_start.notes, *licence[0], *licence[1]]
+        warnings += _warnings(spec, teacher, student, prompts, sizes, training)
+        return DistilPlan(
+            can_start=not problems,
+            problems=problems,
+            warnings=list(dict.fromkeys(warnings)),
+            run_file=spec.dump(),
+            digest=spec.digest,
+            can_override=can_override,
+            can_accept_part=budget is not None and budget.code == "distill.budget_covers_part",
+            teacher=shown,
+            student=self._option(student, Purpose.BASE, project_id, line_id),
+            alternatives=[]
+            if teacher_can_answer
+            else self._others(teacher, student, project_id, line_id),
+            prompt_set_id=prompts.id,
+            test_set_id=test_set.id if test_set else None,
+            test_set_name=test_set.name if test_set else None,
+            target_name=target.name,
+            estimate=estimate,
+            sample=teacher.sample_data or student.sample_data,
+        )
+
+    def _model(self, model_id: str) -> ModelEntry:
+        try:
+            return self.catalogue.get_model(model_id)
+        except UnknownModelError as error:
+            raise DistillError(
+                error.detail, code=error.code, status=error.status, next_step=error.next_step
+            ) from None
+
+    def _target(self, target_id: str) -> ComputeTarget:
+        for target in self.compute.targets():
+            if target.id == target_id:
+                return target
+        raise DistillError(
+            "The computer or server that was chosen is not in the list any more.",
+            code="distill.target_not_found",
+            next_step="Choose another one.",
+        )
+
+    def _test_set(self, line_id: str) -> TestSet | None:
+        """The one with the most cases, because it shows a gap best."""
+        sets = self.evaluation.list_test_sets(line_id)
+        return max(sets, key=lambda one: one.open_cases + one.blind_cases, default=None)
+
+    # --- what stands in the way -----------------------------------------------
+
+    def _teacher_problems(
+        self,
+        spec: DistilSpec,
+        teacher: ModelEntry,
+        shown: DistilModelOption,
+        project_id: str,
+        line_id: str,
+    ) -> list[DistilProblem]:
+        if shown.blocked_reason is not None:
+            decision = self._decision(teacher.id, Purpose.TEACHER, project_id, line_id)
+            return [
+                DistilProblem(
+                    code=f"catalogue.{decision.code.value}",
+                    detail=decision.reason,
+                    next_step=decision.next_step,
+                )
+            ]
+        commit = spec.distillation.teacher.commit
+        if commit is not None and commit != teacher.revision:
+            return [_other_commit(teacher)]
+        if shown.place is Place.CONNECTION:
+            return []
+        if shown.place is Place.NOWHERE:
+            route = self.llm.find_route(teacher.id)
+            return [
+                DistilProblem(
+                    code="distill.teacher_not_connected",
+                    detail=route.detail,
+                    next_step=route.next_step,
+                )
+            ]
+        if shown.runs_here is RunsHere.NO:
+            return [
+                DistilProblem(
+                    code="distill.teacher_does_not_fit",
+                    detail=f"{teacher.name} does not fit on this computer. "
+                    f"{shown.runs_here_reason}",
+                    next_step="Run it on a GPU server and add that server in Model catalogue, "
+                    "under “Connections”. Or choose another teacher that is allowed.",
+                )
+            ]
+        missing = self._missing(teacher)
+        return [missing] if missing else []
+
+    def _student_problems(
+        self,
+        spec: DistilSpec,
+        student: ModelEntry,
+        project_id: str,
+        line_id: str,
+        target: ComputeTarget,
+    ) -> list[DistilProblem]:
+        decision = self._decision(student.id, Purpose.BASE, project_id, line_id)
+        problems = []
+        if not decision.allowed:
+            problems.append(
+                DistilProblem(
+                    code=f"catalogue.{decision.code.value}",
+                    detail=decision.reason,
+                    next_step=decision.next_step,
+                )
+            )
+        elif spec.run.base_model.commit != student.revision:
+            problems.append(_other_commit(student))
+        elif missing := self._missing(student, to_train=True):
+            problems.append(missing)
+        size = student.parameters.value
+        if (
+            target.id == LOCAL_TARGET_ID
+            and best_gpu(target) is None
+            and (size is None or size > SMALL_MODEL)
+        ):
+            problem = next((gpu for gpu in target.gpus if gpu.problem), None)
+            problems.append(
+                DistilProblem(
+                    code="distill.no_gpu",
+                    detail=(problem.problem if problem else None)
+                    or f"This computer has no GPU that can train {student.name}.",
+                    next_step=(problem.next_step if problem else None)
+                    or "Add a GPU server under Compute, and choose it here.",
+                )
+            )
+        return problems
+
+    def _others(
+        self, teacher: ModelEntry, student: ModelEntry, project_id: str, line_id: str
+    ) -> list[DistilModelOption]:
+        """Teachers that could answer now, the largest first. Models of a provider do not say how
+        large they are, and come before open ones that are smaller than the student."""
+        size = student.parameters.value or 0
+        able = [
+            option
+            for option in self.teachers(project_id, line_id)
+            if option.id not in (teacher.id, student.id)
+            and option.blocked_reason is None
+            and (
+                option.place is Place.CONNECTION
+                or (
+                    option.place is Place.THIS_COMPUTER
+                    and option.runs_here in (RunsHere.YES, RunsHere.PERHAPS)
+                )
+            )
+            and (option.parameters is None or option.parameters > size)
+        ]
+        able.sort(key=lambda option: (option.parameters is not None, -(option.parameters or 0)))
+        return able[:ALTERNATIVES]
+
+
+def _other_commit(model: ModelEntry) -> DistilProblem:
+    return DistilProblem(
+        code="distill.other_commit",
+        detail=f"The run file names another version of {model.name} than the catalogue has.",
+        next_step="Make the same choices on the screen, to use the version of the catalogue.",
+    )
+
+
+def _warnings(
+    spec: DistilSpec,
+    teacher: ModelEntry,
+    student: ModelEntry,
+    prompts: PromptSet,
+    sizes: Sizes,
+    training: Estimate | None,
+) -> list[str]:
+    """What to know before a start, and what stops nobody."""
+    choice = spec.distillation
+    warnings = _about_the_size(teacher, student)
+    if sizes.count < FEW_PROMPTS:
+        warnings.append(
+            f"{prompts_in_words(sizes.count)} {'is' if sizes.count == 1 else 'are'} few. With "
+            f"fewer than {FEW_PROMPTS}, the student sees too little of the task, and may only "
+            "learn these answers by heart. Add more prompts if you can."
+        )
+    if not prompts.test_data_checked:
+        warnings.append(
+            "The prompts were not compared with the test sets yet. The app does it before the "
+            "training, and leaves out what is in both."
+        )
+    window = teacher.context_length.value
+    shown = sizes.longest_with_passage if choice.show_passages else sizes.longest_tokens
+    if window is not None and shown + choice.longest_answer > window:
+        warnings.append(
+            f"The longest prompt needs about {shown:,} tokens, and with the answer that is more "
+            f"than the {window:,} that {teacher.name} takes. Prompts that are too long get no "
+            "answer, and are listed."
+        )
+    limit = spec.run.stages[0].settings.max_length
+    if sizes.longest_tokens + choice.longest_answer > limit:
+        warnings.append(
+            f"A row can be longer than the {limit:,} tokens that the training reads. Its end is "
+            "then cut off. Shorten the longest answer, or raise the longest row in the settings "
+            "of the training."
+        )
+    if training is None:
+        warnings.append(
+            "Memory, time and cost of the training are not known, so the sum holds only the "
+            "teacher."
+        )
+    else:
+        warnings += training.warnings
+    return warnings
+
+
+def _about_the_size(teacher: ModelEntry, student: ModelEntry) -> list[str]:
+    if teacher.id == student.id:
+        return [
+            f"Teacher and student are the same model, {teacher.name}. A student rarely gets "
+            "better than its teacher, so choose a larger teacher."
+        ]
+    large, small = teacher.parameters.value, student.parameters.value
+    if large is None or small is None or small < large:
+        return []
+    how = "as large as" if small == large else "larger than"
+    return [
+        f"The student {student.name} is {how} the teacher {teacher.name}. Distillation pays "
+        "when a small model takes the place of a larger one. Here you would not save anything "
+        "when it runs."
+    ]
