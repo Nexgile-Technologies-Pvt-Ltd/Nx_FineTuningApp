@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, WithJsonSchema
 
 from nx_engine.contracts.security import (
     ActorKind,
@@ -40,9 +40,24 @@ from nx_engine.modules.security import licences
 from nx_engine.modules.security.audit import export
 from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.egress.journal import Destination
+from nx_engine.modules.security.identity import routes as identity_routes
 from nx_engine.modules.security.service import SecurityService, for_workspace, keeper
 
 router = APIRouter()
+router.include_router(identity_routes.router)
+
+
+ShownPurpose = Annotated[
+    EgressPurpose,
+    WithJsonSchema(
+        {
+            "type": "string",
+            "enum": [it for it in EgressPurpose if it is not EgressPurpose.IDENTITY_PROVIDER],
+        }
+    ),
+]
+"""Leaves out the one that only the team server has, until the table of dev39 in
+`features/desktop/connection/steps.ts` knows it (asked on #3)."""
 
 
 def _service() -> SecurityService:
@@ -59,6 +74,8 @@ class ActivityEntry(ContractModel):
     at: UtcDatetime
     actor: str
     actor_kind: ActorKind
+    actor_id: str
+    """Empty in the desktop app, which has one user."""
     action: str
     category: AuditCategory
     object_type: str
@@ -76,6 +93,7 @@ class ActivityEntry(ContractModel):
             at=entry.at,
             actor=entry.actor.name,
             actor_kind=entry.actor.kind,
+            actor_id=entry.actor.id,
             action=entry.action,
             category=entry.category,
             object_type=entry.object_type,
@@ -274,7 +292,7 @@ def delete_secret(name: Annotated[str, Query(max_length=200)]) -> None:
 
 class ConnectionView(ContractModel):
     id: Id
-    purpose: EgressPurpose
+    purpose: ShownPurpose
     host: str
     port: int
     started_at: UtcDatetime
@@ -303,7 +321,7 @@ class ConnectionView(ContractModel):
 class DestinationView(ContractModel):
     """All connections to one address for one purpose, added up."""
 
-    purpose: EgressPurpose
+    purpose: ShownPurpose
     host: str
     port: int
     connections: int
@@ -328,7 +346,7 @@ class DestinationView(ContractModel):
 
 class AllowedAddress(ContractModel):
     id: Id
-    purpose: EgressPurpose
+    purpose: ShownPurpose
     host: str
     port: int
     internal: bool
@@ -351,7 +369,7 @@ class AllowedAddress(ContractModel):
 
 
 class NewAllowedAddress(ContractModel):
-    purpose: EgressPurpose
+    purpose: ShownPurpose
     host: str = Field(max_length=255)
     port: int = Field(default=443, ge=1, le=65535)
     internal: bool = False

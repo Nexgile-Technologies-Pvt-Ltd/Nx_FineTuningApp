@@ -12,15 +12,19 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from alembic import command
 
 from nx_engine.contracts.security import (
+    Actor,
+    ActorKind,
     AuditCategory,
     AuditDetailsError,
     AuditFilter,
     AuditResult,
     AuditUnavailableError,
 )
-from nx_engine.core.db import Database
+from nx_engine.core.db import Database, alembic_config
+from nx_engine.core.modules import read_module
 from nx_engine.modules.security.audit import service as audit_module
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.tests.contract_suite import AuditSuite
@@ -133,7 +137,7 @@ def test_a_new_digest_moves_the_damage_to_the_next_entry(
     fill(audit)
     entry = audit.search(AuditFilter(object_id="p-4")).entries[0]
     row = {
-        "id": entry.id, "at": entry.at, "actor_kind": "user", "actor_name": "Eve",
+        "id": entry.id, "at": entry.at, "actor_kind": "user", "actor_name": "Eve", "actor_id": None,
         "action": entry.action, "category": "change", "object_type": "project",
         "object_id": "p-4", "project_id": None, "result": "succeeded",
         "details": '{"note":"Größe 4"}',
@@ -299,3 +303,43 @@ def test_an_export_reads_everything_in_steps(
     assert [entry.object_id for entry in audit.all()] == [str(number) for number in range(21)]
     wanted: Iterator[object] = audit.all(AuditFilter(object_id="20"))
     assert len(list(wanted)) == 1
+
+
+def test_the_log_from_before_the_login_stays_whole(tmp_path: Path) -> None:
+    """The column for the ID of a person came later. The old entries keep their digests, and the
+    triggers still protect them."""
+    module = read_module(Path(__file__).resolve().parents[1])
+    database = Database(tmp_path / "old.db")
+    with database.engine.begin() as connection:
+        config = alembic_config(module, connection)
+        command.upgrade(config, "security_0001")
+        row = {
+            "id": "e-1", "at": datetime(2026, 12, 25, tzinfo=UTC), "actor_kind": "user",
+            "actor_name": "Local user", "actor_id": None, "action": "projects.created",
+            "category": "change", "object_type": "project", "object_id": "p", "project_id": None,
+            "result": "succeeded", "details": "{}",
+        }  # fmt: skip
+        digest = audit_module.digest_of(row, 1, audit_module.FIRST_PREVIOUS)
+        del row["actor_id"]
+        row |= {
+            "at": "2026-12-25 00:00:00.000000", "number": 1, "digest": digest,
+            "previous_digest": audit_module.FIRST_PREVIOUS,
+        }  # fmt: skip
+        old = sa.table("security_audit_entries", *map(sa.column, row))
+        connection.execute(old.insert().values(row))
+        connection.execute(
+            sa.text("UPDATE security_audit_head SET number = 1, digest = :it").bindparams(it=digest)
+        )
+    database.migrate([module])
+    audit = AuditService(database, lambda: Actor(kind=ActorKind.USER, name="Ana", id="person-1"))
+    assert audit.record("projects.renamed", "project", "p").actor.id == "person-1"
+    assert audit.verify().intact
+    assert [it.actor.id for it in audit.search().entries] == ["person-1", ""]
+    for change in ("actor_id = NULL", "actor_id = 'person-2'", "actor_name = 'Eve'"):
+        with pytest.raises(sa.exc.DBAPIError), database.session() as session:
+            session.execute(sa.text(f"UPDATE security_audit_entries SET {change}"))
+    with database.session() as session:
+        session.execute(sa.text("DROP TRIGGER security_audit_entries_no_update"))
+        session.execute(sa.text("UPDATE security_audit_entries SET actor_id = NULL"))
+    assert audit.verify().first_damaged == 2
+    database.close()

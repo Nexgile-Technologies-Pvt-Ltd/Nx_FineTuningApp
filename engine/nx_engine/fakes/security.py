@@ -97,10 +97,22 @@ def _digest(entry: AuditEntry) -> str:
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+class FakeIdentity:
+    """Says that the local user is acting. A test for the team server puts another person into
+    `acting`, for example to see that nobody approves their own work."""
+
+    def __init__(self) -> None:
+        self.acting = LOCAL_USER
+
+    def current(self) -> Actor:
+        return self.acting
+
+
 class FakeAudit:
     is_fake = True
 
-    def __init__(self) -> None:
+    def __init__(self, identity: FakeIdentity | None = None) -> None:
+        self._identity = identity or FakeIdentity()
         self.entries: list[AuditEntry] = []
         self.available = True
         self.missed_reads = 0
@@ -131,7 +143,7 @@ class FakeAudit:
             number=number,
             id=f"01900000-0000-7000-a000-{number:012d}",
             at=datetime.now(UTC),
-            actor=actor or LOCAL_USER,
+            actor=actor or self._identity.current(),
             action=action,
             category=category,
             object_type=object_type,
@@ -677,7 +689,8 @@ class FakeSecurity:
     is_fake = True
 
     def __init__(self) -> None:
-        self.audit = FakeAudit()
+        self.identity = FakeIdentity()
+        self.audit = FakeAudit(self.identity)
         self.secrets = FakeSecrets()
         self.egress = FakeEgress()
         self.files = FakeWorkspaceFiles()
@@ -690,6 +703,7 @@ __all__ = [
     "FakeAudit",
     "FakeEgress",
     "FakeFileScanner",
+    "FakeIdentity",
     "FakePrivateFolder",
     "FakeSecrets",
     "FakeSecurity",

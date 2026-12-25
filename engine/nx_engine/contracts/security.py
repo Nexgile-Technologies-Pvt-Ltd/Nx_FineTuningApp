@@ -84,7 +84,7 @@ class AuditResult(StrEnum):
 
 class ActorKind(StrEnum):
     USER = "user"
-    """In R1 this is always the person at the computer. There is no login."""
+    """In the desktop app this is always the person at the computer. There is no login."""
     SYSTEM = "system"
     """The app itself, for example a schedule."""
     AGENT = "agent"
@@ -95,6 +95,9 @@ class ActorKind(StrEnum):
 class Actor:
     kind: ActorKind
     name: str
+    id: str = ""
+    """Who it is on the team server, whatever their name is later. Empty for the local user
+    and for the app itself."""
 
 
 LOCAL_USER: Final = Actor(kind=ActorKind.USER, name="Local user")
@@ -274,7 +277,8 @@ class Audit(Protocol):
 
         Raises AuditUnavailableError when the log cannot be written: then do not
         make the change. Raises AuditDetailsError when the details could hold text,
-        a prompt or a secret. Left out, `actor` is the local user.
+        a prompt or a secret. Left out, `actor` is `identity.current()`. Only give another
+        one for what the app does by itself (`THE_APP`) or for an agent.
         """
         ...
 
@@ -513,6 +517,9 @@ class EgressPurpose(StrEnum):
     """Send a message by email, Slack, Teams or webhook."""
     EXPORT = "export"
     """Send results to a system the user chose, such as MLflow."""
+    IDENTITY_PROVIDER = "identity_provider"
+    """Ask the login service of the company for its keys, and who signed in. Only the team
+    server does this (ADM-1)."""
     LOCAL_PROCESS = "local_process"
     """Talk to a process that this app started, on this computer only. It needs no
     permission, and it is refused for every address except 127.0.0.1 and ::1."""
@@ -847,6 +854,22 @@ class FileScanner(Protocol):
 
 
 # --------------------------------------------------------------------------- #
+# Who is acting (R2)
+# --------------------------------------------------------------------------- #
+
+
+@runtime_checkable
+class Identity(Protocol):
+    def current(self) -> Actor:
+        """Who is acting now.
+
+        In the desktop app this is always `LOCAL_USER`. On the team server it is the
+        person who sent the request, or the one who started the job, and `THE_APP` for
+        what the server does by itself. Compare people by `id`, never by `name`."""
+        ...
+
+
+# --------------------------------------------------------------------------- #
 # The whole module
 # --------------------------------------------------------------------------- #
 
@@ -867,6 +890,9 @@ class Security(Protocol):
 
     @property
     def scanner(self) -> FileScanner: ...
+
+    @property
+    def identity(self) -> Identity: ...
 
 
 __all__ = [
@@ -899,6 +925,7 @@ __all__ = [
     "FileDamagedError",
     "FileScanner",
     "FileWriter",
+    "Identity",
     "KeyFileDamagedError",
     "MalwareFoundError",
     "OpenConnection",

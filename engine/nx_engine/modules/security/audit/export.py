@@ -15,7 +15,7 @@ type Format = Literal["csv", "jsonl"]
 
 COLUMNS = (
     "number", "time_utc", "actor", "actor_kind", "action", "category", "object_type", "object_id",
-    "project_id", "result", "details", "id", "previous_digest", "digest",
+    "project_id", "result", "details", "id", "previous_digest", "digest", "actor_id",
 )  # fmt: skip
 
 _STARTS_A_FORMULA = ("=", "+", "-", "@", "\t", "\r")
@@ -52,6 +52,7 @@ def _row(entry: AuditEntry) -> dict[str, object]:
         "id": entry.id,
         "previous_digest": entry.previous_digest,
         "digest": entry.digest,
+        "actor_id": entry.actor.id,
     }
 
 

@@ -66,7 +66,9 @@ class Internet:
                 body = self.rfile.read(int(self.headers.get("content-length", 0)))
                 internet.requests.append((self.requestline, self.headers["host"]))
                 url = f"https://{self.headers['host']}{self.path}"
-                answer = internet.respond(httpx.Request(self.command, url, content=body))
+                answer = internet.respond(
+                    httpx.Request(self.command, url, headers=dict(self.headers), content=body)
+                )
                 self.send_response(answer.status_code)
                 for name, value in answer.headers.items():
                     if name.lower() != "content-length":

@@ -1,0 +1,532 @@
+"""Routes of the login. They answer on the team server only.
+
+`/sign-in/...` is open to everybody, because nobody is signed in yet. `/session` and `/sessions`
+are for the person who is signed in. `/identity/...` is for admins, and for the first setup.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+from typing import Annotated, Literal, Self
+
+from fastapi import APIRouter, Cookie, Depends, Form, Query, Request
+from fastapi.responses import RedirectResponse, Response
+from pydantic import Field, SecretStr
+
+from nx_engine.contracts.security import SecurityError
+from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.modules.security.audit.routes import leaves
+from nx_engine.modules.security.identity import pages, who
+from nx_engine.modules.security.identity.oidc import SCOPES, OidcSettings
+from nx_engine.modules.security.identity.options import Limits
+from nx_engine.modules.security.identity.provider import ending_soon
+from nx_engine.modules.security.identity.providers import ROUTES, KnownProvider, answer_addresses
+from nx_engine.modules.security.identity.roles import Grant, Role, RoleRule
+from nx_engine.modules.security.identity.saml import read_metadata
+from nx_engine.modules.security.identity.service import IdentityService
+from nx_engine.modules.security.identity.sessions import OpenSession, SignedOutError
+from nx_engine.modules.security.identity.sign_in import TIME_TO_SIGN_IN, Done
+
+COOKIE = "nx-sign-in"
+
+
+class NoLoginHereError(SecurityError):
+    code = "security.login_not_available"
+    status = 404
+    next_step = "Connect the app to a team server to sign in."
+
+
+def _service() -> IdentityService:
+    from nx_engine.modules.security.service import for_workspace
+
+    if not who.on_server():
+        raise NoLoginHereError("The app on this computer has one user and no login.")
+    return for_workspace().identity
+
+
+Service = Annotated[IdentityService, Depends(_service)]
+
+
+def _signed_in() -> who.Caller:
+    caller = who.caller()
+    if caller is None or caller.session_id is None:
+        raise SignedOutError("Nobody is signed in.")
+    return caller
+
+
+SignedIn = Annotated[who.Caller, Depends(_signed_in)]
+
+router = APIRouter()
+
+# -- sign in ------------------------------------------------------------------------------- #
+
+Text = Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class SignInChoice(ContractModel):
+    id: Id
+    name: str
+
+
+class SignInOptions(ContractModel):
+    choices: list[SignInChoice]
+    setup_is_open: bool
+    """Nobody has signed in as an admin yet. The app then asks for the setup code."""
+
+
+class SignInCode(ContractModel):
+    code: Annotated[SecretStr, Field(max_length=200)]
+    verifier: Annotated[SecretStr, Field(min_length=43, max_length=128)]
+    device: Text
+
+
+class NewSessionView(ContractModel):
+    token: str
+    """The app keeps it in the secret store of the computer."""
+    ends_at: UtcDatetime
+    person_id: Id
+    name: str
+
+
+@router.get("/sign-in")
+def get_sign_in_options(service: Service) -> SignInOptions:
+    """How people can sign in to this team server."""
+    return SignInOptions(
+        choices=[SignInChoice(id=it.id, name=it.name) for it in service.providers.all()],
+        setup_is_open=service.options.setup_is_open(),
+    )
+
+
+@router.get("/sign-in/start", response_class=RedirectResponse, status_code=302)
+def start_sign_in(
+    service: Service,
+    provider: Annotated[str, Query(max_length=64)],
+    challenge: Annotated[str, Query(max_length=43, description="PKCE, S256")],
+    state: Annotated[str, Query(max_length=200)],
+    port: Annotated[int | None, Query(description="where the app listens on 127.0.0.1")] = None,
+    browser: Annotated[str | None, Cookie(alias=COOKIE)] = None,
+) -> Response:
+    """The app opens this address in the browser of the person."""
+    try:
+        begun = service.sign_ins.start(
+            provider, challenge=challenge, app_state=state, port=port, browser=browser
+        )
+    except SecurityError as error:
+        return pages.refused(error)
+    answer = RedirectResponse(begun.url, status_code=302, headers={"cache-control": "no-store"})
+    # The answer of a SAML provider is a form from another site, so the cookie has to be allowed
+    # there. It opens nothing by itself: it only shows that this browser began the sign-in.
+    answer.set_cookie(
+        COOKIE,
+        begun.browser,
+        max_age=int(TIME_TO_SIGN_IN.total_seconds()),
+        path=ROUTES,
+        secure=True,
+        httponly=True,
+        samesite="none",
+    )
+    return answer
+
+
+@router.get("/sign-in/oidc/answer", response_class=RedirectResponse, status_code=303)
+def take_oidc_answer(
+    request: Request,
+    service: Service,
+    browser: Annotated[str | None, Cookie(alias=COOKIE)] = None,
+) -> Response:
+    """The provider sends the browser here. It goes on to the app with a code."""
+    form = dict(request.query_params)
+    try:
+        done = service.sign_ins.answer("oidc", form.get("state"), browser, form)
+    except SecurityError as error:
+        return pages.refused(error)
+    return _back_to_app(done)
+
+
+@router.post(
+    "/sign-in/saml/answer",
+    response_class=RedirectResponse,
+    status_code=303,
+    openapi_extra=leaves("security.signed_in", "security.sign_in_refused"),
+)
+def take_saml_answer(
+    service: Service,
+    answer: Annotated[str, Form(alias="SAMLResponse", max_length=2_000_000)],
+    state: Annotated[str | None, Form(alias="RelayState", max_length=200)] = None,
+    browser: Annotated[str | None, Cookie(alias=COOKIE)] = None,
+) -> Response:
+    """The provider lets the browser send its signed answer here."""
+    try:
+        done = service.sign_ins.answer("saml", state, browser, {"SAMLResponse": answer})
+    except SecurityError as error:
+        return pages.refused(error)
+    return _back_to_app(done)
+
+
+def _back_to_app(done: Done) -> Response:
+    if done.port is None:
+        return pages.with_code(done.name, done.code)
+    # Both parts are made of letters, digits, “-” and “_”, so nothing has to be encoded.
+    return RedirectResponse(
+        f"http://127.0.0.1:{done.port}/signed-in?code={done.code}&state={done.app_state}",
+        status_code=303,
+        headers={"cache-control": "no-store", "referrer-policy": "no-referrer"},
+    )
+
+
+@router.get("/sign-in/saml/metadata", response_class=Response)
+def get_saml_metadata(service: Service) -> Response:
+    """For the provider: the name and the address of this server."""
+    return Response(service.providers.our_metadata(), media_type="application/samlmetadata+xml")
+
+
+@router.post("/sign-in/exchange", openapi_extra=leaves("security.signed_in"))
+def exchange_sign_in_code(service: Service, body: SignInCode) -> NewSessionView:
+    """The app gives the code and its own secret, and gets a session. Works once."""
+    opened = service.sign_ins.exchange(
+        body.code.get_secret_value().strip(), body.verifier.get_secret_value(), body.device
+    )
+    return NewSessionView(
+        token=opened.token,
+        ends_at=opened.ends_at,
+        person_id=opened.actor.id,
+        name=opened.actor.name,
+    )
+
+
+# -- my session ------------------------------------------------------------------------------ #
+
+
+class GrantView(ContractModel):
+    role: Role
+    project_id: Id | None
+    """None means every project."""
+
+    @classmethod
+    def of(cls, grant: Grant) -> Self:
+        return cls(role=grant.role, project_id=grant.project_id or None)
+
+
+class SessionView(ContractModel):
+    id: Id
+    device: str
+    started_at: UtcDatetime
+    used_at: UtcDatetime
+    ends_at: UtcDatetime
+    is_this_one: bool
+
+    @classmethod
+    def of(cls, session: OpenSession, this: str | None) -> Self:
+        return cls(
+            id=session.id,
+            device=session.device,
+            started_at=session.started_at,
+            used_at=session.used_at,
+            ends_at=session.ends_at,
+            is_this_one=session.id == this,
+        )
+
+
+class Me(ContractModel):
+    person_id: Id
+    name: str
+    grants: list[GrantView]
+    ends_at: UtcDatetime | None
+
+
+@router.get("/session")
+def get_my_session(_service: Service, me: SignedIn) -> Me:
+    """Who is signed in, with which roles, and until when."""
+    return Me(
+        person_id=me.actor.id,
+        name=me.actor.name,
+        grants=[GrantView.of(it) for it in me.grants],
+        ends_at=me.ends_at,
+    )
+
+
+@router.delete("/session", status_code=204, openapi_extra=leaves("security.signed_out"))
+def sign_out(service: Service, me: SignedIn) -> None:
+    """End this session. The others of the same person go on."""
+    assert me.session_id is not None
+    service.sessions.end(me.session_id)
+
+
+@router.get("/sessions")
+def list_my_sessions(service: Service, me: SignedIn) -> list[SessionView]:
+    """Every place where this person is signed in, the newest first."""
+    return [SessionView.of(it, me.session_id) for it in service.sessions.of(me.actor.id)]
+
+
+@router.delete("/sessions", status_code=204, openapi_extra=leaves("security.signed_out_everywhere"))
+def sign_out_everywhere(service: Service, me: SignedIn) -> None:
+    """End every session of this person, also this one."""
+    service.sessions.end_all(me.actor.id)
+
+
+# -- settings of the login --------------------------------------------------------------------- #
+
+
+class CertificateView(ContractModel):
+    fingerprint: str
+    ends_at: UtcDatetime
+
+
+class ProviderView(ContractModel):
+    id: Id
+    kind: Literal["oidc", "saml"]
+    name: str
+    address: str
+    """What the provider calls itself."""
+    client_id: str | None
+    groups_from: str
+    certificates: list[CertificateView]
+    ends_soon_at: UtcDatetime | None
+    """The login stops working then, unless somebody adds the next certificate."""
+
+    @classmethod
+    def of(cls, known: KnownProvider, service: IdentityService) -> Self:
+        settings, certificates = known.settings, service.providers.certificates(known)
+        if isinstance(settings, OidcSettings):
+            address, client_id, groups = settings.issuer, settings.client_id, settings.groups_claim
+        else:
+            address, client_id, groups = settings.entity_id, None, settings.groups_attribute
+        return cls(
+            id=known.id,
+            kind=known.kind,
+            name=known.name,
+            address=address,
+            client_id=client_id,
+            groups_from=groups,
+            certificates=[
+                CertificateView(fingerprint=it.fingerprint, ends_at=it.ends_at)
+                for it in certificates
+            ],
+            ends_soon_at=ending_soon(certificates, service.now()),
+        )
+
+
+class RoleRuleView(ContractModel):
+    id: Id
+    provider_id: Id
+    group: str
+    role: Role
+    project_id: Id | None
+
+    @classmethod
+    def of(cls, rule: RoleRule) -> Self:
+        return cls(
+            id=rule.id,
+            provider_id=rule.provider_id,
+            group=rule.group,
+            role=rule.role,
+            project_id=rule.project_id or None,
+        )
+
+
+class LimitsView(ContractModel):
+    longest_minutes: int
+    idle_minutes: int
+
+
+class IdentityView(ContractModel):
+    address: str | None
+    answer_addresses: list[str]
+    """What an admin enters at the provider."""
+    limits: LimitsView
+    setup_is_open: bool
+    providers: list[ProviderView]
+    role_rules: list[RoleRuleView]
+
+
+class ServerAddress(ContractModel):
+    address: Text
+
+
+class NewOidcProvider(ContractModel):
+    name: Text
+    issuer: Annotated[str, Field(pattern=r"^https://", max_length=500)]
+    client_id: Text
+    client_secret: SecretStr | None = None
+    """Empty for a public client, which has only PKCE."""
+    scopes: Text = SCOPES
+    groups_claim: Text = "groups"
+    subject_claim: Text = "sub"
+    internal: bool = False
+    """The provider is in the company's own network."""
+
+
+class NewSamlProvider(ContractModel):
+    name: Text
+    metadata: Annotated[str, Field(max_length=1_000_000)]
+    """The metadata file of the provider."""
+    groups_attribute: Text = "groups"
+    name_attribute: Text = "name"
+    email_attribute: Text = "email"
+
+
+class NewCertificate(ContractModel):
+    certificate: Annotated[str, Field(max_length=20_000)]
+
+
+class NewClientSecret(ContractModel):
+    client_secret: SecretStr
+
+
+class NewRoleRule(ContractModel):
+    provider_id: Id
+    group: Text
+    role: Role
+    project_id: Id | None = None
+
+
+@router.get("/identity")
+def get_identity_settings(service: Service) -> IdentityView:
+    """Everything about the sign-in: providers, roles of groups, and limits."""
+    limits, address = service.options.limits(), service.options.address()
+    return IdentityView(
+        address=address,
+        answer_addresses=answer_addresses(address) if address else [],
+        limits=LimitsView(
+            longest_minutes=_minutes(limits.longest), idle_minutes=_minutes(limits.idle)
+        ),
+        setup_is_open=service.options.setup_is_open(),
+        providers=[ProviderView.of(it, service) for it in service.providers.all()],
+        role_rules=[RoleRuleView.of(it) for it in service.rules.all()],
+    )
+
+
+def _minutes(time: timedelta) -> int:
+    return int(time.total_seconds() // 60)
+
+
+@router.put("/identity/address", openapi_extra=leaves("security.server_address_changed"))
+def set_server_address(service: Service, body: ServerAddress) -> ServerAddress:
+    """The address that people type. The providers send their answers there."""
+    return ServerAddress(address=service.options.set_address(body.address))
+
+
+@router.put(
+    "/identity/limits", status_code=204, openapi_extra=leaves("security.session_limits_changed")
+)
+def set_session_limits(service: Service, body: LimitsView) -> None:
+    """How long new sessions last, and how long any session goes on without use."""
+    service.options.set_limits(
+        Limits(
+            longest=timedelta(minutes=body.longest_minutes),
+            idle=timedelta(minutes=body.idle_minutes),
+        )
+    )
+
+
+@router.post(
+    "/identity/providers/oidc", status_code=201, openapi_extra=leaves("security.provider_added")
+)
+def add_oidc_provider(service: Service, body: NewOidcProvider) -> ProviderView:
+    """Ask an OIDC provider for its description, and save it when it fits."""
+    secret = body.client_secret.get_secret_value() if body.client_secret else None
+    settings = OidcSettings(
+        issuer=body.issuer,
+        client_id=body.client_id,
+        scopes=body.scopes,
+        groups_claim=body.groups_claim,
+        subject_claim=body.subject_claim,
+        internal=body.internal,
+    )
+    return _view(service, service.providers.add_oidc(body.name, settings, secret or None))
+
+
+@router.post(
+    "/identity/providers/saml", status_code=201, openapi_extra=leaves("security.provider_added")
+)
+def add_saml_provider(service: Service, body: NewSamlProvider) -> ProviderView:
+    """Read the metadata of a SAML provider, and save its address and certificates."""
+    settings = replace(
+        read_metadata(body.metadata),
+        groups_attribute=body.groups_attribute,
+        name_attribute=body.name_attribute,
+        email_attribute=body.email_attribute,
+    )
+    return _view(service, service.providers.add_saml(body.name, settings))
+
+
+def _view(service: IdentityService, provider_id: str) -> ProviderView:
+    return ProviderView.of(service.providers.get(provider_id), service)
+
+
+@router.post(
+    "/identity/providers/{provider_id}/check",
+    openapi_extra=leaves("security.address_allowed", "security.address_taken_back"),
+)
+def check_provider(service: Service, provider_id: Id) -> ProviderView:
+    """Ask the provider for its description again. An error says why nobody can sign in."""
+    service.providers.check(provider_id)
+    return _view(service, provider_id)
+
+
+@router.put(
+    "/identity/providers/{provider_id}/client-secret",
+    status_code=204,
+    openapi_extra=leaves("security.secret_saved"),
+)
+def set_client_secret(service: Service, provider_id: Id, body: NewClientSecret) -> None:
+    """Replace the client secret of an OIDC provider."""
+    service.providers.set_client_secret(provider_id, body.client_secret.get_secret_value())
+
+
+@router.post(
+    "/identity/providers/{provider_id}/certificates",
+    status_code=201,
+    openapi_extra=leaves("security.provider_changed"),
+)
+def add_certificate(service: Service, provider_id: Id, body: NewCertificate) -> ProviderView:
+    """Accept a second certificate, so that the provider can change it without a break."""
+    service.providers.add_certificate(provider_id, body.certificate)
+    return _view(service, provider_id)
+
+
+@router.delete(
+    "/identity/providers/{provider_id}/certificates/{fingerprint}",
+    openapi_extra=leaves("security.provider_changed"),
+)
+def remove_certificate(service: Service, provider_id: Id, fingerprint: str) -> ProviderView:
+    """Stop accepting a certificate. The last one stays."""
+    service.providers.remove_certificate(provider_id, fingerprint)
+    return _view(service, provider_id)
+
+
+@router.delete(
+    "/identity/providers/{provider_id}",
+    status_code=204,
+    openapi_extra=leaves("security.provider_removed"),
+)
+def remove_provider(service: Service, provider_id: Id) -> None:
+    """Signs out everybody who came through this provider."""
+    service.providers.remove(provider_id)
+
+
+@router.post(
+    "/identity/role-rules", status_code=201, openapi_extra=leaves("security.role_rule_added")
+)
+def add_role_rule(service: Service, body: NewRoleRule) -> RoleRuleView:
+    """Give everybody in a group of the provider a role, for one project or for all."""
+    service.providers.get(body.provider_id)
+    return RoleRuleView.of(
+        service.rules.add(
+            provider_id=body.provider_id,
+            group=body.group.strip(),
+            role=body.role,
+            project_id=body.project_id or "",
+        )
+    )
+
+
+@router.delete(
+    "/identity/role-rules/{rule_id}",
+    status_code=204,
+    openapi_extra=leaves("security.role_rule_removed"),
+)
+def remove_role_rule(service: Service, rule_id: Id) -> None:
+    """Take a role away from a group. It counts from the next request on."""
+    service.rules.remove(rule_id, may_be_last=service.options.setup_is_open())

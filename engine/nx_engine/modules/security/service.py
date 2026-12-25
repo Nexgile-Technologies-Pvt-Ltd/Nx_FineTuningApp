@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
+
+from starlette.types import ASGIApp
 
 from nx_engine.contracts.security import (
     Audit,
     Egress,
     EncryptionMissingError,
+    Identity,
     Secrets,
     Security,
     SecurityError,
@@ -24,6 +28,8 @@ from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
 from nx_engine.modules.security.encryption.workspace import Files, Unlocked, WorkspaceKeeper
+from nx_engine.modules.security.identity import gate, who
+from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.models import Sessions, SettingRow
 from nx_engine.modules.security.scanner.service import FileScanner
 from nx_engine.modules.security.secret_store.base import OsStore
@@ -52,7 +58,7 @@ class SecurityService:
         files: Files | None = None,
     ) -> None:
         self.workspace_id = _workspace_id(sessions)
-        self.audit = AuditService(sessions)
+        self.audit = AuditService(sessions, who.current)
         self.egress = EgressService(sessions=sessions, audit=self.audit)
         self.secrets = SecretService(
             workspace_id=self.workspace_id,
@@ -64,6 +70,7 @@ class SecurityService:
         self.last_seen = LastSeen(
             notes_folder / "activity-log-last-seen.json", self.workspace_id, self.audit
         )
+        self.identity = IdentityService(sessions, self.audit, self.secrets, self.egress)
         self._files = files
         self.scanner = FileScanner(self.audit)
 
@@ -90,7 +97,8 @@ REQUIRED = True
 
 
 def create(contract: type[Any] = Security) -> Any:
-    """Return the implementation of `contract`: `Security`, `Audit`, `Secrets` or `Egress`.
+    """Return the implementation of `contract`: `Security`, `Audit`, `Secrets`, `Egress` or
+    `Identity`.
 
     All of them belong to one service, because a secret "for this session" lives in it."""
     service = for_workspace()
@@ -98,8 +106,16 @@ def create(contract: type[Any] = Security) -> Any:
         Audit: service.audit,
         Secrets: service.secrets,
         Egress: service.egress,
+        Identity: service.identity,
     }
     return parts.get(contract, service)
+
+
+class Gate(gate.Gate):
+    """The core puts this in front of the whole app of the team server."""
+
+    def __init__(self, app: ASGIApp, *, always_open: Collection[str] = ()) -> None:
+        super().__init__(app, identity=lambda: for_workspace().identity, always_open=always_open)
 
 
 def unlock_database(folder: Path, *, damaged: bool = False) -> Unlocked:

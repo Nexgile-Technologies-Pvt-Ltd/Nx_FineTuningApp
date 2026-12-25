@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -48,6 +48,8 @@ _log = logging.getLogger(__name__)
 
 FORMAT = "nx-audit-1"
 """The first thing in each digest. A new way to write entries gets a new name."""
+FORMAT_WITH_ID = "nx-audit-2"
+"""For the entries of the team server, which also have the ID of the person."""
 FIRST_PREVIOUS = "0" * 64
 MAX_PAGE = 200
 _BATCH = 1000
@@ -57,8 +59,11 @@ _head = cast(sa.Table, AuditHeadRow.__table__)
 
 
 class AuditService:
-    def __init__(self, sessions: Sessions) -> None:
+    def __init__(
+        self, sessions: Sessions, who_is_acting: Callable[[], Actor] = lambda: LOCAL_USER
+    ) -> None:
         self._sessions = sessions
+        self._who_is_acting = who_is_acting
         self._lock = threading.Lock()
         self._missed = 0
         self._missed_since: datetime | None = None
@@ -80,11 +85,13 @@ class AuditService:
     ) -> AuditEntry:
         checked = check_details(action, details)
         check_object(object_type, object_id)
+        actor = actor or self._who_is_acting()
         new = {
             "id": new_id(),
             "at": utc_now(),
-            "actor_kind": (actor or LOCAL_USER).kind.value,
-            "actor_name": (actor or LOCAL_USER).name[:200],
+            "actor_kind": actor.kind.value,
+            "actor_name": actor.name[:200],
+            "actor_id": actor.id or None,
             "action": action,
             "category": category.value,
             "object_type": object_type,
@@ -222,6 +229,8 @@ def digest_of(entry: Any, number: int, previous: str) -> str:
         entry["object_type"], entry["object_id"], entry["project_id"], entry["result"],
         entry["details"], previous,
     ]  # fmt: skip
+    if entry["actor_id"] is not None:
+        fields = [FORMAT_WITH_ID, *fields[1:], entry["actor_id"]]
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -249,6 +258,7 @@ def _reads_missed(count: int, since: datetime | None) -> dict[str, Any]:
         "at": utc_now(),
         "actor_kind": THE_APP.kind.value,
         "actor_name": THE_APP.name,
+        "actor_id": None,
         "action": "security.reads_not_recorded",
         "category": AuditCategory.SYSTEM.value,
         "object_type": "activity_log",
@@ -289,7 +299,7 @@ def _select(wanted: AuditFilter) -> sa.Select[AuditRow]:
         text = wanted.text.strip()
         columns = (
             AuditRow.action, AuditRow.object_type, AuditRow.object_id, AuditRow.details,
-            AuditRow.actor_name,
+            AuditRow.actor_name, AuditRow.actor_id,
         )  # fmt: skip
         query = query.where(
             sa.or_(*(column.icontains(text, autoescape=True) for column in columns))
@@ -328,7 +338,7 @@ def _entry(row: AuditRow) -> AuditEntry:
         number=row.number,
         id=row.id,
         at=row.at,
-        actor=Actor(kind=ActorKind(row.actor_kind), name=row.actor_name),
+        actor=Actor(kind=ActorKind(row.actor_kind), name=row.actor_name, id=row.actor_id or ""),
         action=row.action,
         category=AuditCategory(row.category),
         object_type=row.object_type,
