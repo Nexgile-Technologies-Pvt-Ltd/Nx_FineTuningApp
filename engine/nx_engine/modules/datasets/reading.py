@@ -170,7 +170,7 @@ def records(file: BinaryIO, layout: Layout) -> Iterator[Record]:
         file,
         encoding,
         # Bytes that are no text stay visible: `_BROKEN` finds them later.
-        errors="replace" if encoding.startswith(("utf-16", "utf-32")) else "surrogateescape",
+        errors=_MARK,
         newline="" if layout.container is Container.CSV else "\n",
     )
     try:
@@ -187,7 +187,11 @@ def records(file: BinaryIO, layout: Layout) -> Iterator[Record]:
             text.detach()
 
 
-_BROKEN = re.compile("[\udc80-\udcff\ufffd]")
+# Bytes that are no text become a character that no text can have. The usual sign for them,
+# U+FFFD, will not do: a text can really have it, for example after another program put it there.
+_MARK = "nx_engine.datasets.no_text"
+codecs.register_error(_MARK, lambda error: ("\udc80", getattr(error, "end", 0)))
+_BROKEN = re.compile("[\ud800-\udfff]")
 _NOT_TEXT = "It has bytes that are no text in this encoding."
 
 

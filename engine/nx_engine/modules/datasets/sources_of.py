@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from itertools import batched
 
 from nx_engine.contracts.curation import Chunk
-from nx_engine.contracts.datasets import Citation, TeacherRecord
+from nx_engine.contracts.datasets import Citation, DatasetRow, NewRow, TeacherRecord
 from nx_engine.contracts.llm import Provenance
 from nx_engine.contracts.sources import Document, DocumentFilter, Sources
 
@@ -48,3 +48,9 @@ def teacher_of(provenance: Provenance) -> TeacherRecord:
         terms_name=provenance.terms_name,
         approval_id=provenance.approval_id,
     )
+
+
+def models_of(row: NewRow | DatasetRow) -> list[TeacherRecord]:
+    """The models that wrote a part of a row. The worse answer of a pair can have its own."""
+    worse = None if row.preference is None else row.preference.rejected_teacher
+    return [teacher for teacher in (row.teacher, worse) if teacher is not None]

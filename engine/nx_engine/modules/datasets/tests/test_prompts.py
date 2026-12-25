@@ -6,6 +6,7 @@ import hashlib
 import json
 
 import pytest
+from nx_engine.contracts.datasets import Mistake
 from nx_engine.fakes.curation import make_chunk
 from nx_engine.modules.datasets import prompts
 from nx_engine.modules.datasets.prompts import QuestionKind, fenced
@@ -19,6 +20,8 @@ CHUNK = make_chunk(
 PINNED = {
     "pairs-1": "9b9ff692ef990f7b",
     "support-1": "4cf80cb0926e1462",
+    "worse-1": "9f835ad10f22a059",
+    "pair-check-1": "30ca8b6f568eb5fb",
 }
 
 
@@ -36,6 +39,14 @@ def current() -> dict[str, str]:
         prompts.SUPPORT_VERSION: digest(
             prompts.support_messages("A question?", "An answer.", ["A passage."]),
             prompts.support_schema(),
+        ),
+        prompts.WORSE_VERSION: digest(
+            prompts.worse_messages("A question?", "An answer.", ["A passage."], tuple(Mistake), 2),
+            prompts.worse_schema(tuple(Mistake)),
+        ),
+        prompts.PAIR_CHECK_VERSION: digest(
+            prompts.pair_check_messages("A question?", "One.", "Two.", ["A passage."]),
+            prompts.pair_check_schema(),
         ),
     }
 

@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import astuple
 from datetime import datetime
+from itertools import batched
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, Row, Select, func, insert, select, update
@@ -16,7 +17,10 @@ from nx_engine.contracts.datasets import (
     CheckResult,
     Citation,
     DatasetRow,
+    Message,
+    Mistake,
     NewRow,
+    Preference,
     ReviewState,
     RowKind,
     RowOrigin,
@@ -32,13 +36,16 @@ from nx_engine.modules.datasets.models import (
     CounterRecord,
     MemberRecord,
     PassageRow,
+    PreferenceRecord,
     RowPassage,
     RowRecord,
     SketchRecord,
+    SupportRecord,
     TeacherRow,
     TextKeyRecord,
     VersionRecord,
 )
+from nx_engine.modules.datasets.sources_of import models_of
 
 BATCH = 1_000
 # A row whose text nobody has looked at yet.
@@ -112,12 +119,20 @@ def write_rows(
     row_keys: Sequence[int] | None = None,
     previous: Sequence[int] | None = None,
     import_key: int | None = None,
+    written_at: datetime | None = None,
 ) -> list[tuple[int, int]]:
-    """Store the text of rows. Returns `(rev, row_key)` for each. Adds them to no version."""
+    """Store the text of rows. Returns `(rev, row_key)` for each. Adds them to no version.
+
+    `written_at` says when a person wrote them, when that was not just now.
+    """
     if not rows:
         return []
-    teachers = {_fingerprint(astuple(r.teacher)): r.teacher for r in rows if r.teacher is not None}
+    teachers = {_fingerprint(astuple(t)): t for row in rows for t in models_of(row)}
     teacher_keys = _keys(session, TeacherRow, {f: _teacher_values(t) for f, t in teachers.items()})
+
+    def key_of(teacher: TeacherRecord | None) -> int | None:
+        return None if teacher is None else teacher_keys[_fingerprint(astuple(teacher))]
+
     citations = {_fingerprint(astuple(c)): c for r in rows for c in r.citations}
     passage_keys: dict[str, int] = {}
     items = [(f, _citation_values(c)) for f, c in citations.items()]
@@ -147,11 +162,9 @@ def write_rows(
                 "origin": row.origin.value,
                 "purpose": row.purpose.value,
                 "synthetic": row.synthetic,
-                "teacher_key": None
-                if row.teacher is None
-                else teacher_keys[_fingerprint(astuple(row.teacher))],
+                "teacher_key": key_of(row.teacher),
                 "written_by": row.written_by,
-                "written_at": None if row.written_by is None else now,
+                "written_at": None if row.written_by is None else written_at or now,
                 "previous_rev": None if previous is None else previous[index],
                 "import_key": import_key,
                 "created_at": now,
@@ -165,7 +178,28 @@ def write_rows(
     _write_marks(session, first, rows)
     if links:
         session.execute(insert(RowPassage), links)
+    reasons = []
+    for (rev, _), row in zip(out, rows, strict=True):
+        if row.kind is RowKind.PREFERENCE:
+            said = row.preference or Preference()
+            reasons.append(
+                {
+                    "rev": rev,
+                    "prompt_key": prompt_key(row.messages),
+                    "reason": said.reason,
+                    "mistake": said.mistake,
+                    "harmful": said.harmful,
+                    "rejected_teacher_key": key_of(said.rejected_teacher),
+                }
+            )
+    if reasons:
+        session.execute(insert(PreferenceRecord), reasons)
     return out
+
+
+def prompt_key(messages: Sequence[Message]) -> bytes:
+    """The same for each row that asks the same after the same conversation."""
+    return similar.text_key("\n".join(f"{m.role} {m.content}" for m in messages))
 
 
 def _write_marks(session: Session, first: int, rows: Sequence[NewRow]) -> None:
@@ -292,13 +326,28 @@ def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
             citations.setdefault(rev, []).append(
                 Citation(**{name: getattr(passage, name) for name in Citation.__slots__})
             )
-    keys = {f.teacher_key for f in found if f.teacher_key is not None}
+    said = _said(session, [f for f in found if f.kind == RowKind.PREFERENCE])
+    keys = {f.teacher_key for f in found} | {p.rejected_teacher_key for p, _ in said.values()}
+    keys.discard(None)
     teachers = {
         t.key: teacher(t)
         for t in (
             session.scalars(select(TeacherRow).where(TeacherRow.key.in_(keys))) if keys else ()
         )
     }
+
+    def preference(rev: int) -> Preference:
+        if rev not in said:
+            return Preference()
+        stored, harmful = said[rev]
+        key = stored.rejected_teacher_key
+        return Preference(
+            reason=stored.reason,
+            mistake=None if stored.mistake is None else Mistake(stored.mistake),
+            harmful=harmful,
+            rejected_teacher=None if key is None else teachers[key],
+        )
+
     return [
         DatasetRow(
             row_id=f.row_id,
@@ -320,9 +369,34 @@ def load(session: Session, found: Sequence[Row[Any]]) -> list[DatasetRow]:
             check=CheckResult(f.check),
             review=ReviewState(f.review),
             content_digest=f.digest,
+            preference=preference(f.rev) if f.kind == RowKind.PREFERENCE else None,
         )
         for f in found
     ]
+
+
+def _said(session: Session, found: Sequence[Row[Any]]) -> dict[int, tuple[PreferenceRecord, bool]]:
+    """What the preference rows have besides their answers, and whether the worse one is harmful.
+
+    That can come with the row, or from the last check of it.
+    """
+    out: dict[int, tuple[PreferenceRecord, bool]] = {}
+    for part in batched(found, BATCH):
+        checks = [f.support_key for f in part if f.support_key is not None]
+        marked = set(
+            session.scalars(
+                select(SupportRecord.rev).where(
+                    SupportRecord.key.in_(checks), SupportRecord.harmful
+                )
+            )
+            if checks
+            else ()
+        )
+        for stored in session.scalars(
+            select(PreferenceRecord).where(PreferenceRecord.rev.in_([f.rev for f in part]))
+        ):
+            out[stored.rev] = stored, stored.harmful or stored.rev in marked
+    return out
 
 
 def digests(session: Session, version_key: int) -> Iterator[tuple[str, str]]:

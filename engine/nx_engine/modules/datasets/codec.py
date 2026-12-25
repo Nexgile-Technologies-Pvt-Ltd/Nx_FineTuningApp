@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -49,6 +50,23 @@ def decode(text: str | None) -> tuple[Message, ...]:
         )
         for m in json.loads(text)
     )
+
+
+_HALF = re.compile("[\ud800-\udfff]")
+
+
+def mended(value: Any) -> Any:
+    """The same text, or the same JSON data, with U+FFFD for each half of a character.
+
+    JSON can hold such halves, and a text column cannot. Messages do not need this, see `encode`.
+    """
+    if isinstance(value, str):
+        return value if value.isascii() else _HALF.sub("\ufffd", value)
+    if isinstance(value, list | tuple):
+        return [mended(item) for item in value]
+    if isinstance(value, dict):
+        return {name: mended(item) for name, item in value.items()}
+    return value
 
 
 def questions(messages: Sequence[Message]) -> list[str]:

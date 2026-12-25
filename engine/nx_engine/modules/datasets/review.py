@@ -44,6 +44,7 @@ from nx_engine.modules.datasets.models import (
     VersionRecord,
 )
 from nx_engine.modules.datasets.shares import Counted, Share, simple, together, weighted
+from nx_engine.modules.datasets.support import BY_CHECK, NOT_BETTER
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
@@ -449,8 +450,12 @@ class Reviews:
         messages: tuple[Message, ...] | None = None,
         chosen: tuple[Message, ...] | None = None,
         rejected: tuple[Message, ...] | None = None,
+        reason: str | None = None,
     ) -> Hint | None:
-        """Store what a person decided about a row, and do it."""
+        """Store what a person decided about a row, and do it.
+
+        `reason` says why the better answer of an edited pair is better.
+        """
         self._datasets.require_visible(row_id)
         has_text = (messages, chosen, rejected) != (None, None, None)
         if has_text != (said.decision is ReviewDecision.EDIT):
@@ -466,12 +471,21 @@ class Reviews:
                 session, scope, 1, PROPOSED, _APP
             )
             self._require_reason(said, len(json.loads(rubric.points)))
-            rev = before.rev
+            rev, left_out = before.rev, before.left_out
             if said.decision is ReviewDecision.EDIT:
                 self._datasets.write_edit(
-                    session, version, dataset, before, messages, chosen, rejected, None
+                    session,
+                    version,
+                    before,
+                    messages=messages,
+                    chosen=chosen,
+                    rejected=rejected,
+                    reason=reason,
                 )
-                rev = self._datasets.member(session, version.key, row_id).rev
+                edited = self._datasets.member(session, version.key, row_id)
+                rev = edited.rev
+                # Two answers that say the same stay out, also when a reviewer wrote them.
+                left_out = NOT_BETTER if edited.left_out == NOT_BETTER else None
                 if rev == before.rev:
                     raise ReasonMissingError(
                         "The text is the same as before.",
@@ -495,10 +509,9 @@ class Reviews:
             if said.decision is ReviewDecision.ACCEPT and before.review == ReviewState.EDITED.value:
                 # The row was not good as it was written, and that stays true.
                 state = ReviewState.EDITED
-            left_out = before.left_out
             if said.decision is ReviewDecision.REJECT:
                 left_out = REJECTED
-            elif left_out == REJECTED or said.decision is ReviewDecision.EDIT:
+            elif left_out == REJECTED:
                 left_out = None
             m = MemberRecord
             session.execute(
@@ -616,7 +629,7 @@ class Reviews:
                 edited_waiting=self._edited(
                     session, version, m.left_out.is_(None), m.check == "not_checked"
                 ),
-                edited_rejected=self._edited(session, version, m.left_out == "not_supported"),
+                edited_rejected=self._edited(session, version, m.left_out.in_(BY_CHECK)),
                 seconds=sum(t for _, t in decided.values()) / count if count else None,
                 hint=self._hint(session, version.key, self._datasets.user()),
             )

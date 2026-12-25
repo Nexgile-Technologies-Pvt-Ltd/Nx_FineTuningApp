@@ -6,10 +6,6 @@ import {
   CheckboxField,
   EmptyState,
   ErrorState,
-  formatDuration,
-  formatMoney,
-  formatNumber,
-  KeyValueList,
   Load,
   Notice,
   NumberField,
@@ -27,42 +23,11 @@ import {
   useAction,
   type Version,
 } from './api';
+import { Estimate } from './Estimate';
 import { messageText, QUESTION_KINDS } from './labels';
 import { type ChosenModel, ModelField } from './ModelField';
 
-/** What a few calls say about the whole run. */
-export function Estimate({ preview }: { preview: Preview }) {
-  const counted = preview.pairs_expected !== null;
-  return (
-    <>
-      <KeyValueList
-        items={[
-          { label: 'Passages', value: formatNumber(preview.passages_in_all) },
-          { label: 'Rows, about', value: formatNumber(preview.pairs_expected) },
-          { label: 'Tokens to the model, about', value: formatNumber(preview.input_tokens) },
-          { label: 'Tokens from the model, about', value: formatNumber(preview.output_tokens) },
-          {
-            label: 'Cost, about',
-            value: formatMoney(preview.cost_micros, preview.currency ?? 'USD'),
-          },
-          { label: 'Time, at most about', value: formatDuration(preview.seconds) },
-        ]}
-      />
-      <p>
-        {counted
-          ? 'Counted up from the passages below. Longer passages cost more, so the end can differ.'
-          : 'No passage worked, so there is nothing to count from.'}
-      </p>
-      {preview.warnings.map((warning) => (
-        <Notice key={warning} tone="warn">
-          {warning}
-        </Notice>
-      ))}
-    </>
-  );
-}
-
-export function PreviewPassages({ preview }: { preview: Preview }) {
+function PreviewPassages({ preview }: { preview: Preview }) {
   return (
     <ol className="ds-trail" aria-label="Passages of the preview">
       {preview.passages.map((passage) => (
@@ -245,13 +210,17 @@ function Settings(props: {
           }
         >
           {preview
-            ? `Write rows for ${plural(preview.passages_in_all, 'passage', 'passages')}`
+            ? `Write rows for ${plural(preview.estimate.steps, 'passage', 'passages')}`
             : 'Write rows'}
         </Button>
       </div>
       {preview && (
         <section className="nx-stack" aria-label="Preview">
-          <Estimate preview={preview} />
+          <Estimate
+            estimate={preview.estimate}
+            steps={{ title: 'Passages', one: 'passage', many: 'passages' }}
+            warnings={preview.warnings}
+          />
           <PreviewPassages preview={preview} />
         </section>
       )}

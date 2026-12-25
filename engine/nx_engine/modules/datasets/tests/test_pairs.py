@@ -357,10 +357,10 @@ def test_the_preview_shows_five_passages_and_counts_up_to_all(world: World) -> N
     preview = world.service.pairs.preview(version, SETTINGS)
     assert len(preview.passages) == 5
     assert len({p.chunk.document_id for p in preview.passages}) == 5
-    assert (preview.passages_in_all, preview.pairs_expected) == (100, 200)
-    assert preview.input_tokens is not None
-    assert preview.input_tokens > 100 * 50
-    assert preview.cost_micros is not None
+    assert (preview.estimate.steps, preview.estimate.rows) == (100, 200)
+    assert preview.estimate.input_tokens is not None
+    assert preview.estimate.input_tokens > 100 * 50
+    assert preview.estimate.cost_micros is not None
     assert rows(world, version) == []
     assert len(world.llm.calls) == 5
 
@@ -369,7 +369,11 @@ def test_a_preview_without_one_good_answer_gives_no_numbers(world: World) -> Non
     fill(world, TEXTS)
     world.llm.next_results(*[ResultStatus.ERROR] * 5)
     preview = world.service.pairs.preview(draft(world), SETTINGS)
-    assert (preview.pairs_expected, preview.cost_micros, preview.seconds) == (None, None, None)
+    assert (preview.estimate.rows, preview.estimate.cost_micros, preview.estimate.seconds) == (
+        None,
+        None,
+        None,
+    )
     assert all(p.failure for p in preview.passages)
 
 

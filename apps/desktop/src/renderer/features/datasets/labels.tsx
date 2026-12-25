@@ -5,6 +5,7 @@ import type {
   ExportFormat,
   FilePreview,
   Message,
+  Mistake,
   QuestionKind,
   Row,
   Run,
@@ -42,6 +43,17 @@ export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; tit
     title: 'This row was rejected, because no passage supports it',
   },
   rejected: { state: 'Rejected', title: 'A reviewer rejected this row' },
+  not_better: {
+    state: 'Not better',
+    title: 'This pair was rejected, because its better answer is not better',
+  },
+  prompt_limit: { state: 'Over the limit', title: 'The same question has enough pairs already' },
+};
+
+export const MISTAKE: Record<Mistake, string> = {
+  missing_step: 'A step or a condition is missing',
+  wrong_fact: 'A fact is wrong, such as an amount or a name',
+  wrong_rule: 'A rule is applied in the wrong way',
 };
 
 export const FLAG: Record<NonNullable<Row['flag']>, string> = {
@@ -166,7 +178,8 @@ export const QUESTION_KINDS: Record<QuestionKind, string> = {
 
 export const RUN_KIND: Record<Run['kind'], string> = {
   pairs: 'Questions and answers from passages',
-  support: 'Check of the answers against their passages',
+  support: 'Check of the answers',
+  worse_answers: 'Worse answers for good ones',
 };
 
 /** What the steps and the results of a run are called. Without `empty`, a run has no such steps. */
@@ -180,7 +193,13 @@ export const RUN_RESULT: Record<
     made: 'Rows made',
     empty: 'Passages with too little for a question',
   },
-  support: { step: 'row', steps: 'rows', made: 'Rows with support' },
+  support: { step: 'row', steps: 'rows', made: 'Rows that passed' },
+  worse_answers: {
+    step: 'answer',
+    steps: 'answers',
+    made: 'Pairs made',
+    empty: 'Answers that no such mistake fits',
+  },
 };
 
 /** The formats that a record of a file can have. */

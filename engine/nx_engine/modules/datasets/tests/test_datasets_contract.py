@@ -16,8 +16,10 @@ from nx_engine.contracts.datasets import (
     ExportFormat,
     FormatNotPossibleError,
     Message,
+    Mistake,
     NewRow,
     OverlapCause,
+    Preference,
     RowKind,
     RowNotValidError,
     RowOrigin,
@@ -355,3 +357,34 @@ def test_another_module_can_start_the_check_of_answers(make: Callable[[], Datase
     assert sum(after.results.values()) == 1
     assert CheckResult.NOT_CHECKED not in after.results
     assert datasets.get_version(draft.id).row_count == 2
+
+
+def pair(name: str, better: str, worse: str) -> NewRow:
+    return NewRow(
+        kind=RowKind.PREFERENCE,
+        messages=(Message(role="user", content=f"{name}?"),),
+        chosen=(Message(role="assistant", content=better),),
+        rejected=(Message(role="assistant", content=worse),),
+        origin=RowOrigin.PERSON,
+        preference=Preference(reason="Sample reason.", mistake=Mistake.WRONG_FACT),
+    )
+
+
+def test_the_report_on_pairs_counts_and_warns(make: Callable[[], Datasets]) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT, line_id=LINE)
+    assert datasets.preference_report(draft.id).pairs == 0
+    datasets.add_rows(draft.id, [pair("a", "It takes ten days.", "It takes two."), chat("b?")])
+    report = datasets.preference_report(draft.id)
+    assert (report.version_id, report.pairs, report.to_train, report.alike) == (draft.id, 1, 1, 0)
+    assert (report.chosen_length, report.rejected_length) == (15, 11)
+    assert report.longer == pytest.approx(4 / 11)
+    assert report.mistakes == {Mistake.WRONG_FACT: 1}
+    assert report.chosen_by == {RowOrigin.PERSON: 1}
+    assert any("longer" in warning for warning in report.warnings)
+    assert report.problem is not None
+    assert report.next_step
+    (row, _) = datasets.iter_rows(draft.id)
+    assert row.preference == Preference(reason="Sample reason.", mistake=Mistake.WRONG_FACT)
+    with pytest.raises(VersionNotFoundError):
+        datasets.preference_report("01900000-0000-7000-8000-00000000dead")

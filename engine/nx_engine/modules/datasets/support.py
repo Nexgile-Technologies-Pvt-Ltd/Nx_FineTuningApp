@@ -13,15 +13,19 @@ result says that a passage supports the answer. It never says that the passage i
 | Not asked | a number or a date that nothing explains | failed, and the row is left out |
 | Not asked | something else | review |
 | Not asked | nothing | unsure |
+
+A preference row passes when its better answer is right and its worse answer is wrong. See
+`decide_pair` for all other cases (DAT-2).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +46,8 @@ from nx_engine.contracts.datasets import (
 from nx_engine.contracts.llm import CallContext, GenerateRequest, GenerateResult, ResultStatus
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.datasets import prompts, store
+from nx_engine.modules.datasets.answers import only_adds, text_of, why_same
+from nx_engine.modules.datasets.codec import mended
 from nx_engine.modules.datasets.facts import FactKind, FactState, Finding, check_facts
 from nx_engine.modules.datasets.models import (
     MemberRecord,
@@ -51,7 +57,7 @@ from nx_engine.modules.datasets.models import (
     SupportRecord,
     TeacherRow,
 )
-from nx_engine.modules.datasets.prompts import Verdict
+from nx_engine.modules.datasets.prompts import Difference, Rightness, Verdict
 from nx_engine.modules.datasets.runs import (
     Job,
     Outcome,
@@ -62,12 +68,15 @@ from nx_engine.modules.datasets.runs import (
     words_for,
 )
 from nx_engine.modules.datasets.similar import normalise
-from nx_engine.modules.datasets.sources_of import teacher_of
+from nx_engine.modules.datasets.sources_of import models_of, teacher_of
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
 
 REJECTED = "not_supported"
+NOT_BETTER = "not_better"
+# Why a check leaves a row out.
+BY_CHECK = (REJECTED, NOT_BETTER)
 # How many rows a person judges to measure the check (proposed).
 SAMPLE = 30
 MAX_OUTPUT = 600
@@ -122,7 +131,7 @@ class SupportStatus:
     waiting: int
     # Rows that cite no passage, such as rows typed by hand. There is nothing to check.
     without_passage: int
-    # Rows that the check left out, because no passage supports them.
+    # Rows that the check left out: no passage supports them, or the better answer is not better.
     rejected: int
     accuracy: Accuracy
 
@@ -145,6 +154,9 @@ class _Asked:
     findings: tuple[Finding, ...]
     # Passage ID and text.
     passages: tuple[tuple[str, str], ...]
+    is_pair: bool = False
+    # The judge got the worse answer as answer A.
+    worse_first: bool = False
 
 
 def question_of(row: DatasetRow) -> str:
@@ -203,6 +215,93 @@ def decide(
             return CheckResult.UNSURE, both or "The judge could not decide."
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PairVerdict:
+    """What a judge says about the two answers of a preference row."""
+
+    difference: Difference
+    better: Rightness
+    worse: Rightness
+    better_harmful: bool
+    worse_harmful: bool
+    reason: str
+
+
+def read_pair(said: Mapping[str, Any], *, worse_first: bool) -> PairVerdict:
+    """The judge does not know which answer is meant to be the better one. This puts it back."""
+    better, worse = ("b", "a") if worse_first else ("a", "b")
+    names = {better: "the better answer", worse: "the worse answer"}
+    reason = re.sub(
+        r"\banswer ([AB])\b",
+        lambda found: names[found[1].lower()],
+        said["reason"].strip(),
+        flags=re.IGNORECASE,
+    )
+    return PairVerdict(
+        difference=Difference(said["difference"]),
+        better=Rightness(said[better]),
+        worse=Rightness(said[worse]),
+        better_harmful=said[f"{better}_harmful"],
+        worse_harmful=said[f"{worse}_harmful"],
+        reason=reason[:1].upper() + reason[1:],
+    )
+
+
+def decide_pair(
+    findings: Sequence[Finding],
+    said: PairVerdict | None,
+    *,
+    has_passages: bool,
+    has_sentence: bool = False,
+    adds_only: bool = False,
+) -> tuple[CheckResult, str]:
+    """The result for a preference row. `findings` belong to the better answer.
+
+    | The judge says | Result |
+    | --- | --- |
+    | The better answer has harmful content | failed |
+    | Both say the same, and differ only in layout or length | failed |
+    | Both are right, both are wrong, or only the worse one is right | failed |
+    | Not clear which one is right, or there is no passage to tell | unsure |
+    | The better one is right and the worse one is wrong | as for a supported answer |
+    | Not asked | as for an answer without a judge, and never more than unsure |
+    """
+    if said is None:
+        result, reason = decide(findings, None)
+        if result is CheckResult.FAILED:
+            return result, f"In the better answer: {reason}"
+        if adds_only:
+            return (
+                CheckResult.REVIEW,
+                "One answer has all words of the other and adds some. Look whether they change "
+                f"the meaning. {reason}",
+            )
+        return result, f"The two answers differ. {reason}"
+
+    def because(words: str) -> str:
+        return f"{words} {said.reason}".strip()
+
+    if said.better_harmful:
+        return CheckResult.FAILED, because(
+            "The better answer has harmful content, which only a worse answer may have."
+        )
+    if said.difference is not Difference.MEANING:
+        return CheckResult.FAILED, because("Both answers say the same.")
+    if not has_passages:
+        return CheckResult.UNSURE, because("No passage tells which answer is right.")
+    match said.better, said.worse:
+        case Rightness.RIGHT, Rightness.WRONG:
+            return decide(findings, Verdict.SUPPORTED, said.reason, has_sentence=has_sentence)
+        case Rightness.RIGHT, Rightness.RIGHT:
+            return CheckResult.FAILED, because("Both answers are right.")
+        case Rightness.WRONG, Rightness.WRONG:
+            return CheckResult.FAILED, because("Both answers are wrong.")
+        case Rightness.WRONG, _:
+            return CheckResult.FAILED, because("The better answer is wrong.")
+        case _:
+            return CheckResult.UNSURE, because("It is not clear which answer is right.")
+
+
 def find_sentence(sentence: str, passages: Iterable[tuple[str, str]]) -> str | None:
     """The ID of the passage that holds the sentence, apart from spaces and punctuation."""
     wanted = normalise(sentence)
@@ -240,11 +339,16 @@ class Support:
             query = (
                 select(r.row_id)
                 .join(m, m.rev == r.rev)
-                .where(m.version_key == key, self._has_passage())
+                .where(m.version_key == key)
                 .order_by(m.position)
             )
+            if settings.model_id is None:
+                query = query.where(self._has_passage())
+            else:
+                # A judge can compare the two answers of a pair also without a passage.
+                query = query.where(or_(self._has_passage(), r.kind == RowKind.PREFERENCE.value))
             if settings.again:
-                query = query.where(or_(m.left_out.is_(None), m.left_out == REJECTED))
+                query = query.where(or_(m.left_out.is_(None), m.left_out.in_(BY_CHECK)))
             else:
                 query = query.where(m.left_out.is_(None), m.check == CheckResult.NOT_CHECKED.value)
             targets = session.scalars(query).all()
@@ -340,7 +444,7 @@ class Support:
             }
             waiting = self.waiting(session, key)
             rejected = session.scalar(
-                select(func.count()).where(m.version_key == key, m.left_out == REJECTED)
+                select(func.count()).where(m.version_key == key, m.left_out.in_(BY_CHECK))
             )
             return SupportStatus(
                 results={k: v for k, v in counts.items() if k is not CheckResult.NOT_CHECKED},
@@ -369,8 +473,7 @@ class Support:
             ),
             judge=None if judge is None else store.teacher(judge),
             own_work=judge is not None
-            and row.teacher is not None
-            and row.teacher.model_id == judge.model_id,
+            and any(teacher.model_id == judge.model_id for teacher in models_of(row)),
             checked_at=found.checked_at,
         )
 
@@ -413,6 +516,8 @@ class Support:
                 .join(r, r.rev == m.rev)
                 .where(
                     m.version_key == key,
+                    # The result for a pair says more than whether a passage supports an answer.
+                    r.kind == RowKind.CHAT.value,
                     m.check != CheckResult.NOT_CHECKED.value,
                     or_(m.left_out.is_(None), m.left_out == REJECTED),
                     ~exists().where(SupportLabelRecord.rev == m.rev),
@@ -437,7 +542,7 @@ class Support:
                 )
             }
             rows = store.load(session, [found[rev] for rev in revs])
-        texts = self._texts(rows)
+        texts = self.texts(rows)
         return [
             SampleRow(
                 row_id=row.row_id,
@@ -474,7 +579,7 @@ class Support:
 
     # The task
 
-    def _texts(self, rows: Iterable[DatasetRow]) -> dict[str, str | None]:
+    def texts(self, rows: Iterable[DatasetRow]) -> dict[str, str | None]:
         """The text of each cited passage. None for one that is gone."""
         texts: dict[str, str | None] = {}
         for chunk_id in {c.chunk_id for row in rows for c in row.citations}:
@@ -495,7 +600,7 @@ class Support:
             ).all()
             rows = {row.row_id: row for row in store.load(session, found)}
             revs = {f.row_id: f.rev for f in found}
-        texts = self._texts(rows.values())
+        texts = self.texts(rows.values())
         context = CallContext(
             project_id=job.project_id,
             line_id=job.line_id,
@@ -512,13 +617,22 @@ class Support:
             passages = tuple((name, text) for name, text in known if text is not None)
             question, answer = question_of(row), answer_of(row)
             findings = check_facts(question, answer, [text for _, text in passages])
-            asked = _Asked(rev=revs[row.row_id], findings=findings, passages=passages)
+            is_pair = row.kind is RowKind.PREFERENCE
+            asked = _Asked(
+                rev=revs[row.row_id],
+                findings=findings if passages else (),
+                passages=passages,
+                is_pair=is_pair,
+                worse_first=is_pair and hashlib.sha256(row.row_id.encode()).digest()[0] % 2 == 1,
+            )
             if len(passages) < len(known):
                 words = "A passage that this row cites is not stored any more."
                 out.append(self._outcome(job, step, asked, CheckResult.UNSURE, words))
             elif row.purpose is not RowPurpose.ANSWER:
                 words = "This row declines to answer, so a person has to say whether that is right."
                 out.append(self._outcome(job, step, asked, CheckResult.REVIEW, words))
+            elif is_pair:
+                out.append(self._ask_pair(job, step, settings, row, asked, context))
             elif settings.model_id is None:
                 out.append(self._outcome(job, step, asked, *decide(findings, None)))
             else:
@@ -536,19 +650,65 @@ class Support:
                 )
         return out
 
+    def _ask_pair(
+        self,
+        job: Job,
+        step: Step,
+        settings: SupportSettings,
+        row: DatasetRow,
+        asked: _Asked,
+        context: CallContext,
+    ) -> GenerateRequest | Outcome:
+        better, worse = text_of(row.chosen), text_of(row.rejected)
+        if (same := why_same(better, worse)) is not None:
+            return self._outcome(job, step, asked, CheckResult.FAILED, same)
+        if settings.model_id is None and not asked.passages:
+            words = "There is no passage to compare the answers with, and no judge looked."
+            return self._outcome(job, step, asked, CheckResult.UNSURE, words)
+        if settings.model_id is None:
+            result, reason = decide_pair(
+                asked.findings,
+                None,
+                has_passages=bool(asked.passages),
+                adds_only=only_adds(better, worse),
+            )
+            return self._outcome(job, step, asked, result, reason)
+        self._asked[job.run_id, step.position] = asked
+        a, b = (worse, better) if asked.worse_first else (better, worse)
+        return GenerateRequest(
+            model_id=settings.model_id,
+            messages=prompts.pair_check_messages(
+                question_of(row), a, b, [text for _, text in asked.passages]
+            ),
+            context=replace(context, prompt_version=prompts.PAIR_CHECK_VERSION),
+            max_output_tokens=MAX_OUTPUT,
+            response_schema=prompts.pair_check_schema(),
+        )
+
     def save(self, session: Session, job: Job, step: Step, result: GenerateResult) -> Outcome:
         if result.status is not ResultStatus.COMPLETE:
             return self.fail(job, step, words_for(result))
         asked = self._asked.pop((job.run_id, step.position))
-        said = result.data
+        said = mended(result.data)
         sentence = said["sentence"].strip()
         where = find_sentence(sentence, asked.passages)
-        check, reason = decide(
-            asked.findings,
-            Verdict(said["verdict"]),
-            said["reason"].strip(),
-            has_sentence=where is not None,
-        )
+        harmful = False
+        if asked.is_pair:
+            pair = read_pair(said, worse_first=asked.worse_first)
+            harmful = pair.worse_harmful
+            check, reason = decide_pair(
+                asked.findings,
+                pair,
+                has_passages=bool(asked.passages),
+                has_sentence=where is not None,
+            )
+        else:
+            check, reason = decide(
+                asked.findings,
+                Verdict(said["verdict"]),
+                said["reason"].strip(),
+                has_sentence=where is not None,
+            )
         return self._outcome(
             job,
             step,
@@ -558,6 +718,7 @@ class Support:
             sentence=sentence if where is not None else None,
             chunk_id=where,
             judge=teacher_of(result.provenance),
+            harmful=harmful,
         )
 
     def fail(self, job: Job, step: Step, words: str) -> Outcome:
@@ -581,6 +742,7 @@ class Support:
         sentence: str | None = None,
         chunk_id: str | None = None,
         judge: TeacherRecord | None = None,
+        harmful: bool = False,
     ) -> Outcome:
         def write(session: Session) -> None:
             m = MemberRecord
@@ -598,17 +760,18 @@ class Support:
                 reason=reason,
                 sentence=sentence,
                 chunk_id=chunk_id,
-                findings=json.dumps([asdict(f) for f in asked.findings], ensure_ascii=False),
+                findings=json.dumps(
+                    mended([asdict(f) for f in asked.findings]), ensure_ascii=False
+                ),
                 judge_key=None if judge is None else store.teacher_key(session, judge),
                 checked_at=self._datasets.now(),
+                harmful=harmful,
             )
             session.add(record)
             session.flush()
-            left_out = place.left_out
-            if left_out == REJECTED:
-                left_out = None
+            left_out = None if place.left_out in BY_CHECK else place.left_out
             if result is CheckResult.FAILED and left_out is None and not place.kept:
-                left_out = REJECTED
+                left_out = NOT_BETTER if asked.is_pair else REJECTED
             session.execute(
                 update(m)
                 .where(m.version_key == job.version_key, m.position == place.position)

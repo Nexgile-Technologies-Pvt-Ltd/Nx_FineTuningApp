@@ -29,6 +29,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -206,6 +207,22 @@ class RowPassage(Base):
     rev: Mapped[int] = mapped_column(ForeignKey("datasets_row.rev"), primary_key=True)
     ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
     passage_key: Mapped[int] = mapped_column(ForeignKey("datasets_passage.key"))
+
+
+class PreferenceRecord(Base):
+    """What a preference row has besides its two answers. Like the row, it never changes."""
+
+    __tablename__ = "datasets_preference"
+
+    rev: Mapped[int] = mapped_column(
+        ForeignKey("datasets_row.rev"), primary_key=True, autoincrement=False
+    )
+    # The same for all pairs with the same prompt.
+    prompt_key: Mapped[bytes] = mapped_column(LargeBinary(16))
+    reason: Mapped[str | None]
+    mistake: Mapped[str | None] = mapped_column(String(16))
+    harmful: Mapped[bool] = mapped_column(Boolean)
+    rejected_teacher_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_teacher.key"))
 
 
 class SketchRecord(Base):
@@ -467,6 +484,8 @@ class SupportRecord(Base):
     # The judge, in the same table as the teachers. None when only the rules looked.
     judge_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_teacher.key"))
     checked_at: Mapped[datetime]
+    # The judge found harmful content in the worse answer of a pair.
+    harmful: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class SupportLabelRecord(Base):

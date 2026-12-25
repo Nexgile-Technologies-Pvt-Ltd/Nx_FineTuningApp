@@ -22,6 +22,11 @@ def problem(row: NewRow | DatasetRow) -> tuple[str, str] | None:
                 "Use system, developer, user, assistant or tool.",
             )
     if row.kind is RowKind.CHAT:
+        if row.preference is not None:
+            return (
+                "A chat row has one answer, so there is no reason why it is better.",
+                "Add it as a preference row, or leave the reason out.",
+            )
         if row.chosen or row.rejected:
             return (
                 "A chat row has one answer, and this one also has a better or worse answer.",

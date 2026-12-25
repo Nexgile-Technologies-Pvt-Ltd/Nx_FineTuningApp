@@ -62,6 +62,7 @@ export const row: Row = {
   ],
   chosen: [],
   rejected: [],
+  preference: null,
   category: 'Hail',
   split: 'train',
   origin: 'teacher',
@@ -82,6 +83,7 @@ export const rowDetails: RowDetails = {
   original: null,
   written: 'Written by the model sample-teacher',
   teacher: null,
+  rejected_teacher: null,
   passages: [
     {
       chunk_id: 'c1',

@@ -13,7 +13,7 @@ import threading
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from itertools import batched
@@ -40,9 +40,12 @@ from nx_engine.contracts.datasets import (
     NewRow,
     OverlapCause,
     OverlapReport,
+    Preference,
+    PreferenceReport,
     ReviewState,
     RowKind,
     RowNotFoundError,
+    RowNotValidError,
     RowOrigin,
     Split,
     SupportCounts,
@@ -84,7 +87,7 @@ from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.comparisons import Comparisons
 from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.documents import Documents
-from nx_engine.modules.datasets.export import FILE_KINDS, JSON_LINES, write
+from nx_engine.modules.datasets.export import EXPORTED, FILE_KINDS, JSON_LINES, write
 from nx_engine.modules.datasets.imports import Imports, ImportSettings, StoredFile
 from nx_engine.modules.datasets.lines import DatasetsOfALine
 from nx_engine.modules.datasets.models import (
@@ -94,6 +97,7 @@ from nx_engine.modules.datasets.models import (
     MemberRecord,
     OverlapCheckRecord,
     PassageRow,
+    PreferenceRecord,
     ReviewItemRecord,
     ReviewRecord,
     ReviewSampleRecord,
@@ -110,13 +114,15 @@ from nx_engine.modules.datasets.models import (
 )
 from nx_engine.modules.datasets.overlap_service import NEXT_STEP, OverlapService
 from nx_engine.modules.datasets.pairs import Pairs
+from nx_engine.modules.datasets.preferences import Preferences
 from nx_engine.modules.datasets.review import Reviews
 from nx_engine.modules.datasets.runs import ACTIVE as RUN_ACTIVE
 from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
-from nx_engine.modules.datasets.support import Support, SupportSettings
+from nx_engine.modules.datasets.support import BY_CHECK, Support, SupportSettings
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
+from nx_engine.modules.datasets.worse import WorseAnswers
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +130,6 @@ type SessionFactory = Callable[[], AbstractContextManager[Session]]
 
 _DELETED = "deleted"
 _FILE_USE = "datasets.export"
-_FILE_KIND = "datasets"
 # In a larger draft than this, an edit by hand does not wait for a new split and overlap check
 # (proposed). With this many rows both take about three seconds together.
 CHECK_AT_ONCE = 50_000
@@ -138,6 +143,10 @@ class LeftOutReason(StrEnum):
     """The check found that no passage supports the answer (DAT-3)."""
     REJECTED = "rejected"
     """A reviewer rejected it (DAT-7)."""
+    NOT_BETTER = "not_better"
+    """The better answer of a pair is not better than the worse one (DAT-2)."""
+    PROMPT_LIMIT = "prompt_limit"
+    """The same prompt has enough pairs without this one (DAT-2)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -247,8 +256,11 @@ class DatasetsService:
         self.reviews = Reviews(self)
         self.imports = Imports(self)
         self.documents = Documents(self)
+        self.worse = WorseAnswers(self)
+        self.preferences = Preferences(self)
         self.runs.register(RunKind.PAIRS, self.pairs)
         self.runs.register(RunKind.SUPPORT, self.support)
+        self.runs.register(RunKind.WORSE, self.worse)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
         # Large drafts whose check was asked for and has not begun.
@@ -364,6 +376,12 @@ class DatasetsService:
             synthetic += count if made_up else 0
             if teacher_key is not None:
                 teacher_keys.add(teacher_key)
+        if RowKind.PREFERENCE.value in kinds:
+            worse = select(PreferenceRecord.rejected_teacher_key).join(
+                m, m.rev == PreferenceRecord.rev
+            )
+            of_worse = worse.where(m.version_key == version.key, m.left_out.is_(None)).distinct()
+            teacher_keys |= {key for key in session.scalars(of_worse) if key is not None}
         teachers = session.scalars(
             select(TeacherRow).where(TeacherRow.key.in_(teacher_keys)).order_by(TeacherRow.key)
         )
@@ -858,6 +876,7 @@ class DatasetsService:
                     TextKeyRecord,
                     SupportRecord,
                     SupportLabelRecord,
+                    PreferenceRecord,
                 ):
                     session.execute(delete(table).where(table.rev.in_(revs)))
                 session.execute(delete(RowRecord).where(RowRecord.rev.in_(revs)))
@@ -1019,18 +1038,25 @@ class DatasetsService:
         version_key: int,
         rows: Sequence[NewRow],
         import_key: int | None = None,
+        written_at: datetime | None = None,
     ) -> None:
         """Add checked rows to a draft in the given session. Call `after_change` at the end."""
-        written = store.write_rows(session, rows, now=self.now(), import_key=import_key)
+        written = store.write_rows(
+            session, rows, now=self.now(), import_key=import_key, written_at=written_at
+        )
         store.add_members(session, version_key, rows, written)
+        self.preferences.leave_out_same(
+            session, version_key, ((rev, row) for (rev, _), row in zip(written, rows, strict=True))
+        )
         store.touch(session, version_key)
 
     def after_change(self, version_id: str) -> None:
-        """Give new rows a side, and look for overlap (DAT-8, DAT-9).
+        """Limit the pairs of a prompt, give new rows a side, and look for overlap (DAT-8, DAT-9).
 
         A split that is not possible any more is not an error here: the rows stay on the
         training side, and the overlap check then says what is wrong.
         """
+        self.preferences.apply_limit(version_id)
         if self.splits.settings(version_id) is not None:
             with contextlib.suppress(SplitNotPossibleError):
                 self.splits.split(version_id)
@@ -1097,13 +1123,20 @@ class DatasetsService:
         rejected: tuple[Message, ...] = (),
         category: str | None = None,
         split: Split = Split.TRAIN,
+        preference: Preference | None = None,
     ) -> None:
-        """Add a row that the user typed by hand."""
+        """Add a row that the user typed by hand. A pair has to say why one answer is better."""
+        is_pair = bool(chosen or rejected)
+        if is_pair and not (preference and preference.reason):
+            raise RowNotValidError(
+                "The pair does not say why the better answer is better.",
+                next_step="Give the reason in one sentence.",
+            )
         self.add_rows(
             version_id,
             [
                 NewRow(
-                    kind=RowKind.PREFERENCE if chosen or rejected else RowKind.CHAT,
+                    kind=RowKind.PREFERENCE if is_pair else RowKind.CHAT,
                     messages=messages,
                     chosen=chosen,
                     rejected=rejected,
@@ -1111,6 +1144,7 @@ class DatasetsService:
                     category=category,
                     split=split,
                     written_by=self.user(),
+                    preference=preference,
                 )
             ],
         )
@@ -1124,18 +1158,29 @@ class DatasetsService:
         chosen: tuple[Message, ...] | None = None,
         rejected: tuple[Message, ...] | None = None,
         category: str | None = None,
+        reason: str | None = None,
+        harmful: bool | None = None,
     ) -> DatasetRow:
         """Change the text or the category of a row in a draft. The original is kept.
 
-        With another text, the check and the review start again. Another category changes
-        neither of them.
+        `reason` and `harmful` are for a preference row: why its better answer is better, and
+        whether the worse one has harmful content. With another text, the check and the review
+        start again. Nothing else changes them.
         """
         self.require_visible(row_id)
         with self.session() as session:
             version, dataset = self.find_draft(session, version_id)
             found = self.member(session, version.key, row_id)
             if not self.write_edit(
-                session, version, dataset, found, messages, chosen, rejected, category
+                session,
+                version,
+                found,
+                messages=messages,
+                chosen=chosen,
+                rejected=rejected,
+                category=category,
+                reason=reason,
+                harmful=harmful,
             ):
                 return store.load(session, [found])[0]
             store.touch(session, version.key)
@@ -1155,15 +1200,24 @@ class DatasetsService:
         self,
         session: Session,
         version: VersionRecord,
-        dataset: DatasetRecord,
         found: Any,
-        messages: tuple[Message, ...] | None,
-        chosen: tuple[Message, ...] | None,
-        rejected: tuple[Message, ...] | None,
-        category: str | None,
+        *,
+        messages: tuple[Message, ...] | None = None,
+        chosen: tuple[Message, ...] | None = None,
+        rejected: tuple[Message, ...] | None = None,
+        category: str | None = None,
+        reason: str | None = None,
+        harmful: bool | None = None,
     ) -> bool:
         """Give a member of a draft a new text. False when nothing is different."""
         row = store.load(session, [found])[0]
+        said = row.preference
+        if said is not None:
+            said = replace(
+                said,
+                reason=said.reason if reason is None else reason.strip() or None,
+                harmful=said.harmful if harmful is None else harmful,
+            )
         changed = NewRow(
             kind=row.kind,
             messages=row.messages if messages is None else messages,
@@ -1178,24 +1232,28 @@ class DatasetsService:
             citations=row.citations,
             teacher=row.teacher,
             written_by=self.user(),
+            preference=said,
         )
         require_valid(changed)
-        if (changed.messages, changed.chosen, changed.rejected, changed.category) == (
-            row.messages,
-            row.chosen,
-            row.rejected,
-            row.category,
-        ):
-            return False
         same_text = (changed.messages, changed.chosen, changed.rejected) == (
             row.messages,
             row.chosen,
             row.rejected,
         )
+        if same_text and (changed.category, said) == (row.category, row.preference):
+            return False
+        keeps_writer = said is not None and (changed.messages, changed.chosen) == (
+            row.messages,
+            row.chosen,
+        )
+        if keeps_writer:
+            # The writer of a pair is the one of its better answer, and that did not change.
+            changed = replace(changed, written_by=row.written_by)
         ((rev, _),) = store.write_rows(
             session,
             [changed],
             now=self.now(),
+            written_at=row.written_at if keeps_writer else None,
             row_ids=[row.row_id],
             row_keys=[found.row_key],
             previous=[found.rev],
@@ -1209,7 +1267,7 @@ class DatasetsService:
             )
             .values(rev=rev, **({} if same_text else store.FRESH))
         )
-        if not same_text and found.left_out == LeftOutReason.NOT_SUPPORTED:
+        if not same_text and found.left_out in BY_CHECK:
             # The new text deserves a new check.
             session.execute(
                 update(MemberRecord)
@@ -1219,6 +1277,8 @@ class DatasetsService:
                 )
                 .values(left_out=None)
             )
+        if not same_text:
+            self.preferences.leave_out_same(session, version.key, [(rev, changed)])
         return True
 
     def leave_out(self, version_id: str, row_ids: Sequence[str], reason: LeftOutReason) -> int:
@@ -1228,8 +1288,8 @@ class DatasetsService:
     def put_back(self, version_id: str, row_ids: Sequence[str]) -> int:
         """Take rows into the version again.
 
-        For a row that the check rejected, this is the decision of a person that it is good.
-        A later check does not reject it again. A row that a reviewer rejected can be reviewed
+        For a row that the check or the limit for a prompt left out, this is the decision of a
+        person that it is good. Neither of them leaves it out again. A row that a reviewer rejected can be reviewed
         again.
         """
         return self._set_left_out(version_id, row_ids, None, "datasets.rows_put_back")
@@ -1251,6 +1311,8 @@ class DatasetsService:
                     m = MemberRecord
                     for was, values in (
                         (LeftOutReason.NOT_SUPPORTED, {"kept": True}),
+                        (LeftOutReason.NOT_BETTER, {"kept": True}),
+                        (LeftOutReason.PROMPT_LIMIT, {"kept": True}),
                         # It waits for another decision.
                         (LeftOutReason.REJECTED, {"review": "unreviewed", "review_key": None}),
                     ):
@@ -1323,6 +1385,9 @@ class DatasetsService:
             next_step=None if last is None else last.next_step,
         )
 
+    def preference_report(self, version_id: str) -> PreferenceReport:
+        return self.preferences.report(version_id)
+
     def log_work(
         self,
         version: VersionRecord,
@@ -1380,6 +1445,7 @@ class DatasetsService:
 
     def require_trainable(self, version_id: str) -> DatasetVersion:
         version = self.overlaps.require_trainable(version_id)
+        self.preferences.require_enough(version)
         self._gates().require(self._question(version))
         return version
 
@@ -1478,7 +1544,7 @@ class DatasetsService:
                     continue
                 size = file.tell()
                 file.seek(0)
-                digest = artifacts.put(cast(BinaryIO, file), _FILE_KIND, size=size)
+                digest = artifacts.put(cast(BinaryIO, file), EXPORTED, size=size)
             files.append(
                 ExportFile(
                     split=split,
@@ -1489,11 +1555,14 @@ class DatasetsService:
                     row_count=count,
                 )
             )
-        if version.state is VersionState.FROZEN:
-            # As long as the version is there. The files of a draft go away after some days,
-            # because the next export of the draft will have other rows.
+        # As long as the version is there. The files of a draft go away after some days, because
+        # the next export of the draft will have other rows. When the user uploaded the same
+        # content before, the store calls it an upload, and only its use says that it is an export.
+        frozen = version.state is VersionState.FROZEN
+        kept = [f for f in files if frozen or artifacts.get(f.digest).kind != EXPORTED]
+        if kept:
             with self.session():
-                for part in files:
+                for part in kept:
                     artifacts.use(
                         part.digest,
                         _FILE_USE,
@@ -1600,7 +1669,7 @@ class DatasetsService:
                 pack.writestr("dataset.json", json.dumps(description, ensure_ascii=False, indent=2))
             size = file.tell()
             file.seek(0)
-            digest = artifacts.put(cast(BinaryIO, file), _FILE_KIND, size=size)
+            digest = artifacts.put(cast(BinaryIO, file), EXPORTED, size=size)
         words = re.sub(r"[^\w]+", "-", version.dataset_name).strip("-")[:80] or "dataset"
         return StoredFile(
             digest=digest, name=f"{words}-v{version.number}-{format.value}.zip", size=size
@@ -1608,7 +1677,8 @@ class DatasetsService:
 
     def open_export(self, digest: str) -> BinaryIO:
         """Open an exported file, and no other file of the workspace."""
-        if artifacts.get(digest).kind != _FILE_KIND:
+        found = artifacts.get(digest)
+        if found.kind != EXPORTED and not any(u.object_type == _FILE_USE for u in found.uses):
             raise artifacts.FileMissingError(digest)
         return artifacts.open(digest)
 

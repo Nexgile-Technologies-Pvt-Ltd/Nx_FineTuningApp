@@ -32,13 +32,13 @@ from nx_engine.contracts.datasets import (
 )
 from nx_engine.contracts.llm import (
     CallContext,
-    CallRefusedError,
     GenerateRequest,
     GenerateResult,
     ResultStatus,
 )
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.datasets import prompts, similar
+from nx_engine.modules.datasets.estimate import Estimate, ask_now, count_up, spread
 from nx_engine.modules.datasets.models import MemberRecord, PassageRow, RowPassage
 from nx_engine.modules.datasets.prompts import QuestionKind
 from nx_engine.modules.datasets.runs import WORDS, Job, Outcome, Run, RunKind, Step, words_for
@@ -47,7 +47,6 @@ from nx_engine.modules.datasets.sources_of import citation_of, documents_of, tea
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
 
-PREVIEW = 5
 # Room for one question, its answer and the JSON around them (proposed).
 TOKENS_PER_PAIR = 400
 
@@ -84,16 +83,7 @@ class Preview:
     """What a few passages gave, and what that means for all of them."""
 
     passages: tuple[PreviewPassage, ...]
-    passages_in_all: int
-    # The rest is counted from the calls of this preview. None when there is nothing to go by.
-    pairs_expected: int | None
-    input_tokens: int | None
-    output_tokens: int | None
-    # None when nobody knows the price of the model.
-    cost_micros: int | None
-    currency: str | None
-    # As if the calls came one after another. More at a time make it faster.
-    seconds: int | None
+    estimate: Estimate
     warnings: tuple[str, ...]
 
 
@@ -155,61 +145,26 @@ class Pairs:
         chunks = list(self._chosen(version_id, version.project_id, settings))
         if not chunks:
             raise self._nothing(settings)
-        # Spread over the documents, because the first pages are often not like the rest.
-        count = min(PREVIEW, len(chunks))
-        sample = [chunks[index * len(chunks) // count] for index in range(count)]
-        requests = [
-            self._request(
-                chunk,
-                settings,
-                CallContext(
-                    project_id=version.project_id,
-                    line_id=version.line_id,
-                    prompt_version=self.prompt_version,
-                ),
-            )
-            for chunk in sample
-        ]
-        answers: dict[int, GenerateResult] = {}
-        for index, answer in self._datasets.llm().generate_many(requests, Purpose.TEACHER):
-            if isinstance(answer, CallRefusedError):
-                raise PreviewRefusedError(answer.detail, next_step=answer.next_step)
-            answers[index] = answer
+        sample = spread(chunks)
+        context = CallContext(
+            project_id=version.project_id,
+            line_id=version.line_id,
+            prompt_version=self.prompt_version,
+        )
+        answers = ask_now(
+            self._datasets.llm(),
+            self,
+            [self._request(chunk, settings, context) for chunk in sample],
+        )
         documents = documents_of(self._datasets.sources, [c.document_id for c in sample])
         passages = []
-        for index, chunk in enumerate(sample):
-            rows, failure = self._read(chunk, documents, answers[index], settings)
+        for chunk, answer in zip(sample, answers, strict=True):
+            rows, failure = self._read(chunk, documents, answer, settings)
             passages.append(PreviewPassage(chunk=chunk, pairs=tuple(rows), failure=failure))
-        return self._estimate(passages, list(answers.values()), len(chunks), decision.warnings)
-
-    @staticmethod
-    def _estimate(
-        passages: Sequence[PreviewPassage],
-        answers: Sequence[GenerateResult],
-        in_all: int,
-        warnings: tuple[str, ...],
-    ) -> Preview:
-        good = [a for a in answers if a.status is ResultStatus.COMPLETE]
-        costs = [a.cost_micros for a in good]
-
-        def scale(total: float) -> int:
-            return round(total / len(good) * in_all)
-
         return Preview(
             passages=tuple(passages),
-            passages_in_all=in_all,
-            pairs_expected=scale(sum(len(p.pairs) for p in passages)) if good else None,
-            input_tokens=scale(sum(a.usage.input_tokens for a in good)) if good else None,
-            output_tokens=scale(sum(a.usage.output_tokens for a in good)) if good else None,
-            cost_micros=scale(sum(c for c in costs if c is not None))
-            if good and None not in costs
-            else None,
-            currency=good[0].currency if good else None,
-            # An answer from the cache takes no time and says nothing about the others.
-            seconds=scale(sum(a.duration_ms for a in good) / 1000)
-            if good and not any(a.from_cache for a in good)
-            else None,
-            warnings=warnings,
+            estimate=count_up(answers, rows=sum(len(p.pairs) for p in passages), steps=len(chunks)),
+            warnings=decision.warnings,
         )
 
     @staticmethod
@@ -351,10 +306,3 @@ class Pairs:
         if written and not rows:
             return [], WORDS[ResultStatus.INVALID]
         return rows, None
-
-
-class PreviewRefusedError(DatasetsError):
-    """A budget, a rule for outgoing data or the licence gate stopped the preview."""
-
-    code = "datasets.preview_refused"
-    status = 403

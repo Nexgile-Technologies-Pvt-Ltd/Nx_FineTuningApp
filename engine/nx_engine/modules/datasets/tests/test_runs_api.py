@@ -84,7 +84,7 @@ def test_from_the_passages_to_the_rows(
     first = preview["passages"][0]
     assert first["heading"] == "Rules › Limits"
     assert [m["role"] for m in first["pairs"][0]] == ["user", "assistant"]
-    assert (preview["passages_in_all"], preview["pairs_expected"]) == (8, 8)
+    assert (preview["estimate"]["steps"], preview["estimate"]["rows"]) == (8, 8)
     assert ask(client, "GET", f"/versions/{draft}/runs") == []
 
     run = ask(client, "POST", f"/versions/{draft}/pairs", 201, **settings)

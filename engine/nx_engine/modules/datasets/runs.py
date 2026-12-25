@@ -90,9 +90,14 @@ _RESULT = {RunState.FAILED: AuditResult.FAILED, RunState.CANCELLED: AuditResult.
 class RunKind(StrEnum):
     PAIRS = "pairs"
     SUPPORT = "support"
+    WORSE = "worse_answers"
 
 
-WORK = {RunKind.PAIRS: "Writing questions and answers", RunKind.SUPPORT: "Checking answers"}
+WORK = {
+    RunKind.PAIRS: "Writing questions and answers",
+    RunKind.SUPPORT: "Checking answers",
+    RunKind.WORSE: "Writing worse answers",
+}
 # A paused run goes on later, so it has not ended for the run log.
 _OUTCOME = {
     RunState.SUCCEEDED: projects.Outcome.SUCCEEDED,

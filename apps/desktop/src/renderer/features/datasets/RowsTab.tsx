@@ -3,6 +3,7 @@ import { unwrap } from '@nexgile/api-client';
 import {
   announce,
   Button,
+  CheckboxField,
   type Column,
   DataTable,
   Dialog,
@@ -105,21 +106,48 @@ function useSettled(value: string): string {
 }
 
 function AddRow(props: { versionId: string; onSaved: () => void; onCancel: () => void }) {
-  const form = useForm<{ question: string; answer: string; category: string; side: Side }>({
-    initial: { question: '', answer: '', category: '', side: 'train' },
+  const form = useForm<{
+    question: string;
+    answer: string;
+    pair: boolean;
+    worse: string;
+    reason: string;
+    harmful: boolean;
+    category: string;
+    side: Side;
+  }>({
+    initial: {
+      question: '',
+      answer: '',
+      pair: false,
+      worse: '',
+      reason: '',
+      harmful: false,
+      category: '',
+      side: 'train',
+    },
     validate: (values) => ({
       question: values.question.trim() ? null : 'Enter a question.',
       answer: values.answer.trim() ? null : 'Enter the answer that the model should give.',
+      worse: !values.pair || values.worse.trim() ? null : 'Enter the worse answer.',
+      reason: !values.pair || values.reason.trim() ? null : 'Say why the better answer is better.',
     }),
     onSubmit: async (values) => {
+      const question = { role: 'user', content: values.question.trim(), learn: true };
+      const answer = { role: 'assistant', content: values.answer.trim(), learn: true };
       await unwrap(
         engine.POST('/api/v1/datasets/versions/{version_id}/rows', {
           params: { path: { version_id: props.versionId } },
           body: {
-            messages: [
-              { role: 'user', content: values.question.trim(), learn: true },
-              { role: 'assistant', content: values.answer.trim(), learn: true },
-            ],
+            ...(values.pair
+              ? {
+                  messages: [question],
+                  chosen: [answer],
+                  rejected: [{ ...answer, content: values.worse.trim() }],
+                  reason: values.reason.trim(),
+                }
+              : { messages: [question, answer] }),
+            harmful: values.pair && values.harmful,
             category: values.category.trim() || null,
             split: values.side,
           },
@@ -128,10 +156,31 @@ function AddRow(props: { versionId: string; onSaved: () => void; onCancel: () =>
       props.onSaved();
     },
   });
+  const { pair } = form.values;
   return (
     <Form form={form} submitLabel="Add row" onCancel={props.onCancel}>
       <TextAreaField label="Question" {...form.field('question')} />
-      <TextAreaField label="Answer" {...form.field('answer')} />
+      <TextAreaField label={pair ? 'Better answer' : 'Answer'} {...form.field('answer')} />
+      <CheckboxField
+        label="Add a worse answer too, for preference tuning"
+        checked={pair}
+        onChange={(on) => form.set('pair', on)}
+      />
+      {pair && (
+        <>
+          <TextAreaField label="Worse answer" {...form.field('worse')} />
+          <TextField
+            label="Why is the better answer better?"
+            maxLength={5000}
+            {...form.field('reason')}
+          />
+          <CheckboxField
+            label="The worse answer has harmful content"
+            checked={form.values.harmful}
+            onChange={(on) => form.set('harmful', on)}
+          />
+        </>
+      )}
       <TextField label="Category" optional maxLength={200} {...form.field('category')} />
       <SelectField
         label="Side"

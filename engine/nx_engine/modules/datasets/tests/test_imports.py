@@ -38,7 +38,7 @@ from nx_engine.core import jobs
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_TEACHER_ID
 from nx_engine.modules.datasets import imports, reading
 from nx_engine.modules.datasets.digest import content_digest
-from nx_engine.modules.datasets.export import write
+from nx_engine.modules.datasets.export import jsonl_lines, write
 from nx_engine.modules.datasets.imports import (
     ImportSettings,
     OriginUnknownError,
@@ -213,6 +213,24 @@ def test_an_exported_version_that_is_imported_again_has_the_same_digest(world: W
         assert (result.already_there, result.version.id) == (True, first.id)
 
 
+def test_an_exported_file_can_be_uploaded_again_and_an_uploaded_one_exported(world: World) -> None:
+    # The store keeps the same content once, under the name that it had first.
+    version = draft(world, chat("One?", "Yes, one.", origin=RowOrigin.PERSON))
+    (file,) = world.service.export(version, ExportFormat.ROWS).files
+    with world.service.open_export(file.digest) as stream:
+        data = stream.read()
+    second = draft(world)
+    assert world.read_file(second, data, written_by=WrittenBy.IN_FILE).added == 1
+
+    third = draft(world, chat("Two?", "Yes, two.", origin=RowOrigin.PERSON))
+    lines = b"".join(jsonl_lines(world.service.iter_rows(third), ExportFormat.CHAT))
+    uploaded = world.store(lines)
+    (file,) = world.service.export(third, ExportFormat.CHAT).files
+    assert file.digest == uploaded
+    with world.service.open_export(file.digest) as stream:
+        assert stream.read() == lines
+
+
 # Imports
 
 
@@ -251,6 +269,40 @@ def test_bad_records_never_stop_an_import_and_each_has_a_note(world: World) -> N
     assert "SAMPLE.jsonl" in world.service.trails.details(version, edited.row_id).written
     world.service.delete_version(version)
     assert world.service.imports.notes(done.id, after=None, limit=10) == []
+
+
+def test_half_a_character_in_json_stops_nothing(world: World) -> None:
+    # JSON can hold it as an escape, and a column of the database cannot.
+    half = "\ud83d"
+    call = {"id": "1", "type": "function", "function": {"name": "look", "arguments": half}}
+    lines = [
+        {"question": f"One {half}?", "answer": f"Yes {half}.", "category": f"Hail {half}"},
+        {"prompt": "Two?", "chosen": f"Yes {half}.", "rejected": "No.", "why_better": half},
+        {
+            "messages": [
+                {"role": "user", "content": "Three?"},
+                {"role": "assistant", "content": None, "tool_calls": [call]},
+            ],
+            "tools": [{"type": "function", "function": {"name": "look", "description": half}}],
+        },
+    ]
+    version = draft(world)
+    done = world.read_file(version, "\n".join(map(json.dumps, lines)))
+    assert (done.reason, done.added, done.skipped) == (None, 3, 0)
+    one, two, three = world.service.iter_rows(version)
+    # The text that a model learns from stays as it was.
+    assert one.messages[1].content == f"Yes {half}."
+    assert one.category == "Hail \ufffd"
+    assert two.preference is not None
+    assert two.preference.reason == "\ufffd"
+    assert "\ufffd" in (three.tools or "")
+    again = draft(world)
+    (file,) = world.service.export(version, ExportFormat.ROWS).files
+    with world.service.open_export(file.digest) as stream:
+        world.read_file(again, stream.read(), written_by=WrittenBy.IN_FILE)
+    assert [r.content_digest for r in world.service.iter_rows(again)] == [
+        r.content_digest for r in (one, two, three)
+    ]
 
 
 def test_a_large_file_comes_in_several_batches(world: World) -> None:

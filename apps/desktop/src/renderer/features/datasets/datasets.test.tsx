@@ -261,13 +261,15 @@ const preview: Preview = {
       failure: null,
     },
   ],
-  passages_in_all: 40,
-  pairs_expected: 20,
-  input_tokens: 9000,
-  output_tokens: 2000,
-  cost_micros: 1_250_000,
-  currency: 'USD',
-  seconds: 95,
+  estimate: {
+    steps: 40,
+    rows: 20,
+    input_tokens: 9000,
+    output_tokens: 2000,
+    cost_micros: 1_250_000,
+    currency: 'USD',
+    seconds: 95,
+  },
   warnings: [],
 };
 

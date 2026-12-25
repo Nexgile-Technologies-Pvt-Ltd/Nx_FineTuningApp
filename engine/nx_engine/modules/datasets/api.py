@@ -22,6 +22,7 @@ from nx_engine.modules.datasets.pairs import PairSettings
 from nx_engine.modules.datasets.review import SampleSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
+from nx_engine.modules.datasets.worse import WorseSettings
 
 router = APIRouter()
 
@@ -172,6 +173,7 @@ def write_dataset_row(version_id: Id, body: v.NewDatasetRow) -> v.DatasetCount:
         rejected=v.from_messages(body.rejected),
         category=body.category,
         split=body.split,
+        preference=body.to_preference(),
     )
     return v.DatasetCount(count=1)
 
@@ -194,6 +196,8 @@ def edit_dataset_row(version_id: Id, row_id: Id, body: v.DatasetRowEdit) -> v.Da
         chosen=None if body.chosen is None else v.from_messages(body.chosen),
         rejected=None if body.rejected is None else v.from_messages(body.rejected),
         category=body.category,
+        reason=body.reason,
+        harmful=body.harmful,
     )
     return get_dataset_row(version_id, row_id)
 
@@ -452,6 +456,42 @@ def write_dataset_pairs(version_id: Id, body: PairSettings) -> v.DatasetRun:
     return v.run_view(_service().pairs.start(version_id, body))
 
 
+# Pairs of a better and a worse answer
+
+
+@router.get("/versions/{version_id}/preferences")
+def get_dataset_preference_report(version_id: Id) -> v.DatasetPreferenceReport:
+    """Say what the pairs of a version can teach, and what is wrong with them."""
+    return v.report_view(_service().preferences.report(version_id))
+
+
+@router.post(
+    "/versions/{version_id}/worse-answers/preview",
+    openapi_extra={"x-audit": "Changes nothing. The model client notes the calls and their cost."},
+)
+def preview_worse_answers(version_id: Id, body: WorseSettings) -> v.DatasetWorsePreview:
+    """Write worse answers for five rows, and count up what all of them cost."""
+    return v.worse_view(_service().worse.preview(version_id, body))
+
+
+@router.post(
+    "/versions/{version_id}/worse-answers",
+    status_code=201,
+    openapi_extra=_logs("datasets.run_started"),
+)
+def write_worse_answers(version_id: Id, body: WorseSettings) -> v.DatasetRun:
+    """Let a teacher write a worse answer for each good one, and add both as a pair."""
+    return v.run_view(_service().worse.start(version_id, body))
+
+
+@router.post("/versions/{version_id}/edits-as-pairs", openapi_extra=_logs("datasets.rows_added"))
+def add_dataset_edits_as_pairs(version_id: Id, body: v.NewDatasetEditPairs) -> v.DatasetEditPairs:
+    """Turn the answers that reviewers edited into pairs with the original answers."""
+    return v.DatasetEditPairs(
+        **asdict(_service().preferences.add_edits(version_id, body.source_version_id))
+    )
+
+
 @router.get("/versions/{version_id}/support")
 def get_dataset_support(version_id: Id) -> v.DatasetSupportStatus:
     """Return what the check of answers against their passages found, and how good it is."""
@@ -569,6 +609,7 @@ def review_dataset_row(
         messages=v.messages_of(body.messages),
         chosen=v.messages_of(body.chosen),
         rejected=v.messages_of(body.rejected),
+        reason=body.reason,
     )
     return v.DatasetDecisionResult(
         hint=None if hint is None else v.DatasetReviewHint(rows=hint.rows, seconds=hint.seconds)

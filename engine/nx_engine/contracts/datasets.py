@@ -46,8 +46,19 @@ class RowPurpose(StrEnum):
     REFUSAL = "refusal"
 
 
+class Mistake(StrEnum):
+    """What is wrong with the worse answer of a preference row (DAT-2)."""
+
+    MISSING_STEP = "missing_step"
+    WRONG_FACT = "wrong_fact"
+    WRONG_RULE = "wrong_rule"
+
+
 class CheckResult(StrEnum):
-    """Whether the cited passages support the answer. It never says the answer is true."""
+    """Whether the cited passages support the answer. It never says the answer is true.
+
+    For a preference row, `PASSED` also means that the worse answer is wrong.
+    """
 
     NOT_CHECKED = "not_checked"
     PASSED = "passed"
@@ -206,12 +217,26 @@ class TeacherRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Preference:
+    """Why the better answer of a preference row is better, and who wrote the worse one (DAT-2)."""
+
+    # One or two sentences. None when nobody said it.
+    reason: str | None = None
+    mistake: Mistake | None = None
+    # The worse answer has harmful content. A better answer never may.
+    harmful: bool = False
+    # The model that wrote the worse answer.
+    rejected_teacher: TeacherRecord | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DatasetRow:
     """One training example.
 
     A `chat` row holds the whole conversation in `messages`, including the answer.
     A `preference` row holds the prompt in `messages`, and the better and the worse
-    answer in `chosen` and `rejected`.
+    answer in `chosen` and `rejected`. Its `origin`, `teacher` and `written_by` speak of the
+    better answer.
     """
 
     row_id: str
@@ -236,6 +261,8 @@ class DatasetRow:
     written_at: datetime | None = None
     check: CheckResult = CheckResult.NOT_CHECKED
     review: ReviewState = ReviewState.UNREVIEWED
+    # Only for a preference row.
+    preference: Preference | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -255,6 +282,8 @@ class NewRow:
     citations: tuple[Citation, ...] = ()
     teacher: TeacherRecord | None = None
     written_by: str | None = None
+    # Only for a preference row. Say in it why the better answer is better.
+    preference: Preference | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -378,7 +407,8 @@ class SupportCounts:
     # Rows of the version by their result, without the ones that were not checked.
     results: Mapping[CheckResult, int]
     waiting: int
-    # Rows that no passage supports. They stay in the draft and are left out of the version.
+    # Rows that no passage supports, and pairs whose better answer is not better. They stay in
+    # the draft and are left out of the version.
     left_out: int
     # Rows that cite no passage, so there is nothing to check.
     without_passage: int
@@ -386,6 +416,46 @@ class SupportCounts:
     # Why the last check stopped before its end, and what to do about it.
     problem: str | None = None
     next_step: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PreferenceReport:
+    """What the preference rows of a version can teach (DAT-2).
+
+    Lengths are characters without spaces, because not every language puts spaces between words.
+    """
+
+    version_id: str
+    pairs: int
+    # On the training side, without the ones in `alike`.
+    to_train: int
+    # Pairs whose answers say the same. They are only here when a person put them back.
+    alike: int
+    chosen_length: float
+    rejected_length: float
+    # Who wrote the better answers. A person who edited an answer of a model counts as its writer.
+    chosen_by: Mapping[RowOrigin, int]
+    mistakes: Mapping[Mistake, int]
+    # Pairs whose worse answer has harmful content.
+    harmful: int
+    without_reason: int
+    # Pairs that no model and no person looked at, so nobody knows that the better one is better.
+    not_judged: int
+    # The same question is there more often than the limit allows, so these were left out.
+    over_limit: int
+    # What the user should know. These do not stop a training run.
+    warnings: tuple[str, ...]
+    # Why no training run can start with these pairs, and what to do about it.
+    problem: str | None = None
+    next_step: str | None = None
+
+    @property
+    def longer(self) -> float:
+        """How much longer the better answers are on average, as a part of the worse ones.
+
+        Negative when they are shorter. 0.2 means 20% longer.
+        """
+        return self.chosen_length / self.rejected_length - 1 if self.rejected_length else 0.0
 
 
 TOPIC_VERSION_CHANGED = "datasets.version.changed"
@@ -524,11 +594,16 @@ class Datasets(Protocol):
         """What the check found so far."""
         ...
 
+    def preference_report(self, version_id: str) -> PreferenceReport:
+        """What the preference rows of a version can teach. All counts are 0 without any."""
+        ...
+
     def require_trainable(self, version_id: str) -> DatasetVersion:
         """Return the version when training may start on it.
 
         Raises `VersionNotReadyError` for a draft, and `OverlapOpenError` while the version
-        overlaps with the test data and nobody gave a reason to keep that. Where the project
+        overlaps with the test data and nobody gave a reason to keep that. A version with
+        nothing but preference rows is refused with the `problem` of its report. Where the project
         wants a decision before a dataset is used, `Gates.require` raises `GateOpenError`.
         Call it outside of your own `db.session()`, and right before a run starts, because a
         test set can change after a version was frozen.

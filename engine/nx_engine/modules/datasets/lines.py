@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from nx_engine.contracts.datasets import CheckResult, ReviewState, VersionState
+from nx_engine.contracts.datasets import CheckResult, ReviewState, RowKind, VersionState
 from nx_engine.contracts.projects import (
     ActiveRun,
     CountedUnit,
@@ -49,6 +49,8 @@ _REASONS = {
     "not_supported": "The passage does not support the answer",
     "rejected": "Rejected by a reviewer",
     "by_user": "Left out by a person",
+    "not_better": "The better answer is not better than the worse one",
+    "prompt_limit": "The same question has enough pairs already",
 }
 _NAME = 200
 
@@ -329,7 +331,8 @@ class DatasetsOfALine:
                 for row in store.load(session, found):
                     reasons = [_REASONS[loss_id]]
                     if row.check is CheckResult.FAILED:
-                        reasons.append(_REASONS["not_supported"])
+                        is_pair = row.kind is RowKind.PREFERENCE
+                        reasons.append(_REASONS["not_better" if is_pair else "not_supported"])
                     if row.review is ReviewState.REJECTED:
                         reasons.append(_REASONS["rejected"])
                     blind = row.row_id in hidden

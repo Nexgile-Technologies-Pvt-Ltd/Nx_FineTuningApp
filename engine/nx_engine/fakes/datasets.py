@@ -36,11 +36,14 @@ from nx_engine.contracts.datasets import (
     ExportFormat,
     FormatNotPossibleError,
     Message,
+    Mistake,
     NewRow,
     Overlap,
     OverlapCause,
     OverlapOpenError,
     OverlapReport,
+    Preference,
+    PreferenceReport,
     RowKind,
     RowOrigin,
     Split,
@@ -53,8 +56,11 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
     VersionState,
 )
+from nx_engine.modules.datasets.answers import text_of
 from nx_engine.modules.datasets.digest import content_digest, version_digest
 from nx_engine.modules.datasets.export import FILE_KINDS, JSON_LINES, write
+from nx_engine.modules.datasets.preference_report import Pair, make_report
+from nx_engine.modules.datasets.sources_of import models_of
 from nx_engine.modules.datasets.validate import require_valid
 
 IS_FAKE = True
@@ -153,6 +159,11 @@ def _preference_rows() -> list[NewRow]:
             split=_split(d),
             citations=(_citation(d, p),),
             teacher=SAMPLE_TEACHER,
+            preference=Preference(
+                reason=f"The guide allows {p * 10} days. The worse answer states a wrong number.",
+                mistake=Mistake.WRONG_FACT,
+                rejected_teacher=SAMPLE_TEACHER,
+            ),
         )
         for d in range(1, 13)
         for p in (1, 2)
@@ -233,7 +244,7 @@ class FakeDatasets:
             rows_by_category=dict(Counter(r.category for r in rows if r.category is not None)),
             rows_by_check=dict(Counter(r.check for r in rows)),
             synthetic_count=sum(r.synthetic for r in rows),
-            teachers=tuple(dict.fromkeys(r.teacher for r in rows if r.teacher is not None)),
+            teachers=tuple(dict.fromkeys(teacher for row in rows for teacher in models_of(row))),
         )
         self.versions[version_id] = version
         return version
@@ -400,6 +411,9 @@ class FakeDatasets:
                     written_by=new.written_by,
                     written_at=None if new.written_by is None else _START,
                     content_digest=content_digest(new),
+                    preference=(new.preference or Preference())
+                    if new.kind is RowKind.PREFERENCE
+                    else None,
                 )
             )
         self._recount(version_id)
@@ -516,7 +530,30 @@ class FakeDatasets:
             is_running=False,
         )
 
+    def preference_report(self, version_id: str) -> PreferenceReport:
+        """The rows of the stand-in were made by a model, and nobody has looked at them."""
+        self.get_version(version_id)
+        return make_report(
+            version_id,
+            (
+                Pair(
+                    better=text_of(row.chosen),
+                    worse=text_of(row.rejected),
+                    split=row.split,
+                    written_by=RowOrigin.PERSON if row.written_by else row.origin,
+                    reason=row.preference.reason,
+                    mistake=row.preference.mistake,
+                    harmful=row.preference.harmful,
+                    judged=row.check in (CheckResult.PASSED, CheckResult.REVIEW),
+                )
+                for row in self.rows[version_id]
+                if row.preference is not None
+            ),
+        )
+
     def require_trainable(self, version_id: str) -> DatasetVersion:
+        """Unlike the real module, it does not refuse pairs that cannot teach anything. For those,
+        look at `preference_report`."""
         version = self.get_version(version_id)
         if version.state is not VersionState.FROZEN:
             raise VersionNotReadyError(

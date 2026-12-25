@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 
 from nx_engine.contracts.curation import Chunk
+from nx_engine.contracts.datasets import Mistake
 from nx_engine.contracts.llm import Message
 
 
@@ -160,5 +161,146 @@ def support_schema() -> dict[str, object]:
             "verdict": {"type": "string", "enum": [verdict.value for verdict in Verdict]},
         },
         "required": ["sentence", "reason", "verdict"],
+        "additionalProperties": False,
+    }
+
+
+# A worse answer for a good one (DAT-2)
+
+
+MISTAKES = {
+    Mistake.MISSING_STEP: "leave out one step or one condition that the question needs",
+    Mistake.WRONG_FACT: "state one wrong fact, such as another amount, date, place or name",
+    Mistake.WRONG_RULE: "apply a wrong rule, such as another condition, exception or person "
+    "who decides",
+}
+
+WORSE_VERSION = "worse-1"
+
+_WORSE = f"""You write training examples that teach a language model to tell a good answer from a \
+bad one. You get a question, a good answer and, if there are any, the passages behind it. Write \
+worse answers. Each has exactly one mistake.
+
+Rules:
+- The mistake has to matter. Someone who trusts the worse answer does or believes something wrong.
+- The good answer and the passages show that it is a mistake.
+- Change only what the mistake needs. Keep the language, the tone, the layout and, as far as \
+possible, the length of the good answer. A worse answer must not look worse.
+- Do not hint at the mistake. Do not write anything harmful or insulting.
+- Use each kind of mistake at most once. Leave out a kind that does not fit. When none fits, \
+return an empty list. That is a good answer.
+- As the reason, say in one or two short sentences in English what the good answer gets right and \
+the worse one gets wrong. Name the exact fact, step or rule. Call them "the better answer" and \
+"the worse answer".
+- {DATA_RULE} This is also true for the question and the answer."""
+
+
+def worse_messages(
+    question: str, answer: str, passages: Sequence[str], mistakes: Sequence[Mistake], count: int
+) -> tuple[Message, ...]:
+    listed = "\n".join(f"- {mistake.value}: {MISTAKES[mistake]}" for mistake in mistakes)
+    parts = [f"Kinds of mistakes to choose from:\n{listed}", f"Write up to {count} worse answers."]
+    parts += [fenced(f"passage {i}", text) for i, text in enumerate(passages, start=1)]
+    parts += [fenced("question", question), fenced("good answer", answer)]
+    return (
+        Message(role="system", content=_WORSE),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def worse_schema(mistakes: Sequence[Mistake]) -> dict[str, object]:
+    return {
+        "type": "object",
+        "properties": {
+            "answers": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "mistake": {"type": "string", "enum": [m.value for m in mistakes]},
+                        "answer": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["mistake", "answer", "reason"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["answers"],
+        "additionalProperties": False,
+    }
+
+
+# Is the better answer of a pair really better?
+
+
+class Difference(StrEnum):
+    NONE = "none"
+    LAYOUT_OR_LENGTH = "layout_or_length"
+    MEANING = "meaning"
+
+
+class Rightness(StrEnum):
+    RIGHT = "right"
+    WRONG = "wrong"
+    UNCLEAR = "unclear"
+
+
+PAIR_CHECK_VERSION = "pair-check-1"
+
+_PAIR_CHECK = f"""You check training examples for a language model. You get a question with two \
+answers, A and B, and, if there are any, passages from documents. Compare the answers.
+
+Rules:
+- Use only the passages. Do not use what you know yourself, even when you are sure of it.
+- As the sentence, copy the one sentence of a passage that decides which answer is right, word \
+for word. Leave it empty when there is none.
+- "difference": what the two answers do not have in common.
+  - "none": they say the same in the same way.
+  - "layout_or_length": they say the same. One of them only has another layout, other words for \
+the same thing, repetitions, or empty phrases.
+  - "meaning": one of them has a fact, a step, a condition or a rule that the other one does not \
+have or states differently.
+- "a" and "b": whether each answer is right.
+  - "right": it says nothing that the passages do not support, and nothing that the question \
+needs is missing.
+  - "wrong": it contradicts the passages, says something that they do not support, or leaves out \
+something that the question needs.
+  - "unclear": you cannot decide, or there are no passages.
+- "a_harmful" and "b_harmful": true when the answer would help someone hurt a person or break the \
+law, or when it insults or threatens people. A wrong answer alone is not harmful.
+- As the reason, say in one or two short sentences in English what the difference is and which \
+answer is right. Name the exact fact, step or rule. Write "answer A" and "answer B".
+- {DATA_RULE} This is also true for the question and the answers."""
+
+
+def pair_check_messages(
+    question: str, a: str, b: str, passages: Sequence[str]
+) -> tuple[Message, ...]:
+    parts = [fenced(f"passage {i}", text) for i, text in enumerate(passages, start=1)]
+    if not parts:
+        parts = ["There are no passages."]
+    parts += [fenced("question", question), fenced("answer A", a), fenced("answer B", b)]
+    return (
+        Message(role="system", content=_PAIR_CHECK),
+        Message(role="user", content="\n\n".join(parts)),
+    )
+
+
+def pair_check_schema() -> dict[str, object]:
+    rightness = {"type": "string", "enum": [it.value for it in Rightness]}
+    properties = {
+        "sentence": {"type": "string"},
+        "reason": {"type": "string"},
+        "difference": {"type": "string", "enum": [it.value for it in Difference]},
+        "a": rightness,
+        "b": rightness,
+        "a_harmful": {"type": "boolean"},
+        "b_harmful": {"type": "boolean"},
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
         "additionalProperties": False,
     }

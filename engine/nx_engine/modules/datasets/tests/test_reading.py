@@ -93,6 +93,18 @@ def test_bad_lines_are_named_and_the_others_are_read() -> None:
     assert "no text in this encoding" in (found[3].problem or "")
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_only_bytes_that_are_no_text_are_refused(encoding: str) -> None:
+    # The sign for a broken character is a character too. Another program may have written it.
+    good = '{"question": "What is \ufffd 😀?"}\n'
+    broken = good.replace("😀", "|").encode(encoding)
+    half = "|".encode(encoding)[-2:] if encoding == "utf-16" else b"|"
+    broken = broken.replace(half, b"\x00\xd8" if encoding == "utf-16" else b"\xff")
+    assert [r.problem for r in records(good.encode(encoding), encoding)] == [None]
+    (found,) = records(broken, encoding)
+    assert "no text in this encoding" in (found.problem or "")
+
+
 def test_a_very_long_line_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reading, "LONGEST", 100)
     long = json.dumps({"question": "x" * 250})

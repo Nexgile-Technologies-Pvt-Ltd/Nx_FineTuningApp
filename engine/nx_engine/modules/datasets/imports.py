@@ -30,6 +30,8 @@ from nx_engine.contracts.datasets import (
     Datasets,
     DatasetsError,
     NewRow,
+    Preference,
+    RowKind,
     RowOrigin,
     TeacherRecord,
 )
@@ -38,7 +40,7 @@ from nx_engine.contracts.security import AuditResult
 from nx_engine.core import artifacts, db, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.datasets import reading, store
-from nx_engine.modules.datasets.export import CSV_HEADER, unprotect
+from nx_engine.modules.datasets.export import CSV_HEADER, CSV_NEW, EXPORTED, UPLOADED, unprotect
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
     ImportNoteRecord,
@@ -53,12 +55,12 @@ from nx_engine.modules.datasets.shapes import (
     ShapeSettings,
     read,
 )
+from nx_engine.modules.datasets.sources_of import models_of
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
 
 JOB = "datasets.import"
-FILE_KIND = "imports"
 PREVIEW_ROWS = 20
 # How many records a preview looks at to say which formats and problems there are (proposed).
 PREVIEW_LOOK = 1000
@@ -90,6 +92,8 @@ class ImportSettings(ShapeSettings):
 
 
 WORK = "Reading a file"
+# For a pair whose file does not say why the better answer is better.
+REASON = "The imported file names this answer as the better one."
 _OUTCOMES = {
     jobs.JobState.SUCCEEDED: Outcome.SUCCEEDED,
     jobs.JobState.CANCELLED: Outcome.CANCELLED,
@@ -208,7 +212,7 @@ class Imports:
 
     def store(self, name: str, stream: BinaryIO, size: int | None = None) -> StoredFile:
         """Keep a file for a preview and an import. It goes away by itself when nobody uses it."""
-        digest = artifacts.put(stream, FILE_KIND, size=size)
+        digest = artifacts.put(stream, UPLOADED, size=size)
         stored = artifacts.get(digest)
         return StoredFile(digest=digest, name=clean_name(name), size=stored.size)
 
@@ -536,7 +540,12 @@ def clean_name(name: str) -> str:
 
 @contextmanager
 def _open(digest: str) -> Iterator[BinaryIO]:
-    if artifacts.get(digest).kind != FILE_KIND:
+    """Open an uploaded file, and no other file of the workspace.
+
+    The store keeps the same content once, under the name that it had first. So an export that
+    the user uploads again is still called `EXPORTED`.
+    """
+    if artifacts.get(digest).kind not in {EXPORTED, UPLOADED}:
         raise artifacts.FileMissingError(digest)
     with artifacts.open(digest) as file:
         yield file
@@ -570,7 +579,7 @@ def understand(record: Record, layout: Layout, settings: ImportSettings) -> Read
     value = record.value
     if value is None:
         return Reading(shape=None, problem=record.problem)
-    if layout.container is Container.CSV and set(value) == set(CSV_HEADER):
+    if layout.container is Container.CSV and set(value) | CSV_NEW == set(CSV_HEADER):
         value = {name: unprotect(v) if v else v for name, v in value.items()}
     found = read(value, settings)
     if settings.written_by is WrittenBy.IN_FILE:
@@ -646,9 +655,10 @@ def read_file(job: jobs.Running, payload: dict[str, Any]) -> None:
             batch = Batch(read=done + len(part))
             found = [(r, understand(r, layout, work.settings)) for r in part]
             named = {
-                f.row.teacher.model_id
+                teacher.model_id
                 for _, f in found
-                if f.row is not None and f.row.teacher is not None
+                if f.row is not None
+                for teacher in models_of(f.row)
             }
             if new := sorted(named - set(refused)):
                 refused |= job.in_engine(ask_gate, import_id, new)
@@ -669,11 +679,14 @@ def _add(
 ) -> None:
     row, problem = item.row, item.problem
     if row is not None:
-        if row.teacher is not None:
-            if why := refused.get(row.teacher.model_id):
-                row, problem = None, f"The licence gate says no to its writer. {why}"
-        elif row.origin is not RowOrigin.PERSON:
+        why = next(filter(None, (refused.get(t.model_id) for t in models_of(row))), None)
+        if why is not None:
+            row, problem = None, f"The licence gate says no to its writer. {why}"
+        elif row.teacher is None and row.origin is not RowOrigin.PERSON:
             row = replace(row, teacher=teacher)
+    if row is not None and row.kind is RowKind.PREFERENCE:
+        said = row.preference or Preference(rejected_teacher=teacher)
+        row = replace(row, preference=replace(said, reason=said.reason or REASON))
     if item.shape is not None:
         batch.shapes[item.shape.value] += 1
     if row is None:

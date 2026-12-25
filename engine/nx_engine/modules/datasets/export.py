@@ -26,6 +26,7 @@ from nx_engine.contracts.datasets import (
     ExportFormat,
     FormatNotPossibleError,
     Message,
+    Preference,
     RowKind,
     TeacherRecord,
 )
@@ -44,6 +45,10 @@ FILE_KINDS = {
 }
 JSON_LINES = FileKind("jsonl", "application/x-ndjson")
 
+# How the file store calls what this module wrote, and what a user gave it to read.
+EXPORTED = "datasets"
+UPLOADED = "imports"
+
 CSV_HEADER = (
     "question",
     "answer",
@@ -54,7 +59,10 @@ CSV_HEADER = (
     "made_up",
     "document",
     "teacher",
+    "why_better",
 )
+# Tables from before this column was there are read in the same way.
+CSV_NEW = frozenset({"why_better"})
 
 
 def message_json(message: Message) -> dict[str, Any]:
@@ -81,6 +89,19 @@ def _fields(record: Citation | TeacherRecord) -> dict[str, Any]:
     return {name: getattr(record, name) for name in type(record).__slots__}
 
 
+def _preference(said: Preference | None) -> dict[str, Any] | None:
+    if said is None:
+        return None
+    return {
+        "reason": said.reason,
+        "mistake": said.mistake,
+        "harmful": said.harmful,
+        "rejected_teacher": None
+        if said.rejected_teacher is None
+        else _fields(said.rejected_teacher),
+    }
+
+
 def _full(row: DatasetRow) -> dict[str, Any]:
     return {
         # The place in the version. Sort all files of an export by it to get the version's order.
@@ -102,6 +123,7 @@ def _full(row: DatasetRow) -> dict[str, Any]:
         "check": row.check.value,
         "review": row.review.value,
         "content_digest": row.content_digest,
+        "preference": _preference(row.preference),
     }
 
 
@@ -269,6 +291,7 @@ def _cells(row: DatasetRow) -> list[str]:
             "yes" if row.synthetic else "no",
             ", ".join(dict.fromkeys(c.document_name for c in row.citations)),
             None if row.teacher is None else row.teacher.model_id,
+            None if row.preference is None else row.preference.reason,
         )
     ]
 
@@ -344,6 +367,7 @@ _MESSAGES = pa.list_(
         ]
     )
 )
+_MODEL = pa.struct([(n, _TEXT) for n in TeacherRecord.__slots__])
 _WIDE = {"position": pa.int64(), "page": pa.int32(), "synthetic": pa.bool_()}
 _SCHEMA = pa.schema(
     [
@@ -364,12 +388,23 @@ _SCHEMA = pa.schema(
             "citations",
             pa.list_(pa.struct([(n, _WIDE.get(n, _TEXT)) for n in Citation.__slots__])),
         ),
-        ("teacher", pa.struct([(n, _TEXT) for n in TeacherRecord.__slots__])),
+        ("teacher", _MODEL),
         ("written_by", _TEXT),
         ("written_at", _TEXT),
         ("check", _TEXT),
         ("review", _TEXT),
         ("content_digest", _TEXT),
+        (
+            "preference",
+            pa.struct(
+                [
+                    ("reason", _TEXT),
+                    ("mistake", _TEXT),
+                    ("harmful", pa.bool_()),
+                    ("rejected_teacher", _MODEL),
+                ]
+            ),
+        ),
     ]
 )
 

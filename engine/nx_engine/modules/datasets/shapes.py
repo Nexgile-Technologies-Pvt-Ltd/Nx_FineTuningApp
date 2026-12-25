@@ -30,7 +30,9 @@ from pydantic import Field
 from nx_engine.contracts.datasets import (
     Citation,
     Message,
+    Mistake,
     NewRow,
+    Preference,
     RowKind,
     RowOrigin,
     RowPurpose,
@@ -39,6 +41,7 @@ from nx_engine.contracts.datasets import (
     ToolCall,
 )
 from nx_engine.core.types import ContractModel
+from nx_engine.modules.datasets.codec import mended
 from nx_engine.modules.datasets.validate import ROLES, problem
 
 
@@ -132,11 +135,12 @@ _USED = {
     Shape.PREFERENCE: {
         "messages", "input", "preferred_output", "non_preferred_output", "prompt", "question",
         "instruction", "conversations", "system", "chosen", "rejected", "tools", "functions",
+        "why_better",
     },
     Shape.SHAREGPT: {"conversations", "system", "tools"},
     Shape.ALPACA: {"instruction", "input", "output", "system", "history"},
     Shape.PROMPT: {"prompt", "completion", "tools"},
-    Shape.TABLE: {"question", "answer", "worse_answer", "system", "side", "made_up"},
+    Shape.TABLE: {"question", "answer", "worse_answer", "system", "side", "made_up", "why_better"},
     Shape.COLUMNS: set(),
 }  # fmt: skip
 
@@ -290,6 +294,8 @@ class _Reader:
         side = self._settings.split
         if shape is Shape.TABLE and fields.get("side") in set(Split):
             side = Split(fields["side"])
+        reason = _text(fields.get("why_better"), "why_better") if chosen or rejected else None
+        reason, category = mended(reason), mended(category)
         return NewRow(
             kind=RowKind.PREFERENCE if chosen or rejected else RowKind.CHAT,
             messages=messages,
@@ -300,6 +306,7 @@ class _Reader:
             split=side,
             origin=RowOrigin.IMPORT,
             synthetic=shape is Shape.TABLE and fields.get("made_up") == "yes",
+            preference=Preference(reason=reason) if reason else None,
         )
 
     # The formats
@@ -380,8 +387,9 @@ class _Reader:
 
     def _own(self, value: Mapping[str, Any]) -> NewRow:
         """The app's own format, which keeps every field."""
+        talk = ("messages", "chosen", "rejected")
+        value = {name: v if name in talk else mended(v) for name, v in value.items()}
         try:
-            teacher = value.get("teacher")
             return NewRow(
                 kind=RowKind(value["kind"]),
                 messages=tuple(self._as_written(value["messages"], "messages")),
@@ -397,10 +405,9 @@ class _Reader:
                     Citation(**{k: c[k] for k in Citation.__slots__})
                     for c in value.get("citations") or ()
                 ),
-                teacher=None
-                if teacher is None
-                else TeacherRecord(**{k: teacher.get(k) for k in TeacherRecord.__slots__}),
+                teacher=_model(value.get("teacher")),
                 written_by=_text(value.get("written_by"), "written_by"),
+                preference=_why(value.get("preference")),
             )
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             raise _Bad(
@@ -416,7 +423,7 @@ class _Reader:
             ]
         if tools is None or tools == "" or tools == []:
             return None
-        return canonical(_list(tools, "tools"))
+        return canonical(mended(_list(tools, "tools")))
 
     # Messages
 
@@ -493,6 +500,25 @@ class _Reader:
                 )
             texts.append(text)
         return "\n".join(texts)
+
+
+def _model(value: Any) -> TeacherRecord | None:
+    """A model of the app's own format."""
+    if value is None:
+        return None
+    return TeacherRecord(**{k: value.get(k) for k in TeacherRecord.__slots__})
+
+
+def _why(value: Any) -> Preference | None:
+    if value is None:
+        return None
+    mistake = value.get("mistake")
+    return Preference(
+        reason=_text(value.get("reason"), "reason"),
+        mistake=None if mistake is None else Mistake(mistake),
+        harmful=bool(value.get("harmful")),
+        rejected_teacher=_model(value.get("rejected_teacher")),
+    )
 
 
 def _system(text: str | None) -> tuple[Message, ...]:

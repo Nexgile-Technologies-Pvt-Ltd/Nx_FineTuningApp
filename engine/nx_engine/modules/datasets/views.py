@@ -17,17 +17,22 @@ from nx_engine.contracts.datasets import (
     DatasetVersion,
     ExportFormat,
     Message,
+    Mistake,
     OverlapCause,
+    Preference,
+    PreferenceReport,
     ReviewState,
     RowKind,
     RowOrigin,
     RowPurpose,
     Split,
+    TeacherRecord,
     ToolCall,
     VersionState,
 )
 from nx_engine.core.jobs import JobState
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.modules.datasets import answers
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
 from nx_engine.modules.datasets.documents import Flagged, PassageState
@@ -53,9 +58,11 @@ from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
 from nx_engine.modules.datasets.support import SampleRow, SupportDetails, SupportStatus
 from nx_engine.modules.datasets.trail import RowDetails
+from nx_engine.modules.datasets.worse import MOST_PER_PROMPT, WorsePreview
 
 Text = Annotated[str, StringConstraints(max_length=1_000_000)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 RowIds = Annotated[list[Id], Field(min_length=1, max_length=10_000)]
 
 
@@ -66,6 +73,17 @@ class DatasetTeacher(ContractModel):
     prompt_version: str | None
     approver: str | None
     terms_name: str | None
+
+
+def teacher_view(teacher: TeacherRecord) -> DatasetTeacher:
+    return DatasetTeacher(
+        model_id=teacher.model_id,
+        provider=teacher.provider,
+        terms_version=teacher.terms_version,
+        prompt_version=teacher.prompt_version,
+        approver=teacher.approver,
+        terms_name=teacher.terms_name,
+    )
 
 
 class DatasetVersionView(ContractModel):
@@ -110,17 +128,7 @@ def version_view(version: DatasetVersion) -> DatasetVersionView:
         rows_by_category=dict(version.rows_by_category),
         rows_by_check=dict(version.rows_by_check),
         synthetic_count=version.synthetic_count,
-        teachers=[
-            DatasetTeacher(
-                model_id=t.model_id,
-                provider=t.provider,
-                terms_version=t.terms_version,
-                prompt_version=t.prompt_version,
-                approver=t.approver,
-                terms_name=t.terms_name,
-            )
-            for t in version.teachers
-        ],
+        teachers=[teacher_view(t) for t in version.teachers],
     )
 
 
@@ -241,6 +249,15 @@ def message_views(messages: Iterable[Message]) -> list[DatasetMessage]:
     ]
 
 
+class DatasetPreference(ContractModel):
+    """What a pair has besides its two answers."""
+
+    reason: str | None = Field(description="Why the better answer is better")
+    mistake: Mistake | None = Field(description="What is wrong with the worse answer")
+    harmful: bool = Field(description="The worse answer has harmful content")
+    rejected_teacher: str | None = Field(description="The model that wrote the worse answer")
+
+
 class DatasetRowView(ContractModel):
     row_id: Id
     position: int
@@ -264,6 +281,9 @@ class DatasetRowView(ContractModel):
     check: CheckResult
     review: ReviewState
     left_out: LeftOutReason | None = Field(description="Why the row does not go into the version")
+    preference: DatasetPreference | None = Field(
+        default=None, description="Only for a row with a better and a worse answer"
+    )
     flag: PassageState | None = Field(
         default=None,
         description="A document of the row was deleted, excluded or changed since. Only in lists",
@@ -277,6 +297,7 @@ def row_view(
     flag: PassageState | None = None,
 ) -> DatasetRowView:
     blind = row.row_id in hidden
+    said = None if blind else row.preference
     return DatasetRowView(
         row_id=row.row_id,
         position=row.position,
@@ -299,6 +320,16 @@ def row_view(
         review=row.review,
         left_out=left_out,
         flag=flag,
+        preference=None
+        if said is None
+        else DatasetPreference(
+            reason=said.reason,
+            mistake=said.mistake,
+            harmful=said.harmful,
+            rejected_teacher=None
+            if said.rejected_teacher is None
+            else said.rejected_teacher.model_id,
+        ),
     )
 
 
@@ -395,6 +426,9 @@ class DatasetRowDetails(ContractModel):
     original: DatasetRowView | None = Field(description="The row before its last edit")
     written: str = Field(description="Who wrote it, for example “Written by Kim on 2026-12-25”")
     teacher: DatasetTeacher | None
+    rejected_teacher: DatasetTeacher | None = Field(
+        description="The model that wrote the worse answer"
+    )
     passages: list[DatasetPassage]
     support: DatasetSupport | None = Field(description="Empty as long as nothing was checked")
     review: DatasetReviewDetails | None = Field(description="The last decision of a reviewer")
@@ -402,21 +436,14 @@ class DatasetRowDetails(ContractModel):
 
 def details_view(details: RowDetails, hidden: frozenset[str]) -> DatasetRowDetails:
     blind = details.row.row_id in hidden
-    teacher = details.row.teacher
+    teacher, said = details.row.teacher, details.row.preference
+    worse = None if said is None else said.rejected_teacher
     return DatasetRowDetails(
         row=row_view(details.row, hidden, details.left_out),
         original=None if details.original is None else row_view(details.original, hidden),
         written=details.written,
-        teacher=None
-        if teacher is None
-        else DatasetTeacher(
-            model_id=teacher.model_id,
-            provider=teacher.provider,
-            terms_version=teacher.terms_version,
-            prompt_version=teacher.prompt_version,
-            approver=teacher.approver,
-            terms_name=teacher.terms_name,
-        ),
+        teacher=None if teacher is None else teacher_view(teacher),
+        rejected_teacher=None if worse is None else teacher_view(worse),
         passages=[
             # The passage holds the answer of a blind case, so only its place is shown.
             DatasetPassage(**asdict(step) | ({"chunk_text": None} if blind else {}))
@@ -438,6 +465,18 @@ class NewDatasetRow(ContractModel):
     rejected: Messages = Field(default_factory=list)
     category: Name | None = None
     split: Split = Split.TRAIN
+    reason: Reason | None = Field(
+        default=None, description="Why the better answer is better. A pair needs it"
+    )
+    mistake: Mistake | None = None
+    harmful: bool | None = Field(
+        default=None, description="Whether the worse answer has harmful content"
+    )
+
+    def to_preference(self) -> Preference | None:
+        if not self.chosen and not self.rejected:
+            return None
+        return Preference(reason=self.reason, mistake=self.mistake, harmful=bool(self.harmful))
 
 
 class DatasetRowEdit(ContractModel):
@@ -447,6 +486,12 @@ class DatasetRowEdit(ContractModel):
     chosen: Messages | None = None
     rejected: Messages | None = None
     category: Name | None = None
+    reason: Reason | None = Field(
+        default=None, description="For a pair: why its better answer is better"
+    )
+    harmful: bool | None = Field(
+        default=None, description="For a pair: whether its worse answer has harmful content"
+    )
 
 
 class DatasetRowChoice(ContractModel):
@@ -618,20 +663,26 @@ class DatasetPairPreview(ContractModel):
     failure: str | None = Field(description="Why there are no pairs, when something went wrong")
 
 
-class DatasetPreview(ContractModel):
-    """A few passages with their pairs, and what that means for all of them.
+class DatasetEstimate(ContractModel):
+    """What the whole run means, counted up from the calls of a preview.
 
-    The numbers are counted up from these few calls. They are empty when no call worked.
+    All but `steps` are empty when no call worked.
     """
 
-    passages: list[DatasetPairPreview]
-    passages_in_all: int
-    pairs_expected: int | None
+    steps: int = Field(description="Passages or rows in the whole run")
+    rows: int | None = Field(description="Rows that will probably come out of it")
     input_tokens: int | None
     output_tokens: int | None
     cost_micros: int | None = Field(description="Empty when the price of the model is not known")
     currency: str | None
     seconds: int | None = Field(description="As if one call came after the other")
+
+
+class DatasetPreview(ContractModel):
+    """A few passages with their pairs, and what that means for all of them."""
+
+    passages: list[DatasetPairPreview]
+    estimate: DatasetEstimate
     warnings: list[str]
 
 
@@ -648,15 +699,96 @@ def preview_view(preview: Preview) -> DatasetPreview:
             )
             for p in preview.passages
         ],
-        passages_in_all=preview.passages_in_all,
-        pairs_expected=preview.pairs_expected,
-        input_tokens=preview.input_tokens,
-        output_tokens=preview.output_tokens,
-        cost_micros=preview.cost_micros,
-        currency=preview.currency,
-        seconds=preview.seconds,
+        estimate=DatasetEstimate(**asdict(preview.estimate)),
         warnings=list(preview.warnings),
     )
+
+
+class DatasetWorseAnswer(ContractModel):
+    answer: str
+    reason: str = Field(description="Why the better answer is better")
+    mistake: Mistake | None
+
+
+class DatasetWorseAnswers(ContractModel):
+    """What the teacher wrote for one good answer."""
+
+    row_id: Id
+    messages: list[DatasetMessage] = Field(description="The question and the good answer")
+    worse: list[DatasetWorseAnswer]
+    failure: str | None = Field(description="Why there is none, when something went wrong")
+
+
+class DatasetWorsePreview(ContractModel):
+    """A few answers with the worse ones that the teacher wrote, and what that means for all."""
+
+    answers: list[DatasetWorseAnswers]
+    estimate: DatasetEstimate
+    warnings: list[str]
+
+
+def worse_view(preview: WorsePreview) -> DatasetWorsePreview:
+    return DatasetWorsePreview(
+        answers=[
+            DatasetWorseAnswers(
+                row_id=item.row.row_id,
+                messages=message_views(item.row.messages),
+                worse=[
+                    DatasetWorseAnswer(
+                        answer=answers.text_of(pair.rejected),
+                        reason=(pair.preference and pair.preference.reason) or "",
+                        mistake=pair.preference and pair.preference.mistake,
+                    )
+                    for pair in item.pairs
+                ],
+                failure=item.failure,
+            )
+            for item in preview.answers
+        ],
+        estimate=DatasetEstimate(**asdict(preview.estimate)),
+        warnings=list(preview.warnings),
+    )
+
+
+class NewDatasetEditPairs(ContractModel):
+    source_version_id: Id | None = Field(
+        default=None, description="The version that was reviewed. Empty: this draft"
+    )
+
+
+class DatasetEditPairs(ContractModel):
+    """What the edits of reviewers gave."""
+
+    added: int
+    other_question: int = Field(description="Edits that also changed the question")
+    already_there: int = Field(description="Edits that are pairs in this draft already")
+
+
+class DatasetPreferenceReport(ContractModel):
+    """What the pairs of a version can teach. Lengths are characters without spaces."""
+
+    pairs: int
+    to_train: int = Field(description="On the training side, without those that say the same")
+    alike: int = Field(description="Pairs whose two answers say the same")
+    chosen_length: float = Field(description="Of the better answers, on average")
+    rejected_length: float = Field(description="Of the worse answers, on average")
+    longer: float = Field(description="0.2 means that the better answers are 20% longer")
+    chosen_by: dict[RowOrigin, int] = Field(description="Who wrote the better answers")
+    mistakes: dict[Mistake, int]
+    harmful: int
+    without_reason: int
+    not_judged: int
+    over_limit: int = Field(description="Left out, because the same question has enough pairs")
+    most_per_prompt: int
+    warnings: list[str]
+    problem: str | None = Field(description="Why no training run can start with these pairs")
+    next_step: str | None
+
+
+def report_view(report: PreferenceReport) -> DatasetPreferenceReport:
+    values = asdict(report) | {"longer": report.longer, "most_per_prompt": MOST_PER_PROMPT}
+    del values["version_id"]
+    return DatasetPreferenceReport(**values)
 
 
 class DatasetRun(ContractModel):
@@ -995,6 +1127,9 @@ class NewDatasetDecision(NewDecision):
     messages: list[DatasetMessage] | None = None
     chosen: list[DatasetMessage] | None = None
     rejected: list[DatasetMessage] | None = None
+    reason: Reason | None = Field(
+        default=None, description="For a pair: why its better answer is better"
+    )
 
 
 class DatasetDecisionResult(ContractModel):

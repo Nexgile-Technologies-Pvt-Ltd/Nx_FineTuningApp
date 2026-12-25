@@ -15,16 +15,30 @@ import hashlib
 import json
 from collections.abc import Iterable
 
-from nx_engine.contracts.datasets import DatasetRow, NewRow
+from nx_engine.contracts.datasets import DatasetRow, NewRow, Preference, TeacherRecord
 from nx_engine.modules.datasets.codec import message_record
 
 SCHEMA = "nx.rows/v1"
 
 
+def _model(teacher: TeacherRecord | None) -> list[str | None] | None:
+    if teacher is None:
+        return None
+    return [
+        teacher.model_id,
+        teacher.provider,
+        teacher.terms_version,
+        teacher.prompt_version,
+        teacher.approver,
+        teacher.model_version,
+        teacher.terms_name,
+        teacher.approval_id,
+    ]
+
+
 def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
     """The part of a row that its digest covers."""
-    teacher = row.teacher
-    return {
+    out: dict[str, object] = {
         "kind": row.kind.value,
         "messages": [message_record(m) for m in row.messages],
         "chosen": [message_record(m) for m in row.chosen],
@@ -37,19 +51,13 @@ def row_content(row: DatasetRow | NewRow) -> dict[str, object]:
         "synthetic": row.synthetic,
         "written_by": row.written_by,
         "citations": [[c.chunk_digest, c.document_id, c.document_digest] for c in row.citations],
-        "teacher": None
-        if teacher is None
-        else [
-            teacher.model_id,
-            teacher.provider,
-            teacher.terms_version,
-            teacher.prompt_version,
-            teacher.approver,
-            teacher.model_version,
-            teacher.terms_name,
-            teacher.approval_id,
-        ],
+        "teacher": _model(row.teacher),
     }
+    said = row.preference
+    # Rows from before this field was there keep their digest.
+    if said is not None and said != Preference():
+        out["preference"] = [said.reason, said.mistake, said.harmful, _model(said.rejected_teacher)]
+    return out
 
 
 def content_digest(row: DatasetRow | NewRow) -> str:
