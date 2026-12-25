@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Annotated
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from pydantic import Field as Limits
@@ -22,7 +23,8 @@ from nx_engine.modules.traces.api_shared import (
 )
 from nx_engine.modules.traces.failures import LEAST, MOST, Failure, FailureReason, GraderDoubt
 from nx_engine.modules.traces.filters import filter_from
-from nx_engine.modules.traces.models import GroupingRow
+from nx_engine.modules.traces.following import Period, ThemeTrend, trend
+from nx_engine.modules.traces.models import FollowUpRow, GroupingRow, ThemeRow
 from nx_engine.modules.traces.themes import LONGEST_NAME, LONGEST_NOTE, Theme, ThemePlan
 from nx_engine.modules.traces.theming import ThemeKind
 from nx_engine.modules.traces.work import TraceWorkState
@@ -80,6 +82,29 @@ class FailureGrouping(ContractModel):
     done_at: UtcDatetime | None
 
 
+class ThemeLater(ContractModel):
+    """How often a theme came up in the answers of one version, since the themes were made."""
+
+    version_id: str | None
+    name: str
+    """Of the version, or of the model when no tuned version answered."""
+    is_new: bool
+    """It gave no answer before."""
+    cases: int
+    out_of: int
+    trend: ThemeTrend
+
+
+class ThemeFollowUp(ContractModel):
+    """The same rule sorts the failures before and after, so `cases` can differ from `size`."""
+
+    cases: int
+    """In the time before."""
+    out_of: int
+    """The answers that somebody or something judged. For an error, all requests."""
+    later: list[ThemeLater]
+
+
 class FailureTheme(ContractModel):
     """Failures that ask nearly the same, or have the same error. It is a suggestion of the app,
     and no fact."""
@@ -98,13 +123,33 @@ class FailureTheme(ContractModel):
     note: str | None
     planned_by: str | None
     planned_at: UtcDatetime | None
+    follow_up: ThemeFollowUp | None
+    """None until somebody has counted again."""
     can_split: bool
     is_split: bool
     parts: list[FailureTheme]
 
 
+class FollowUpWork(ContractModel):
+    """Counting the themes again in the requests that came since then."""
+
+    state: TraceWorkState
+    problem: str | None
+    next_step: str | None
+    done: int
+    total: int
+    job_id: str | None
+    made_by: str
+    made_at: UtcDatetime
+    counted_at: UtcDatetime | None
+    """The numbers of the themes are from then."""
+    requests: int
+    """All that came between the themes and this moment."""
+
+
 class FailureThemes(ContractModel):
     grouping: FailureGrouping
+    follow_up: FollowUpWork | None
     themes: list[FailureTheme]
     """The largest first. The last one has the cases that fit nowhere."""
 
@@ -183,10 +228,27 @@ def list_groupings(project_id: Id) -> list[FailureGrouping]:
 def get_grouping(grouping_id: Id) -> FailureThemes:
     """How far it is, and the themes with their size and a few examples."""
     here = service()
+    grouping = here.theming.row(grouping_id)
+    follow_up = _FollowUp.of(grouping_id)
     return FailureThemes(
-        grouping=_grouping(here.theming.row(grouping_id)),
-        themes=[_theme(it) for it in here.themes.of(grouping_id)],
+        grouping=_grouping(grouping),
+        follow_up=_follow_up(follow_up.row) if follow_up.row is not None else None,
+        themes=[_theme(it, follow_up) for it in here.themes.of(grouping_id)],
     )
+
+
+@router.post(
+    "/groupings/{grouping_id}/follow-up",
+    openapi_extra={"x-right": "build", "x-audit": ["traces.follow_up_started"]},
+)
+def start_follow_up(grouping_id: Id) -> FollowUpWork:
+    """Count each theme again in the requests that came since then, for each version that
+    answered. `409 traces.embedding_model_changed`, as the end of the work: group them again."""
+    here = service()
+    here.following.start(grouping_id)
+    row = here.following.row(grouping_id)
+    assert row is not None
+    return _follow_up(row)
 
 
 @router.post(
@@ -203,7 +265,7 @@ def stop_grouping(grouping_id: Id) -> FailureGrouping:
 @router.get("/themes/{theme_id}", openapi_extra=READ)
 def get_theme(theme_id: Id) -> FailureTheme:
     """One theme with its parts."""
-    return _theme(service().themes.one(theme_id))
+    return _one(theme_id)
 
 
 @router.get("/themes/{theme_id}/cases", openapi_extra=READ)
@@ -219,9 +281,8 @@ def list_cases_of_theme(theme_id: Id, page: PageQuery) -> Page[FailedRequest]:
 )
 def rename_theme(theme_id: Id, body: ThemeName) -> FailureTheme:
     """Give it a name that fits better."""
-    here = service()
-    here.themes.rename(theme_id, body.name)
-    return _theme(here.themes.one(theme_id))
+    service().themes.rename(theme_id, body.name)
+    return _one(theme_id)
 
 
 @router.put(
@@ -230,9 +291,8 @@ def rename_theme(theme_id: Id, body: ThemeName) -> FailureTheme:
 )
 def plan_theme(theme_id: Id, body: PlanForTheme) -> FailureTheme:
     """Say what to do about it: better training data, another prompt, or nothing."""
-    here = service()
-    here.themes.plan(theme_id, body.plan, body.note)
-    return _theme(here.themes.one(theme_id))
+    service().themes.plan(theme_id, body.plan, body.note)
+    return _one(theme_id)
 
 
 @router.post(
@@ -241,9 +301,8 @@ def plan_theme(theme_id: Id, body: PlanForTheme) -> FailureTheme:
 )
 def split_theme(theme_id: Id) -> FailureTheme:
     """Look for smaller themes inside it. `409 traces.theme_not_split`: there are no clear ones."""
-    here = service()
-    here.themes.split(theme_id)
-    return _theme(here.themes.one(theme_id))
+    service().themes.split(theme_id)
+    return _one(theme_id)
 
 
 @router.delete(
@@ -252,19 +311,22 @@ def split_theme(theme_id: Id) -> FailureTheme:
 )
 def join_theme(theme_id: Id) -> FailureTheme:
     """Put its parts together again. What was planned for them is gone."""
-    here = service()
-    here.themes.join(theme_id)
-    return _theme(here.themes.one(theme_id))
+    service().themes.join(theme_id)
+    return _one(theme_id)
 
 
 def failed(failure: Failure) -> FailedRequest:
+    return FailedRequest(**failed_values(failure))
+
+
+def failed_values(failure: Failure) -> dict[str, Any]:
     grade = failure.grade
-    return FailedRequest(
+    return {
         **summary_values(failure.trace),
-        reasons=list(failure.reasons),
-        grader=grade.grader_name if grade is not None else None,
-        doubt=GraderDoubt(grade.doubt) if grade is not None and grade.doubt else None,
-    )
+        "reasons": list(failure.reasons),
+        "grader": grade.grader_name if grade is not None else None,
+        "doubt": GraderDoubt(grade.doubt) if grade is not None and grade.doubt else None,
+    }
 
 
 def _grouping(row: GroupingRow) -> FailureGrouping:
@@ -286,7 +348,69 @@ def _grouping(row: GroupingRow) -> FailureGrouping:
     )
 
 
-def _theme(theme: Theme) -> FailureTheme:
+@dataclass(frozen=True, slots=True)
+class _FollowUp:
+    """The last count, and the names of the versions in it."""
+
+    row: FollowUpRow | None
+    periods: Sequence[Period]
+    names: Mapping[str, str]
+
+    @classmethod
+    def of(cls, grouping_id: str) -> _FollowUp:
+        here = service()
+        row = here.following.row(grouping_id)
+        if row is None:
+            return cls(None, (), {})
+        periods = [Period.of_row(it) for it in row.counts]
+        ids = [it.version_id for it in periods if it.version_id is not None]
+        return cls(row, periods, here.names.of_versions(row.project_id, ids))
+
+    def of_theme(self, theme: ThemeRow) -> ThemeFollowUp | None:
+        if not self.periods:
+            return None
+        before, *later = self.periods
+        if theme.id not in before.themes:
+            return None  # Somebody has split a theme since then, and this part was not counted.
+        cases, out_of = before.share_of(theme)
+        return ThemeFollowUp(
+            cases=cases,
+            out_of=out_of,
+            later=[
+                ThemeLater(
+                    version_id=it.version_id,
+                    name=self.names.get(it.version_id or "") or it.model or it.version_id or "",
+                    is_new=it.is_new,
+                    cases=it.share_of(theme)[0],
+                    out_of=it.share_of(theme)[1],
+                    trend=trend((cases, out_of), it.share_of(theme)),
+                )
+                for it in later
+            ],
+        )
+
+
+def _follow_up(row: FollowUpRow) -> FollowUpWork:
+    return FollowUpWork(
+        state=TraceWorkState(row.state),
+        problem=row.problem,
+        next_step=row.next_step,
+        done=row.done,
+        total=row.total,
+        job_id=row.job_id,
+        made_by=row.made_by,
+        made_at=row.made_at,
+        counted_at=row.counted_at,
+        requests=sum(it["requests"] for it in row.counts[1:]),
+    )
+
+
+def _one(theme_id: str) -> FailureTheme:
+    theme = service().themes.one(theme_id)
+    return _theme(theme, _FollowUp.of(theme.row.grouping_id))
+
+
+def _theme(theme: Theme, follow_up: _FollowUp) -> FailureTheme:
     row = theme.row
     return FailureTheme(
         id=row.id,
@@ -301,9 +425,10 @@ def _theme(theme: Theme) -> FailureTheme:
         note=row.note,
         planned_by=row.planned_by,
         planned_at=row.planned_at,
+        follow_up=follow_up.of_theme(row),
         can_split=theme.can_split,
         is_split=row.shape is not None,
-        parts=[_theme(part) for part in theme.parts],
+        parts=[_theme(part, follow_up) for part in theme.parts],
     )
 
 

@@ -20,6 +20,7 @@ from nx_engine.modules.traces.models import (
     CaptureRow,
     ConversationRow,
     FeedbackRow,
+    FollowUpRow,
     GradeRow,
     GroupingRow,
     ImportRow,
@@ -52,6 +53,7 @@ _OF_A_PROJECT = (
     GroupingRow,
     ThemeRow,
     ThemeCaseRow,
+    FollowUpRow,
 )
 _AT_ONCE = 500
 """Traces that are deleted in one step, so that nobody waits long for the database."""

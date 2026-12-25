@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import timedelta
@@ -11,10 +12,13 @@ import pytest
 from sqlalchemy import func, select, update
 
 from nx_engine.contracts.llm import EmbedResult, ModelNotAvailableError
-from nx_engine.contracts.traces import Opinion, TraceFilter
+from nx_engine.contracts.traces import Opinion, TraceFilter, TraceGrade
 from nx_engine.fakes.llm import SAMPLE_EMBEDDING_ID
+from nx_engine.modules.traces.doubts import NothingToDoubtError
 from nx_engine.modules.traces.failures import LEAST, Failure, FailureReason, GraderDoubt
+from nx_engine.modules.traces.following import NotGroupedYetError, Period, ThemeTrend, trend
 from nx_engine.modules.traces.models import (
+    FollowUpRow,
     GradeRow,
     GroupingRow,
     ThemeCaseRow,
@@ -343,3 +347,200 @@ def test_the_owner_names_a_theme_and_says_what_to_do(world: World) -> None:
     world.traces.themes.plan(theme_id, None)
     row = world.traces.themes.one(theme_id).row
     assert (row.name, row.plan, row.note) == (None, None, None)
+
+
+# Did it get smaller
+
+
+def answered(
+    world: World, version: str | None, good: int, bad: Sequence[str], *, first: int
+) -> None:
+    """This version gave so many good answers, and bad ones to these questions."""
+    ids = [
+        store(world, f"Fine {n}", first + n, version_id=version, model="a-model")
+        for n in range(good)
+    ]
+    rate(world, ids, Opinion.GOOD)
+    start = first + good
+    ids = [
+        store(world, question, start + n, version_id=version, model="a-model")
+        for n, question in enumerate(bad)
+    ]
+    rate(world, ids, Opinion.BAD)
+
+
+def count_again(world: World, grouping_id: str) -> tuple[FollowUpRow, list[Period]]:
+    world.traces.following.start(grouping_id)
+    world.work()
+    row = world.traces.following.row(grouping_id)
+    assert row is not None
+    return row, [Period.of_row(it) for it in row.counts]
+
+
+def test_the_share_of_a_theme_before_and_after_the_next_version(world: World) -> None:
+    rows = planted("insurance")
+    answered(world, "v1", 60, [row.question for row in rows[1::2]], first=0)
+    grouping, themes = group(world)
+    largest, *others = themes
+
+    # The next version answers the questions of the largest theme well, and the others as before.
+    world.time += timedelta(days=2)
+    day = 2 * 24 * 60
+    theme_of = {row.question: row.theme for row in rows}
+    inside = Counter(theme_of[it.trace.question] for it in cases(world, largest))
+    [(gone, _)] = inside.most_common(1)
+    left = [row.question for row in rows[::2] if row.theme != gone]
+    answered(world, "v2", 115 - len(left), left, first=day)
+    # The first one goes on for a while. One request gets no answer, and one is not rated.
+    answered(world, "v1", 3, [], first=day + 200)
+    store(world, "Silent", day + 210, answer=None, version_id="v1", error_code="new.error")
+    store(world, "Who knows", day + 211, version_id="v1")
+    world.time += timedelta(days=2)
+
+    row, (before, new, old) = count_again(world, grouping.id)
+    assert (row.state, row.counted_at) == (TraceWorkState.DONE, world.time)
+    assert (before.requests, before.judged) == (115, 115)
+    assert (new.version_id, new.is_new, new.requests, new.judged) == ("v2", True, 115, 115)
+    assert (old.version_id, old.is_new, old.requests, old.judged) == ("v1", False, 5, 3)
+    share = before.share_of(largest.row)
+    assert share[0] >= 10
+    assert trend(share, new.share_of(largest.row)) is ThemeTrend.SMALLER
+    assert trend(share, old.share_of(largest.row)) is ThemeTrend.TOO_FEW
+    for theme in others:
+        assert trend(before.share_of(theme.row), new.share_of(theme.row)) not in {
+            ThemeTrend.SMALLER,
+            ThemeTrend.LARGER,
+        }
+    assert old.themes[others[-1].row.id] == 1, "no theme has this error, so it fits nowhere"
+    assert world.actions()[-2:] == ["traces.follow_up_started", "traces.follow_up_ended"]
+
+
+def test_parts_and_errors_are_counted_too(world: World) -> None:
+    questions = [row.question for row in planted("shop")]
+    fail(world, questions)
+    for n in range(10):
+        store(world, "Silent", 50 + n, answer=None, error_code="router.no_model")
+    grouping, themes = group(world)
+    large = themes[0].row
+    error = next(it.row for it in themes if it.row.kind == ThemeKind.ERROR)
+    world.traces.themes.split(large.id)
+    parts = world.traces.themes.one(large.id).parts
+
+    world.time += timedelta(days=2)
+    day = 2 * 24 * 60
+    fail(world, questions, first=day)
+    store(world, "Silent", day + 60, answer=None, error_code="router.no_model")
+    _, (before, after) = count_again(world, grouping.id)
+    assert (before.share_of(error), after.share_of(error)) == ((10, 55), (1, 46))
+    assert trend(before.share_of(error), after.share_of(error)) is ThemeTrend.SMALLER
+    for period in (before, after):
+        inside = [period.themes[part.row.id] for part in parts]
+        assert sum(inside) == period.themes[large.id] > 30
+        assert sum(1 for count in inside if count) >= 2
+    assert before.themes[large.id] == after.themes[large.id], "the same questions again"
+    assert after.is_new is False, "a new prompt does not change the model"
+
+
+def test_a_follow_up_needs_themes_and_the_same_model(world: World) -> None:
+    fail(world, [row.question for row in planted("shop")][:40])
+    row = world.traces.theming.start(PROJECT, HERE)
+    with pytest.raises(NotGroupedYetError):
+        world.traces.following.start(row.id)
+    world.work()
+    world.time += timedelta(days=2)
+    fail(world, [row.question for row in planted("insurance")][:3], first=2 * 24 * 60)
+    world.llm.version = "2"  # type: ignore[attr-defined]
+    follow_up, _ = count_again(world, row.id)
+    assert (follow_up.state, follow_up.next_step) == (
+        TraceWorkState.FAILED,
+        "Group the failures again.",
+    )
+    with world.database.read_session() as session:
+        assert len(set(session.scalars(select(VectorRow.model)))) == 1, "nothing was replaced"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ((20, 100), (2, 100), ThemeTrend.SMALLER),
+        ((2, 100), (20, 100), ThemeTrend.LARGER),
+        ((20, 100), (18, 100), ThemeTrend.NO_CLEAR_CHANGE),
+        ((90, 100), (0, 1), ThemeTrend.TOO_FEW),
+        ((90, 100), (0, 30), ThemeTrend.SMALLER),
+        ((2, 100), (0, 60), ThemeTrend.TOO_FEW),
+        ((20, 100), (0, 0), ThemeTrend.TOO_FEW),
+        ((0, 100), (0, 100), ThemeTrend.TOO_FEW),
+        ((0, 100), (30, 100), ThemeTrend.LARGER),
+    ],
+)
+def test_a_change_that_can_be_chance_is_not_called_one(
+    before: tuple[int, int], after: tuple[int, int], expected: ThemeTrend
+) -> None:
+    assert trend(before, after) is expected
+
+
+# When the grader is wrong
+
+
+def grade(world: World, trace_id: str, *, is_good: bool = False, grader: str = "judge-1") -> None:
+    found = TraceGrade(grader=grader, grader_name=f"Made-up {grader}", is_good=is_good)
+    world.traces.note_grade(trace_id, found)
+
+
+def test_a_wrong_grader_goes_to_the_owner_of_the_tests(world: World) -> None:
+    ids = [store(world, f"Question {n}", n) for n in range(5)]
+    doubts = world.traces.doubts
+    for trace_id in ids[:4]:
+        grade(world, trace_id)
+    grade(world, ids[4], is_good=True, grader="judge-2")
+    assert world.traces.failures.numbers(HERE).total == 4
+
+    assert doubts.doubt(PROJECT, [*ids[:3], ids[4]], " It wants an address. ") == 3
+    assert doubts.doubt(PROJECT, ids[:3]) == 0, "they were sent already"
+    assert world.published[-1] == ("traces.grader_doubted", {"project_id": PROJECT, "count": 3})
+    waiting, more = doubts.page(PROJECT, limit=2)
+    assert [it.trace.id for it in waiting] == [ids[2], ids[1]]
+    assert waiting[0].grade is not None and waiting[0].grade.doubt_note == "It wants an address."
+    assert [it.trace.id for it in doubts.page(PROJECT, cursor=more, limit=2)[0]] == [ids[0]]
+    assert world.traces.failures.numbers(HERE).total == 4, "nobody has answered yet"
+
+    assert doubts.answer(PROJECT, ids, is_wrong=True) == 3
+    assert [it.trace.id for it in world.traces.failures.page(HERE, limit=9)[0]] == [ids[3]]
+    assert doubts.answer(PROJECT, ids[:1], is_wrong=False) == 1
+    assert world.traces.failures.numbers(HERE).total == 2
+    [first, second] = doubts.numbers(PROJECT)
+    assert (first.name, first.graded, first.bad) == ("Made-up judge-1", 4, 4)
+    assert (first.waiting, first.wrong, first.right) == (0, 2, 1)
+    assert (second.name, second.graded, second.bad) == ("Made-up judge-2", 1, 0)
+    assert world.actions()[-3:] == [
+        "traces.grader_doubted",
+        "traces.grader_doubt_decided",
+        "traces.grader_doubt_decided",
+    ]
+
+
+def test_only_a_bad_grade_can_be_doubted(world: World) -> None:
+    trace_id = store(world, "Question", 0)
+    for prepare in (lambda: None, lambda: grade(world, trace_id, is_good=True)):
+        prepare()
+        with pytest.raises(NothingToDoubtError):
+            world.traces.doubts.doubt(PROJECT, [trace_id])
+    grade(world, trace_id)
+    with pytest.raises(NothingToDoubtError):
+        world.traces.doubts.doubt("another-project", [trace_id])
+    assert world.traces.doubts.answer(PROJECT, [trace_id], is_wrong=True) == 0, "nobody asked"
+
+
+def test_a_new_grade_begins_without_a_doubt(world: World) -> None:
+    trace_id = store(world, "Question", 0)
+    grade(world, trace_id)
+    world.traces.doubts.doubt(PROJECT, [trace_id])
+    world.traces.doubts.answer(PROJECT, [trace_id], is_wrong=True)
+    grade(world, trace_id)
+    assert world.traces.failures.numbers(HERE).total == 0, "the same grade again changes nothing"
+    grade(world, trace_id, grader="judge-2")
+    [failure] = world.traces.failures.page(HERE, limit=5)[0]
+    assert failure.grade is not None and failure.grade.doubt is None
+    world.traces.delete_trace(trace_id)
+    with world.database.read_session() as session:
+        assert session.scalar(select(func.count()).select_from(GradeRow)) == 0

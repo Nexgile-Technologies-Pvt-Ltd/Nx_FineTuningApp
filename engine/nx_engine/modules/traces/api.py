@@ -26,6 +26,7 @@ from nx_engine.contracts.traces import (
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.traces.api_cases import router as cases_router
+from nx_engine.modules.traces.api_doubts import router as doubts_router
 from nx_engine.modules.traces.api_feedback import router as feedback_router
 from nx_engine.modules.traces.api_rewriting import router as rewriting_router
 from nx_engine.modules.traces.api_shared import (
@@ -58,6 +59,7 @@ router.include_router(cases_router)
 router.include_router(feedback_router)
 router.include_router(rewriting_router)
 router.include_router(themes_router)
+router.include_router(doubts_router)
 
 # What goes over the wire
 

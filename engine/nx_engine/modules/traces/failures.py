@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_
@@ -56,6 +57,18 @@ class FailureNumbers:
         return self.total >= LEAST
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Found:
+    """As much of a failure as it takes to group it."""
+
+    id: str
+    is_silent: bool
+    """There was no answer. Then ``error_code`` can say why."""
+    error_code: str | None
+    version_id: str | None
+    model: str | None
+
+
 class Failures:
     def __init__(self, ports: Ports, reading: Reading) -> None:
         self._ports = ports
@@ -87,6 +100,35 @@ class Failures:
         more = cursor_at(rows[limit - 1]) if len(rows) > limit else None
         return self.of([row.id for row in rows[:limit]]), more
 
+    def newest(self, where: TraceFilter) -> tuple[list[Found], datetime | None]:
+        """The newest first, and since when these are all of them. None: there are no more."""
+        query = (
+            select(
+                TraceRow.id,
+                TraceRow.at,
+                TraceRow.state,
+                TraceRow.error_code,
+                TraceRow.version_id,
+                TraceRow.model,
+            )
+            .where(*fits(where, self._ports.now()), is_failure())
+            .order_by(TraceRow.at.desc(), TraceRow.id.desc())
+            .limit(MOST + 1)
+        )
+        with self._ports.read_session() as session:
+            rows = session.execute(query).all()
+        found = [
+            Found(
+                id=row.id,
+                is_silent=row.state == AnswerState.FAILED,
+                error_code=row.error_code,
+                version_id=row.version_id,
+                model=row.model,
+            )
+            for row in rows[:MOST]
+        ]
+        return found, rows[MOST - 1].at if len(rows) > MOST else None
+
     def of(self, trace_ids: Sequence[str]) -> list[Failure]:
         """Those of them that are still here, in the same order."""
         reasons = _reasons()
@@ -114,17 +156,25 @@ def is_failure(reason: FailureReason | None = None) -> ColumnElement[bool]:
     return or_(*reasons.values()) if reason is None else reasons[reason]
 
 
+def was_judged() -> ColumnElement[bool]:
+    """Somebody or something can say whether this answer was good. Only among these does the share
+    of a theme mean anything: with less feedback, every theme would look smaller."""
+    return and_(
+        TraceRow.state != AnswerState.FAILED,
+        or_(TraceRow.opinion.is_not(None), TraceRow.state == AnswerState.CUT_OFF, _is_graded()),
+    )
+
+
+def _is_graded(*how: ColumnElement[bool]) -> ColumnElement[bool]:
+    """A grade counts until somebody finds that the grader was wrong."""
+    is_wrong = and_(GradeRow.doubt.is_not(None), GradeRow.doubt == GraderDoubt.GRADER_WRONG)
+    found = select(GradeRow.trace_id).where(GradeRow.trace_id == TraceRow.id, ~is_wrong, *how)
+    return found.exists()
+
+
 def _reasons() -> dict[FailureReason, ColumnElement[bool]]:
     is_good = and_(TraceRow.opinion.is_not(None), TraceRow.opinion == Opinion.GOOD)
-    is_graded_bad = (
-        select(GradeRow.trace_id)
-        .where(
-            GradeRow.trace_id == TraceRow.id,
-            GradeRow.is_good.is_(False),
-            or_(GradeRow.doubt.is_(None), GradeRow.doubt != GraderDoubt.GRADER_WRONG),
-        )
-        .exists()
-    )
+    is_graded_bad = _is_graded(GradeRow.is_good.is_(False))
     return {
         FailureReason.RATED_BAD: and_(
             TraceRow.opinion.is_not(None), TraceRow.opinion == Opinion.BAD

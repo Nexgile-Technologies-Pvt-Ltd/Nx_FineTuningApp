@@ -13,14 +13,13 @@ from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.llm import CallRefusedError, CancelToken, LlmCallFailedError
-from nx_engine.contracts.traces import AnswerState, TraceFilter, TracesError
+from nx_engine.contracts.traces import TraceFilter, TracesError
 from nx_engine.core.ids import new_id
-from nx_engine.modules.traces.failures import LEAST, MOST, Failures, is_failure
+from nx_engine.modules.traces.failures import LEAST, MOST, Failures
 from nx_engine.modules.traces.filters import filter_from, filter_to
 from nx_engine.modules.traces.grouping import Groups, group, names_of
 from nx_engine.modules.traces.models import GroupingRow, ThemeCaseRow, ThemeRow, TraceRow
 from nx_engine.modules.traces.ports import JOB_GROUP, Ports
-from nx_engine.modules.traces.reading import fits
 from nx_engine.modules.traces.vectors import QuestionVectors
 from nx_engine.modules.traces.work import HowFar, TraceWorkState, Works
 
@@ -179,7 +178,12 @@ class Theming:
 
     def _run(self, grouping_id: str, cancel: CancelToken) -> None:
         row = self.row(grouping_id)
-        silent, talks = self._choose(row)
+        found, _ = self._failures.newest(filter_from(row.wanted, row.project_id))
+        silent: defaultdict[str, list[str]] = defaultdict(list)
+        for it in found:
+            if it.is_silent:
+                silent[it.error_code or ""].append(it.id)
+        talks = [it.id for it in found if not it.is_silent]
         questions = self._vectors.questions(talks)
         groups: Groups | None = None
         model = None
@@ -217,26 +221,7 @@ class Theming:
             store(session, there, themes)
             there.model = model
             there.shape = groups.shape.to_bytes() if groups is not None else None
-            there.total = there.done = len(talks) + sum(map(len, silent.values()))
-
-    def _choose(self, row: GroupingRow) -> tuple[dict[str, list[str]], list[str]]:
-        """The newest failures: those without an answer by their error, and all others."""
-        where = filter_from(row.wanted, row.project_id)
-        query = (
-            select(TraceRow.id, TraceRow.state, TraceRow.error_code)
-            .where(*fits(where, self._ports.now()), is_failure())
-            .order_by(TraceRow.at.desc(), TraceRow.id.desc())
-            .limit(MOST)
-        )
-        silent: defaultdict[str, list[str]] = defaultdict(list)
-        talks = []
-        with self._ports.read_session() as session:
-            for trace_id, state, error_code in session.execute(query):
-                if state == AnswerState.FAILED:
-                    silent[error_code or ""].append(trace_id)
-                else:
-                    talks.append(trace_id)
-        return silent, talks
+            there.total = there.done = len(found)
 
     def _note(self, grouping_id: str, *, done: int, total: int) -> None:
         with self._ports.session() as session:

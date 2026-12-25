@@ -12,7 +12,7 @@ from typing import Any
 from nx_engine.contracts.traces import TracesError
 from nx_engine.core import jobs
 from nx_engine.core.bridge import in_engine
-from nx_engine.modules.traces.ports import JOB_GROUP, JOB_IMPORT, JOB_REWRITE
+from nx_engine.modules.traces.ports import JOB_FOLLOW_UP, JOB_GROUP, JOB_IMPORT, JOB_REWRITE
 
 
 @jobs.handler(JOB_IMPORT, title="Import traces", parallel=2)
@@ -86,6 +86,17 @@ def rewrite(job: jobs.Running, payload: dict[str, Any]) -> object:
 )
 def group(job: jobs.Running, payload: dict[str, Any]) -> object:
     return _follow(job, JOB_GROUP, payload["work_id"])
+
+
+@jobs.handler(
+    JOB_FOLLOW_UP,
+    title="Count the themes of failures again",
+    resumable=True,
+    parallel=1,
+    on_end=_work_ended,
+)
+def follow_up(job: jobs.Running, payload: dict[str, Any]) -> object:
+    return _follow(job, JOB_FOLLOW_UP, payload["work_id"])
 
 
 def _follow(job: jobs.Running, kind: str, work_id: str) -> object:

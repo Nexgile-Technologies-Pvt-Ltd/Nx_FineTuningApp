@@ -383,6 +383,29 @@ class ThemeCaseRow(Base):
     """The case that stands best for the theme comes first."""
 
 
+class FollowUpRow(Base):
+    """Whether the themes got smaller since they were made. The last count replaces the one
+    before."""
+
+    __tablename__ = "traces_follow_up"
+
+    grouping_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    state: Mapped[str]
+    """See ``TraceWorkState``."""
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    done: Mapped[int]
+    total: Mapped[int]
+    counts: Mapped[list[dict[str, Any]]]
+    """See ``Period`` in ``following.py``. The first one is the time before."""
+    counted_at: Mapped[datetime | None]
+    """When these counts were made. Requests that came later are not in them."""
+    job_id: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
 class LeftInDatasetRow(Base):
     """A dataset with rows of traces that were deleted since then. A person has to look at it,
     because nobody but them can say what happens to a dataset that a model learned from."""

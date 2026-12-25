@@ -52,6 +52,7 @@ class Cleaner(Protocol):
 JOB_IMPORT = "traces.import"
 JOB_REWRITE = "traces.rewrite"
 JOB_GROUP = "traces.group"
+JOB_FOLLOW_UP = "traces.follow_up"
 
 
 class Jobs(Protocol):

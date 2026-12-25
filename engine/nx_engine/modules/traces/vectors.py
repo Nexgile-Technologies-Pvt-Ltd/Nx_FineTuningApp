@@ -14,6 +14,7 @@ import numpy as np
 from sqlalchemy import select
 
 from nx_engine.contracts.llm import CallContext, CancelToken
+from nx_engine.contracts.traces import TracesError
 from nx_engine.modules.traces.grouping import Vectors
 from nx_engine.modules.traces.models import TraceRow, VectorRow
 from nx_engine.modules.traces.ports import Ports
@@ -26,6 +27,12 @@ _LONGEST = 1_000
 a whole document."""
 _AT_ONCE = 64
 _IDS_AT_ONCE = 500
+
+
+class ModelChangedError(TracesError):
+    code = "traces.embedding_model_changed"
+    status = 409
+    next_step = "Group the failures again."
 
 
 class QuestionVectors:
@@ -57,8 +64,10 @@ class QuestionVectors:
         job_id: str | None,
         cancel: CancelToken,
         done: Callable[[int], None],
+        same_as: str | None = None,
     ) -> str:
-        """Makes those that are missing, and gives the model that all of them are from."""
+        """Makes those that are missing, and gives the model that all of them are from. Raises
+        ModelChangedError when they have to be the same as earlier ones, and cannot be."""
         models = dict(self._models(list(questions)))
         [(model, _), *others] = Counter(models.values()).most_common() or [("", 0)]
         wanted = [it for it in questions if it not in models]
@@ -74,6 +83,10 @@ class QuestionVectors:
                     local_only=True,
                 )
                 model = f"{result.model_id}@{result.model_version}"
+                if same_as is not None and model != same_as:
+                    raise ModelChangedError(
+                        "The model that compares the questions is another one now."
+                    )
                 self._keep(project_id, ids, np.array(result.vectors, np.float32), model)
                 models |= dict.fromkeys(ids, model)
                 done(len(questions) - len(wanted) + count * _AT_ONCE + len(ids))
