@@ -35,7 +35,7 @@ from nx_engine.contracts.training import (
 )
 from nx_trainer.checkpoints import Found
 from nx_trainer.failures import RunPaused, WorkerFailure, out_of_memory
-from nx_trainer.rows import IGNORED
+from nx_trainer.rows import IGNORED, ChatRow
 from nx_trainer.session import Result, Session
 from nx_trainer.stage import (
     Prepared,
@@ -219,6 +219,9 @@ class MlxStage(StageRun):
         super().__init__(session, prepared, number)
         self.backend = backend
         self.padding = tokenizer.pad_token_id
+        # MLX-LM has no preference tuning, and `prepare_stage` refuses it here.
+        self.train_rows = [row for row in self.rows.train if isinstance(row, ChatRow)]
+        self.check_rows = [row for row in self.rows.validation if isinstance(row, ChatRow)]
         self.warned_about_memory = False
 
     def train(self, found: Found) -> None:
@@ -259,12 +262,12 @@ class MlxStage(StageRun):
         settings, total = self.stage.settings, self.rows.total_steps
         plan: list[list[Batch]] = []
         epoch_now = -1
-        per_epoch = len(steps_of_epoch(self.rows.train, settings, ""))
+        per_epoch = len(steps_of_epoch(self.train_rows, settings, ""))
         for step in range(self.session.step + 1, total + 1):
             epoch, place = divmod(step - 1, per_epoch)
             if epoch != epoch_now:
                 order = f"{self.session.spec.seed}/{self.number}/{epoch}"
-                plan, epoch_now = steps_of_epoch(self.rows.train, settings, order), epoch
+                plan, epoch_now = steps_of_epoch(self.train_rows, settings, order), epoch
             rate = learning_rate(settings, step, total)
             self.step_begins()
             done = self._step(steps, plan[place], rate)
@@ -311,7 +314,7 @@ class MlxStage(StageRun):
 
     def _validate(self, steps: Steps) -> float:
         """The mean loss of an answer token of the validation rows."""
-        rows, size = self.rows.validation, self.stage.settings.batch_size
+        rows, size = self.check_rows, self.stage.settings.batch_size
         batches = [rows[start : start + size] for start in range(0, len(rows), size)]
         total = 0.0
         self.model.eval()
