@@ -66,11 +66,17 @@ class Proposal:
 
 
 def propose(
-    parts: Parts, routing: Routing, rollouts: Rollouts, task: str, to_target_id: str
+    parts: Parts,
+    routing: Routing,
+    rollouts: Rollouts,
+    task: str,
+    to_target_id: str,
+    from_target_id: str | None = None,
 ) -> Proposal:
     snapshot = routing.without_moves()
     now = [t for t in routing.models_of_task(task, snapshot) if t != to_target_id]
-    old = _figures(parts, task, now[0], snapshot.book.targets[now[0]].name) if now else None
+    giver = from_target_id if from_target_id in now else now[0] if len(now) == 1 else None
+    old = _figures(parts, task, giver, snapshot.book.targets[giver].name) if giver else None
     target = routing.may_get(rollouts.model_of(to_target_id), task).target
     price = None if is_free(target) else price_at(target, parts.clock())
     cost_problem = None

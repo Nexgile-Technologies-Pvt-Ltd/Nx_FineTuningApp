@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,8 @@ class World:
         # The stand-in never connects. The gateway is our own process on this computer.
         self.security.egress.client = own_process_client  # type: ignore[method-assign]
         self.published: list[str] = []
+        self.events: list[Mapping[str, object]] = []
+        """What each of the published topics said."""
         self.now: datetime | None = None
         """Set it to stop the clock of the router."""
         self.router = self.service()
@@ -95,11 +97,15 @@ class World:
                 cost=self.cost,
                 security=self.security,
                 traces=self.traces,
-                publish=lambda topic, data: self.published.append(topic),
+                publish=self._publish,
                 folder=lambda: self.folder / "gateway",
                 clock=lambda: self.now or utc_now(),
             )
         )
+
+    def _publish(self, topic: str, data: Mapping[str, object]) -> None:
+        self.published.append(topic)
+        self.events.append(data)
 
     def close(self) -> None:
         self.router.stop()

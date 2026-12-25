@@ -36,7 +36,7 @@ export const ACTIONS: Record<LimitAction, string> = {
 /** 1,850 milliseconds become "1.85 s", and longer times "2 min 5 s". */
 export function seconds(ms: number): string {
   return ms < 60_000
-    ? `${formatNumber(ms / 1000, { maximumSignificantDigits: 3 })} s`
+    ? `${formatNumber(ms / 1000, { maximumSignificantDigits: 3 })}\u00a0s`
     : formatDuration(ms / 1000);
 }
 

@@ -440,7 +440,7 @@ class Rollouts:
     def _step_alone(self, move: Move) -> None:
         position = move.now.position + 1
         percent = move.plan[position].percent
-        kept = " and ".join(_NAMES_IN_TEXT[one.limit.kind] for one in move.limits)
+        kept = _all_of([_NAMES_IN_TEXT[one.limit.kind] for one in move.limits])
         reason = (
             f"The step at {move.percent}% had its minimum time and requests, and it kept the "
             f"{'limits' if len(move.limits) > 1 else 'limit'} for {kept}. The app took the next "
@@ -475,7 +475,7 @@ class Rollouts:
         }[action]
         parts = [first.words, _lasted(first, now)]
         if others := [_NAMES_IN_TEXT[b.kind] for b in breaches[1:]]:
-            parts.append(f"The app also looked at the limit for {' and '.join(others)}.")
+            parts.append(f"The app also looked at the limit for {_all_of(others)}.")
         parts.append(f"At {_clock(now)} the app {done}.")
         if old is not None:
             parts.append(old.words)
@@ -556,7 +556,7 @@ class Rollouts:
         others = [t for t in self._routing.tasks_of_line(line_id) if t not in ready]
         if not others:
             return None
-        names = " and ".join(f"“{name}”" for name in others)
+        names = _all_of([f"“{name}”" for name in others])
         return (
             f"“{move.to_name}” gets all of this task. Its model line is also for {names}, so "
             "the line switches when that has moved too."
@@ -727,7 +727,13 @@ def _lasted(breach: Breach, now: datetime) -> str:
     if breach.since is None or breach.since >= now:
         return ""
     minutes = int((now - breach.since).total_seconds() // 60)
-    return f"It has been like this since {_clock(breach.since)} ({minutes:,} minutes)."
+    lasted = {0: "less than a minute", 1: "1 minute"}.get(minutes, f"{minutes:,} minutes")
+    return f"It has been like this since {_clock(breach.since)} ({lasted})."
+
+
+def _all_of(names: Sequence[str]) -> str:
+    """For example "the errors, the time and the cost"."""
+    return " and ".join(part for part in (", ".join(names[:-1]), names[-1]) if part)
 
 
 def _same(one: Move, other: Move) -> bool:

@@ -126,7 +126,7 @@ function MoveCard({ move, onAct }: { move: Move; onAct: (action: Action) => void
       <div className="nx-stack">
         {move.state === 'held' && (
           <Notice tone="warn" title="This step is on hold.">
-            {move.state_reason}
+            {move.state_reason !== move.alert && move.state_reason}
           </Notice>
         )}
         <KeyValueList

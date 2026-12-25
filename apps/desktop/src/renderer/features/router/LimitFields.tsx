@@ -16,7 +16,7 @@ import { money } from './prices';
 
 const LABELS: Record<LimitRow['kind'], { label: string; unit: (row: LimitRow) => string }> = {
   quality: { label: 'Good answers, at least', unit: () => '%' },
-  errors: { label: 'Requests without an answer, at most', unit: () => '%' },
+  errors: { label: 'Without an answer, at most', unit: () => '%' },
   time: { label: '95% of the answers within', unit: () => 'seconds' },
   cost: { label: 'Mean cost of a request, at most', unit: (row) => row.currency },
 };
@@ -58,7 +58,7 @@ export function LimitFields(props: {
         <Load state={proposal} loadingLabel="Working out limits from the old model">
           {(found) =>
             found === null ? (
-              <p>Choose the new model first. Then the app proposes limits.</p>
+              <p>Choose the models first. Then the app proposes limits.</p>
             ) : (
               <>
                 <Old found={found} />

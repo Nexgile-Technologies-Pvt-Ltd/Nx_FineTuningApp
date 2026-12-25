@@ -324,7 +324,7 @@ def test_the_app_goes_on_when_every_limit_was_measured_and_kept(
         RolloutState.RUNNING,
         THE_APP.name,
     )
-    assert "kept the limits for the quality and the errors and the time" in first.now.reason
+    assert "the limits for the quality, the errors, the time and the cost." in first.now.reason
     assert last.steps[-1].percent == 100
     # Nobody has to look at a good step.
     assert first.alert is None
@@ -476,6 +476,10 @@ def test_after_a_step_back_only_a_person_goes_on(world: World, traffic: Traffic)
     after = traffic.fault(FAULTS[ERRORS])
     assert (after.state, after.percent, after.now.position) == (RolloutState.HELD, 10, 0)
     assert [step.percent for step in after.steps] == [10, 50, 10]
+    # The screen shows this step from its new start, and the larger one as a later one again.
+    [view] = list_rollouts(world.router)
+    assert [step.state for step in view.steps] == ["now", "later", "later"]
+    assert (view.steps[0].requests, view.steps[0].reason) == (0, after.state_reason)
     # What was measured with the larger share does not count here.
     assert (after.limits[0].state, after.limits[0].measured) == (LimitState.TOO_FEW, 0)
     assert traffic.run(60) == []
@@ -535,6 +539,9 @@ def test_an_alert_stays_until_somebody_has_seen_it(world: World, traffic: Traffi
     traffic.run(30, FAULTS[ERRORS])
     assert traffic.move.alert == traffic.move.state_reason
     assert traffic.move.alert_at is not None
+    # Who tells people about alerts gets the ID and the state, and never a text.
+    alerts = [event for event in world.events if "alert" in event]
+    assert alerts == [{"rollout_id": traffic.id, "alert": "held"}]
     seen = traffic.router.rollouts.alert_seen(traffic.id)
     assert (seen.alert, seen.alert_at, seen.state) == (None, None, RolloutState.HELD)
     assert "router.move_alert_seen" in [e.action for e in world.security.audit.entries]
@@ -750,3 +757,14 @@ def test_with_few_requests_the_old_model_says_nothing(world: World) -> None:
     unpriced = world.add_model(name="Sample: No price", model_id=SAMPLE_UNPRICED)
     found = propose_rollout_limits(CLAIMS, unpriced, world.router)
     assert found.cost_problem == "Nobody knows what “Sample: No price” costs."
+
+
+def test_several_old_models_have_no_figures_until_one_is_chosen(world: World, usual: str) -> None:
+    """The figures of any other model would only mislead."""
+    other = world.add_model(name="Sample: Other")
+    world.add_agent(other)
+    activate(world, policy())  # Each agent has its usual model.
+    assert propose_rollout_limits(CLAIMS, PASSED_VERSION_ID, world.router).old is None
+    for target_id, name in ((usual, "Sample: Frontier"), (other, "Sample: Other")):
+        found = propose_rollout_limits(CLAIMS, PASSED_VERSION_ID, world.router, target_id)
+        assert found.old is not None and found.old.name == name

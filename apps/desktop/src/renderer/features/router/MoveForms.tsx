@@ -6,6 +6,7 @@ import {
   EmptyState,
   Form,
   Load,
+  type Loadable,
   Notice,
   NumberField,
   parseNumber,
@@ -18,7 +19,8 @@ import {
 import { useEffect } from 'react';
 import { engine } from '../../app/engine';
 import { LimitFields } from './LimitFields';
-import { type LimitRow, limitsOf, rowsOf, wrongLimits } from './limits';
+import { type LimitProposal, type LimitRow, limitsOf, rowsOf, wrongLimits } from './limits';
+import { ModelHint, namesOf } from './ModelHint';
 import type { Choices, Move } from './moves';
 
 const MAX_REASON = 500;
@@ -97,7 +99,10 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
       to: values.to ? null : 'Choose the new model.',
       from: several(values) && !values.from ? 'Choose the model that gives the task away.' : null,
       steps: wrongSteps(values.steps),
-      limits: wrongLimits(values.limits),
+      limits:
+        proposal.status === 'loading'
+          ? 'Wait until the limits are worked out.'
+          : wrongLimits(values.limits),
       reason: wrongReason(values.reason, true),
     }),
     onSubmit: async (values) => {
@@ -126,13 +131,14 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
   const now = chosen?.now ?? [];
   const refused = chosen?.models.filter((model) => model.problem !== null) ?? [];
   const { set } = form;
-  const proposal = useRequest(
+  const proposal: Loadable<LimitProposal | null> = useRequest(
     async (signal) => {
-      if (!values.task || !values.to) return null;
-      const query = { task: values.task, to_target_id: values.to };
+      if (!values.task || !values.to || (several(values) && !values.from)) return null;
+      const from = several(values) ? { from_target_id: values.from } : {};
+      const query = { task: values.task, to_target_id: values.to, ...from };
       return unwrap(engine.GET('/api/v1/router/rollouts/limits', { params: { query }, signal }));
     },
-    [values.task, values.to],
+    [values.task, values.to, values.from],
   );
   const proposed = proposal.status === 'ready' ? proposal.data : null;
   // Other models have other figures, so a new choice brings new limits.
@@ -155,11 +161,7 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           label: task.task,
           ...(task.is_moving ? { blockedReason: 'moves already' } : {}),
         }))}
-        hint={
-          now.length > 0
-            ? `Goes to ${now.map((model) => `“${model.name}”`).join(' and ')} now.`
-            : 'No model gets this task now.'
-        }
+        hint={now.length > 0 ? `Goes to ${namesOf(now)} now.` : 'No model gets this task now.'}
         {...form.field('task')}
         onChange={(task) => {
           form.set('task', task);
@@ -175,17 +177,7 @@ function NewMoveForm(props: { choices: Choices; onClose: () => void; onSaved: ()
           label: model.name,
           ...(model.problem !== null ? { blockedReason: 'not allowed' } : {}),
         }))}
-        hint={
-          refused.length > 0 ? (
-            <ul>
-              {refused.map((model) => (
-                <li key={model.target_id}>{model.problem}</li>
-              ))}
-            </ul>
-          ) : (
-            'Only models that passed the tests of this task.'
-          )
-        }
+        hint={<ModelHint refused={refused} />}
         {...form.field('to')}
       />
       {several(values) && (

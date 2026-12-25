@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import { MovesScreen } from './MovesScreen';
+import type { Limit, LimitProposal } from './limits';
 import type { Choices, Move } from './moves';
 
 // The simulated browser has no dialogs yet.
@@ -16,11 +17,12 @@ HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
 type Answer = [status: number, body: unknown];
 
 /** Play the engine. The key is the method and the path below the moves. */
-function playEngine(answers: Record<string, () => Answer>) {
+function playEngine(answers: Record<string, () => Answer | Promise<Answer>>) {
   const request = vi.fn<Bridge['request']>(async ({ method, path }) => {
     // A real engine takes a moment, and the screen draws itself meanwhile.
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const [status, value] = answers[`${method} ${path.replace(ROLLOUTS, '')}`]?.() ?? [404, {}];
+    const answer = answers[`${method} ${path.replace(ROLLOUTS, '')}`];
+    const [status, value] = (await answer?.()) ?? [404, {}];
     return { status, contentType: 'application/json', body: JSON.stringify(value) };
   });
   window.nx = { request };
@@ -32,7 +34,7 @@ const sent = (request: ReturnType<typeof playEngine>, path: string) =>
   request.mock.calls
     .map(([call]) => call)
     .filter((call) => call.method === 'POST' && call.path === `${ROLLOUTS}${path}`)
-    .map((call) => JSON.parse(call.body ?? 'null'));
+    .map((call) => JSON.parse(call.body || 'null'));
 
 function open() {
   render(
@@ -104,6 +106,10 @@ function move(more: Partial<Move> = {}): Move {
     needs_reason: 'This step needs 82 more requests.',
     started_at: '2026-12-25T09:00:00Z',
     ended_at: null,
+    limits: [],
+    goes_on_alone: false,
+    alert: null,
+    alert_at: null,
     ...more,
   };
 }
@@ -203,6 +209,8 @@ it('starts a move with a plan and a reason, and offers only what may get the tas
         { percent: 25, min_minutes: 60, min_requests: 500 },
         { percent: 100, min_minutes: 0, min_requests: 0 },
       ],
+      limits: [],
+      goes_on_alone: false,
     },
   ]);
 });
@@ -211,6 +219,7 @@ it('asks which model gives the task away when several have it', async () => {
   const request = playEngine({
     'GET ': () => [200, []],
     'GET /choices': () => [200, choices],
+    'GET /limits?task=Mail&to_target_id=t6&from_target_id=t2': () => [200, proposal],
     'POST ': () => [201, move()],
   });
   open();
@@ -221,7 +230,9 @@ it('asks which model gives the task away when several have it', async () => {
   write('Reason', 'Sample');
   await press('Start the move');
   expect(await screen.findByText('Choose the model that gives the task away.')).toBeTruthy();
+  expect(screen.getByText(/Then the app proposes limits/)).toBeTruthy();
   write('Model that gives the task away', 't2');
+  expect(await screen.findByText(/had 1,240 requests/)).toBeTruthy();
   await press('Start the move');
   await waitFor(() => expect(sent(request, '')[0]).toMatchObject({ from_target_id: 't2' }));
 });
@@ -322,4 +333,261 @@ it('holds a step and takes a move back, both with a reason', async () => {
   expect(ended.getByText('“Sample: Claims v3” to “Sample: Claims v4”')).toBeTruthy();
   expect(sent(request, '/m1/hold')).toEqual([{ reason: 'Sample: look first' }]);
   expect(sent(request, '/m1/back')).toEqual([{ reason: 'Sample: worse' }]);
+});
+
+// Limits
+
+const counted = { min_requests: 50, minutes: 10 };
+const usd = (micros: number) => ({ amount_micros: String(micros), currency: 'USD' });
+const proposal: LimitProposal = {
+  old: {
+    name: 'Sample: Claims v3',
+    days: 7,
+    requests: 1240,
+    error_percent: 1.5,
+    p95_ms: 1233.4,
+    cost: usd(1400),
+  },
+  limits: [
+    { kind: 'quality', percent: 80, action: 'to_start', min_requests: 20, minutes: 0 },
+    { kind: 'errors', percent: 5, action: 'to_start', ...counted },
+    { kind: 'time', milliseconds: 1850.1, action: 'step_back', ...counted },
+    { kind: 'cost', cost: usd(2100), action: 'hold', ...counted },
+  ],
+  cost_currency: 'USD',
+  cost_problem: null,
+  scoring_problem: null,
+  scoring_next_step: null,
+};
+function limit(kind: Limit['kind'], more: Partial<Limit>): Limit {
+  return {
+    kind,
+    action: 'to_start',
+    ...counted,
+    budget: null,
+    state: 'kept',
+    measured_percent: null,
+    measured_milliseconds: null,
+    measured_cost: null,
+    measured_requests: 50,
+    over_since: null,
+    spent: null,
+    ...more,
+  };
+}
+const inLimit = (name: string) =>
+  within(screen.getByRole('group', { name: `Limit for the ${name}` }));
+const tick = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name }));
+const isTicked = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name }).checked;
+
+async function chooseNewModel(found: LimitProposal, more: Parameters<typeof playEngine>[0] = {}) {
+  const request = playEngine({
+    'GET ': () => [200, []],
+    'GET /choices': () => [200, choices],
+    'GET /limits?task=Claims%20triage&to_target_id=t4': () => [200, found],
+    'POST ': () => [201, move()],
+    ...more,
+  });
+  open();
+  await press('Move a task');
+  await screen.findByLabelText('New model');
+  expect(await screen.findByText(/Then the app proposes limits/)).toBeTruthy();
+  write('New model', 't4');
+  write('Reason', 'Sample: v4 passed');
+  return request;
+}
+
+it('proposes limits from the old model, and sends those that a person has chosen', async () => {
+  const request = await chooseNewModel(proposal);
+  expect(
+    await screen.findByText(
+      '“Sample: Claims v3” had 1,240 requests of this task in the last 7 days: 1.5% of them without an answer, 95% within 1.23 s, $0.0014 for each.',
+    ),
+  ).toBeTruthy();
+  // The scores cost money, so nobody gets them by accident.
+  expect(['Quality', 'Errors', 'Time', 'Cost'].map(isTicked)).toEqual([false, true, true, true]);
+  tick('Cost');
+  fireEvent.change(inLimit('time').getByLabelText('95% of the answers within'), {
+    target: { value: '2.5' },
+  });
+  fireEvent.change(inLimit('time').getByLabelText('Otherwise'), { target: { value: 'hold' } });
+  tick('The app takes the next step by itself');
+  await press('Start the move');
+  await waitFor(() => expect(sent(request, '')).toHaveLength(1));
+  expect(sent(request, '')[0]).toMatchObject({
+    limits: [
+      { kind: 'errors', percent: 5, action: 'to_start', min_requests: 50, minutes: 10 },
+      { kind: 'time', milliseconds: 2500, action: 'hold', min_requests: 50, minutes: 10 },
+    ],
+    goes_on_alone: true,
+  });
+});
+
+it('asks what the scores may cost before the quality has a limit', async () => {
+  const request = await chooseNewModel(proposal);
+  await screen.findByText(/had 1,240 requests/);
+  tick('Quality');
+  await press('Start the move');
+  expect(await screen.findByText('Quality: enter what the scores may cost at most.')).toBeTruthy();
+  const quality = inLimit('quality');
+  fireEvent.change(quality.getByLabelText('The scores may cost, in all'), {
+    target: { value: '4' },
+  });
+  fireEvent.change(quality.getByLabelText('Counted: the last'), { target: { value: '1001' } });
+  await press('Start the move');
+  expect(
+    await screen.findByText('Quality: enter a whole number of requests, from 1 to 1000.'),
+  ).toBeTruthy();
+  expect(sent(request, '')).toEqual([]);
+  fireEvent.change(quality.getByLabelText('Counted: the last'), { target: { value: '30' } });
+  await press('Start the move');
+  await waitFor(() => expect(sent(request, '')).toHaveLength(1));
+  expect(sent(request, '')[0].limits[0]).toEqual({
+    kind: 'quality',
+    percent: 80,
+    milliseconds: null,
+    cost: null,
+    action: 'to_start',
+    min_requests: 30,
+    minutes: 0,
+    sample_percent: 20,
+    budget: usd(4_000_000),
+  });
+});
+
+it('says why a value cannot have a limit, and goes on alone only with a limit', async () => {
+  const request = await chooseNewModel({
+    ...proposal,
+    old: null,
+    cost_problem: 'Nobody knows what “Sample: Claims v4” costs.',
+    scoring_problem: 'The model line has no judge.',
+    scoring_next_step: 'Set up a judge first.',
+  });
+  expect(await screen.findByText('Nobody knows what “Sample: Claims v4” costs.')).toBeTruthy();
+  expect(screen.getByText('The model line has no judge. Set up a judge first.')).toBeTruthy();
+  expect(screen.getByText(/these numbers are only a start/)).toBeTruthy();
+  tick('Cost');
+  tick('Quality');
+  expect(['Quality', 'Errors', 'Time', 'Cost'].map(isTicked)).toEqual([false, true, true, false]);
+  tick('The app takes the next step by itself');
+  tick('Errors');
+  tick('Time');
+  expect(isTicked('The app takes the next step by itself')).toBe(false);
+  expect(screen.getByText('This needs at least one limit.')).toBeTruthy();
+  await press('Start the move');
+  await waitFor(() => expect(sent(request, '')).toHaveLength(1));
+  expect(sent(request, '')[0]).toMatchObject({ limits: [], goes_on_alone: false });
+});
+
+it('starts no move without limits only because a person was quick', async () => {
+  let arrive = (_: Answer) => {};
+  const request = await chooseNewModel(proposal, {
+    'GET /limits?task=Claims%20triage&to_target_id=t4': () =>
+      new Promise((resolve) => {
+        arrive = resolve;
+      }),
+  });
+  await press('Start the move');
+  expect(await screen.findByText('Wait until the limits are worked out.')).toBeTruthy();
+  expect(sent(request, '')).toEqual([]);
+  arrive([200, proposal]);
+  expect(await screen.findByText(/had 1,240 requests/)).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.queryByText('Wait until the limits are worked out.')).toBeNull(),
+  );
+  await press('Start the move');
+  await waitFor(() => expect(sent(request, '')[0]?.limits).toHaveLength(3));
+});
+
+it('says it when the limits cannot be worked out, and a move can still start', async () => {
+  let answer: Answer = [500, {}];
+  const request = await chooseNewModel(proposal, {
+    'GET /limits?task=Claims%20triage&to_target_id=t4': () => answer,
+  });
+  expect(await button(/Try again/)).toBeTruthy();
+  answer = [200, proposal];
+  await press(/Try again/);
+  expect(await screen.findByText(/had 1,240 requests/)).toBeTruthy();
+  answer = [500, {}];
+  write('New model', '');
+  write('New model', 't4');
+  expect(await button(/Try again/)).toBeTruthy();
+  await press('Start the move');
+  await waitFor(() => expect(sent(request, '')[0]).toMatchObject({ limits: [] }));
+});
+
+it('shows for each limit what was measured, and never by colour alone', async () => {
+  const limits = [
+    limit('quality', {
+      percent: 80,
+      min_requests: 20,
+      minutes: 0,
+      state: 'too_few',
+      measured_percent: 91.7,
+      measured_requests: 12,
+      sample_percent: 20,
+      budget: usd(5_000_000),
+      spent: usd(320_000),
+    }),
+    limit('errors', { percent: 5, measured_percent: 2 }),
+    limit('time', {
+      milliseconds: 1850,
+      action: 'step_back',
+      state: 'over',
+      measured_milliseconds: 2412,
+      over_since: '2026-12-25T10:00:00Z',
+    }),
+    limit('cost', {
+      cost: usd(2100),
+      action: 'hold',
+      state: 'not_measured',
+      measured_requests: 0,
+    }),
+  ];
+  playEngine({ 'GET ': () => [200, [move({ limits, goes_on_alone: true, missing_requests: 0 })]] });
+  open();
+  const table = within(await screen.findByRole('grid', { name: 'Limits of “Claims triage”' }));
+  for (const words of [
+    'At least 80% good answers',
+    '91.7%',
+    'Too few: 12 of 20',
+    'At once: go back to the start',
+    'At most 5% errors',
+    'Kept',
+    '95% of the answers within 1.85 s',
+    '2.41 s',
+    /^Over the limit since /,
+    'After 10 minutes: go back one step',
+    'At most $0.0021 for each request',
+    'Cannot be measured',
+    'After 10 minutes: hold the step',
+  ]) {
+    expect(table.getByText(words)).toBeTruthy();
+  }
+  expect(screen.getByText(/The scores have cost \$0.32 of \$5.00/)).toBeTruthy();
+  expect(screen.getByText(/The app goes on by itself/)).toBeTruthy();
+});
+
+it('shows what the app did by itself until a person has seen it', async () => {
+  const alert = 'Sample: 12% errors, the limit is 5%. At 10:12 UTC the app put this step on hold.';
+  let moves = [
+    move({ alert, alert_at: '2026-12-25T10:12:00Z', state: 'held', state_reason: alert }),
+  ];
+  let answer: Answer = [500, {}];
+  const request = playEngine({
+    'GET ': () => [200, moves],
+    'POST /m1/seen': () => answer,
+  });
+  open();
+  expect(await screen.findByText('The app acted on the move of “Claims triage”.')).toBeTruthy();
+  expect(screen.getByText(alert)).toBeTruthy();
+  // The card does not say the same again.
+  expect(screen.getByText('This step is on hold.')).toBeTruthy();
+  await press('I have seen it');
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  moves = [move({ state: 'held', state_reason: 'Sample: seen' })];
+  answer = [200, moves[0]];
+  await press('I have seen it');
+  await waitFor(() => expect(screen.queryByText(alert)).toBeNull());
+  expect(sent(request, '/m1/seen')).toEqual([null, null]);
 });

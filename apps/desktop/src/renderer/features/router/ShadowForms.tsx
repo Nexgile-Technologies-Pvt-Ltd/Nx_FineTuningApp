@@ -18,6 +18,7 @@ import {
 } from '@nexgile/ui';
 import { Link } from 'react-router';
 import { engine } from '../../app/engine';
+import { ModelHint, namesOf } from './ModelHint';
 import { money } from './prices';
 import {
   addsWords,
@@ -39,13 +40,6 @@ function wholeFrom1To(most: number, text: string): string | null {
   return value !== null && Number.isInteger(value) && value >= 1 && value <= most
     ? null
     : `Enter a whole number from 1 to ${most}.`;
-}
-
-/** For example “A”, “B” and 5 more. */
-function namesOf(models: { name: string }[]): string {
-  const [first, second, ...more] = models.map((model) => `“${model.name}”`);
-  if (more.length > 0) return `${first}, ${second} and ${more.length} more`;
-  return second ? `${first} and ${second}` : (first ?? '');
 }
 
 // A new shadow
@@ -184,22 +178,7 @@ function NewShadowForm(props: {
           label: model.name,
           ...(model.problem !== null ? { blockedReason: 'not allowed' } : {}),
         }))}
-        hint={
-          refused.length > 0 ? (
-            <details>
-              <summary>
-                {plural(refused.length, 'model is', 'models are')} not allowed. See why
-              </summary>
-              <ul>
-                {refused.map((model) => (
-                  <li key={model.target_id}>{model.problem}</li>
-                ))}
-              </ul>
-            </details>
-          ) : (
-            'Only models that passed the tests of this task.'
-          )
-        }
+        hint={<ModelHint refused={refused} />}
         {...form.field('model')}
       />
       <NumberField

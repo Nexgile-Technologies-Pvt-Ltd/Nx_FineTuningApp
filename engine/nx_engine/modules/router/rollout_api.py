@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from pydantic import Field
 
 from nx_engine.contracts import pricing
-from nx_engine.contracts.router import DEFAULT_STEPS, RolloutState, RolloutStep
+from nx_engine.contracts.router import DEFAULT_STEPS, RolloutStep
 from nx_engine.core.types import ContractModel, Money, UtcDatetime
 from nx_engine.modules.router.rollout_limits import (
     MAX_MINUTES,
@@ -186,7 +186,9 @@ class RolloutOldFigures(ContractModel):
 
 
 class RolloutProposal(ContractModel):
-    old: RolloutOldFigures | None
+    old: RolloutOldFigures | None = Field(
+        description="None when several models get the task and nobody has said which one gives it."
+    )
     limits: list[RolloutLimitValues] = Field(
         description="A start for the form, worked out from the old model. Nothing counts yet."
     )
@@ -221,9 +223,11 @@ def list_rollout_choices(service: Service) -> RolloutChoices:
 
 
 @router.get("/limits")
-def propose_rollout_limits(task: str, to_target_id: str, service: Service) -> RolloutProposal:
+def propose_rollout_limits(
+    task: str, to_target_id: str, service: Service, from_target_id: str | None = None
+) -> RolloutProposal:
     """Propose limits for a move, worked out from what the old model did in the last days."""
-    found = service.propose_limits(task, to_target_id)
+    found = service.propose_limits(task, to_target_id, from_target_id)
     old = found.old
     return RolloutProposal(
         old=RolloutOldFigures(
@@ -389,12 +393,11 @@ def _view(service: RouterService, move: Move) -> RolloutView:
 
 def _step_view(move: Move, position: int) -> RolloutStepView:
     planned = move.plan[position]
-    taken = next((step for step in move.steps if step.position == position), None)
-    state: Literal["done", "now", "later", "left_out"] = "done"
-    if position == move.now.position and move.state in (RolloutState.RUNNING, RolloutState.HELD):
-        state = "now"
-    elif taken is None:
-        state = "later" if move.is_active and position > move.now.position else "left_out"
+    # After a step back, the step counts from its new start.
+    taken = next((step for step in reversed(move.steps) if step.position == position), None)
+    state: Literal["done", "now", "later", "left_out"] = "done" if taken else "left_out"
+    if move.is_active and position >= move.now.position:
+        state = "now" if position == move.now.position else "later"
     return RolloutStepView(
         percent=planned.percent,
         min_minutes=planned.min_minutes,

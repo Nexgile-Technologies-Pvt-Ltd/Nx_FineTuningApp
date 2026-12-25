@@ -40,6 +40,7 @@ import {
   titleOf,
 } from './alerts';
 import { KeyForm } from './KeysCard';
+import { AlertsOfAllMoves } from './MoveAlerts';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 
 const useAlerts = () =>
@@ -50,6 +51,7 @@ export function AlertsScreen(props: ScreenProps) {
   useEvery(30, alerts.status === 'ready' ? alerts.reload : null);
   return (
     <RouterFrame active="/router/alerts" projectId={projectOf(props)}>
+      <AlertsOfAllMoves />
       <Load state={alerts} loadingLabel="Loading the alerts">
         {(found) => (
           <>

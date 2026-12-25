@@ -751,8 +751,11 @@ class RouterService:
 
     # The contract: moving traffic (E19.4)
 
-    def propose_limits(self, task: str, to_target_id: str) -> Proposal:
-        return propose(self._parts, self.routing, self.rollouts, task, to_target_id)
+    def propose_limits(
+        self, task: str, to_target_id: str, from_target_id: str | None = None
+    ) -> Proposal:
+        rollouts = self.rollouts
+        return propose(self._parts, self.routing, rollouts, task, to_target_id, from_target_id)
 
     def start_rollout(
         self,
