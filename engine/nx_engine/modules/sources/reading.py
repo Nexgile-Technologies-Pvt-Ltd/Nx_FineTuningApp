@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from nx_engine.contracts.sources import (
@@ -191,60 +191,6 @@ def as_page(reading: Reading, number: int, *, document_id: str, version: int) ->
     )
 
 
-def replace_passages(reading: Reading, texts: dict[str, str]) -> Reading:
-    """The same reading with other words in some passages, as a person corrected them.
-
-    The places on the page stay. A corrected table keeps its cells only when the new
-    text still has the same rows and columns.
-    """
-    known = {passage.id for passage in reading.passages}
-    if not texts.keys() <= known:
-        raise ValueError("a corrected passage does not exist in this text")
-    pieces: list[str] = []
-    passages: list[Passage] = []
-    offset = 0
-    for passage in reading.passages:
-        text = texts.get(passage.id, passage.text)
-        shift = offset - passage.start
-        if text == passage.text:
-            positions = tuple(
-                replace(p, start=p.start + shift, end=p.end + shift) for p in passage.positions
-            )
-            table = passage.table
-        else:
-            positions = _spread(passage, len(text), offset)
-            table = _retype_table(passage.table, text)
-        end = offset + len(text)
-        passages.append(
-            replace(passage, text=text, start=offset, end=end, positions=positions, table=table)
-        )
-        pieces.append(text)
-        offset = end + len(SEPARATOR)
-    return replace(reading, text=SEPARATOR.join(pieces), passages=tuple(passages))
-
-
-def _spread(passage: Passage, length: int, offset: int) -> tuple[PagePosition, ...]:
-    """Shares a corrected text among the places of the old one, by their old sizes."""
-    old = max(1, passage.end - passage.start)
-    positions = []
-    for position in passage.positions:
-        start = (position.start - passage.start) * length // old
-        end = (position.end - passage.start) * length // old
-        positions.append(replace(position, start=offset + start, end=offset + end))
-    positions[-1] = replace(positions[-1], end=offset + length)
-    return tuple(positions)
-
-
-def _retype_table(table: Table | None, text: str) -> Table | None:
-    if table is None:
-        return None
-    rows = [line.split(" | ") for line in text.split("\n")]
-    if len(rows) != table.rows or any(len(row) != table.columns for row in rows):
-        return None
-    cells = tuple(replace(cell, text=rows[cell.row][cell.column]) for cell in table.cells)
-    return replace(table, cells=cells)
-
-
 # The file format
 
 
@@ -299,7 +245,6 @@ __all__ = [
     "as_text",
     "assemble",
     "from_json",
-    "replace_passages",
     "table_text",
     "to_json",
 ]

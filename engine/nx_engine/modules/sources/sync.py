@@ -37,6 +37,7 @@ from nx_engine.contracts.sources import (
 from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import problems
 from nx_engine.modules.sources.archives import ArchiveLimits, read_archive
+from nx_engine.modules.sources.connect import UPLOADS
 from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     Connector,
@@ -60,6 +61,7 @@ from nx_engine.modules.sources.models import (
 from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, USE_VERSION, Ports
 from nx_engine.modules.sources.problems import Problem, ProblemCode
 from nx_engine.modules.sources.rules import Rules
+from nx_engine.modules.sources.states import confidence_limit, doubt_about, settle
 from nx_engine.modules.sources.vanished import ManyMissingError, looks_broken
 
 #: These are never documents, so they appear in the report but not in the list.
@@ -321,6 +323,15 @@ class Syncer:
 
     def _note_put_aside(self, item: SourceItem, key: str, known: _Known) -> None:
         self._counts["put_aside"] += 1
+        if self._source.kind == UPLOADS:
+            # Somebody just gave the app this file, so they have to know why it does not come in.
+            with self._ports.session() as session:
+                row = session.get_one(DocumentRow, known.id)
+                entry = self._entry(EntryKind.SKIPPED, item.path, row)
+                entry.code = row.state_code
+                entry.message = f"This document was left out before. {row.state_reason or ''}"
+                entry.next_step = row.state_next_step
+                session.add(entry)
         if item.path != known.path:
             with self._ports.session() as session:
                 self._move(session, session.get_one(DocumentRow, known.id), item, key)
@@ -427,6 +438,7 @@ class Syncer:
     def _use_version(
         self, session: Session, row: DocumentRow, digest: str, earlier: VersionRow | None
     ) -> None:
+        before = session.get(VersionRow, (row.id, row.version))
         row.digest = digest
         if earlier is not None:
             row.version = earlier.version
@@ -439,15 +451,18 @@ class Syncer:
         row.corrected = False
         if not row.is_archive:
             version = _version_row(row, self._ports.now())
+            version.corrections_from = corrections_of(before)
             session.add(version)
             keep_file(self._ports, version)
 
     def _settle(self, session: Session, row: DocumentRow) -> None:
-        """A version that was ready once is ready again. Any other still has to be read."""
+        """A version that was ready once needs no reading. Any other still has to be read."""
         version = session.get(VersionRow, (row.id, row.version))
-        was_ready = version is not None and version.ready_at is not None
-        state = DocumentState.READY if was_ready else DocumentState.STORED
-        self._set_state(row, state, None, self._ports.now())
+        if version is None or version.ready_at is None:
+            self._set_state(row, DocumentState.STORED, None, self._ports.now())
+            return
+        doubt = doubt_about(version, confidence_limit(session, row.project_id))
+        settle(row, version, doubt, self._ports.now())
 
     def _save_archive(self, content: Content, key: str, known: _Known | None) -> None:
         with self._ports.session() as session:
@@ -802,6 +817,13 @@ _CHANGE_OF = {
     EntryKind.CHANGED: ChangeKind.CHANGED,
     EntryKind.RESTORED: ChangeKind.RESTORED,
 }
+
+
+def corrections_of(version: VersionRow | None) -> int | None:
+    """The version whose corrections the next text of this document has to be compared with."""
+    if version is None:
+        return None
+    return version.version if version.corrected else version.corrections_from
 
 
 def _is_put_aside(row: _Known | DocumentRow) -> bool:

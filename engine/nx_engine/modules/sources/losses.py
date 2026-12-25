@@ -14,11 +14,12 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 
 from nx_engine.contracts.projects import CountedUnit, LostItem, RowScope, RowStep, Stage, StepLoss
 from nx_engine.contracts.sources import DocumentState
-from nx_engine.modules.sources.extraction import LOW_CONFIDENCE, NO_CONFIDENCE, NO_PARSER, NO_TEXT
+from nx_engine.modules.sources.extraction import NO_PARSER, NO_TEXT
 from nx_engine.modules.sources.forget import ORIGINAL_DROPPED, SOURCE_REMOVED
 from nx_engine.modules.sources.models import DocumentRow
 from nx_engine.modules.sources.ports import Ports
 from nx_engine.modules.sources.problems import ProblemCode
+from nx_engine.modules.sources.states import CORRECTIONS, LOW_CONFIDENCE, NO_CONFIDENCE
 
 STEP = "read"
 
@@ -26,6 +27,7 @@ _BY_CODE: dict[str, str] = {
     ProblemCode.OUTSIDE_RULES: "Left out by the rules of its source",
     LOW_CONFIDENCE: "Read with low confidence, waits for a person",
     NO_CONFIDENCE: "Read without a confidence value, waits for a person",
+    CORRECTIONS: "Changed after a correction, waits for a person",
     NO_TEXT: "No text found",
     NO_PARSER: "The document reader is not installed",
     ProblemCode.UNSUPPORTED: "Type of file that the app cannot read",

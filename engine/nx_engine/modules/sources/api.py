@@ -22,6 +22,7 @@ from nx_engine.contracts.sources import (
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
+from nx_engine.modules.sources.api_review import router as review_router
 from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
@@ -36,6 +37,7 @@ from nx_engine.modules.sources.service import KnownFiles, SourcesService
 from nx_engine.modules.sources.signin import SignIn, SignInState
 
 router = APIRouter()
+router.include_router(review_router)
 
 
 def _service() -> SourcesService:

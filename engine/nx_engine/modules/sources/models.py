@@ -92,6 +92,8 @@ class DocumentRow(Base):
     page_count: Mapped[int | None]
     confidence: Mapped[float | None]
     corrected: Mapped[bool] = mapped_column(default=False)
+    read_again: Mapped[dict[str, Any] | None]
+    """How a person wants this document to be read, when it is not as its source says."""
 
 
 class VersionRow(Base):
@@ -114,9 +116,15 @@ class VersionRow(Base):
     stored_at: Mapped[datetime]
     text_digest: Mapped[str | None]
     """The text with its passages, as one file in the store. See ``reading.py``."""
+    read_digest: Mapped[str | None]
+    """The same text as the parser read it, before any correction."""
     page_count: Mapped[int | None]
     confidence: Mapped[float | None]
     corrected: Mapped[bool] = mapped_column(default=False)
+    corrections_from: Mapped[int | None]
+    """An earlier version whose corrections nobody has compared with this text yet."""
+    checked_at: Mapped[datetime | None]
+    """When a person accepted or corrected this text. No limit can take it out again."""
     ready_at: Mapped[datetime | None]
 
 
@@ -138,6 +146,41 @@ class ReadingRow(Base):
     problem: Mapped[dict[str, Any] | None]
     made_at: Mapped[datetime]
     seconds: Mapped[float]
+
+
+class DecisionRow(Base):
+    """What a person decided about a document (SRC-9)."""
+
+    __tablename__ = "sources_decision"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    document_id: Mapped[str] = mapped_column(index=True)
+    kind: Mapped[str]
+    about: Mapped[str | None]
+    """Why the document waited, in the words that the person saw."""
+    reason: Mapped[str | None]
+    """The words of the person, when they left the document out."""
+    settings: Mapped[dict[str, Any] | None]
+    """How it was read again."""
+    outcome: Mapped[str | None]
+    """What came of reading it again."""
+    version: Mapped[int]
+    new_version: Mapped[int]
+    old_text_digest: Mapped[str | None]
+    new_text_digest: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
+class ProjectRow(Base):
+    """What a person chose for all documents of a project."""
+
+    __tablename__ = "sources_project"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    confidence_limit: Mapped[float]
+    updated_at: Mapped[datetime]
 
 
 class UploadRow(Base):

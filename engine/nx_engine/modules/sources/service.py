@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.projects import ProjectNotFoundError
 from nx_engine.contracts.registry import GateOpenError
-from nx_engine.contracts.security import LOCAL_USER, Actor
+from nx_engine.contracts.security import Actor
 from nx_engine.contracts.sources import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -87,6 +87,7 @@ from nx_engine.modules.sources.problems import readable_size
 from nx_engine.modules.sources.project import SourcesOfAProject
 from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_json
 from nx_engine.modules.sources.render import render_pdf_page
+from nx_engine.modules.sources.review import Review
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Schedule
 from nx_engine.modules.sources.signin import SignIn
@@ -145,6 +146,8 @@ class SourcesService:
         self._limits = limits or Limits()
         self.connections = Connections(ports)
         self._previews = Previews(ports, self.connections, self._limits.file_bytes)
+        self.review = Review(ports, self.start_reading)
+        """The queue of doubtful documents, and what a person decides about them."""
         self.of_a_project = SourcesOfAProject(ports, self._previews, self.connections)
 
     # The contract
@@ -156,8 +159,12 @@ class SourcesService:
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> DocumentList:
-        wanted = filter or DocumentFilter()
-        found = select(DocumentRow).where(*_conditions(wanted))
+        return self._list(_conditions(filter or DocumentFilter()), cursor, limit)
+
+    def _list(
+        self, conditions: Iterable[ColumnElement[bool]], cursor: str | None, limit: int
+    ) -> DocumentList:
+        found = select(DocumentRow).where(*conditions)
         with self._ports.read_session() as session:
             rows, next_cursor = _page(session, found, DocumentRow.id, cursor, limit)
             names = _source_names(session, rows)
@@ -166,6 +173,26 @@ class SourcesService:
             tuple(_document(row, names[row.source_id], places[row.id]) for row in rows),
             next_cursor,
         )
+
+    def list_waiting(
+        self,
+        project_id: str,
+        *,
+        code: str | None = None,
+        source_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> DocumentList:
+        """The documents that a person has to look at, see ``review``."""
+        wanted = DocumentFilter(
+            project_id=project_id,
+            source_ids=(source_id,) if source_id else (),
+            states=(DocumentState.NEEDS_REVIEW,),
+        )
+        conditions = _conditions(wanted)
+        if code is not None:
+            conditions.append(DocumentRow.state_code == code)
+        return self._list(conditions, cursor, limit)
 
     def get_document(self, document_id: str, *, version: int | None = None) -> Document:
         with self._ports.read_session() as session:
@@ -236,7 +263,7 @@ class SourcesService:
         with self._ports.artifacts.open(digest) as file:
             return PageImage(file.read(), media_type, *size)
 
-    def drop_original(self, document_id: str, *, reason: str, actor: Actor = LOCAL_USER) -> None:
+    def drop_original(self, document_id: str, *, reason: str, actor: Actor | None = None) -> None:
         now = self._ports.now()
         with self._ports.session() as session:
             row = _get_document(session, document_id)
@@ -276,7 +303,7 @@ class SourcesService:
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
         allow_addresses: Collection[str] = (),
-        actor: Actor = LOCAL_USER,
+        actor: Actor | None = None,
     ) -> SourceRow:
         """``allow_addresses`` names the addresses that the user saw, and said yes to."""
         checked = check_settings(kind, settings).model_dump(mode="json")
@@ -313,7 +340,7 @@ class SourcesService:
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
         allow_addresses: Collection[str] = (),
-        actor: Actor = LOCAL_USER,
+        actor: Actor | None = None,
     ) -> SourceRow:
         """Only what is given changes.
 
@@ -368,7 +395,7 @@ class SourcesService:
         self._announce(_change(document, ChangeKind.EXCLUDED, now) for document in left_out)
         return row
 
-    def remove_source(self, source_id: str, *, actor: Actor = LOCAL_USER) -> None:
+    def remove_source(self, source_id: str, *, actor: Actor | None = None) -> None:
         """Ends the connection. The files at the source and the stored versions stay."""
         now = self._ports.now()
         reason = "Its source was removed from the app."
@@ -442,7 +469,7 @@ class SourcesService:
         source = self.get_source(source_id)
         started = self.connections.sign_ins.start(source, session_only=session_only)
         with self._ports.session() as session:
-            self._audit(session, "sources.sign_in_started", source, LOCAL_USER)
+            self._audit(session, "sources.sign_in_started", source, None)
         return started
 
     def get_sign_in(self, source_id: str) -> SignIn:
@@ -779,7 +806,7 @@ class SourcesService:
         return result
 
     def _audit(
-        self, session: Session, action: str, source: SourceRow, actor: Actor, **details: Any
+        self, session: Session, action: str, source: SourceRow, actor: Actor | None, **details: Any
     ) -> None:
         self._ports.security.audit.record(
             action,

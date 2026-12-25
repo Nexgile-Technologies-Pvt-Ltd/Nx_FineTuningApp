@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.modules.sources.models import (
+    DecisionRow,
     DocumentRow,
+    ProjectRow,
     ReadingRow,
     SourceRow,
     SyncEntryRow,
@@ -41,9 +43,8 @@ def drop_versions(ports: Ports, session: Session, document_ids: Sequence[str]) -
     digests: set[str] = set()
     for version in versions:
         digests.add(version.digest)
-        if version.text_digest is not None:
-            digests.add(version.text_digest)
-        version.text_digest = None
+        digests |= {text for text in (version.text_digest, version.read_digest) if text}
+        version.text_digest = version.read_digest = None
         version.ready_at = None
         ports.artifacts.release(USE_VERSION, f"{version.document_id}/{version.version}")
     session.flush()
@@ -68,6 +69,7 @@ def delete_project_data(ports: Ports, project_id: str) -> None:
             document_ids = list(session.scalars(ids))
             digests = drop_versions(ports, session, document_ids)
             session.execute(delete(VersionRow).where(VersionRow.document_id.in_(document_ids)))
+            session.execute(delete(DecisionRow).where(DecisionRow.document_id.in_(document_ids)))
             session.execute(delete(DocumentRow).where(DocumentRow.id.in_(document_ids)))
         delete_files(ports, digests)
         if not document_ids:
@@ -79,6 +81,7 @@ def delete_project_data(ports: Ports, project_id: str) -> None:
         session.execute(delete(SyncEntryRow).where(SyncEntryRow.sync_id.in_(syncs)))
         session.execute(delete(SyncRow).where(SyncRow.project_id == project_id))
         session.execute(delete(SourceRow).where(SourceRow.project_id == project_id))
+        session.execute(delete(ProjectRow).where(ProjectRow.project_id == project_id))
 
 
 def _readings_of_nobody(session: Session, digests: set[str]) -> list[ReadingRow]:

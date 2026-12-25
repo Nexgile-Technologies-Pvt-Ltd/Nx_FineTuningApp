@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from io import BytesIO
+from pathlib import PurePosixPath
 from typing import Any
 
 from sqlalchemy import select
@@ -23,7 +24,14 @@ from nx_engine.contracts.sources import (
     DocumentChange,
     DocumentState,
 )
-from nx_engine.modules.sources.models import DocumentRow, ReadingRow, SourceRow, VersionRow
+from nx_engine.modules.sources.corrections import apply_again, changes_between
+from nx_engine.modules.sources.models import (
+    DecisionRow,
+    DocumentRow,
+    ReadingRow,
+    SourceRow,
+    VersionRow,
+)
 from nx_engine.modules.sources.parsers import (
     ParseFailedError,
     Parser,
@@ -31,16 +39,15 @@ from nx_engine.modules.sources.parsers import (
     ParseStoppedError,
     ReadSettings,
 )
-from nx_engine.modules.sources.ports import ARTIFACT_TEXT, USE_READING, Ports
-from nx_engine.modules.sources.reading import to_json
-from nx_engine.modules.sources.sync import Progress, keep_file, next_version
+from nx_engine.modules.sources.ports import ARTIFACT_TEXT, USE_READING, USE_VERSION, Ports
+from nx_engine.modules.sources.reading import Reading, from_json, to_json
+from nx_engine.modules.sources.states import confidence_limit, doubt_about, settle
+from nx_engine.modules.sources.sync import Progress, corrections_of, keep_file, next_version
 
-DEFAULT_CONFIDENCE_LIMIT = 0.8
-"""(proposed)"""
 NO_PARSER = "parser_missing"
-LOW_CONFIDENCE = "low_confidence"
-NO_CONFIDENCE = "no_confidence"
 NO_TEXT = "no_text"
+READ_AGAIN = "read_again"
+"""The kind of a decision, see ``review.py``."""
 
 
 _NOT_READ = frozenset({DocumentState.EXCLUDED.value, DocumentState.DELETED.value})
@@ -86,41 +93,87 @@ class Extractor:
             self._progress(Progress(len(waiting), len(waiting)))
         self._finish(project_id, source_id)
 
-    def read(self, document_id: str, settings: ReadSettings | None = None) -> None:
+    def read(self, document_id: str) -> None:
         """Reads one document. Uses the stored reading of the same content if there is one."""
         with self._ports.read_session() as session:
             row = session.get(DocumentRow, document_id)
-            if row is None or row.state in _NOT_READ:
-                return  # Deleted or excluded since the list was made.
+            if row is None or row.state != DocumentState.STORED:
+                return  # Somebody decided about it since the list was made.
             source = session.get_one(SourceRow, row.source_id)
             digest, media_type, version = row.digest, row.media_type, row.version
             name = row.name
-            chosen = settings or settings_of(source)
+            again = row.read_again or {}
+            settings = settings_of(source, again)
         if digest is None:
             return
         try:
-            result = self._read_content(document_id, digest, media_type, chosen, name)
+            result = self._read_content(
+                document_id, digest, media_type, settings, name, is_new_try=bool(again.get("try"))
+            )
         except ParseStoppedError:
             return
+        corrected = self._correct_again(document_id, version, result.text_digest)
         with self._ports.session() as session:
             row = session.get(DocumentRow, document_id)
-            if row is None or row.state in _NOT_READ:
+            if row is None or row.state != DocumentState.STORED:
                 return
             if row.version != version or row.digest != digest:
                 return  # The file changed meanwhile, and its new version is read on its own.
-            source = session.get_one(SourceRow, row.source_id)
-            change = apply_reading(session, row, result, confidence_limit(source), self._ports)
+            change = apply_reading(session, row, result, corrected, self._ports)
+            if again.get("try"):
+                row.read_again = {**again, "try": False}
+                _note_outcome(session, row, result)
             self.counts[row.state] += 1
         if change is not None:
             self._changes.append(change)
 
+    def _correct_again(self, document_id: str, version: int, read_digest: str | None) -> str | None:
+        """Puts the corrections of a person into another reading of the same file.
+
+        Returns the new text, or ``None`` when there are no corrections, when one of them does
+        not fit, or when the file is another one. Then a person has to look at them.
+        """
+        with self._ports.read_session() as session:
+            now = session.get_one(VersionRow, (document_id, version))
+            origin = corrections_of(now)
+            before = session.get(VersionRow, (document_id, origin)) if origin is not None else None
+            if (
+                before is None
+                or before.digest != now.digest
+                or before.read_digest is None
+                or before.text_digest is None
+                or read_digest in (None, now.read_digest)
+            ):
+                return None
+            raw_digest, text_digest = before.read_digest, before.text_digest
+        assert read_digest is not None
+        changes = changes_between(self._load(raw_digest), self._load(text_digest))
+        corrected = apply_again(self._load(read_digest), changes)
+        return (
+            self._ports.artifacts.put(BytesIO(to_json(corrected)), ARTIFACT_TEXT)
+            if corrected
+            else None
+        )
+
+    def _load(self, digest: str) -> Reading:
+        with self._ports.artifacts.open(digest) as file:
+            return from_json(file.read())
+
     def _read_content(
-        self, document_id: str, digest: str, media_type: str, settings: ReadSettings, name: str
+        self,
+        document_id: str,
+        digest: str,
+        media_type: str,
+        settings: ReadSettings,
+        name: str,
+        *,
+        is_new_try: bool,
     ) -> ReadingRow:
         key = settings.key(self._parser.name(media_type))
         with self._ports.read_session() as session:
             earlier = session.get(ReadingRow, (digest, key))
-        if earlier is not None:
+        # A person who asks again wants another try, for example with more time.
+        if earlier is not None and not (is_new_try and earlier.problem):
             return earlier
         row = ReadingRow(
             digest=digest,
@@ -186,28 +239,37 @@ class Extractor:
 
 
 def apply_reading(
-    session: Session, row: DocumentRow, result: ReadingRow, limit: float, ports: Ports
+    session: Session, row: DocumentRow, result: ReadingRow, corrected: str | None, ports: Ports
 ) -> DocumentChange | None:
-    """Gives a document its text and its state. Returns a change that others must know."""
+    """Gives a document its text and its state. Returns a change that others must know.
+
+    ``corrected`` is the text with the corrections that a person made before, if they fit.
+    """
     now = ports.now()
+    limit = confidence_limit(session, row.project_id)
     version = session.get_one(VersionRow, (row.id, row.version))
+    if result.problem is not None and version.ready_at is not None:
+        # It could not be read again, so the text that was there stays.
+        settle(row, version, doubt_about(version, limit), now)
+        return None
     previous = None
-    if version.ready_at is not None and version.text_digest != result.text_digest:
-        # Pairs may already point at the old text, so that version stays as it is.
-        previous = version.version
-        version = new_text_version(session, row, version, ports)
-    version.text_digest = result.text_digest
-    version.page_count = row.page_count = result.page_count
-    version.confidence = row.confidence = result.confidence
-    version.corrected = row.corrected = False
-    doubt = result.problem or _doubt(result.confidence, limit)
-    row.state = DocumentState.NEEDS_REVIEW if doubt else DocumentState.READY
-    row.state_code = str(doubt["code"]) if doubt else None
-    row.state_reason = str(doubt["message"]) if doubt else None
-    row.state_next_step = str(doubt["next_step"]) if doubt else None
-    row.changed_at = now
-    if doubt is None and version.ready_at is None:
-        version.ready_at = now
+    if result.text_digest is None or version.read_digest != result.text_digest:
+        if version.ready_at is not None:
+            # Pairs may already point at the old text, so that version stays as it is.
+            previous = version.version
+            version = new_text_version(session, row, version, ports)
+        version.read_digest = version.text_digest = result.text_digest
+        version.page_count = result.page_count
+        version.confidence = result.confidence
+        if corrected is not None:
+            keep_text(ports, version, corrected)
+            version.corrections_from = None
+    row.page_count = version.page_count
+    row.confidence = version.confidence
+    row.corrected = version.corrected
+    # A person can have typed the text of a page on which the parser finds none.
+    problem = result.problem if version.checked_at is None else None
+    settle(row, version, problem or doubt_about(version, limit), now)
     if previous is None:
         return None
     return DocumentChange(
@@ -238,33 +300,46 @@ def new_text_version(
         modified_at=old.modified_at,
         stored_at=ports.now(),
         corrected=False,
+        corrections_from=corrections_of(old),
     )
     session.add(version)
     keep_file(ports, version)
     return version
 
 
-def _doubt(confidence: float | None, limit: float) -> Mapping[str, Any] | None:
-    if confidence is None:
-        return {
-            "code": NO_CONFIDENCE,
-            "message": "The parser did not say how sure it is about this text.",
-            "next_step": "Compare the text with the page, then accept or correct it.",
-        }
-    if confidence < limit:
-        return {
-            "code": LOW_CONFIDENCE,
-            "message": f"The text was read with a confidence of {confidence:.2f}. "
-            f"The limit is {limit:.2f}.",
-            "next_step": "Compare the text with the page, then accept or correct it.",
-        }
-    return None
+def keep_text(ports: Ports, version: VersionRow, digest: str) -> None:
+    """A corrected text belongs to one version. What a parser read belongs to the file."""
+    version.text_digest = digest
+    version.corrected = True
+    ports.artifacts.use(
+        digest,
+        USE_VERSION,
+        f"{version.document_id}/{version.version}",
+        label=f"Corrected text of {PurePosixPath(version.path).name}, version {version.version}",
+    )
 
 
-def settings_of(source: SourceRow) -> ReadSettings:
-    chosen = source.reading.get("settings") or {}
+def _note_outcome(session: Session, row: DocumentRow, result: ReadingRow) -> None:
+    """The decision to read again gets its answer, for the history of the document."""
+    asked = (
+        select(DecisionRow)
+        .where(DecisionRow.document_id == row.id, DecisionRow.kind == READ_AGAIN)
+        .order_by(DecisionRow.id.desc())
+        .limit(1)
+    )
+    decision = session.scalars(asked).first()
+    if decision is None:
+        return
+    decision.new_version = row.version
+    if result.problem is not None:
+        decision.outcome = str(result.problem["message"])
+    elif row.confidence is None:
+        decision.outcome = "It was read again."
+    else:
+        decision.outcome = f"It was read with a confidence of {row.confidence:.2f}."
+
+
+def settings_of(source: SourceRow, again: Mapping[str, Any] | None = None) -> ReadSettings:
+    """As the source says, or as a person chose for one document."""
+    chosen = {**(source.reading.get("settings") or {}), **((again or {}).get("settings") or {})}
     return ReadSettings(**{**chosen, "languages": tuple(chosen.get("languages", ("en",)))})
-
-
-def confidence_limit(source: SourceRow) -> float:
-    return float(source.reading.get("confidence_limit", DEFAULT_CONFIDENCE_LIMIT))
