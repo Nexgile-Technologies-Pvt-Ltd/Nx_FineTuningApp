@@ -63,6 +63,21 @@ def sample_rows(count: int = 16) -> list[dict[str, Any]]:
     ]
 
 
+def sample_pairs(count: int = 16) -> list[dict[str, Any]]:
+    """The same made-up forms. The better answer names the colour, and the worse one another."""
+    return [
+        {
+            "row_id": f"pair-{i}",
+            "prompt": [{"role": "user", "content": f"Sample form {i}: which colour?"}],
+            "chosen": [{"role": "assistant", "content": f"The colour is {COLOURS[i % 8]}."}],
+            "rejected": [
+                {"role": "assistant", "content": f"The colour is {COLOURS[(i + 3) % 8]}."}
+            ],
+        }
+        for i in range(count)
+    ]
+
+
 def sample_texts() -> list[str]:
     return [message["content"] for row in sample_rows(64) for message in row["messages"]]
 

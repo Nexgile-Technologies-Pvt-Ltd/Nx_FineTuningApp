@@ -390,6 +390,7 @@ def _record(
         run_id=inputs.run_id,
         run_file_digest=inputs.run_file_digest,
         parent=inputs.parent,
+        start_from=spec.start_from,
         seed=spec.seed,
         base_model=spec.base_model,
         base_weights_digest=session.inputs.base_weights_digest,

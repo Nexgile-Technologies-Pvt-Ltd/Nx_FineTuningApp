@@ -10,7 +10,7 @@ import math
 import shutil
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -51,13 +51,15 @@ from nx_trainer.pace import Pace
 from nx_trainer.rows import (
     ChatEncoder,
     ChatRow,
+    PreferenceRow,
     RowReport,
     encode_chat_rows,
+    encode_preference_rows,
     padding_token,
     read_rows,
 )
 from nx_trainer.session import STAGE_DONE, Result, RunCancelled, Session
-from nx_trainer.stopping import BestTracker
+from nx_trainer.stopping import BestTracker, RewardWatch
 
 SMALL_VALIDATION_SET = 50
 """Fewer rows than this make the validation loss jump (proposed, our choice)."""
@@ -67,8 +69,8 @@ SMALL_VALIDATION_SET = 50
 class Prepared:
     """The rows of one stage as tokens."""
 
-    train: list[ChatRow]
-    validation: list[ChatRow]
+    train: list[ChatRow] | list[PreferenceRow]
+    validation: list[ChatRow] | list[PreferenceRow]
     total_steps: int
     check_every: int | None
     work: float
@@ -94,15 +96,20 @@ def read_tokenizer(model_dir: Path) -> Any:
 
 
 def prepare_stage(
-    session: Session, tokenizer: Any, number: int, marked_template: str | None = None
+    session: Session,
+    tokenizer: Any,
+    number: int,
+    marked_template: str | None = None,
+    methods: Collection[Method] = (Method.SFT,),
 ) -> Prepared:
-    """Reads the rows of a stage and says what became of them."""
+    """Reads the rows of a stage and says what became of them. `methods` are those that the
+    backend can train with."""
     session.phase(PhaseName.READING_ROWS, number)
     stage, files = session.spec.stages[number], session.inputs.stages[number]
     settings = stage.settings
     encoder = ChatEncoder(tokenizer, marked_template)
     report = RowReport()
-    if stage.method is not Method.SFT:
+    if stage.method not in methods:
         raise WorkerFailure(
             "method_not_available",
             f"This worker cannot train with the method {stage.method.value} yet.",
@@ -110,11 +117,16 @@ def prepare_stage(
         )
 
     folder = session.folder.path
-    train = encode_chat_rows(read_rows(folder, files.train), encoder, settings.max_length, report)
+    encode = encode_preference_rows if stage.method is Method.DPO else encode_chat_rows
+    train = encode(read_rows(folder, files.train), encoder, settings.max_length, report)
     train_tokens = report.total_tokens
-    validation: list[ChatRow] = []
+    if stage.method is Method.DPO:
+        # The reference reads each row too, without learning. A step takes three such passes,
+        # and a fourth when it saves memory.
+        train_tokens = math.ceil(train_tokens * 1.25)
+    validation: list[ChatRow] | list[PreferenceRow] = []
     if files.validation:
-        validation = encode_chat_rows(
+        validation = encode(
             read_rows(folder, files.validation), encoder, settings.max_length, report
         )
     batches = math.ceil(len(train) / settings.batch_size)
@@ -230,6 +242,8 @@ class StageRun:
             validation.min_change,
             validation.early_stopping and bool(self.rows.validation),
         )
+        beta = self.stage.settings.beta
+        self._rewards = RewardWatch(max(5, self.rows.total_steps // 10), beta) if beta else None
         self.stopped_early = False
         self.failure: WorkerFailure | None = None
         self.paused: RunPaused | None = None
@@ -434,6 +448,17 @@ class StageRun:
         if "loss" in not_finite or gradient_broke:
             self.failure = self.not_a_number(step)
             return False
+        rewards = preference.get("reward_chosen"), preference.get("reward_rejected")
+        if self._rewards and self._rewards.add(*rewards):
+            session.warn(
+                "both_rewards_fall",
+                "The model finds the better answers less and less likely too, and not only the "
+                "worse ones. The margin can still rise, but this can be a sign of a bad run.",
+                "Compare the result with the adapter that this part began with. If it is worse, "
+                "try a lower learning rate, a higher beta or fewer epochs.",
+                stage=self.number,
+                step=step,
+            )
         return True
 
     def report_check(self, step: int, loss: float | None, margin: float | None = None) -> Next:
@@ -534,6 +559,7 @@ class StageRun:
         target.mkdir(parents=True)
         for name in (self.weights_file, "adapter_config.json"):
             shutil.copyfile(source / name, target / name)
+        start = self.start_adapter()
         adapter = AdapterResult(
             path=session.relative(target),
             digest=file_digest(target / self.weights_file),
@@ -542,6 +568,7 @@ class StageRun:
             weights_bits=session.spec.precision.weights_bits,
             stage=self.number,
             step=used,
+            started_from=file_digest(start / self.weights_file) if start else None,
         )
         write_atomic(target / STAGE_DONE, adapter.model_dump_json(by_alias=True, indent=2) + "\n")
         session.best_step = best

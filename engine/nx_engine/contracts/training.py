@@ -1231,6 +1231,9 @@ class AdapterResult(_Report):
     stage: int
     step: int
     """The step whose values these are. With early stopping that is the best one."""
+    started_from: Digest | None = None
+    """The adapter that its stage began with: that of the stage before, or the one that
+    `start_from` names. None for a new adapter."""
 
 
 class ComputeEstimate(_Report):
@@ -1248,6 +1251,8 @@ class RunRecord(_Report):
     run_id: str
     run_file_digest: Digest
     parent: Parent | None = None
+    start_from: StartFrom | None = None
+    """The adapter of an earlier run that this one went on from."""
     seed: int
     base_model: BaseModelRef
     base_weights_digest: Digest | None = None

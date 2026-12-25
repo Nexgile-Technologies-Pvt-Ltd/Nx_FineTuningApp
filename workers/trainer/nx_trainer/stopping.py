@@ -1,9 +1,10 @@
-"""Finds the best step, and decides when to stop."""
+"""Finds the best step, decides when to stop, and watches the rewards of preference tuning."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import ClassVar
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,3 +82,46 @@ class BestTracker:
         self.checks = int(state["checks"] or 0)
         first = state.get("first_step")
         self.first_step = None if first is None else int(first)
+
+
+@dataclass(slots=True)
+class RewardWatch:
+    """Notices when the rewards of both answers fall together.
+
+    A reward is `beta` times how much more likely the model finds an answer than before the
+    training, as a logarithm. The margin can rise while the model finds both answers less and
+    less likely. A little of that is normal, so all of this must be true (proposed):
+
+    - the average over a window fell three times in a row, for both answers
+    - the better answers are less than half as likely as before the training
+    """
+
+    window: int
+    beta: float
+    _chosen: list[float] = field(default_factory=list)
+    _rejected: list[float] = field(default_factory=list)
+    _means: list[tuple[float, float]] = field(default_factory=list)
+    _told: bool = False
+
+    FALLS: ClassVar[int] = 3
+
+    def add(self, chosen: float | None, rejected: float | None) -> bool:
+        """True once, at the step where it becomes clear."""
+        if self._told or chosen is None or rejected is None:
+            return False
+        if not (math.isfinite(chosen) and math.isfinite(rejected)):
+            return False
+        self._chosen.append(chosen)
+        self._rejected.append(rejected)
+        if len(self._chosen) < self.window:
+            return False
+        self._means.append((sum(self._chosen) / self.window, sum(self._rejected) / self.window))
+        self._chosen.clear()
+        self._rejected.clear()
+        last = self._means[-self.FALLS - 1 :]
+        fell = len(last) > self.FALLS and all(
+            now[0] < before[0] and now[1] < before[1]
+            for before, now in zip(last, last[1:], strict=False)
+        )
+        self._told = fell and last[-1][0] < -self.beta * math.log(2)
+        return self._told
