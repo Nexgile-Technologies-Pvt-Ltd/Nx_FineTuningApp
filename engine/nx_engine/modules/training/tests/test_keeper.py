@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from nx_engine.contracts.datasets import DatasetVersion, VersionNotFoundError
 from nx_engine.contracts.registry import TOPIC_FILES_DELETED
 from nx_engine.contracts.security import DataKind, Keeper, StillInUseError, StoredItem
+from nx_engine.contracts.training import SCRIPT_WORK
 from nx_engine.core import artifacts, db, events, host
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
@@ -115,12 +116,16 @@ def test_the_copies_of_the_rows_go_with_their_dataset(
     folder, item = service().folder(run["id"]), rows_of()
     assert list(folder.data.rglob("train.jsonl*")), "the worker read them here"
     assert keeper.left_of(item) == [
-        f"The copy of its rows in the folder of the run “{run['name']}”, under data."
+        f"The copy of its rows in the folder of the run “{run['name']}”, under data or script_work."
     ]
+    # What a custom script wrote can hold rows too (#132).
+    written = folder.path / SCRIPT_WORK / "rows-of-the-script.jsonl.locked"
+    written.parent.mkdir()
+    written.write_text("made up")
     keeper.delete(rows_of("another-version"))
     assert keeper.left_of(item)
     keeper.delete(item)
-    assert not folder.data.exists()
+    assert not folder.data.exists() and not written.parent.exists()
     assert folder.adapter.is_dir() and folder.checkpoints.is_dir() and folder.run_file.is_file()
     assert keeper.left_of(item) == []
     keeper.delete(item)  # a second call after a stop

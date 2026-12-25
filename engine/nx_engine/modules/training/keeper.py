@@ -7,7 +7,8 @@ record stay. The time of the checkpoints begins when the run ended, so a run tha
 running or paused has none.
 
 When a dataset version is deleted, the copies of its rows go from the run folders too: `data/`, which
-the worker read. A run cannot go on without its dataset anyway, see `prepare.check_dataset`.
+the worker read, and `script_work/` of a custom script. A run cannot go on without its dataset
+anyway, see `prepare.check_dataset`.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from nx_engine.contracts.security import (
     StillInUseError,
     StoredItem,
 )
-from nx_engine.contracts.training import RunFolder, RunState, load_run_file
+from nx_engine.contracts.training import SCRIPT_WORK, RunFolder, RunState, load_run_file
 from nx_engine.core import db
 
 from .models import RunRow
@@ -68,7 +69,7 @@ class CheckpointKeeper:
         go after that, because a run that failed can go on as long as its dataset is there."""
         seen = set[str]()
         for row in _ended(project_id, RunRow.created_at < moment):
-            if not _files(self._folder(row.id).data):
+            if not _rows_of(self._folder(row.id)):
                 continue
             for stage in load_run_file(row.run_file).stages:
                 version_id = stage.dataset.version_id
@@ -136,9 +137,10 @@ class CheckpointKeeper:
         """What is still in the run folder, and the copies that forks took to go on from."""
         if item.kind is DataKind.DATASET:
             return [
-                f"The copy of its rows in the folder of the run “{run.name}”, under data."
+                f"The copy of its rows in the folder of the run “{run.name}”, under data or "
+                f"{SCRIPT_WORK}."
                 for run in self._runs_on(item.id)
-                if _files(self._folder(run.id).data)
+                if _rows_of(self._folder(run.id))
             ]
         with db.read_session() as session:
             row = session.get(RunRow, item.id)
@@ -159,7 +161,7 @@ class CheckpointKeeper:
         return left
 
     def _delete_rows(self, item: StoredItem, although_in_use: bool) -> None:
-        runs = [run for run in self._runs_on(item.id) if _files(self._folder(run.id).data)]
+        runs = [run for run in self._runs_on(item.id) if _rows_of(self._folder(run.id))]
         for run in runs:
             if run.state in (RunState.QUEUED, RunState.RUNNING):
                 raise StillInUseError(
@@ -171,9 +173,10 @@ class CheckpointKeeper:
                     f"The run “{run.name}” is paused, and needs these rows to go on."
                 )
         for run in runs:
-            data = self._folder(run.id).data
-            count = len(_files(data))
-            shutil.rmtree(data, ignore_errors=True)
+            parts = _parts_with_rows(self._folder(run.id))
+            count = sum(len(_files(part)) for part in parts)
+            for part in parts:
+                shutil.rmtree(part, ignore_errors=True)
             self._security().audit.record(
                 "training.run_rows_deleted",
                 "run",
@@ -226,6 +229,16 @@ def _item(kind: DataKind, row: RunRow) -> StoredItem:
         project_id=row.project_id,
         since=row.ended_at or row.created_at,  # only runs that ended are asked for
     )
+
+
+def _parts_with_rows(folder: RunFolder) -> tuple[Path, ...]:
+    """`data/`, which the worker read, and `script_work/`, where a custom script may have
+    written rows of its own or checkpoints made from them (#132)."""
+    return (folder.data, folder.path / SCRIPT_WORK)
+
+
+def _rows_of(folder: RunFolder) -> list[Path]:
+    return [path for part in _parts_with_rows(folder) for path in _files(part)]
 
 
 def _files(folder: Path) -> list[Path]:
