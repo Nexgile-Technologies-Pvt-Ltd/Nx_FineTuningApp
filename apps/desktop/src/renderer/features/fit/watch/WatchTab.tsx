@@ -162,7 +162,8 @@ function Compared(props: {
 }
 
 const reasonOf = (it: Check): string => {
-  if (it.changes.length > 0) return it.changes.map((one) => one.text).join(' ');
+  const found = [...(it.because ? [it.because] : []), ...it.changes.map((one) => one.text)];
+  if (found.length > 0) return found.join(' ');
   return it.by_hand ? 'Somebody asked for it. Nothing had changed by more than the limit.' : '';
 };
 
@@ -234,6 +235,7 @@ function CheckView({ check }: { check: Check }) {
           this check. {check.by_hand ? 'A person asked for it.' : 'The app did it by itself.'}
         </p>
       )}
+      {check.because && <p dir="auto">{check.because}</p>}
       {check.changes.length > 0 && (
         <DataTable
           label="What had changed"

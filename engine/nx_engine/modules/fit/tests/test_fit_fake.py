@@ -11,6 +11,14 @@ def test_the_stand_in_offers_the_whole_contract() -> None:
     assert FakeFit().is_sample_data
 
 
+def test_the_stand_in_remembers_who_asked_for_a_check() -> None:
+    fit = FakeFit()
+    assert fit.check_again("any-line", because="A base model passes.") is None
+    fit.new_answer = fit.latest_verdict("any-line")
+    assert fit.check_again("any-line", because="Another one passes.") is fit.new_answer
+    assert [why for _, why in fit.checked_again] == ["A base model passes.", "Another one passes."]
+
+
 def test_five_of_the_seven_verdicts_are_a_no() -> None:
     assert len(Verdict) == 7
     assert sum(verdict.is_no for verdict in Verdict) == 5

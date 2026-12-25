@@ -395,6 +395,12 @@ class FitService:
         found = self.verdict_service.latest(line_id)
         return found.verdict if found else None
 
+    def check_again(self, line_id: str, *, because: str) -> FitVerdict | None:
+        check = self.watch.check_again(line_id, because)
+        if check is None or check.verdict_id is None:
+            return None
+        return self.latest_verdict(line_id)
+
     def verdicts(self, line_id: str) -> tuple[FitVerdict, ...]:
         return tuple(one.verdict for one in self.verdict_service.of_line(line_id))
 
