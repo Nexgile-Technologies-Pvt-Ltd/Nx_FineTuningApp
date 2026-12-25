@@ -256,7 +256,8 @@ def test_a_person_cuts_the_documents_and_it_goes_on_by_itself(bench: Bench) -> N
     bench.library.cut()
     bench.wait(minutes=11)
     assert bench.now().step is RefreshStep.PAIRS
-    assert bench.now().reason == "1 new passage has no rows yet."
+    assert (bench.now().reason or "").startswith("1 new passage has no rows yet. None of these")
+    assert (bench.now().state, bench.now().tries) == (S.WAITING, 0), "a person can help"
     bench.library.add_rows(3, 4)
     bench.wait(minutes=11)
     assert bench.now().step is RefreshStep.TRAINING

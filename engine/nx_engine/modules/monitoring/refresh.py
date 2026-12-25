@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Activity, BudgetRefusedError, Cost, CostScope
 from nx_engine.contracts.datasets import (
+    DatasetsError,
     DatasetVersion,
     NewRow,
     RowKind,
@@ -637,26 +638,28 @@ class Refreshes:
             return Go()
         count = len(choice.passages)
         datasets = self._parts.data.datasets
-        start_pairs = getattr(datasets, "start_pairs", None)
-        if start_pairs is None:
-            return Wait(
-                reason=f"{amount(count, 'new passage')} {_have(count)} no rows yet.",
-                next_step="Let a teacher write pairs for them in “Datasets”, and freeze that "
-                "version. The refresh goes on by itself. With “Go on” it does without them.",
-                path="/datasets",
-                can_go_on=True,
-                again_in=PERSON_AGAIN,
-            )
         if row.work_id is None:
             draft = self._draft(row)
             like = choice.version.datasets[0].dataset_version_id
-            row.work_id = str(
-                start_pairs(
-                    draft.id, chunk_ids=[it.id for it in choice.passages], like_version_id=like
+            passages = [it.id for it in choice.passages]
+            try:
+                row.work_id = datasets.start_pairs(
+                    draft.id, chunk_ids=passages, like_version_id=like
                 )
-            )
+            except DatasetsError as error:
+                # For example because people wrote all rows so far, or the teacher is not allowed.
+                return Wait(
+                    reason=f"{amount(count, 'new passage')} {_have(count)} no rows yet. "
+                    f"{error.detail}",
+                    next_step="Let a teacher write pairs for them in “Datasets”, or write them "
+                    "yourself, and freeze that version. The refresh goes on by itself. With “Go "
+                    "on” it does without them.",
+                    path="/datasets",
+                    can_go_on=True,
+                    again_in=PERSON_AGAIN,
+                )
             self._keep(row.id, work_id=row.work_id)
-        busy = self._follow_work(row, datasets.work(row.work_id), "A teacher writes pairs")  # type: ignore[attr-defined]
+        busy = self._follow_work(row, datasets.work(row.work_id), "A teacher writes pairs")
         return busy or Go(f"{amount(count, 'new passage')} got new rows.")
 
     def _follow_work(self, row: RefreshRow, work: Any, says: str) -> Busy | None:
