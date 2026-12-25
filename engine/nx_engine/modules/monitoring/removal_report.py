@@ -122,6 +122,7 @@ _KINDS = {
     TouchedKind.DATASET: "Dataset version",
     TouchedKind.VERSION: "Model version",
     TouchedKind.TEST_SET: "Test set",
+    TouchedKind.PROMPTS: "Prompts and answers",
     TouchedKind.COPY: "Exported copy",
 }
 _OUTCOMES = {

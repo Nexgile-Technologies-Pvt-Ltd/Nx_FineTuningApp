@@ -31,6 +31,7 @@ export const TOUCHED: Record<Kind, string> = {
   dataset: 'Dataset version',
   version: 'Model version',
   test_set: 'Test set',
+  prompts: 'Prompts and answers',
   copy: 'Exported copy',
 };
 

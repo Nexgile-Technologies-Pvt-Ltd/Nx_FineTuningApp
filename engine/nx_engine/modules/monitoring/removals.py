@@ -526,6 +526,8 @@ class Removals:
                 row.suggested = [SPELLING.dump_python(it, mode="json") for it in found]
                 row.state = RemovalState.TO_CONFIRM
             else:
+                notes = self._work.not_searched()
+                row.notes = [NOTE.dump_python(it, mode="json") for it in notes]
                 self._finish(
                     session, row, THE_APP, "The app found these names nowhere in the project."
                 )

@@ -78,6 +78,8 @@ class TouchedKind(StrEnum):
     DATASET = "dataset"
     VERSION = "version"
     TEST_SET = "test_set"
+    PROMPTS = "prompts"
+    """What teachers were asked, and what they answered. Known only when it is deleted."""
     COPY = "copy"
     """An export that left the app. Nobody can delete it from here."""
 

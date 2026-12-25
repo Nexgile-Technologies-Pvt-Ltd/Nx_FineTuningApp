@@ -24,6 +24,7 @@ from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import TOPIC_VERSION_CHANGED, Datasets
+from nx_engine.contracts.distill import Distill
 from nx_engine.contracts.evaluation import (
     Evaluation,
     EvaluationRun,
@@ -184,6 +185,8 @@ class Parts:
     llm: Llm
     traces: LiveTraces
     scoring: LiveScoring
+    distill: Callable[[], Distill | None]
+    """None: this version of the app has no distillation."""
     security: Security
     audit: Audit
     publish: Publish
@@ -301,6 +304,7 @@ class MonitoringService:
                 as_the_app=parts.as_the_app,
                 refreshes=self.refreshes,
                 test_cases=self.test_case_book,
+                distill=parts.distill,
             ),
             self.alert_book,
         )
@@ -1268,6 +1272,7 @@ def _make() -> MonitoringService:
             llm=later(lambda: modules.get(Llm)),
             traces=StoredTraces(lambda: modules.get(Traces)),
             scoring=later(lambda: modules.get(Evaluation)),
+            distill=_distill,
             security=later(lambda: modules.get(Security)),
             audit=later(lambda: modules.get(Security).audit),
             publish=_publish,
@@ -1275,6 +1280,12 @@ def _make() -> MonitoringService:
             as_the_app=lambda: jobs.as_caller(None),
         )
     )
+
+
+def _distill() -> Distill | None:
+    if modules.current().source("distill") == "unavailable":
+        return None
+    return modules.get(Distill)
 
 
 def _publish(topic: str, data: Mapping[str, object]) -> None:
