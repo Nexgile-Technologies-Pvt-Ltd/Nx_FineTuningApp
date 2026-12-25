@@ -10,7 +10,6 @@ import pytest
 
 from nx_engine.contracts.registry import (
     ALLOWED_CHANGES,
-    Actor,
     BaseModelMismatchError,
     Direction,
     FileRole,
@@ -35,6 +34,7 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
     VersionStatus,
 )
+from nx_engine.contracts.security import Actor, ActorKind
 from nx_engine.fakes.registry import (
     SAMPLE_DATASET_VERSION_ID,
     SAMPLE_LINE_ID,
@@ -44,7 +44,7 @@ from nx_engine.fakes.registry import (
 )
 
 S = VersionStatus
-DANA = Actor(name="Dana Sample")
+DANA = Actor(kind=ActorKind.USER, name="Dana Sample")
 
 
 @dataclass

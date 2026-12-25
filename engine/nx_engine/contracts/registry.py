@@ -2,7 +2,8 @@
 
 The registry is the one place that says which model versions exist, what each one is
 made of, and what state it is in. Import this file, never
-``nx_engine.modules.registry``. It needs nothing outside the standard library.
+``nx_engine.modules.registry``. It needs nothing outside the standard library and the
+``security`` contract, which defines ``Actor``.
 
 The calls most modules need:
 
@@ -38,6 +39,8 @@ from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
+
+from nx_engine.contracts.security import Actor
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -156,20 +159,6 @@ class Health(StrEnum):
     OK = "ok"
     DAMAGED = "damaged"
     """A file is missing or changed. The version cannot be loaded or served."""
-
-
-class ActorKind(StrEnum):
-    PERSON = "person"
-    SYSTEM = "system"
-    """The app itself, for example an automatic step back to a good version."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Actor:
-    """Who did something. In R1 the person is always the local user."""
-
-    name: str
-    kind: ActorKind = ActorKind.PERSON
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -658,13 +647,14 @@ class Registry(Protocol):
         version_id: str,
         status: VersionStatus,
         *,
-        actor: Actor,
         reason: str,
+        actor: Actor | None = None,
         traffic_percent: int | None = None,
         replaces: str | None = None,
         expected_revision: int | None = None,
     ) -> StatusChange:
-        """Change the state of a version. All of it happens, or none of it.
+        """Change the state of a version. All of it happens, or none of it. Left out,
+        ``actor`` is the local user.
 
         ``traffic_percent`` is needed for ``CANARY``, from 1 to 99. Call it again with
         ``CANARY`` and another number for the next step of a rollout.
@@ -800,7 +790,6 @@ __all__ = [
     "TOPIC_VERSION_DAMAGED",
     "TOPIC_VERSION_REGISTERED",
     "Actor",
-    "ActorKind",
     "BaseModel",
     "BaseModelMismatchError",
     "DatasetRef",

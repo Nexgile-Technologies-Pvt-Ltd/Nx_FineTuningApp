@@ -36,7 +36,6 @@ from nx_engine.contracts.registry import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
     TAKES_TRAFFIC,
-    Actor,
     BaseModel,
     BaseModelMismatchError,
     DatasetRef,
@@ -75,6 +74,7 @@ from nx_engine.contracts.registry import (
     VersionStatus,
     explain_refusal,
 )
+from nx_engine.contracts.security import LOCAL_USER, Actor
 
 IS_FAKE = True
 
@@ -299,8 +299,8 @@ class FakeRegistry:
         version_id: str,
         status: VersionStatus,
         *,
-        actor: Actor,
         reason: str,
+        actor: Actor | None = None,
         traffic_percent: int | None = None,
         replaces: str | None = None,
         expected_revision: int | None = None,
@@ -322,7 +322,7 @@ class FakeRegistry:
                     raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
                 if not self.can_serve(version_id).allowed:
                     raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
-            return self._change(version, status, share, replaces, actor, reason)
+            return self._change(version, status, share, replaces, actor or LOCAL_USER, reason)
 
     def can_serve(self, version_id: str) -> ServeCheck:
         version = self.get(version_id)
