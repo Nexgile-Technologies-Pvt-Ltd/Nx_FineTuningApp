@@ -13,6 +13,9 @@ from typing import Any
 
 import psutil
 
+if sys.platform == "win32":
+    sys.exit("Windows has no sessions and no fork.")
+
 FILES = {
     "/etc/os-release": 'PRETTY_NAME="Made-up Linux"\n',
     "/proc/cpuinfo": "processor : 0\nmodel name : Sample Processor\nflags : fpu sse avx2\n",

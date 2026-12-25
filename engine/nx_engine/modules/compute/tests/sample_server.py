@@ -43,6 +43,13 @@ def make_key(place: Path, password: str = "", kind: str = "ed25519") -> Path:
     return place
 
 
+def send_all(number: int, name: str = "SIGKILL") -> None:
+    """A signal to a program and to everything that it has started."""
+    if sys.platform == "win32":
+        raise NotImplementedError
+    os.killpg(number, signal.Signals[name])
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -119,7 +126,7 @@ class SampleServer:
             f"SetEnv NX_SAMPLE_GREETING={self.greeting or '-'} PATH={self.programs}:{PATH}",
         ]
         (self.folder / "sshd_config").write_text("\n".join(settings) + "\n")
-        if os.geteuid() == 0:
+        if sys.platform != "win32" and os.geteuid() == 0:
             Path("/run/sshd").mkdir(exist_ok=True)
         assert SSHD
         self.process = subprocess.Popen(
@@ -144,7 +151,7 @@ class SampleServer:
         for process in found:
             with contextlib.suppress(psutil.Error):
                 if process.pid == self.process.pid or "sshd" in process.name():
-                    process.send_signal(signal.SIGKILL)
+                    process.kill()
         self.process.wait()
         self.process = None
 

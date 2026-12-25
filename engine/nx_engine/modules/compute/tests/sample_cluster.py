@@ -26,6 +26,8 @@ from urllib.parse import parse_qs
 
 import httpx
 
+from .sample_server import send_all
+
 Thing = dict[str, Any]
 
 GPU = "nvidia.com/gpu"
@@ -408,7 +410,7 @@ class SamplePod:
         self.is_frozen = self.is_leaving = True
         for number in (self.process.pid, self.worker()):
             if number:
-                os.killpg(number, signal.SIGSTOP)
+                send_all(number, "SIGSTOP")
 
     def worker(self) -> int | None:
         for session in self.folder.glob("runs/*/session.json"):
@@ -422,7 +424,7 @@ class SamplePod:
         for number in (self.process.pid, self.worker()):
             if number:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(number, signal.SIGKILL)
+                    send_all(number)
         self.process.wait()
 
     def thing(self) -> Thing:
