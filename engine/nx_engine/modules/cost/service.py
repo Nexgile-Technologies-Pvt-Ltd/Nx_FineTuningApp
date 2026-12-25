@@ -35,6 +35,7 @@ from nx_engine.contracts.cost import (
 )
 from nx_engine.contracts.pricing import PRICES_CHANGED, Money, Pricing
 from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry
 from nx_engine.contracts.security import Audit, AuditCategory, Security
 from nx_engine.core import db, events, registry
 from nx_engine.core.errors import NotAvailableError
@@ -42,6 +43,8 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from . import budgets, ledger, rules
+from .finance.live import LiveTimes
+from .finance.service import Finance
 from .line import CostOfALine
 from .models import BudgetRow, EntryRow, ReservationRow
 
@@ -53,7 +56,7 @@ log = logging.getLogger(__name__)
 CANNOT_READ = (SQLAlchemyError, NotAvailableError)
 
 
-_stop_listening: Callable[[], None] | None = None
+_stop_listening: list[Callable[[], None]] = []
 
 
 def create() -> CostService:
@@ -63,24 +66,37 @@ def create() -> CostService:
         registry.get(Projects),
         registry.get(Security).audit,
         publish=events.publish,
+        versions=_real_versions,
     )
+
+
+def _real_versions() -> Registry | None:
+    """The model registry, unless it is off or played by a stand-in. What finance gets is never
+    made up."""
+    active = registry.current()
+    return active.get(Registry) if active.source("registry") == "real" else None
 
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
-    global _stop_listening
     cost = registry.get(Cost)
     if not isinstance(cost, CostService):
         return
     registry.get(Projects).register(CostOfALine(cost))
-    _stop_listening = events.subscribe(PRICES_CHANGED, cost.on_events)
+    live = cost.finance.live
+    _stop_listening[:] = [
+        events.subscribe(PRICES_CHANGED, cost.on_events),
+        events.subscribe(TOPIC_STATUS_CHANGED, live.on_events),
+    ]
+    try:
+        live.catch_up()
+    except Exception:  # the ledger and the budgets work without it, and closing a month tries again
+        log.exception("What is live could not be compared with the model registry")
 
 
 def stop() -> None:
-    global _stop_listening
-    if _stop_listening is not None:
-        _stop_listening()
-        _stop_listening = None
+    while _stop_listening:
+        _stop_listening.pop()()
 
 
 class CostService:
@@ -96,6 +112,7 @@ class CostService:
         now: Callable[[], datetime] = utc_now,
         new_id: Callable[[], str] = new_id,
         publish: Publish = lambda topic, data: None,
+        versions: Callable[[], Registry | None] = lambda: None,
     ) -> None:
         self._pricing = pricing
         self._projects = projects
@@ -104,6 +121,7 @@ class CostService:
         self._new_id = new_id
         self._publish = publish
         self._engine_run = new_id()
+        self.finance = Finance(projects, audit, LiveTimes(projects, versions), now)
 
     # the ledger
 

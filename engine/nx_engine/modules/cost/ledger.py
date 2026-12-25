@@ -216,12 +216,17 @@ def _was_corrected(chosen: CostFilter | None) -> ColumnElement[bool]:
 
 
 def read_page(
-    session: Session, chosen: CostFilter | None, cursor: str | None, limit: int
+    session: Session,
+    chosen: CostFilter | None,
+    cursor: str | None,
+    limit: int,
+    *,
+    also: Sequence[ColumnElement[bool]] = (),
 ) -> EntryPage:
     after = rules.read_cursor(cursor, limit)
     query = (
         select(EntryRow)
-        .where(EntryRow.sequence > after, *conditions(chosen))
+        .where(EntryRow.sequence > after, *conditions(chosen), *also)
         .order_by(EntryRow.sequence)
         .limit(limit + 1)
     )

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from decimal import Decimal
-from functools import cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -13,7 +12,6 @@ from pydantic import Field
 from nx_engine.contracts import pricing
 from nx_engine.contracts.cost import (
     Activity,
-    Basis,
     Budget,
     BudgetPeriod,
     BudgetScope,
@@ -21,22 +19,23 @@ from nx_engine.contracts.cost import (
     Cost,
     CostFilter,
     GroupBy,
-    LedgerEntry,
-    SourceKind,
     Spending,
     TotalRow,
     WhenReached,
 )
-from nx_engine.contracts.pricing import GpuUsage, TokenUsage
-from nx_engine.contracts.projects import Projects, ProjectsError
+from nx_engine.contracts.projects import Projects
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, Money, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
 from . import rules
+from .finance import api as finance
+from .names import CostOwner, names
 from .service import CostService
+from .views import CostEntryView, entry_viewer, money
 
 router = APIRouter()
+router.include_router(finance.router)
 
 Amount = Annotated[
     str,
@@ -67,46 +66,6 @@ class CostTotals(ContractModel):
     group_by: GroupBy
     rows: list[CostTotal]
     total: CostTotal
-
-
-class CostOwner(ContractModel):
-    """A project, model line, agent or job by its ID and name."""
-
-    id: str
-    label: str
-
-
-class CostEntryView(ContractModel):
-    """One line of the ledger. It never changes."""
-
-    id: Id
-    recorded_at: UtcDatetime
-    occurred_at: UtcDatetime
-    activity: Activity
-    project: CostOwner | None
-    line: CostOwner | None
-    job_id: str | None
-    agent_id: str | None
-    business_unit: str | None
-    cost_centre: str | None
-    source_kind: SourceKind
-    source_id: str = Field(description="The job or request that this cost comes from.")
-    item: str | None = Field(description="The model or the GPU.")
-    path: str | None
-    basis: Basis
-    amount: Money | None = Field(description="Rounded. Empty while the price is unknown.")
-    exact_amount: str | None = Field(description="All digits, for example `0.0000001 USD`.")
-    price_id: str | None = Field(description="The price in the price book that was used.")
-    input_tokens: BigInt | None
-    output_tokens: BigInt | None
-    cached_input_tokens: BigInt | None
-    cache_write_tokens: BigInt | None
-    requests: int | None
-    gpu_count: int | None
-    gpu_seconds: BigInt | None
-    notes: list[str]
-    note: str
-    corrects: Id | None
 
 
 class CostEntryDetails(ContractModel):
@@ -225,7 +184,7 @@ FilterQuery = Annotated[CostFilter, Depends(_filter)]
 def get_totals(chosen: FilterQuery, group_by: GroupBy = GroupBy.NOTHING) -> CostTotals:
     """Add up the costs. Amounts are rounded here and nowhere before."""
     totals = _cost().totals(group_by, chosen)
-    name = _names(_SCOPE_OF.get(group_by))
+    name = names(registry.get(Projects), _SCOPE_OF.get(group_by))
     return CostTotals(
         group_by=group_by,
         rows=[_total(row, name) for row in totals.rows],
@@ -237,7 +196,7 @@ def get_totals(chosen: FilterQuery, group_by: GroupBy = GroupBy.NOTHING) -> Cost
 def list_entries(page: PageQuery, chosen: FilterQuery) -> Page[CostEntryView]:
     """List the costs behind a total, in the order in which they were recorded."""
     found = _cost().entries(chosen, cursor=page.cursor, limit=page.limit)
-    show = _entry_viewer()
+    show = entry_viewer()
     return Page(items=[show(entry) for entry in found.items], next_cursor=found.next_cursor)
 
 
@@ -250,11 +209,11 @@ def get_entry(entry_id: Id) -> CostEntryDetails:
         raise rules.entry_not_found(entry_id)
     corrections = cost.corrections(entry_id)
     now = rules.amount_now(entry, corrections)
-    show = _entry_viewer()
+    show = entry_viewer()
     return CostEntryDetails(
         entry=show(entry),
         corrections=[show(added) for added in corrections],
-        amount_now=_money(now) if now else None,
+        amount_now=money(now) if now else None,
         exact_now=str(now) if now else None,
     )
 
@@ -263,14 +222,14 @@ def get_entry(entry_id: Id) -> CostEntryDetails:
 def correct_entry(entry_id: Id, body: CorrectionInput) -> CostEntryView:
     """Set the right amount. The ledger adds the difference as a new entry."""
     amount = pricing.Money.from_decimal(body.amount, body.currency)
-    return _entry_viewer()(_cost().correct(entry_id, amount, body.reason))
+    return entry_viewer()(_cost().correct(entry_id, amount, body.reason))
 
 
 @router.get("/owners")
 def list_owners(scope: BudgetScope) -> OwnerList:
     """List the projects, lines, agents or jobs that have costs, to choose from."""
     totals = _cost().totals(GroupBy(scope.value))
-    name = _names(scope)
+    name = names(registry.get(Projects), scope)
     return OwnerList(
         items=[CostOwner(id=row.key, label=name(row.key)) for row in totals.rows if row.key]
     )
@@ -326,35 +285,11 @@ _SCOPE_OF = {
 }
 
 
-def _names(scope: BudgetScope | None) -> Callable[[str | None], str]:
-    """How the screen names an owner. A project or line that is gone shows its ID."""
-    projects = registry.get(Projects)
-
-    @cache
-    def name(key: str | None) -> str:
-        if key is None:
-            return "Not assigned"
-        try:
-            if scope is BudgetScope.PROJECT:
-                return projects.get(key).name
-            if scope is BudgetScope.LINE:
-                return projects.get_line(key).name
-        except ProjectsError:
-            pass
-        return key
-
-    return name
-
-
-def _money(amount: pricing.Money) -> Money:
-    return Money(amount_micros=amount.rounded().micros, currency=amount.currency)
-
-
 def _total(row: TotalRow, name: Callable[[str | None], str]) -> CostTotal:
     return CostTotal(
         key=row.key,
         label=name(row.key),
-        amounts=[_money(amount) for amount in row.amounts],
+        amounts=[money(amount) for amount in row.amounts],
         entries=row.entries,
         open_entries=row.open_entries,
         estimated_entries=row.estimated_entries,
@@ -364,63 +299,19 @@ def _total(row: TotalRow, name: Callable[[str | None], str]) -> CostTotal:
     )
 
 
-def _entry_viewer() -> Callable[[LedgerEntry], CostEntryView]:
-    project_name, line_name = _names(BudgetScope.PROJECT), _names(BudgetScope.LINE)
-
-    def owner(key: str | None, name: Callable[[str | None], str]) -> CostOwner | None:
-        return CostOwner(id=key, label=name(key)) if key else None
-
-    def show(entry: LedgerEntry) -> CostEntryView:
-        sent, scope = entry.entry, entry.entry.scope
-        tokens = sent.usage if isinstance(sent.usage, TokenUsage) else None
-        gpus = sent.usage if isinstance(sent.usage, GpuUsage) else None
-        return CostEntryView(
-            id=entry.id,
-            recorded_at=entry.recorded_at,
-            occurred_at=sent.occurred_at,
-            activity=scope.activity,
-            project=owner(scope.project_id, project_name),
-            line=owner(scope.line_id, line_name),
-            job_id=scope.job_id,
-            agent_id=scope.agent_id,
-            business_unit=scope.business_unit,
-            cost_centre=scope.cost_centre,
-            source_kind=sent.source.kind,
-            source_id=sent.source.id,
-            item=sent.item,
-            path=sent.path,
-            basis=entry.basis,
-            amount=_money(entry.amount) if entry.amount else None,
-            exact_amount=str(entry.amount) if entry.amount else None,
-            price_id=entry.price_id,
-            input_tokens=tokens.input_tokens if tokens else None,
-            output_tokens=tokens.output_tokens if tokens else None,
-            cached_input_tokens=tokens.cached_input_tokens if tokens else None,
-            cache_write_tokens=tokens.cache_write_tokens if tokens else None,
-            requests=tokens.requests if tokens else None,
-            gpu_count=gpus.gpu_count if gpus else None,
-            gpu_seconds=gpus.gpu_seconds if gpus else None,
-            notes=list(entry.notes),
-            note=sent.note,
-            corrects=entry.corrects,
-        )
-
-    return show
-
-
 def _budget(budget: Budget, state: BudgetState) -> BudgetView:
     return BudgetView(
         id=state.id,
         name=budget.name,
         scope=budget.scope,
         scope_id=budget.scope_id,
-        scope_label=_names(budget.scope)(budget.scope_id),
+        scope_label=names(registry.get(Projects), budget.scope)(budget.scope_id),
         spending=budget.spending,
         period=budget.period,
-        limit=_money(state.limit),
-        spent=_money(state.spent),
-        held=_money(state.held),
-        left=_money(state.left),
+        limit=money(state.limit),
+        spent=money(state.spent),
+        held=money(state.held),
+        left=money(state.left),
         percent_used=float(min(state.percent_used, Decimal(100_000))),
         open_entries=state.open_entries,
         when_reached=budget.when_reached,

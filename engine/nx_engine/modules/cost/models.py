@@ -7,6 +7,7 @@ added up in the database without any rounding.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import JSON, BigInteger, Index, Integer, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -148,5 +149,73 @@ class ReservationRow(Base):
             "created_at",
             sqlite_where=text("freed_at IS NULL"),
             postgresql_where=text("freed_at IS NULL"),
+        ),
+    )
+
+
+class MonthRow(Base):
+    """A closed month. Triggers stop every change and every delete, so its files stay the same."""
+
+    __tablename__ = "cost_months"
+
+    month: Mapped[str] = mapped_column(primary_key=True)  # "2026-12"
+    closed_at: Mapped[datetime]
+    through_sequence: Mapped[int]
+    """The last entry of the ledger at that moment. What comes later goes into the next month."""
+
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON)
+    report: Mapped[str]
+    """What the screen shows, as JSON."""
+    costs_file: Mapped[str]
+    lines_file: Mapped[str]
+
+
+class CodeRow(Base):
+    """What the finance system of the customer calls something."""
+
+    __tablename__ = "cost_codes"
+
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    value: Mapped[str] = mapped_column(primary_key=True)  # "" is "not assigned"
+    code: Mapped[str]
+    changed_at: Mapped[datetime]
+
+
+class CountingRuleRow(Base):
+    """The rule that says which model lines count towards the price. One row, or none yet."""
+
+    __tablename__ = "cost_counting_rule"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_counts_when: Mapped[str]
+    at_least_days: Mapped[int]
+    count_retrains: Mapped[bool]
+    count_experiments: Mapped[bool]
+    changed_at: Mapped[datetime]
+
+
+class LiveTimeRow(Base):
+    """From when to when a version was live. It stays when its line is deleted."""
+
+    __tablename__ = "cost_live_times"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    line_name: Mapped[str]
+    project_id: Mapped[str]
+    project_name: Mapped[str]
+    version_id: Mapped[str]
+    version_name: Mapped[str]
+    run_id: Mapped[str]
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+
+    __table_args__ = (
+        Index(
+            "uq_cost_live_times_now",
+            "version_id",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
         ),
     )

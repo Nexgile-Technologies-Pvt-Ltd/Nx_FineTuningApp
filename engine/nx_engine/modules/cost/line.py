@@ -14,6 +14,7 @@ from nx_engine.contracts.projects import (
     StageState,
     StageStatus,
 )
+from nx_engine.core.types import utc_now
 
 if TYPE_CHECKING:
     from .service import CostService
@@ -44,6 +45,7 @@ class CostOfALine:
 
     def delete_line(self, line_id: str) -> None:
         self._delete(BudgetScope.LINE, line_id, "The model line was deleted.")
+        self._cost.finance.live.end_line(line_id, utc_now())
 
     def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]:
         return ()
