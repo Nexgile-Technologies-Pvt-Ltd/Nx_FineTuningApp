@@ -41,7 +41,6 @@ interface Size {
 }
 
 export function PricesScreen(props: ScreenProps) {
-  const [version, setVersion] = useState(0);
   const [task, setTask] = useState('');
   const [day, setDay] = useState('');
   /** null: the usual size, as the engine measured it. */
@@ -60,7 +59,7 @@ export function PricesScreen(props: ScreenProps) {
   };
   const comparison = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/router/prices', { params: { query }, signal })),
-    [version, JSON.stringify(query)],
+    [JSON.stringify(query)],
   );
   const found = comparison.status === 'ready' ? comparison.data : null;
   const shown = size ?? (found ? asText(found) : { input: '', cached: '', output: '' });
@@ -129,7 +128,7 @@ export function PricesScreen(props: ScreenProps) {
           </Load>
         </div>
       </Card>
-      <OwnGpusCard onChanged={() => setVersion((old) => old + 1)} />
+      <OwnGpusCard onChanged={comparison.reload} />
     </RouterFrame>
   );
 }

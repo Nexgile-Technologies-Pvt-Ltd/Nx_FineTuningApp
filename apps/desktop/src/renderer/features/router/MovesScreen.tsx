@@ -31,14 +31,12 @@ import {
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 
 export function MovesScreen(props: ScreenProps) {
-  const [version, setVersion] = useState(0);
   const [adding, setAdding] = useState(false);
   const [doing, setDoing] = useState<{ move: Move; action: Action } | null>(null);
   const moves = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/router/rollouts', { signal })),
-    [version],
+    [],
   );
-  const reload = () => setVersion((old) => old + 1);
   // Requests arrive all the time, and a step can be put on hold at any moment.
   useEvery(5, moves.status === 'ready' ? moves.reload : null);
   const add = (
@@ -78,7 +76,7 @@ export function MovesScreen(props: ScreenProps) {
         onClose={() => setAdding(false)}
         onSaved={() => {
           setAdding(false);
-          reload();
+          moves.reload();
         }}
       />
       <ActionDialog
@@ -87,7 +85,7 @@ export function MovesScreen(props: ScreenProps) {
         onClose={() => setDoing(null)}
         onSaved={() => {
           setDoing(null);
-          reload();
+          moves.reload();
         }}
       />
     </RouterFrame>

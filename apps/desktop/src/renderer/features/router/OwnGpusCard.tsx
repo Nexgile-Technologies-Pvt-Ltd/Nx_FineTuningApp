@@ -25,17 +25,16 @@ import { assumptionWords, money, type OwnGpus, howBusy } from './prices';
 const nameOf = (gpus: OwnGpus) => gpus.name ?? 'This computer';
 
 export function OwnGpusCard({ onChanged }: { onChanged: () => void }) {
-  const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<OwnGpus | null>(null);
   const [removing, setRemoving] = useState<OwnGpus | null>(null);
   const list = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/router/own-gpus', { signal })),
-    [version],
+    [],
   );
   function changed() {
     setEditing(null);
     setRemoving(null);
-    setVersion((old) => old + 1);
+    list.reload();
     onChanged();
   }
   return (

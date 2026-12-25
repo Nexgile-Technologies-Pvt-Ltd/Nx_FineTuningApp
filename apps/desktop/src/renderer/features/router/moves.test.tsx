@@ -18,6 +18,8 @@ type Answer = [status: number, body: unknown];
 /** Play the engine. The key is the method and the path below the moves. */
 function playEngine(answers: Record<string, () => Answer>) {
   const request = vi.fn<Bridge['request']>(async ({ method, path }) => {
+    // A real engine takes a moment, and the screen draws itself meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const [status, value] = answers[`${method} ${path.replace(ROLLOUTS, '')}`]?.() ?? [404, {}];
     return { status, contentType: 'application/json', body: JSON.stringify(value) };
   });

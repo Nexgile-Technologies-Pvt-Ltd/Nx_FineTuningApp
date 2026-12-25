@@ -43,6 +43,11 @@ const ERRORS: Record<string, string> = {
   'router.request_too_slow': 'The request did not arrive in time.',
   'router.time_limit': 'The time for the whole request was over.',
   'router.time_limit_not_valid': 'The request named a time limit that is not a number.',
+  'router.budget_reached': 'A budget did not allow a request that costs money.',
+  'router.request_above_token_limit':
+    'The request alone was larger than the token limit of the key.',
+  'router.too_many_requests': 'More requests came in a minute than the key allows.',
+  'router.too_many_tokens': 'More tokens came in a minute than the key allows.',
   'router.task_not_allowed': 'The key of the agent was not for this task.',
 };
 

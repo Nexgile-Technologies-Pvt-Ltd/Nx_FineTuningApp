@@ -9,10 +9,8 @@ import {
   Dialog,
   EmptyState,
   Form,
-  formatDateTime,
   KeyValueList,
   Load,
-  Notice,
   SelectField,
   SidePanel,
   StatusLabel,
@@ -23,15 +21,15 @@ import {
 import { useState } from 'react';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { BudgetCard } from './BudgetCard';
 import { GatewayCard } from './GatewayCard';
-import { ManyField } from './ManyField';
+import { KeysCard } from './KeysCard';
 import { EMPTY_POLICY } from './policy';
 import { projectOf, RouterFrame } from './RouterFrame';
 import type { Agent } from './words';
 
 export function AgentsScreen(props: ScreenProps) {
   const projectId = projectOf(props);
-  const [version, setVersion] = useState(0);
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const agents = useRequest(
@@ -39,9 +37,8 @@ export function AgentsScreen(props: ScreenProps) {
       const query = projectId ? { project_id: projectId } : {};
       return unwrap(engine.GET('/api/v1/router/agents', { params: { query }, signal }));
     },
-    [projectId, version],
+    [projectId],
   );
-  const reload = () => setVersion((old) => old + 1);
   const add = (
     <Button
       variant="primary"
@@ -55,7 +52,7 @@ export function AgentsScreen(props: ScreenProps) {
   const open = agents.status === 'ready' && agents.data.find((a) => a.agent.id === openId);
   return (
     <RouterFrame active="/router" projectId={projectId} actions={add}>
-      <GatewayCard onChanged={reload} />
+      <GatewayCard onChanged={agents.reload} />
       <Card title="Agents">
         <Load
           state={agents}
@@ -111,7 +108,7 @@ export function AgentsScreen(props: ScreenProps) {
             onSaved={(agent) => {
               setAdding(false);
               setOpenId(agent.agent.id);
-              reload();
+              agents.reload();
             }}
           />
         </Dialog>
@@ -125,10 +122,10 @@ export function AgentsScreen(props: ScreenProps) {
           <AgentDetails
             key={open.agent.id}
             agent={open}
-            onChanged={reload}
+            onChanged={agents.reload}
             onArchived={() => {
               setOpenId(null);
-              reload();
+              agents.reload();
             }}
           />
         )}
@@ -289,7 +286,8 @@ function AgentDetails(props: { agent: Agent; onChanged: () => void; onArchived: 
         ].join('\n')}
         wrap={false}
       />
-      <Keys agent={agent} onChanged={onChanged} />
+      <KeysCard agent={agent} onChanged={onChanged} />
+      <BudgetCard agent={agent} />
       <Card title="Name and model">
         <AgentForm projectId={agent.agent.project_id} agent={agent} onSaved={onChanged} />
       </Card>
@@ -312,138 +310,5 @@ function AgentDetails(props: { agent: Agent; onChanged: () => void; onArchived: 
         gets its address.
       </ConfirmDialog>
     </div>
-  );
-}
-
-function Keys({ agent, onChanged }: { agent: Agent; onChanged: () => void }) {
-  const [key, setKey] = useState<string | null>(null);
-  const [making, setMaking] = useState(false);
-  const [revoking, setRevoking] = useState<Agent['keys'][number] | null>(null);
-
-  return (
-    <Card
-      title="Keys"
-      actions={
-        <Button icon="add" onClick={() => setMaking(true)}>
-          Make a key
-        </Button>
-      }
-    >
-      <div className="nx-stack">
-        {key && (
-          <Notice tone="warn" title="Copy this key now. The app does not keep it.">
-            <CodeView label="New key" text={key} />
-            <Button onClick={() => setKey(null)}>I have stored it</Button>
-          </Notice>
-        )}
-        <DataTable
-          label={`Keys of ${agent.agent.name}`}
-          layout="fit"
-          rows={agent.keys}
-          rowId={(row) => row.id}
-          whenEmpty={<EmptyState title="No key yet">Without a key, nobody can ask.</EmptyState>}
-          columns={[
-            { id: 'ending', header: 'Key', cell: (row) => <code>…{row.ending}</code> },
-            {
-              id: 'tasks',
-              header: 'For',
-              cell: (row) => row.tasks?.join(', ') ?? 'Every task',
-            },
-            { id: 'made', header: 'Made on', cell: (row) => formatDateTime(row.created_at) },
-            {
-              id: 'end',
-              header: 'Ends on',
-              cell: (row) => (row.expires_at ? formatDateTime(row.expires_at) : 'No end'),
-            },
-            {
-              id: 'state',
-              header: 'State',
-              cell: (row) =>
-                row.revoked_at ? (
-                  <StatusLabel tone="quiet">Taken back</StatusLabel>
-                ) : row.expires_at && Date.parse(row.expires_at) <= Date.now() ? (
-                  <StatusLabel tone="warn">Ended</StatusLabel>
-                ) : (
-                  <Button size="small" onClick={() => setRevoking(row)}>
-                    Take back
-                  </Button>
-                ),
-            },
-          ]}
-        />
-      </div>
-      <Dialog open={making} title="Make a key" onClose={() => setMaking(false)}>
-        <KeyForm
-          agent={agent}
-          onCancel={() => setMaking(false)}
-          onIssued={(issued) => {
-            setKey(issued);
-            setMaking(false);
-            onChanged();
-          }}
-        />
-      </Dialog>
-      <ConfirmDialog
-        open={revoking !== null}
-        title={`Take back the key that ends in “${revoking?.ending ?? ''}”?`}
-        confirmLabel="Take back the key"
-        danger
-        onClose={() => setRevoking(null)}
-        onConfirm={async () => {
-          if (!revoking) return;
-          const path = { params: { path: { key_id: revoking.id } } };
-          await unwrap(engine.DELETE('/api/v1/router/keys/{key_id}', path));
-          setRevoking(null);
-          onChanged();
-        }}
-      >
-        Programs that use it get an error from their next request on.
-      </ConfirmDialog>
-    </Card>
-  );
-}
-
-function KeyForm(props: { agent: Agent; onIssued: (key: string) => void; onCancel: () => void }) {
-  const { agent, onIssued, onCancel } = props;
-  const policy = useRequest(
-    (signal) => unwrap(engine.GET('/api/v1/router/policy', { signal })),
-    [],
-  );
-  const form = useForm({
-    initial: { tasks: [] as string[], last_day: '' },
-    onSubmit: async ({ tasks, last_day }) => {
-      const issued = await unwrap(
-        engine.POST('/api/v1/router/agents/{agent_id}/keys', {
-          params: { path: { agent_id: agent.agent.id } },
-          body: {
-            tasks: tasks.length > 0 ? tasks : null,
-            // Until the end of this day, by the clock of this computer.
-            expires_at: last_day ? new Date(`${last_day}T23:59:59`).toISOString() : null,
-          },
-        }),
-      );
-      onIssued(issued.key);
-    },
-  });
-  return (
-    <Load state={policy} loadingLabel="Loading the tasks">
-      {({ active }) => (
-        <Form form={form} submitLabel="Make the key" onCancel={onCancel}>
-          {active.version.policy && active.version.policy.tasks.length > 0 && (
-            <ManyField
-              label="Only for these tasks"
-              hint="None chosen: every task. With one task, each request counts as this task, whatever the agent says."
-              options={active.version.policy.tasks.map(({ name }) => ({
-                value: name,
-                label: name,
-              }))}
-              value={form.values.tasks}
-              onChange={(tasks) => form.set('tasks', tasks)}
-            />
-          )}
-          <TextField label="Last day" type="date" optional {...form.field('last_day')} />
-        </Form>
-      )}
-    </Load>
   );
 }

@@ -18,6 +18,8 @@ type Answer = [status: number, body: unknown];
 /** Play the engine. The key is the method and the path without its query. */
 function playEngine(answers: Record<string, (query: URLSearchParams) => Answer>) {
   const request = vi.fn<Bridge['request']>(async ({ method, path }) => {
+    // A real engine takes a moment, and the screen draws itself meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const url = new URL(path, 'http://engine');
     const [status, value] = answers[`${method} ${url.pathname.replace('/api/v1', '')}`]?.(
       url.searchParams,

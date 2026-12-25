@@ -29,17 +29,16 @@ import { TestField } from './TestField';
 export function PolicyScreen(props: ScreenProps) {
   const projectId = projectOf(props);
   const navigate = useNavigate();
-  const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [compared, setCompared] = useState<VersionView | null>(null);
   const policy = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/router/policy', { signal })),
-    [version],
+    [],
   );
   const versions = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/router/policy/versions', { signal })),
-    [version],
+    [],
   );
   // Another window can change the policy.
   useEvery(10, policy.status === 'ready' && !busy ? policy.reload : null);
@@ -51,7 +50,8 @@ export function PolicyScreen(props: ScreenProps) {
     setProblem(null);
     try {
       await action();
-      setVersion((old) => old + 1);
+      policy.reload();
+      versions.reload();
       then?.();
     } catch (error) {
       setProblem(toProblem(error));

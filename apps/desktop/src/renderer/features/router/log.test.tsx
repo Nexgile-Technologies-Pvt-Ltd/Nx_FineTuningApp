@@ -96,6 +96,8 @@ function open(answers: Record<string, () => Answer> = {}) {
     ...answers,
   };
   const request = vi.fn<Bridge['request']>(async ({ method, path }) => {
+    // A real engine takes a moment, and the screen draws itself meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const plain = path.split('?')[0]?.replace('/api/v1/router', '');
     const [status, value] = all[`${method} ${plain}`]?.() ?? [404, {}];
     return { status, contentType: 'application/json', body: JSON.stringify(value) };

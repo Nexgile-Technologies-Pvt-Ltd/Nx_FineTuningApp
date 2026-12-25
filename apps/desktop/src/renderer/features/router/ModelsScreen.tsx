@@ -25,14 +25,12 @@ import { projectOf, RouterFrame, useEvery } from './RouterFrame';
 import { KINDS, type Model } from './words';
 
 export function ModelsScreen(props: ScreenProps) {
-  const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<Model | 'new' | null>(null);
   const [removing, setRemoving] = useState<Model | null>(null);
   const models = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/router/targets', { signal })),
-    [version],
+    [],
   );
-  const reload = () => setVersion((old) => old + 1);
   // A model can fail and come back at any time.
   useEvery(5, models.status === 'ready' ? models.reload : null);
   const add = (
@@ -111,7 +109,7 @@ export function ModelsScreen(props: ScreenProps) {
           onCancel={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
-            reload();
+            models.reload();
           }}
         />
       </Dialog>
@@ -126,7 +124,7 @@ export function ModelsScreen(props: ScreenProps) {
           const path = { params: { path: { target_id: removing.target.id } } };
           await unwrap(engine.DELETE('/api/v1/router/targets/{target_id}', path));
           setRemoving(null);
-          reload();
+          models.reload();
         }}
       >
         The app also deletes the key of its service. Entries in the decision log stay.
