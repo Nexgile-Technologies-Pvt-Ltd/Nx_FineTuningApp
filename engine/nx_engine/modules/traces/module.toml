@@ -1,7 +1,6 @@
 title = "Agent traces"
 owner = "dev170"
-# Switched on as soon as the test of `monitoring` in issue 18 fits (asked there).
-enabled = false
+enabled = true
 # Modules whose contract this one calls.
 depends_on = [
     "catalogue",
