@@ -319,6 +319,22 @@ def test_reinforcement_learns_from_what_it_writes() -> None:
     assert time.high_seconds == START + 200 / 5
 
 
+def test_a_teacher_reads_the_questions_and_the_answers() -> None:
+    desk = Methods(card(100, 100))
+    desk.speed = Speed(low=1000, high=1000, basis="Sample speed")
+    file = desk.run(Method.SFT, *chats(50, 188, 3000), batch_size=4, gradient_accumulation=16)
+    file["stages"][0] |= {
+        "method": "distil_on_policy",
+        "teacher": {"model": file["base_model"], "longest_answer": 1000},
+    }
+    answer = desk.answer(file)
+    # 50 questions of up to 200 tokens, with answers of up to 1,000. That of the row is not used.
+    assert answer.time.high_seconds == START + 50 * 1.2
+    step = next(one.formula for one in answer.memory if one.name == "activations")
+    assert "4 rows × 1200 tokens" in step or "64 answers are written" in step, step
+    assert part(answer, "teacher") == part(answer, "weights")
+
+
 # --- the smallest change ---------------------------------------------------
 
 

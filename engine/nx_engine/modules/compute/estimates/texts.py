@@ -128,6 +128,9 @@ def texts_for(method: Method, row: DatasetRow) -> list[tuple[int, int]]:
     if method is Method.GRPO:
         # The model writes the answers itself. The one of the row is only for the graders.
         return _of_answers(replace(row, messages=row.messages[:-1]))
+    if method is Method.DISTIL_ON_POLICY and row.messages[-1].role == "assistant":
+        # The same, but a teacher scores the answers. Many rows have only a question.
+        return _of_answers(replace(row, messages=row.messages[:-1]))
     return _of_answers(row)
 
 

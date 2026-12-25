@@ -47,6 +47,7 @@ export function howItLearned(method: string): string {
   const [learns = '', trains] = method.split('+');
   const usual = learns.replace(/^q?lora.*$/, '');
   const what = trains === 'full' ? 'all weights' : trains === 'dora' ? 'DoRA' : 'LoRA';
+  if (usual === 'distil_on_policy') return `a teacher that scores answers, with ${what}`;
   return usual ? `${usual.toUpperCase()} with ${what}` : what;
 }
 

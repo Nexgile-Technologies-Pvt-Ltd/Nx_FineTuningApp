@@ -175,7 +175,11 @@ class Measurements:
             .order_by(EstimateRow.created_at.desc())
         )
         with self._read_session() as session:
-            rows = [row for row in session.scalars(query) if _writes(row.method) == question.writes]
+            rows = [
+                row
+                for row in session.scalars(query)
+                if _writes_with(row.method) is question.writes_with
+            ]
         work, way = question.stages[0].work, question.stages[0].way
         same = [
             row.tokens_per_second or 0.0
@@ -213,8 +217,10 @@ class Measurements:
             return [_compare(row) for row in session.scalars(query)]
 
 
-def _writes(way: str) -> bool:
-    return way.startswith(Method.GRPO.value)
+def _writes_with(way: str) -> Method | None:
+    """Like `Question.writes_with`, for a run that has ended."""
+    writing = (Method.GRPO, Method.DISTIL_ON_POLICY)
+    return next((method for method in writing if way.startswith(method.value)), None)
 
 
 def _work_for_a_token(way: str) -> float:
@@ -264,7 +270,7 @@ def _own_parts(event: Mapping[str, Any], used_before: int | None) -> dict[str, i
         "optimiser": event["optimizer_bytes"],
         "activations": event["activations_bytes"],
         "overhead": event["cache_bytes"] + driver,
-    }
+    } | ({"teacher": event["teacher_bytes"]} if event.get("teacher_bytes") else {})
 
 
 def _compare(row: EstimateRow) -> Comparison:

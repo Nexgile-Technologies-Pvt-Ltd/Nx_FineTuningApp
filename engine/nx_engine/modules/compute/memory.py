@@ -124,8 +124,8 @@ def training(
     NVIDIA GPU. `is_known` is False for a type of model that the formulas were not checked
     with. `has_reference` is False for a method that compares, without an earlier adapter,
     because then the model itself is the reference. `learns` is the method of the run file, and
-    without it `work.method` counts. With reinforcement, the model writes `written_rows` rows at
-    the same time. The numbers were counted on real training steps (docs/decisions/E15.4.md).
+    without it `work.method` counts. With reinforcement or a teacher, the model writes
+    `written_rows` rows at the same time. The numbers were counted on real training steps (docs/decisions/E15.4.md).
     """
     s = _known(work.model)
     if learns is None:
@@ -231,8 +231,8 @@ def _with_dora(step: EstimatePart, s: _Shape, saves_memory: bool) -> EstimatePar
 
 
 def _or_writing(step: EstimatePart, s: _Shape, rows: int, tokens: int) -> EstimatePart:
-    """Reinforcement writes the answers of a whole step together, before it learns from them. So
-    the higher one of the two counts."""
+    """Reinforcement and on-policy distillation write the answers of a whole step together, before
+    they learn from them. So the higher one of the two counts."""
     cache = _cache(s, tokens) * rows
     if cache <= step.bytes:
         return step
