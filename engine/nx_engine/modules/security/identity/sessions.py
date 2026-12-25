@@ -156,6 +156,18 @@ class OpenSessions:
             session.execute(sa.delete(SessionRow).where(mine))
             return count or 0
 
+    def end_others(self, session_id: str, action: str) -> int:
+        """Sign everybody out, except the session that asks for it."""
+        with self._sessions.session() as session:
+            others = SessionRow.id != session_id
+            count = session.scalar(sa.select(sa.func.count()).select_from(SessionRow).where(others))
+            self._audit.record(
+                action, "session", "all", {"session_count": count or 0},
+                category=AuditCategory.SECURITY, session=session,
+            )  # fmt: skip
+            session.execute(sa.delete(SessionRow).where(others))
+            return count or 0
+
     def tidy(self) -> None:
         """Remove what has ended and was never used again."""
         now = self._now()

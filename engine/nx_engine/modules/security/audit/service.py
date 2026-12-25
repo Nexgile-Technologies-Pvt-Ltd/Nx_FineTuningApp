@@ -153,6 +153,11 @@ class AuditService:
             if since and (self._missed_since is None or since < self._missed_since):
                 self._missed_since = since
 
+    @property
+    def missed_reads(self) -> int:
+        """How many reads are not in the log yet, because it could not be written."""
+        return self._missed
+
     # -- read ------------------------------------------------------------------- #
 
     def search(

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import { ActivityScreen } from './ActivityScreen';
 import { ConnectionsScreen } from './ConnectionsScreen';
+import { COMMAND, ConsoleScreen } from './ConsoleScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { actionWords, addressWords } from './words';
 
@@ -241,4 +242,111 @@ it('puts codes into words', () => {
   expect(actionWords('datasets.version_frozen')).toBe('Version frozen');
   expect(addressWords({ host: 'gpu1', port: 22 })).toBe('gpu1:22');
   expect(addressWords({ host: '', port: 0 })).toBe('Not readable');
+});
+
+// -- the console ------------------------------------------------------------------------------ //
+
+const at = (seconds: number) => new Date(Date.UTC(2026, 11, 25, 12, 0, -seconds)).toISOString();
+
+const part = (id: string, title: string, state: string, more: object = {}) => ({
+  id,
+  title,
+  state,
+  says: `${title} says so.`,
+  next_step: null,
+  answered_at: at(12),
+  last_problem: null,
+  ...more,
+});
+
+const health = {
+  now: at(0),
+  ask_every_seconds: 30,
+  version: '0.1.0',
+  is_server: true,
+  people_sign_in: true,
+  started_at: at(4000),
+  parts: [
+    part('database', 'Database', 'works'),
+    part('gateway', 'Gateway for agents', 'no_answer', {
+      next_step: 'Wait a minute.',
+      answered_at: at(840),
+      last_problem: { at: at(5), says: 'No answer in 10 seconds.', next_step: null },
+    }),
+    part('modules', 'Modules', 'care'),
+  ],
+  capacity: {
+    measured_at: at(20),
+    gpus: [
+      {
+        name: 'Made-up GPU',
+        total_bytes: String(24 * 1024 ** 3),
+        used_bytes: String(6 * 1024 ** 3),
+        free_bytes: String(18 * 1024 ** 3),
+      },
+    ],
+    runs_at_work: 1,
+    runs_waiting: 3,
+    model_servers: null,
+  },
+  backups: {
+    count: 0,
+    last_at: null,
+    last_size_bytes: null,
+    tested_at: null,
+    test_was_good: null,
+    says: 'The app does not know of a backup of this server.',
+    next_step: 'Back up the database.',
+  },
+  running: [],
+  latest: [{ at: at(60), by: 'Ada', action: 'security.console_log_check', result: 'started' }],
+};
+
+it('shows how each part is, and how old each value is', async () => {
+  playEngine({ 'GET /console': () => [200, health] });
+  open(<ConsoleScreen />);
+  await screen.findByText('1 part does not work, and 1 needs a look.');
+  const [, database, gateway] = within(screen.getByRole('grid', { name: 'Parts of the app' }))
+    .getAllByRole('row')
+    .map((row) => row.textContent);
+  expect(database).toContain('Works');
+  expect(database).toContain('12 s ago');
+  expect(gateway).toContain('No answer');
+  expect(gateway).toContain('Wait a minute.');
+  expect(gateway).toContain('Old: 14 min ago');
+  const gpu = within(screen.getByRole('grid', { name: 'GPU memory' })).getAllByRole('row')[1];
+  expect(gpu?.textContent).toBe('Made-up GPU24 GB6 GB18 GB');
+  screen.getByText('Training runs that wait');
+  screen.getByText('Not known');
+  screen.getByText(COMMAND);
+});
+
+it('says who started an action that runs, and does not start a second one', async () => {
+  const running = [{ action: 'check_log', job_id: '1', started_at: at(60), started_by: 'Ada' }];
+  playEngine({ 'GET /console': () => [200, { ...health, running }] });
+  open(<ConsoleScreen />);
+  await screen.findByText(/“Check the whole activity log” is running. Ada started it at/);
+  const button = screen.getByRole('button', { name: 'Check the whole activity log' });
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+});
+
+it('asks before everybody is signed out', async () => {
+  const request = playEngine({
+    'GET /console': () => [200, health],
+    'POST /console/sign-everybody-out': () => [200, { count: 4 }],
+  });
+  open(<ConsoleScreen />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign everybody out' }));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(request.mock.calls.some(([one]) => one.method === 'POST')).toBe(false);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Sign everybody out' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(request.mock.calls.some(([one]) => one.method === 'POST')).toBe(true);
+});
+
+it('names the command when the console does not answer', async () => {
+  const problem = { title: 'Down', status: 503, code: 'x', detail: 'Down.', next_step: 'Wait.' };
+  playEngine({ 'GET /console': () => [503, problem] });
+  open(<ConsoleScreen />);
+  await screen.findByText(COMMAND);
 });

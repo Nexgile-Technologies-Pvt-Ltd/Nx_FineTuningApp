@@ -26,6 +26,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
 from nx_engine.modules.security.audit.last_seen import LastSeen
 from nx_engine.modules.security.audit.service import AuditService
+from nx_engine.modules.security.console import service as console
 from nx_engine.modules.security.egress import guard
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
@@ -189,11 +190,13 @@ def start() -> None:
     while _keeper and _keeper.news:
         service.audit.record(_keeper.news[0], "workspace", service.workspace_id)
         del _keeper.news[0]
+    console.start()
 
 
 def stop() -> None:
     """Call this before the workspace closes."""
     global _open, _keeper
+    console.forget()
     artifacts.use_cipher(None)
     jobs.use_caller(None)
     with _lock:

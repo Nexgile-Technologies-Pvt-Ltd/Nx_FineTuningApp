@@ -1,0 +1,200 @@
+"""How each part of the app is. Every check is quick, changes nothing, and names no document, no
+project and no person, because admins do not see content."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Sequence
+from datetime import timedelta
+from typing import TYPE_CHECKING, Final
+
+import sqlalchemy as sa
+
+from nx_engine.contracts.router import GatewayState, Router
+from nx_engine.contracts.security import SecretStoreState
+from nx_engine.contracts.serving import EndpointState, Serving
+from nx_engine.core import db, disks, host, jobs, registry
+from nx_engine.core.types import MAX_PAGE_SIZE, PageRequest, utc_now
+from nx_engine.modules.security.console.capacity import Gpus, count
+from nx_engine.modules.security.console.watch import Answer, Check, PartState
+from nx_engine.modules.security.identity.provider import WARN_BEFORE
+
+if TYPE_CHECKING:
+    from nx_engine.modules.security.service import SecurityService
+
+WORKS, CARE, BROKEN, OFF = PartState.WORKS, PartState.CARE, PartState.BROKEN, PartState.OFF
+_LATELY: Final = timedelta(days=1)
+
+
+def all_checks(security: Callable[[], SecurityService], gpus: Gpus) -> Sequence[Check]:
+    """In the order of the screen: what everything else needs comes first."""
+    found = [
+        Check("database", "Database", _database),
+        Check("storage", "Stored files", _storage),
+        Check("activity_log", "Activity log", lambda: _activity_log(security())),
+        Check("encryption", "Encryption", lambda: _encryption(security())),
+        Check("secrets", "Passwords and keys", lambda: _secrets(security())),
+        Check("connections", "Outgoing connections", lambda: _connections(security())),
+        Check("jobs", "Background jobs", _jobs),
+        Check("gpu", "GPU", gpus.ask),
+        Check("gateway", "Gateway for agents", _gateway),
+        Check("model_servers", "Model servers", _model_servers),
+        Check("modules", "Modules", _modules),
+    ]
+    if host.current().mode == "server":
+        found.insert(3, Check("sign_in", "Login service", lambda: _sign_in(security())))
+    return found
+
+
+def _database() -> Answer:
+    if problem := host.current().not_ready():
+        return Answer(BROKEN, problem.detail, problem.next_step)
+    with db.read_session() as session:
+        session.execute(sa.text("SELECT 1"))
+    if (size := db.current().wal_bytes()) >= db.WAL_WARNING:
+        return Answer(
+            CARE,
+            f"It answers. Its log of new changes has grown to {disks.size_text(size)}.",
+            "Restart the engine if this does not end within an hour.",
+        )
+    return Answer(WORKS, "It answers.")
+
+
+def _storage() -> Answer:
+    if problem := host.current().not_ready():
+        return Answer(BROKEN, problem.detail, problem.next_step)
+    free = disks.free_bytes(host.workspace().folder)
+    if free < disks.NEEDED_FREE:
+        return Answer(
+            CARE,
+            f"Only {disks.size_text(free)} are free on the disk of this computer.",
+            f"Free at least {disks.size_text(disks.NEEDED_FREE - free)}.",
+        )
+    return Answer(WORKS, f"{disks.size_text(free)} are free on the disk of this computer.")
+
+
+def _activity_log(security: SecurityService) -> Answer:
+    if missed := security.audit.missed_reads:
+        return Answer(
+            BROKEN,
+            f"It could not note {missed} times that somebody read data. Changes are refused until "
+            "it works again.",
+            "Free some space on the disk, or repair the database.",
+        )
+    head = security.audit.head()
+    return Answer(WORKS, f"It has {count(head.number if head else 0, 'entry', 'entries')}.")
+
+
+def _encryption(security: SecurityService) -> Answer:
+    if security.is_encrypted:
+        return Answer(WORKS, "The database and the stored files are encrypted.")
+    if db.current().file is None:  # PostgreSQL, so this is a server
+        return Answer(
+            CARE,
+            "This server does not encrypt by itself. It relies on the database and the storage.",
+            "Switch on the encryption of both at your provider.",
+        )
+    return Answer(BROKEN, "This workspace is not encrypted.", "Restart the app.")
+
+
+def _secrets(security: SecurityService) -> Answer:
+    status = security.secrets.status()
+    if status.state is SecretStoreState.READY:
+        return Answer(WORKS, f"{status.name} is ready.")
+    state = CARE if status.state is SecretStoreState.LOCKED else BROKEN
+    return Answer(state, status.reason or f"{status.name} is not ready.", status.next_step)
+
+
+def _sign_in(security: SecurityService) -> Answer:
+    providers = security.identity.providers
+    known = providers.all()
+    if not known:
+        return Answer(CARE, "No login service is set up.", "Set one up under “Sign-in”.")
+    ends = [it.ends_at for provider in known for it in providers.certificates(provider)]
+    if ends and min(ends) - utc_now() < WARN_BEFORE:
+        return Answer(
+            CARE,
+            f"A certificate of a login service ends on {min(ends):%d %B %Y}.",
+            "Add the new certificate under “Sign-in”. Two at the same time are fine.",
+        )
+    return Answer(WORKS, f"{count(len(known), 'login service is', 'login services are')} set up.")
+
+
+def _connections(security: SecurityService) -> Answer:
+    if security.egress.offline:
+        return Answer(OFF, "The app works offline. It connects to no address.")
+    allowed = count(len(security.egress.rules()), "address is", "addresses are")
+    return Answer(WORKS, f"{allowed} allowed.")
+
+
+def _jobs() -> Answer:
+    if waiting := jobs.runner().not_saved():
+        return Answer(
+            BROKEN,
+            count(len(waiting), "finished job is", "finished jobs are") + " not saved yet.",
+            "Leave the app open and free some space. It keeps trying.",
+        )
+    states = Counter(job.state for job in _newest_jobs())
+    says = f"{states[jobs.JobState.RUNNING]} running, {states[jobs.JobState.QUEUED]} waiting"
+    if failed := states[jobs.JobState.FAILED]:
+        return Answer(
+            CARE,
+            f"{says}, {failed} failed in the last day.",
+            "Open the list of jobs. Each says why it failed.",
+        )
+    return Answer(WORKS, f"{says}, none failed in the last day.")
+
+
+def _newest_jobs() -> list[jobs.Job]:
+    after = utc_now() - _LATELY
+    page = jobs.find(PageRequest(limit=MAX_PAGE_SIZE))
+    return [job for job in page.items if job.state in jobs.ACTIVE or job.changed_at >= after]
+
+
+def _gateway() -> Answer:
+    status = registry.get(Router).status()
+    match status.state:
+        case GatewayState.STOPPED:
+            return Answer(OFF, status.reason, status.next_step)
+        case GatewayState.FAILED | GatewayState.PORT_TAKEN:
+            return Answer(
+                BROKEN, status.reason, status.next_step or "Look at the gateway under “Router”."
+            )
+    if status.lost_entries or status.log_problem:
+        return Answer(
+            CARE,
+            status.log_problem or f"{status.lost_entries} entries of its log are lost.",
+            "Look at the log of the gateway under “Router”.",
+        )
+    if status.paused_models:
+        return Answer(
+            CARE,
+            count(len(status.paused_models), "model", "models")
+            + " failed several times and gets no requests now.",
+            "Look at the models of the gateway under “Router”.",
+        )
+    return Answer(WORKS, status.reason)
+
+
+def _model_servers() -> Answer:
+    states = Counter(it.state for it in registry.get(Serving).endpoints())
+    if failed := states[EndpointState.FAILED]:
+        return Answer(
+            BROKEN,
+            count(failed, "model server has", "model servers have") + " stopped with an error.",
+            "Open the list of model servers. Each says why.",
+        )
+    ready = states[EndpointState.READY]
+    if not ready:
+        return Answer(OFF, "No model server is running.")
+    return Answer(WORKS, f"{count(ready, 'model server is', 'model servers are')} ready.")
+
+
+def _modules() -> Answer:
+    if fakes := registry.current().fakes_used:
+        return Answer(
+            CARE,
+            f"These answer with made-up data: {', '.join(sorted(fakes))}.",
+            "Do not decide anything with their numbers. They are not finished in this version.",
+        )
+    return Answer(WORKS, "All modules answer with real data.")
