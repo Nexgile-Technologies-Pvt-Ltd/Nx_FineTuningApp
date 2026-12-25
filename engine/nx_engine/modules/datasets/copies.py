@@ -391,8 +391,13 @@ class CopiesService:
         return session.scalar(found) or 0
 
     def _mark(self, version_id: str) -> None:
-        """Make the marks of rows that have none yet."""
+        """Make the marks of rows that have none yet.
+
+        It goes through the rows once, in order. Asked for "any row without a mark" each time, the
+        database would look at all the rows that have one again, and a version can have millions.
+        """
         m, a = MemberRecord, AnswerMarkRecord
+        done = -1
         while True:
             with self._datasets.session() as session:
                 version, dataset = self._datasets.find(session, version_id)
@@ -400,11 +405,13 @@ class CopiesService:
                 found = session.execute(
                     store.member_query()
                     .outerjoin(a, a.rev == m.rev)
-                    .where(m.version_key == version.key, a.rev.is_(None))
+                    .where(m.version_key == version.key, m.position > done, a.rev.is_(None))
+                    .order_by(m.position)
                     .limit(store.BATCH)
                 ).all()
                 if not found:
                     return
+                done = found[-1].position
                 records = {}
                 for place, row in zip(found, store.load(session, found), strict=True):
                     content, answer, context = marks_of(row) or (None, None, None)

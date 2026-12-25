@@ -10,13 +10,14 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from itertools import batched
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, NamedTuple, cast
 
 from sqlalchemy import Select, delete, exists, func, insert, literal, or_, select, update
 from sqlalchemy.orm import Session, aliased
@@ -156,6 +157,10 @@ _FILE_USE = "datasets.export"
 # In a larger draft than this, an edit by hand does not wait for a new split and overlap check
 # (proposed). With this many rows, they take about three seconds together with the look for copies.
 CHECK_AT_ONCE = 20_000
+FIRST_STEP = 10_000
+"""How many rows a search looks at first (proposed). It takes more while that is quick."""
+LOOK_SECONDS = 1.0
+"""After this a search says what it found and where to go on (proposed). Lists open in 2 s."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -164,6 +169,28 @@ class RowEntry:
 
     row: DatasetRow
     left_out: LeftOutReason | None
+
+
+class RowsAlike(NamedTuple):
+    """So many rows of a version have all of this in common."""
+
+    split: str
+    category: str | None
+    kind: str
+    synthetic: bool
+    teacher_key: int | None
+    check: str
+    purpose: str
+    rows: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RowPage:
+    """The rows that were found so far."""
+
+    entries: list[RowEntry]
+    looked_until: int | None
+    """Go on after this position. It is None when no more rows can come."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -291,7 +318,7 @@ class DatasetsService:
         self.runs.register(RunKind.REFUSALS, self.refusals)
         self.runs.register(RunKind.COMPARE, self.comparing)
         # The counts of drafts, with the `changes` they were counted at.
-        self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
+        self._numbers: dict[tuple[int, str], tuple[int, Any]] = {}
         # Large drafts whose check was asked for and has not begun.
         self._checking: set[str] = set()
         self._check_threads: list[tuple[str, threading.Thread]] = []
@@ -384,14 +411,56 @@ class DatasetsService:
         self.require_writable(dataset.line_id)
         return version, dataset
 
+    def remembered[T](self, version: VersionRecord, what: str, count: Callable[[], T]) -> T:
+        """What only the rows of this version decide. It is counted again after each change.
+
+        A version can have millions of rows. To count them takes seconds, and the screens ask for
+        the same numbers again and again.
+        """
+        known = self._numbers.get((version.key, what))
+        if known is not None and known[0] == version.changes:
+            return cast("T", known[1])
+        # A change that comes in between makes `changes` go up, so the next one counts again.
+        changes = version.changes
+        found = count()
+        self._numbers[version.key, what] = (changes, found)
+        return found
+
     def _count(self, session: Session, version: VersionRecord) -> dict[str, Any]:
         if version.summary is not None:
             saved: dict[str, Any] = json.loads(version.summary)
             return saved
-        known = self._counted.get(version.key)
-        if known is not None and known[0] == version.changes:
-            return known[1]
-        m, r = MemberRecord, RowRecord
+        return self.remembered(version, "summary", lambda: self._count_rows(session, version))
+
+    def groups_of_rows(self, session: Session, version: VersionRecord) -> Sequence[RowsAlike]:
+        """How many rows are alike in everything that a screen counts.
+
+        One walk through the rows answers all of these questions. Large versions need seconds for it.
+        """
+
+        def count() -> list[RowsAlike]:
+            m, r = MemberRecord, RowRecord
+            alike = (
+                m.split,
+                r.category,
+                r.kind,
+                r.synthetic,
+                r.teacher_key,
+                m.check,
+                r.purpose,
+            )
+            query = (
+                select(*alike, func.count())
+                .join(r, r.rev == m.rev)
+                .where(m.version_key == version.key, m.left_out.is_(None))
+                .group_by(*alike)
+            )
+            return [RowsAlike(*found) for found in session.execute(query)]
+
+        return self.remembered(version, "groups", count)
+
+    def _count_rows(self, session: Session, version: VersionRecord) -> dict[str, Any]:
+        m = MemberRecord
         splits: dict[str, int] = {}
         categories: dict[str, int] = {}
         kinds: set[str] = set()
@@ -399,32 +468,18 @@ class DatasetsService:
         rows = synthetic = made_up_in_test = 0
         checks: dict[str, int] = {}
         purposes: dict[str, int] = {}
-        kind_of_row = (
-            m.split,
-            r.category,
-            r.kind,
-            r.synthetic,
-            r.teacher_key,
-            m.check,
-            r.purpose,
-        )
-        for split, category, kind, made_up, teacher_key, check, purpose, count in session.execute(
-            select(*kind_of_row, func.count())
-            .join(r, r.rev == m.rev)
-            .where(m.version_key == version.key, m.left_out.is_(None))
-            .group_by(*kind_of_row)
-        ):
-            rows += count
-            purposes[purpose] = purposes.get(purpose, 0) + count
-            checks[check] = checks.get(check, 0) + count
-            splits[split] = splits.get(split, 0) + count
-            if category is not None:
-                categories[category] = categories.get(category, 0) + count
-            kinds.add(kind)
-            synthetic += count if made_up else 0
-            made_up_in_test += count if made_up and split == Split.TEST.value else 0
-            if teacher_key is not None:
-                teacher_keys.add(teacher_key)
+        for it in self.groups_of_rows(session, version):
+            rows += it.rows
+            purposes[it.purpose] = purposes.get(it.purpose, 0) + it.rows
+            checks[it.check] = checks.get(it.check, 0) + it.rows
+            splits[it.split] = splits.get(it.split, 0) + it.rows
+            if it.category is not None:
+                categories[it.category] = categories.get(it.category, 0) + it.rows
+            kinds.add(it.kind)
+            synthetic += it.rows if it.synthetic else 0
+            made_up_in_test += it.rows if it.synthetic and it.split == Split.TEST.value else 0
+            if it.teacher_key is not None:
+                teacher_keys.add(it.teacher_key)
         if RowKind.PREFERENCE.value in kinds:
             worse = select(PreferenceRecord.rejected_teacher_key).join(
                 m, m.rev == PreferenceRecord.rev
@@ -434,7 +489,7 @@ class DatasetsService:
         teachers = session.scalars(
             select(TeacherRow).where(TeacherRow.key.in_(teacher_keys)).order_by(TeacherRow.key)
         )
-        counted = {
+        return {
             "row_count": rows,
             "rows_by_split": dict(sorted(splits.items())),
             "rows_by_category": dict(sorted(categories.items())),
@@ -447,8 +502,6 @@ class DatasetsService:
                 {name: getattr(t, name) for name in TeacherRecord.__slots__} for t in teachers
             ],
         }
-        self._counted[version.key] = (version.changes, counted)
-        return counted
 
     def _version(
         self, session: Session, version: VersionRecord, dataset: DatasetRecord
@@ -671,7 +724,13 @@ class DatasetsService:
                     next_step="Wait until the import is done, or cancel it.",
                 )
             )
-        if waiting := self.support.waiting(session, version.key):
+        waiting = 0
+        checks = {it.check for it in self.groups_of_rows(session, version)}
+        if CheckResult.NOT_CHECKED.value in checks:
+            waiting = self.remembered(
+                version, "not checked", lambda: self.support.waiting(session, version.key)
+            )
+        if waiting:
             rows = "1 row was" if waiting == 1 else f"{waiting:,} rows were"
             found.append(
                 Blocker(
@@ -680,7 +739,9 @@ class DatasetsService:
                     next_step="Run the check on “Checks”.",
                 )
             )
-        if open_ones := self.lookup.unconfirmed(session, version):
+        # A person can accept one without a change to the rows, so this is asked each time.
+        unanswered = self.mixes.counts_of(session, version).unanswered
+        if unanswered and (open_ones := self.lookup.unconfirmed(session, version)):
             rows = "1 question is" if open_ones == 1 else f"{open_ones:,} questions are"
             found.append(
                 Blocker(
@@ -1119,11 +1180,75 @@ class DatasetsService:
         limit: int = 50,
     ) -> list[RowEntry]:
         """One page of rows, in order. `after` is the position of the last row before it."""
-        m, r = MemberRecord, RowRecord
+        entries: list[RowEntry] = []
+        while len(entries) < limit:
+            page = self.find_rows(version_id, filter, after=after, limit=limit - len(entries))
+            entries += page.entries
+            if page.looked_until is None:
+                break
+            after = page.looked_until
+        return entries
+
+    def find_rows(
+        self,
+        version_id: str,
+        filter: RowFilter | None = None,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+    ) -> RowPage:
+        """What a search finds in about `LOOK_SECONDS`, and where the next one goes on.
+
+        A version can have millions of rows, and a text can be in the last one. So it looks at
+        one piece of the version after the other, instead of making the person wait for all.
+        """
+        m = MemberRecord
         wanted = filter or RowFilter()
+        query = self._matching(wanted)
+        hidden = self.hidden_rows() if wanted.text else frozenset()
+        entries: list[RowEntry] = []
+        position, step = -1 if after is None else after, FIRST_STEP
+        started = time.monotonic()
+        with self.reading() as session:
+            version, _ = self.find(session, version_id)
+            query = query.where(m.version_key == version.key).order_by(m.position)
+            if wanted.flagged:
+                passages = self.documents.passages(session, version.key)
+                if not passages:
+                    return RowPage(entries=[], looked_until=None)
+                query = query.where(
+                    m.rev.in_(select(RowPassage.rev).where(RowPassage.passage_key.in_(passages)))
+                )
+            last = session.scalar(select(func.max(m.position)).where(m.version_key == version.key))
+            while last is not None and position < last:
+                before = time.monotonic()
+                # One more than asked for says whether there is another page.
+                asked = limit + 1 - len(entries)
+                found = session.execute(
+                    query.where(m.position > position, m.position <= position + step).limit(asked)
+                ).all()
+                entries += [
+                    RowEntry(row=row, left_out=f.left_out)
+                    for row, f in zip(store.load(session, found), found, strict=True)
+                    # A search that finds a blind case would tell what is in it.
+                    if row.row_id not in hidden
+                ]
+                if len(entries) > limit:
+                    entries = entries[:limit]
+                    return RowPage(entries=entries, looked_until=entries[-1].row.position)
+                position = found[-1].position if len(found) == asked else position + step
+                now = time.monotonic()
+                if now - started > LOOK_SECONDS:
+                    break
+                if now - before < LOOK_SECONDS / 10:
+                    step *= 2
+        more = last is not None and position < last
+        return RowPage(entries=entries, looked_until=position if more else None)
+
+    @staticmethod
+    def _matching(wanted: RowFilter) -> Select[*tuple[Any, ...]]:
+        m, r = MemberRecord, RowRecord
         query = store.member_query()
-        if after is not None:
-            query = query.where(m.position > after)
         for column, value in (
             (m.split, wanted.split),
             (r.category, wanted.category),
@@ -1149,30 +1274,7 @@ class DatasetsService:
                     r.rejected.icontains(part, autoescape=True),
                 )
             )
-        hidden = self.hidden_rows() if wanted.text else frozenset()
-        entries: list[RowEntry] = []
-        with self.reading() as session:
-            version, _ = self.find(session, version_id)
-            query = query.where(m.version_key == version.key).order_by(m.position)
-            if wanted.flagged:
-                passages = self.documents.passages(session, version.key)
-                if not passages:
-                    return []
-                query = query.where(
-                    m.rev.in_(select(RowPassage.rev).where(RowPassage.passage_key.in_(passages)))
-                )
-            while True:
-                found = session.execute(query.limit(limit)).all()
-                rows = store.load(session, found)
-                entries += [
-                    RowEntry(row=row, left_out=f.left_out)
-                    for row, f in zip(rows, found, strict=True)
-                    # A search that finds a blind case would tell what is in it.
-                    if row.row_id not in hidden
-                ]
-                if len(found) < limit or len(entries) >= limit:
-                    return entries[:limit]
-                query = query.where(m.position > found[-1].position)
+        return query
 
     def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
         with self.reading() as session:
@@ -1252,6 +1354,8 @@ class DatasetsService:
             with contextlib.suppress(SplitNotPossibleError):
                 self.splits.split(version_id)
         self.overlaps.check(version_id)
+        if self.get_version(version_id).row_count > CHECK_AT_ONCE:
+            self.blockers_of(version_id)  # Count now, so that the next screen need not wait.
 
     def after_edit(self, version_id: str) -> None:
         """The same after a change by hand, but nobody waits for it in a very large draft.

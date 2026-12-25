@@ -42,7 +42,7 @@ from nx_engine.modules.datasets.runs import Run, RunState
 from nx_engine.modules.datasets.service import LeftOutReason, ModelNotAllowedError, RowFilter
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, passage
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 SAMPLE = json.loads(
     (Path(__file__).parents[5] / "fixtures/datasets/copies.json").read_text(encoding="utf-8")
@@ -248,6 +248,29 @@ def test_rows_that_take_no_part(world: World) -> None:
     world.evaluation.hidden_rows = {sample.id_of("blind")}
     sample.service.edit_row(sample.version, sample.id_of("hotel-1"), category="Travel")
     assert not sample.groups()
+
+
+def test_the_marks_are_made_in_one_walk_through_the_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version can have millions of rows (NFR-8), so a batch does not look at those before it."""
+    monkeypatch.setattr("nx_engine.modules.datasets.store.BATCH", 2)
+    walk: list[int] = []
+
+    def note(_c: Any, _u: Any, statement: str, given: Any, *_: Any) -> None:
+        if "LEFT OUTER JOIN datasets_answer_mark" in statement:
+            assert "ORDER BY datasets_member.position" in statement
+            walk.append(list(given.values() if isinstance(given, dict) else given)[1])
+
+    event.listen(world.engine, "before_cursor_execute", note)
+    draft = world.service.create_draft(project_id=PROJECT, name="SAMPLE")
+    names = ("water-1", "hotel-1", "hotel-2", "hotel-4", "hotel-3")
+    rows = [chat(ROWS[name]["question"], ROWS[name]["answer"]) for name in names]
+    world.service.add_rows(draft.id, rows)
+    world.service.copies.check(draft.id)
+    assert walk == [-1, 1, 3, 4]
+    with world.session() as session:
+        assert session.scalar(text("SELECT count(*) FROM datasets_answer_mark")) == 5
 
 
 # Copies

@@ -152,9 +152,13 @@ def list_dataset_rows(
     flagged: bool = False,
     text: Annotated[str | None, Query(max_length=500)] = None,
 ) -> Page[v.DatasetRowView]:
-    """List the rows of a version in their fixed order."""
+    """List the rows of a version in their fixed order.
+
+    In a very large version, a page can have fewer rows than asked for, or none, and still a
+    cursor: the search looked at a part of the version, and goes on from there.
+    """
     service = _service()
-    entries = service.list_rows(
+    found = service.find_rows(
         version_id,
         RowFilter(
             split=split,
@@ -168,14 +172,15 @@ def list_dataset_rows(
             text=text,
         ),
         after=_after(page.cursor),
-        limit=page.limit + 1,
+        limit=page.limit,
     )
     hidden = service.hidden_rows()
-    shown = entries[: page.limit]
-    flags = service.documents.flags(e.row for e in shown)
+    flags = service.documents.flags(e.row for e in found.entries)
     return Page[v.DatasetRowView](
-        items=[v.row_view(e.row, hidden, e.left_out, flags.get(e.row.row_id)) for e in shown],
-        next_cursor=str(shown[-1].row.position) if len(entries) > page.limit else None,
+        items=[
+            v.row_view(e.row, hidden, e.left_out, flags.get(e.row.row_id)) for e in found.entries
+        ],
+        next_cursor=None if found.looked_until is None else str(found.looked_until),
     )
 
 
