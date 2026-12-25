@@ -7,13 +7,17 @@ The sign-in is that of https://distribution.github.io/distribution/spec/auth/tok
 from __future__ import annotations
 
 import base64
-import http.client
 import json
 import re
 import ssl
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import (  # egress: the tool of the customer, which the app never runs
+    HTTPConnection,
+    HTTPException,
+    HTTPSConnection,
+)
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -200,11 +204,11 @@ class Registry:
         # A registry may keep its files somewhere else. The sign-in is for the registry only.
         if with_token and self._token and to.netloc == self.host:
             send["Authorization"] = self._token
-        connection: http.client.HTTPConnection
+        connection: HTTPConnection
         if to.scheme == "http":
-            connection = http.client.HTTPConnection(to.netloc, timeout=WITHIN)
+            connection = HTTPConnection(to.netloc, timeout=WITHIN)
         else:
-            connection = http.client.HTTPSConnection(to.netloc, timeout=WITHIN, context=self._trust)
+            connection = HTTPSConnection(to.netloc, timeout=WITHIN, context=self._trust)
         try:
             path = to.path + (f"?{to.query}" if to.query else "")
             connection.request(method, path, body=body, headers=send)
@@ -218,7 +222,7 @@ class Registry:
             raise RegistryError(
                 f"The certificate of {to.hostname} is not accepted ({error.verify_message}). {hint}"
             ) from None
-        except (OSError, http.client.HTTPException) as error:
+        except (OSError, HTTPException) as error:
             raise RegistryError(f"No answer from {to.netloc}: {error}.") from None
         finally:
             connection.close()

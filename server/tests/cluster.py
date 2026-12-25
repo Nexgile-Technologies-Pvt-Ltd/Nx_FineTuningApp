@@ -28,7 +28,12 @@ class Failed(AssertionError):
     """A program ended with an error."""
 
 
-def run(*command: str | Path, env: dict[str, str] | None = None, text: str | None = None) -> str:
+def run(
+    *command: str | Path,
+    env: dict[str, str] | None = None,
+    text: str | None = None,
+    folder: Path | None = None,
+) -> str:
     """Run a program and return what it printed."""
     done = subprocess.run(
         [str(part) for part in command],
@@ -38,6 +43,7 @@ def run(*command: str | Path, env: dict[str, str] | None = None, text: str | Non
         encoding="utf-8",
         timeout=300,
         env={**os.environ, **(env or {})},
+        cwd=folder,
         check=False,
     )
     if done.returncode:
@@ -76,6 +82,9 @@ class Cluster:
         self.kubectl("create", "namespace", name)
         level = "restricted" if name != Site.NAMESPACE else "baseline"
         self.kubectl("label", "namespace", name, f"pod-security.kubernetes.io/enforce={level}")
+        # Kubernetes makes this account a moment later, and refuses pods until then.
+        account = ("--for=create", "serviceaccount/default", "--timeout=60s")
+        self.kubectl("-n", name, "wait", *account)
 
     def remove_namespace(self, name: str) -> None:
         """Remove a namespace with everything in it."""
@@ -127,6 +136,9 @@ class Installation:
 
     def __init__(self, site: Site, namespace: str, folder: Path, *, name: str = "nx") -> None:
         self.site, self.namespace, self.name = site, namespace, name
+        self.chart = CHART
+        self.image = [f"image.repository={IMAGE}", "image.tag=dev", "image.pullPolicy=Never"]
+        self.files: list[Path] = []
         self.database = f"{namespace}_{name}".replace("-", "_")
         self.token = f"made-up-token-of-{namespace}-{name}-0123456789"
         self.account = Cluster(_account(site.cluster, namespace, folder))
@@ -166,9 +178,7 @@ class Installation:
     def values(self, *more: str) -> list[str]:
         """The settings, all of them documented in `values.yaml`."""
         settings = [
-            f"image.repository={IMAGE}",
-            "image.tag=dev",
-            "image.pullPolicy=Never",
+            *self.image,
             f"secretName={self.name}-secrets",
             f"database.host={Site.DATABASE}",
             f"database.name={self.database}",
@@ -179,7 +189,8 @@ class Installation:
             "data.size=1Gi",
             *more,
         ]
-        return [part for setting in settings for part in ("--set", setting)]
+        files = [part for file in self.files for part in ("-f", str(file))]
+        return files + [part for setting in settings for part in ("--set", setting)]
 
     def helm(self, *arguments: str) -> str:
         """Run helm in the namespace, as the account that installs."""
@@ -189,7 +200,7 @@ class Installation:
         """Install or upgrade, and wait until the server is ready."""
         wait = ("--install", "--wait", "--timeout", "150s")
         try:
-            return self.helm("upgrade", self.name, str(CHART), *wait, *self.values(*more))
+            return self.helm("upgrade", self.name, str(self.chart), *wait, *self.values(*more))
         except Failed as error:
             pods = ("logs", "-l", f"app.kubernetes.io/instance={self.name}", "--all-containers")
             said = self.account.kubectl("-n", self.namespace, *pods, "--tail=60", "--ignore-errors")
