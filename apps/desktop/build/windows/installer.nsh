@@ -3,6 +3,8 @@
 
 !include "LogicLib.nsh"
 
+!define NX_LINKS "Software\Classes\nx-finetuningapp"
+
 ; There are two installers: one for the user who starts it, and one for all users of the computer,
 ; which management tools use (INSTALL_MODE_PER_ALL_USERS). See `organisation/README.md`.
 ;
@@ -60,6 +62,10 @@
     !insertmacro nxCloseApp
     Push "SHELL_CONTEXT"
     Call uninstallOldVersion
+    ${if} $R0 == 0
+      ; That uninstaller thinks of an update, and leaves this to the next version.
+      DeleteRegKey SHELL_CONTEXT "${NX_LINKS}"
+    ${endif}
     SetErrorLevel $R0
     Quit
   ${endif}
@@ -177,11 +183,19 @@
   !ifndef INSTALL_MODE_PER_ALL_USERS
     DeleteRegValue HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}"
   !endif
+  ; Links in messages open the app (`src/main/app-links.ts`). Nothing may follow "%1", because Electron
+  ; takes that as a sign of an attack: https://www.electronjs.org/blog/protocol-handler-fix
+  ; https://learn.microsoft.com/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa767914(v=vs.85)
+  WriteRegStr SHELL_CONTEXT "${NX_LINKS}" "" "URL:${PRODUCT_NAME}"
+  WriteRegStr SHELL_CONTEXT "${NX_LINKS}" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "${NX_LINKS}\DefaultIcon" "" "$appExe,0"
+  WriteRegStr SHELL_CONTEXT "${NX_LINKS}\shell\open\command" "" '"$appExe" "%1"'
 !macroend
 
 ; Runs only when the user removes the app, and not during an update.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
+    DeleteRegKey SHELL_CONTEXT "${NX_LINKS}"
     ${GetParameters} $R0
     ClearErrors
     ${GetOptions} $R0 "/S" $R1

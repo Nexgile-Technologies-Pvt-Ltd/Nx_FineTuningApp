@@ -50,6 +50,8 @@ function updateKeys() {
 export default {
   appId: 'com.nexgile.nxfinetuning',
   productName: 'Nx FineTuningApp',
+  // Links in messages open the app (`src/main/app-links.ts`). For Windows, `installer.nsh` does it.
+  protocols: { name: 'Nx FineTuningApp', schemes: ['nx-finetuningapp'] },
   copyright: `Copyright © ${new Date().getFullYear()} Nexgile Technologies`,
   artifactName: `Nx-FineTuningApp-\${version}${label}-\${os}-\${arch}.\${ext}`,
   directories: { buildResources: 'build' },

@@ -1,5 +1,13 @@
 #!/bin/bash
 
+# "0" is a removal with rpm, "remove" and "purge" with dpkg. Anything else is an update, and rpm runs this
+# after the new version is in place. The link and the profile belong to that one then:
+# https://docs.fedoraproject.org/en-US/packaging-guidelines/Scriptlets/
+case "$1" in
+  0|remove|purge) ;;
+  *) exit 0 ;;
+esac
+
 # Delete the link to the binary
 # update-alternatives --remove <name> <path>: 'path' must be the registered alternative binary,
 # not the generic symlink — see https://man7.org/linux/man-pages/man1/update-alternatives.1.html
@@ -26,9 +34,4 @@ if [ -f "$APPARMOR_PROFILE_DEST" ]; then
   rm -f "$APPARMOR_PROFILE_DEST"
 fi
 
-# "0" is a removal with rpm, "remove" and "purge" with dpkg. Anything else is an update.
-case "$1" in
-  0|remove|purge)
-    echo 'Nx FineTuningApp was removed. The workspaces of each user stay in ~/.local/share/Nx FineTuningApp.'
-    ;;
-esac
+echo 'Nx FineTuningApp was removed. The workspaces of each user stay in ~/.local/share/Nx FineTuningApp.'

@@ -30,11 +30,11 @@ RPM_SYSTEMS = ("rocky", "alma", "fedora")
 DEB_IMAGE = """
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
  xvfb xauth dbus gnome-keyring procps fuse3 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
- libatspi2.0-0 libuuid1 libsecret-1-0 libgbm1 libasound2* >/dev/null
+ desktop-file-utils libglib2.0-bin libatspi2.0-0 libuuid1 libsecret-1-0 libgbm1 libasound2* >/dev/null
 """
 RPM_IMAGE = """
 RUN dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon gnome-keyring procps-ng fuse3 gtk3 \
- libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid mesa-libgbm alsa-lib
+ desktop-file-utils libnotify nss libXScrnSaver libXtst xdg-utils at-spi2-core libuuid mesa-libgbm alsa-lib
 """
 USER = f"""
 RUN echo 'zoe:x:1234:1234:Zoë Müller:{USER_HOME}:/bin/bash' >> /etc/passwd \
@@ -184,6 +184,15 @@ def try_out(computer: Computer, package: Path, picture: Path | None) -> None:
         raise
 
     computer.request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
+
+    # A link in a message, which the system gives to the app. An AppImage tells the system nothing.
+    if package.suffix != ".AppImage":
+        # The window still welcomes a new user, because it did not see that there is a workspace now.
+        computer.in_page("setTimeout(() => location.reload(), 100); return true;")
+        computer.in_page("return document.querySelector('nav') !== null;")
+        # GNOME and most others open a link this way. `xdg-open` alone cannot read a path with a space.
+        computer.user("gio open 'nx-finetuningapp://open?path=%2Fsettings%3Flook%3D1'")
+        computer.in_page("return location.hash === '#/settings?look=1';")
 
     # Each screen process has to be locked in: "2" is a filter for calls to the system.
     states = computer.user(
