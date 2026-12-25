@@ -1,0 +1,5 @@
+SAMPLE document, made up for the examples of the local API.
+
+Travel
+
+Book a train at least seven days before the trip. A hotel may cost up to one hundred euros a night.

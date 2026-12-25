@@ -1,0 +1,3 @@
+# The examples are scripts for customers: they print, and they need no package to send a call.
+extend = "../../pyproject.toml"
+lint.extend-ignore = ["T201", "S310"]

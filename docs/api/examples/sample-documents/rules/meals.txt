@@ -1,0 +1,5 @@
+SAMPLE document, made up for the examples of the local API.
+
+Meals
+
+A lunch with a customer is paid up to thirty euros for each person. Write the names of the guests on the claim.

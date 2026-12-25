@@ -1,0 +1,400 @@
+{"messages": [{"role": "user", "content": "SAMPLE claim 1: one train ride in Beton for 49 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 2: one hotel night in Cedarby for 86 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 3: one lunch with a customer in Dorfheim for 123 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 4: one laptop bag in Eastport for 160 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 5: one train ride in Fallow for 197 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 6: one hotel night in Greenham for 234 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 7: one lunch with a customer in Aville for 30 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 8: one laptop bag in Beton for 67 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 9: one train ride in Cedarby for 104 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 10: one hotel night in Dorfheim for 141 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 11: one lunch with a customer in Eastport for 178 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 12: one laptop bag in Fallow for 215 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 13: one train ride in Greenham for 252 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 14: one hotel night in Aville for 48 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 15: one lunch with a customer in Beton for 85 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 16: one laptop bag in Cedarby for 122 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 17: one train ride in Dorfheim for 159 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 18: one hotel night in Eastport for 196 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 19: one lunch with a customer in Fallow for 233 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 20: one laptop bag in Greenham for 29 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 21: one train ride in Aville for 66 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 22: one hotel night in Beton for 103 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 23: one lunch with a customer in Cedarby for 140 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 24: one laptop bag in Dorfheim for 177 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 25: one train ride in Eastport for 214 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 26: one hotel night in Fallow for 251 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 27: one lunch with a customer in Greenham for 47 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 28: one laptop bag in Aville for 84 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 29: one train ride in Beton for 121 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 30: one hotel night in Cedarby for 158 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 31: one lunch with a customer in Dorfheim for 195 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 32: one laptop bag in Eastport for 232 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 33: one train ride in Fallow for 28 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 34: one hotel night in Greenham for 65 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 35: one lunch with a customer in Aville for 102 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 36: one laptop bag in Beton for 139 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 37: one train ride in Cedarby for 176 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 38: one hotel night in Dorfheim for 213 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 39: one lunch with a customer in Eastport for 250 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 40: one laptop bag in Fallow for 46 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 41: one train ride in Greenham for 83 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 42: one hotel night in Aville for 120 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 43: one lunch with a customer in Beton for 157 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 44: one laptop bag in Cedarby for 194 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 45: one train ride in Dorfheim for 231 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 46: one hotel night in Eastport for 27 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 47: one lunch with a customer in Fallow for 64 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 48: one laptop bag in Greenham for 101 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 49: one train ride in Aville for 138 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 50: one hotel night in Beton for 175 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 51: one lunch with a customer in Cedarby for 212 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 52: one laptop bag in Dorfheim for 249 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 53: one train ride in Eastport for 45 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 54: one hotel night in Fallow for 82 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 55: one lunch with a customer in Greenham for 119 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 56: one laptop bag in Aville for 156 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 57: one train ride in Beton for 193 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 58: one hotel night in Cedarby for 230 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 59: one lunch with a customer in Dorfheim for 26 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 60: one laptop bag in Eastport for 63 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 61: one train ride in Fallow for 100 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 62: one hotel night in Greenham for 137 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 63: one lunch with a customer in Aville for 174 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 64: one laptop bag in Beton for 211 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 65: one train ride in Cedarby for 248 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 66: one hotel night in Dorfheim for 44 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 67: one lunch with a customer in Eastport for 81 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 68: one laptop bag in Fallow for 118 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 69: one train ride in Greenham for 155 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 70: one hotel night in Aville for 192 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 71: one lunch with a customer in Beton for 229 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 72: one laptop bag in Cedarby for 25 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 73: one train ride in Dorfheim for 62 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 74: one hotel night in Eastport for 99 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 75: one lunch with a customer in Fallow for 136 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 76: one laptop bag in Greenham for 173 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 77: one train ride in Aville for 210 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 78: one hotel night in Beton for 247 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 79: one lunch with a customer in Cedarby for 43 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 80: one laptop bag in Dorfheim for 80 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 81: one train ride in Eastport for 117 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 82: one hotel night in Fallow for 154 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 83: one lunch with a customer in Greenham for 191 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 84: one laptop bag in Aville for 228 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 85: one train ride in Beton for 24 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 86: one hotel night in Cedarby for 61 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 87: one lunch with a customer in Dorfheim for 98 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 88: one laptop bag in Eastport for 135 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 89: one train ride in Fallow for 172 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 90: one hotel night in Greenham for 209 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 91: one lunch with a customer in Aville for 246 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 92: one laptop bag in Beton for 42 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 93: one train ride in Cedarby for 79 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 94: one hotel night in Dorfheim for 116 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 95: one lunch with a customer in Eastport for 153 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 96: one laptop bag in Fallow for 190 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 97: one train ride in Greenham for 227 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 98: one hotel night in Aville for 23 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 99: one lunch with a customer in Beton for 60 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 100: one laptop bag in Cedarby for 97 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 101: one train ride in Dorfheim for 134 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 102: one hotel night in Eastport for 171 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 103: one lunch with a customer in Fallow for 208 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 104: one laptop bag in Greenham for 245 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 105: one train ride in Aville for 41 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 106: one hotel night in Beton for 78 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 107: one lunch with a customer in Cedarby for 115 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 108: one laptop bag in Dorfheim for 152 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 109: one train ride in Eastport for 189 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 110: one hotel night in Fallow for 226 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 111: one lunch with a customer in Greenham for 22 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 112: one laptop bag in Aville for 59 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 113: one train ride in Beton for 96 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 114: one hotel night in Cedarby for 133 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 115: one lunch with a customer in Dorfheim for 170 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 116: one laptop bag in Eastport for 207 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 117: one train ride in Fallow for 244 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 118: one hotel night in Greenham for 40 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 119: one lunch with a customer in Aville for 77 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 120: one laptop bag in Beton for 114 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 121: one train ride in Cedarby for 151 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 122: one hotel night in Dorfheim for 188 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 123: one lunch with a customer in Eastport for 225 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 124: one laptop bag in Fallow for 21 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 125: one train ride in Greenham for 58 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 126: one hotel night in Aville for 95 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 127: one lunch with a customer in Beton for 132 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 128: one laptop bag in Cedarby for 169 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 129: one train ride in Dorfheim for 206 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 130: one hotel night in Eastport for 243 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 131: one lunch with a customer in Fallow for 39 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 132: one laptop bag in Greenham for 76 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 133: one train ride in Aville for 113 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 134: one hotel night in Beton for 150 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 135: one lunch with a customer in Cedarby for 187 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 136: one laptop bag in Dorfheim for 224 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 137: one train ride in Eastport for 20 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 138: one hotel night in Fallow for 57 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 139: one lunch with a customer in Greenham for 94 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 140: one laptop bag in Aville for 131 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 141: one train ride in Beton for 168 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 142: one hotel night in Cedarby for 205 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 143: one lunch with a customer in Dorfheim for 242 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 144: one laptop bag in Eastport for 38 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 145: one train ride in Fallow for 75 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 146: one hotel night in Greenham for 112 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 147: one lunch with a customer in Aville for 149 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 148: one laptop bag in Beton for 186 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 149: one train ride in Cedarby for 223 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 150: one hotel night in Dorfheim for 19 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 151: one lunch with a customer in Eastport for 56 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 152: one laptop bag in Fallow for 93 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 153: one train ride in Greenham for 130 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 154: one hotel night in Aville for 167 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 155: one lunch with a customer in Beton for 204 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 156: one laptop bag in Cedarby for 241 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 157: one train ride in Dorfheim for 37 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 158: one hotel night in Eastport for 74 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 159: one lunch with a customer in Fallow for 111 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 160: one laptop bag in Greenham for 148 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 161: one train ride in Aville for 185 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 162: one hotel night in Beton for 222 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 163: one lunch with a customer in Cedarby for 18 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 164: one laptop bag in Dorfheim for 55 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 165: one train ride in Eastport for 92 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 166: one hotel night in Fallow for 129 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 167: one lunch with a customer in Greenham for 166 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 168: one laptop bag in Aville for 203 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 169: one train ride in Beton for 240 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 170: one hotel night in Cedarby for 36 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 171: one lunch with a customer in Dorfheim for 73 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 172: one laptop bag in Eastport for 110 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 173: one train ride in Fallow for 147 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 174: one hotel night in Greenham for 184 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 175: one lunch with a customer in Aville for 221 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 176: one laptop bag in Beton for 17 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 177: one train ride in Cedarby for 54 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 178: one hotel night in Dorfheim for 91 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 179: one lunch with a customer in Eastport for 128 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 180: one laptop bag in Fallow for 165 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 181: one train ride in Greenham for 202 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 182: one hotel night in Aville for 239 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 183: one lunch with a customer in Beton for 35 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 184: one laptop bag in Cedarby for 72 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 185: one train ride in Dorfheim for 109 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 186: one hotel night in Eastport for 146 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 187: one lunch with a customer in Fallow for 183 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 188: one laptop bag in Greenham for 220 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 189: one train ride in Aville for 16 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 190: one hotel night in Beton for 53 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 191: one lunch with a customer in Cedarby for 90 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 192: one laptop bag in Dorfheim for 127 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 193: one train ride in Eastport for 164 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 194: one hotel night in Fallow for 201 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 195: one lunch with a customer in Greenham for 238 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 196: one laptop bag in Aville for 34 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 197: one train ride in Beton for 71 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 198: one hotel night in Cedarby for 108 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 199: one lunch with a customer in Dorfheim for 145 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 200: one laptop bag in Eastport for 182 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 201: one train ride in Fallow for 219 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 202: one hotel night in Greenham for 15 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 203: one lunch with a customer in Aville for 52 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 204: one laptop bag in Beton for 89 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 205: one train ride in Cedarby for 126 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 206: one hotel night in Dorfheim for 163 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 207: one lunch with a customer in Eastport for 200 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 208: one laptop bag in Fallow for 237 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 209: one train ride in Greenham for 33 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 210: one hotel night in Aville for 70 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 211: one lunch with a customer in Beton for 107 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 212: one laptop bag in Cedarby for 144 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 213: one train ride in Dorfheim for 181 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 214: one hotel night in Eastport for 218 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 215: one lunch with a customer in Fallow for 14 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 216: one laptop bag in Greenham for 51 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 217: one train ride in Aville for 88 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 218: one hotel night in Beton for 125 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 219: one lunch with a customer in Cedarby for 162 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 220: one laptop bag in Dorfheim for 199 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 221: one train ride in Eastport for 236 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 222: one hotel night in Fallow for 32 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 223: one lunch with a customer in Greenham for 69 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 224: one laptop bag in Aville for 106 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 225: one train ride in Beton for 143 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 226: one hotel night in Cedarby for 180 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 227: one lunch with a customer in Dorfheim for 217 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 228: one laptop bag in Eastport for 13 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 229: one train ride in Fallow for 50 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 230: one hotel night in Greenham for 87 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 231: one lunch with a customer in Aville for 124 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 232: one laptop bag in Beton for 161 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 233: one train ride in Cedarby for 198 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 234: one hotel night in Dorfheim for 235 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 235: one lunch with a customer in Eastport for 31 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 236: one laptop bag in Fallow for 68 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 237: one train ride in Greenham for 105 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 238: one hotel night in Aville for 142 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 239: one lunch with a customer in Beton for 179 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 240: one laptop bag in Cedarby for 216 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 241: one train ride in Dorfheim for 12 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 242: one hotel night in Eastport for 49 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 243: one lunch with a customer in Fallow for 86 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 244: one laptop bag in Greenham for 123 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 245: one train ride in Aville for 160 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 246: one hotel night in Beton for 197 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 247: one lunch with a customer in Cedarby for 234 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 248: one laptop bag in Dorfheim for 30 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 249: one train ride in Eastport for 67 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 250: one hotel night in Fallow for 104 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 251: one lunch with a customer in Greenham for 141 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 252: one laptop bag in Aville for 178 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 253: one train ride in Beton for 215 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 254: one hotel night in Cedarby for 252 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 255: one lunch with a customer in Dorfheim for 48 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 256: one laptop bag in Eastport for 85 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 257: one train ride in Fallow for 122 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 258: one hotel night in Greenham for 159 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 259: one lunch with a customer in Aville for 196 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 260: one laptop bag in Beton for 233 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 261: one train ride in Cedarby for 29 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 262: one hotel night in Dorfheim for 66 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 263: one lunch with a customer in Eastport for 103 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 264: one laptop bag in Fallow for 140 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 265: one train ride in Greenham for 177 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 266: one hotel night in Aville for 214 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 267: one lunch with a customer in Beton for 251 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 268: one laptop bag in Cedarby for 47 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 269: one train ride in Dorfheim for 84 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 270: one hotel night in Eastport for 121 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 271: one lunch with a customer in Fallow for 158 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 272: one laptop bag in Greenham for 195 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 273: one train ride in Aville for 232 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 274: one hotel night in Beton for 28 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 275: one lunch with a customer in Cedarby for 65 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 276: one laptop bag in Dorfheim for 102 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 277: one train ride in Eastport for 139 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 278: one hotel night in Fallow for 176 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 279: one lunch with a customer in Greenham for 213 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 280: one laptop bag in Aville for 250 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 281: one train ride in Beton for 46 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 282: one hotel night in Cedarby for 83 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 283: one lunch with a customer in Dorfheim for 120 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 284: one laptop bag in Eastport for 157 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 285: one train ride in Fallow for 194 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 286: one hotel night in Greenham for 231 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 287: one lunch with a customer in Aville for 27 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 288: one laptop bag in Beton for 64 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 289: one train ride in Cedarby for 101 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 290: one hotel night in Dorfheim for 138 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 291: one lunch with a customer in Eastport for 175 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 292: one laptop bag in Fallow for 212 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 293: one train ride in Greenham for 249 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 294: one hotel night in Aville for 45 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 295: one lunch with a customer in Beton for 82 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 296: one laptop bag in Cedarby for 119 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 297: one train ride in Dorfheim for 156 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 298: one hotel night in Eastport for 193 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 299: one lunch with a customer in Fallow for 230 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 300: one laptop bag in Greenham for 26 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 301: one train ride in Aville for 63 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 302: one hotel night in Beton for 100 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 303: one lunch with a customer in Cedarby for 137 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 304: one laptop bag in Dorfheim for 174 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 305: one train ride in Eastport for 211 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 306: one hotel night in Fallow for 248 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 307: one lunch with a customer in Greenham for 44 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 308: one laptop bag in Aville for 81 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 309: one train ride in Beton for 118 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 310: one hotel night in Cedarby for 155 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 311: one lunch with a customer in Dorfheim for 192 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 312: one laptop bag in Eastport for 229 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 313: one train ride in Fallow for 25 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 314: one hotel night in Greenham for 62 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 315: one lunch with a customer in Aville for 99 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 316: one laptop bag in Beton for 136 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 317: one train ride in Cedarby for 173 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 318: one hotel night in Dorfheim for 210 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 319: one lunch with a customer in Eastport for 247 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 320: one laptop bag in Fallow for 43 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 321: one train ride in Greenham for 80 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 322: one hotel night in Aville for 117 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 323: one lunch with a customer in Beton for 154 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 324: one laptop bag in Cedarby for 191 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 325: one train ride in Dorfheim for 228 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 326: one hotel night in Eastport for 24 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 327: one lunch with a customer in Fallow for 61 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 328: one laptop bag in Greenham for 98 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 329: one train ride in Aville for 135 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 330: one hotel night in Beton for 172 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 331: one lunch with a customer in Cedarby for 209 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 332: one laptop bag in Dorfheim for 246 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 333: one train ride in Eastport for 42 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 334: one hotel night in Fallow for 79 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 335: one lunch with a customer in Greenham for 116 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 336: one laptop bag in Aville for 153 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 337: one train ride in Beton for 190 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 338: one hotel night in Cedarby for 227 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 339: one lunch with a customer in Dorfheim for 23 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 340: one laptop bag in Eastport for 60 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 341: one train ride in Fallow for 97 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 342: one hotel night in Greenham for 134 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 343: one lunch with a customer in Aville for 171 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 344: one laptop bag in Beton for 208 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 345: one train ride in Cedarby for 245 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 346: one hotel night in Dorfheim for 41 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 347: one lunch with a customer in Eastport for 78 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 348: one laptop bag in Fallow for 115 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 349: one train ride in Greenham for 152 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 350: one hotel night in Aville for 189 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 351: one lunch with a customer in Beton for 226 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 352: one laptop bag in Cedarby for 22 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 353: one train ride in Dorfheim for 59 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 354: one hotel night in Eastport for 96 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 355: one lunch with a customer in Fallow for 133 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 356: one laptop bag in Greenham for 170 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 357: one train ride in Aville for 207 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 358: one hotel night in Beton for 244 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 359: one lunch with a customer in Cedarby for 40 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 360: one laptop bag in Dorfheim for 77 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 361: one train ride in Eastport for 114 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 362: one hotel night in Fallow for 151 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 363: one lunch with a customer in Greenham for 188 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 364: one laptop bag in Aville for 225 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 365: one train ride in Beton for 21 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 366: one hotel night in Cedarby for 58 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 367: one lunch with a customer in Dorfheim for 95 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 368: one laptop bag in Eastport for 132 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 369: one train ride in Fallow for 169 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 370: one hotel night in Greenham for 206 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 371: one lunch with a customer in Aville for 243 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 372: one laptop bag in Beton for 39 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 373: one train ride in Cedarby for 76 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 374: one hotel night in Dorfheim for 113 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 375: one lunch with a customer in Eastport for 150 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 376: one laptop bag in Fallow for 187 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 377: one train ride in Greenham for 224 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 378: one hotel night in Aville for 20 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 379: one lunch with a customer in Beton for 57 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 380: one laptop bag in Cedarby for 94 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 381: one train ride in Dorfheim for 131 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 382: one hotel night in Eastport for 168 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 383: one lunch with a customer in Fallow for 205 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 384: one laptop bag in Greenham for 242 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 385: one train ride in Aville for 38 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 386: one hotel night in Beton for 75 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 387: one lunch with a customer in Cedarby for 112 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 388: one laptop bag in Dorfheim for 149 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 389: one train ride in Eastport for 186 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 390: one hotel night in Fallow for 223 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 391: one lunch with a customer in Greenham for 19 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 392: one laptop bag in Aville for 56 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 393: one train ride in Beton for 93 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 394: one hotel night in Cedarby for 130 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 395: one lunch with a customer in Dorfheim for 167 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 396: one laptop bag in Eastport for 204 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 397: one train ride in Fallow for 241 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 398: one hotel night in Greenham for 37 euros. Which kind is it?"}, {"role": "assistant", "content": "travel"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 399: one lunch with a customer in Aville for 74 euros. Which kind is it?"}, {"role": "assistant", "content": "meals"}]}
+{"messages": [{"role": "user", "content": "SAMPLE claim 400: one laptop bag in Beton for 111 euros. Which kind is it?"}, {"role": "assistant", "content": "equipment"}]}
