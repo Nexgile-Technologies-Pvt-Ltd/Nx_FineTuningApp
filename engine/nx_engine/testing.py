@@ -3,19 +3,23 @@
 - `workspace`: an empty workspace with the tables of all enabled modules. `db.session()` works in it.
 - `client`: an HTTP client for the API, already signed in, on that same workspace.
 - `fakes`: a registry in which every other module is played by its stand-in.
+
+`run_job("sources.read", {...})` runs the handler of a job right here, without a process of its own.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from nx_engine.core import db, registry
+from nx_engine.core import bridge, db, jobs, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
@@ -23,6 +27,51 @@ from nx_engine.core.settings import Settings
 
 BASE_URL = "http://127.0.0.1:8000"
 """The engine answers only to this name, so give it to every `TestClient`."""
+
+
+class JobInTest:
+    """The `job` that a handler gets from `run_job()`. It keeps what the handler said."""
+
+    def __init__(self, folder: Path, checkpoint: Any, project_id: str | None) -> None:
+        self.id = new_id()
+        self.project_id = project_id
+        self.attempt = 1
+        self.checkpoint = checkpoint
+        self.folder = folder
+        self.stopping = False
+        self.steps: list[tuple[int, int | None, str | None]] = []
+
+    def progress(self, done: int, total: int | None = None, note: str | None = None) -> None:
+        self.steps.append((done, total, note))
+
+    def save(self, checkpoint: Any) -> None:
+        self.checkpoint = jobs.plain(checkpoint, "checkpoint")
+
+    def in_engine[**Args, Result](
+        self, function: Callable[Args, Result], *args: Args.args, **kwargs: Args.kwargs
+    ) -> Result:
+        bridge.pack((function, args, kwargs))  # what works here has to work from a process as well
+        return function(*args, **kwargs)
+
+
+def run_job(
+    kind: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    checkpoint: Any = None,
+    project_id: str | None = None,
+) -> tuple[Any, JobInTest]:
+    """Run the handler of a job in this process, and return its result and the job. Errors come out as they are.
+
+    For quick tests of what a handler does. Try each kind at least once for real, with
+    `jobs.wait(jobs.submit(...))`, because only then it has no database.
+    """
+    known = jobs.find_kind(kind)
+    assert known, f"no handler for `{kind}` was imported"
+    with tempfile.TemporaryDirectory() as folder:
+        job = JobInTest(Path(folder), checkpoint, project_id)
+        result = known.run(job, jobs.plain(payload or {}, "payload"))
+    return jobs.plain(result, "result"), job
 
 
 def _module_under_test(request: pytest.FixtureRequest) -> frozenset[str]:

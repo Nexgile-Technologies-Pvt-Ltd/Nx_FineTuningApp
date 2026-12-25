@@ -13,7 +13,7 @@ from types import ModuleType
 
 import sqlalchemy as sa
 
-from . import artifacts, db, disks, registry
+from . import artifacts, db, disks, events, job_runner, jobs, registry
 from . import workspace as files
 from .errors import AppError, ConflictError, NotAvailableError
 from .ids import new_id
@@ -48,6 +48,7 @@ class Host:
         self._started: list[ModuleInfo] = []
         self._stop_upkeep = threading.Event()
         self._upkeep: threading.Thread | None = None
+        self._runner: job_runner.JobRunner | None = None
         self.problem: AppError | None = None
         """Why no workspace is open."""
 
@@ -77,6 +78,7 @@ class Host:
         with self._lock:
             if self._opened and self._opened.info.folder == folder:
                 return self._opened.info
+            self._refuse_while_working()
             self.close()
             try:
                 url = self._settings.database_url
@@ -92,6 +94,7 @@ class Host:
             self._remember(folder)
             db.use(self._opened.database)
             info = self._opened.info
+            events.open_hub()
             artifacts.open_store(artifacts.FolderStore(info.artifacts), info.temp / "incoming")
             registry.use(
                 registry.Registry(
@@ -99,8 +102,12 @@ class Host:
                     allow_fakes=self._settings.allow_fakes,
                 )
             )
+            names = [module.name for module in self._modules]
+            self._runner = job_runner.JobRunner(self._settings, info, names)
+            jobs.use(self._runner)
             try:
                 self._started = _start(self._modules)
+                self._runner.start()
             except Exception as error:
                 self.close()
                 self.problem = PartFailedError()
@@ -122,15 +129,25 @@ class Host:
             if self._opened is None:
                 return
             self._stop_upkeep.set()
+            if self._runner:
+                self._runner.close()  # before the modules, because jobs call them until the end
+            jobs.use(None)
+            self._runner = None
             _stop(self._started)
             use_log(None)
             self._started = []
             if self._upkeep and self._upkeep.is_alive():
                 self._upkeep.join()
+            events.close_hub()
             artifacts.close_store()
             db.use(None)
             self._opened.close()
             self._opened = None
+
+    def _refuse_while_working(self) -> None:
+        """Do not close a workspace under a job that would lose its work. Raises `WorkspaceBusyError`."""
+        if self._runner and (titles := self._runner.would_be_lost()):
+            raise WorkspaceBusyError(titles)
 
     # --- Workspaces ---
 
@@ -154,7 +171,7 @@ class Host:
     def create(self, name: str, folder: Path | None = None) -> Workspace:
         """Make a new workspace and open it. Without a folder it goes to the app's own data folder."""
         created = self._create(name, folder)
-        _note("core.workspace_created", created)
+        note("core.workspace_created", "workspace", created.id)
         return created
 
     def _create(self, name: str, folder: Path | None = None) -> Workspace:
@@ -173,7 +190,7 @@ class Host:
         with self._lock:
             if self._opened and self._opened.info.id == workspace_id:
                 self._opened.rename(name)
-                _note("core.workspace_renamed", self._opened.info)
+                note("core.workspace_renamed", "workspace", workspace_id)
                 return self._opened.info
             return files.rename(self.find(workspace_id), name)
 
@@ -194,6 +211,7 @@ class Host:
             workspace = self.find(workspace_id)
             was_open = self._opened is not None and self._opened.info.id == workspace_id
             if was_open:
+                self._refuse_while_working()
                 self.close()
             try:
                 files.move(workspace, target)
@@ -204,7 +222,7 @@ class Host:
             self._save([target, *(known for known in self._folders() if known != workspace.folder)])
             if was_open or self._opened is None:
                 moved = self.open(target)
-                _note("core.workspace_moved", moved)
+                note("core.workspace_moved", "workspace", workspace_id)
                 return moved
             return files.read(target)
 
@@ -215,7 +233,8 @@ class Host:
             if self._opened and self._opened.info.id == workspace_id:
                 self.close()
             backup = files.restore(workspace)
-            _note("core.workspace_restored", self.open(workspace.folder))
+            self.open(workspace.folder)
+            note("core.workspace_restored", "workspace", workspace_id)
             return backup
 
     # --- The list of folders ---
@@ -241,7 +260,11 @@ class Host:
 
 def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
     """Make the daily copy, remove unused files, and note which files are gone. Now, and then every hour."""
-    tasks: list[Callable[[], object]] = [artifacts.look_for_missing, artifacts.clean_up]
+    tasks: list[Callable[[], object]] = [
+        artifacts.look_for_missing,
+        artifacts.clean_up,
+        events.forget_old,
+    ]
     if opened.database.file:
         tasks.insert(0, lambda: files.back_up_if_due(opened.info))
     while True:
@@ -256,6 +279,19 @@ def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
                 )
         if stop.wait(UPKEEP_EVERY):
             return
+
+
+class WorkspaceBusyError(ConflictError):
+    """A job in the open workspace would lose its work."""
+
+    code = "core.workspace_busy"
+    title = "Something is still running"
+
+    def __init__(self, titles: Sequence[str]) -> None:
+        super().__init__(
+            f"This would stop what is running now: {', '.join(titles)}. It cannot go on from the same place later.",
+            next_step="Wait until it has finished, or cancel it first.",
+        )
 
 
 # --- Modules -----------------------------------------------------------------------------------------------
@@ -325,10 +361,10 @@ def use_log(record: Callable[[str, str, str], object] | None) -> None:
     _record = record
 
 
-def _note(action: str, changed: Workspace) -> None:
-    """Write to the log of the open workspace. The log of a closed one is closed as well."""
+def note(action: str, object_type: str, object_id: str) -> None:
+    """Write to the activity log of the open workspace. The log of a closed one is closed as well."""
     if _record:
-        _record(action, "workspace", changed.id)
+        _record(action, object_type, object_id)
 
 
 # --- The engine of this process ------------------------------------------------------------------------------

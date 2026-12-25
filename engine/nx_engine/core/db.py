@@ -27,9 +27,9 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -168,6 +168,8 @@ class _Open:
 
     session: Session
     task: object | None
+    after: list[Callable[[], None]] = field(default_factory=list)
+    """What to do once the block is saved."""
 
 
 class Database:
@@ -214,20 +216,34 @@ class Database:
         """
         with self._explained():
             if outer := self._open_here():
-                with outer.begin_nested():
-                    yield outer
+                waiting = len(outer.after)
+                try:
+                    with outer.session.begin_nested():
+                        yield outer.session
+                except BaseException:
+                    del outer.after[waiting:]
+                    raise
                 return
             with (
                 self._queue.turn() if self._queue else nullcontext(),
                 self._sessions.begin() as session,
             ):
                 session.connection(execution_options={"nx_write": True})
-                self._here.open = _Open(session, _task())
+                self._here.open = opened = _Open(session, _task())
                 try:
                     yield session
                 finally:
                     self._here.open = None
+        for action in opened.after:
+            action()
         self._watch_wal()
+
+    def after_commit(self, action: Callable[[], None]) -> None:
+        """Do something once the block that this thread is in is saved, or now when it is in none."""
+        if outer := self._open_here():
+            outer.after.append(action)
+        else:
+            action()
 
     @contextmanager
     def read_session(self) -> Iterator[Session]:
@@ -237,7 +253,7 @@ class Database:
         """
         with self._explained():
             if outer := self._open_here():
-                yield outer
+                yield outer.session
                 return
             mark = object()
             self._readers[id(mark)] = time.monotonic()
@@ -247,7 +263,7 @@ class Database:
             finally:
                 self._readers.pop(id(mark), None)
 
-    def _open_here(self) -> Session | None:
+    def _open_here(self) -> _Open | None:
         found: _Open | None = getattr(self._here, "open", None)
         if found is None:
             return None
@@ -256,7 +272,7 @@ class Database:
                 "Another task is inside `db.session()`. Do not `await` in that block, or call the service "
                 "from a normal `def` route."
             )
-        return found.session
+        return found
 
     @contextmanager
     def _explained(self) -> Iterator[None]:
@@ -444,6 +460,11 @@ def read_session() -> Iterator[Session]:
     """Read from the open workspace. See `Database.read_session`."""
     with current().read_session() as opened:
         yield opened
+
+
+def after_commit(action: Callable[[], None]) -> None:
+    """Do something once the current `session()` block is saved. See `Database.after_commit`."""
+    current().after_commit(action)
 
 
 # --- Lists ----------------------------------------------------------------------------------------------

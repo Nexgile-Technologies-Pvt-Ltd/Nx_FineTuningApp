@@ -19,9 +19,6 @@ NO_CALLS_NAMED = {"traces", "distill", "monitoring"}
 """docs/architecture.md names no calls for these, and no module uses them yet. Their owners write them."""
 
 
-NOT_BUILT = {"core.jobs", "core.events"}
-
-
 def offered(name: str) -> list[type[Any]]:
     """The interfaces of a contract that have a stand-in. The others are parts of them, or work for callers."""
     contract = importlib.import_module(f"nx_engine.contracts.{name}")
@@ -110,9 +107,8 @@ def test_every_call_named_in_the_architecture_exists(part: str, call: str) -> No
     owner, _, inner = part.partition(".")
     if owner == "core":
         # The core is always real, so it needs no stand-in. `Base` is made by each module itself.
-        if part in NOT_BUILT or call == "Base":
-            pytest.skip("not built yet, or made by each module")
-        assert callable(getattr(importlib.import_module(f"nx_engine.core.{inner}"), call))
+        if call != "Base":
+            assert callable(getattr(importlib.import_module(f"nx_engine.core.{inner}"), call))
         return
     kinds = [kind for kind in offered(owner) if not inner or kind.__name__.lower() == inner]
     assert any(call in calls_of(kind) for kind in kinds), f"no contract of {owner} has {call}()"

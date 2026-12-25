@@ -31,7 +31,7 @@ from typing import BinaryIO, Protocol, cast
 
 import sqlalchemy as sa
 
-from . import db, disks, host
+from . import db, disks
 from .bridge import in_engine
 from .errors import ConflictError, InvalidError, NotFoundError, StorageError
 from .ids import new_id
@@ -224,7 +224,8 @@ class FolderStore:
 class Cipher(Protocol):
     """Encrypts content on its way to the disk. `security` provides one (E20.2).
 
-    A digest is always that of the readable content.
+    A digest is always that of the readable content. Job processes read and write files too, so a cipher has to be
+    an object that `pickle` can copy.
     """
 
     def writer(self, target: BinaryIO) -> BinaryIO:
@@ -243,6 +244,11 @@ def use_cipher(cipher: Cipher | None) -> None:
     """Encrypt every file from now on. `security` calls this when it starts."""
     global _cipher
     _cipher = cipher
+
+
+def cipher() -> Cipher | None:
+    """Return what encrypts the files, for a job process."""
+    return _cipher
 
 
 # --- The store of the open workspace ------------------------------------------------------------------------
@@ -285,7 +291,7 @@ def close_store() -> None:
 
 def _here() -> _State:
     if _state is None:
-        host.workspace()  # says why no workspace is open
+        db.current()  # says why no workspace is open
         raise AssertionError("a workspace is open without a file store")
     return _state
 

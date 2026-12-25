@@ -24,6 +24,7 @@ from typing import Any
 import uvicorn
 
 from . import __version__
+from .core import events
 from .core.api import create_app
 from .core.settings import Settings
 
@@ -39,6 +40,11 @@ class _Server(uvicorn.Server):
         if self.started and sockets:
             port = sockets[0].getsockname()[1]
             _send(event="ready", protocol=PROTOCOL, port=port, version=__version__)
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        # A screen that listens for events never hangs up by itself, and the server would wait for it.
+        events.stop_listening()
+        await super().shutdown(sockets)
 
 
 def _send(**message: Any) -> None:

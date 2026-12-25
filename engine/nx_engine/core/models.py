@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import ForeignKey, Index
+from sqlalchemy import JSON, ForeignKey, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from . import db
@@ -48,3 +49,51 @@ class FileUseRow(Base):
     file_name: Mapped[str | None]
     """The name the file had. It is never used on disk, because a system may not allow it."""
     since: Mapped[datetime]
+
+
+class EventRow(Base):
+    """One event, kept for a day so that a screen can catch up."""
+
+    __tablename__ = "core_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    topic: Mapped[str]
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+    at: Mapped[datetime]
+
+
+class JobRow(Base):
+    """One piece of slow work."""
+
+    __tablename__ = "core_jobs"
+    __table_args__ = (Index(None, "state"), Index(None, "project_id"), Index(None, "changed_at"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    title: Mapped[str]
+    project_id: Mapped[str | None]
+    screen_path: Mapped[str | None]
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    key: Mapped[str | None] = mapped_column(unique=True)
+    """Given by the caller, so that a second click finds the first job."""
+    state: Mapped[str]
+    attempt: Mapped[int]
+    """How often it was started."""
+    interruptions: Mapped[int]
+    """How often in a row the engine or the computer stopped under it, without a new checkpoint."""
+    failures: Mapped[int]
+    """How often it crashed. Compared with the retries of its kind."""
+    done: Mapped[int | None]
+    total: Mapped[int | None]
+    note: Mapped[str | None]
+    checkpoint: Mapped[Any | None] = mapped_column(JSON(none_as_null=True))
+    result: Mapped[Any | None] = mapped_column(JSON(none_as_null=True))
+    code: Mapped[str | None]
+    reason: Mapped[str | None]
+    next_step: Mapped[str | None]
+    seconds: Mapped[float]
+    """How long it has run, without the time it waited or the computer slept."""
+    created_at: Mapped[datetime]
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    changed_at: Mapped[datetime]

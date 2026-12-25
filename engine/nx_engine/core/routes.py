@@ -5,16 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Header, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import Field, StringConstraints
 
 from .. import __version__
-from . import artifacts, db, disks, host, registry
+from . import artifacts, db, disks, events, host, jobs, registry
 from . import workspace as files
 from .errors import AppError, InvalidError
+from .event_stream import stream
 from .modules import ModuleInfo, all_modules
-from .types import BigInt, ContractModel, Id, UtcDatetime
-from .web import Problem, as_problem
+from .types import BigInt, ContractModel, Id, Page, UtcDatetime
+from .web import PageQuery, Problem, as_problem
 
 router = APIRouter()
 
@@ -304,12 +306,158 @@ def storage() -> Storage:
             f"The write-ahead log has grown to {disks.size_text(database.wal_bytes())}, because something has been "
             f"reading for {database.longest_read():.0f} seconds. Restart the app if this does not end."
         )
+    if waiting := jobs.runner().not_saved():
+        warnings.append(
+            f"The end of {', '.join(waiting)} is not saved yet. The app keeps trying, so leave it open and free "
+            "some space."
+        )
     return Storage(
         database_bytes=opened.database.stat().st_size,
         log_bytes=database.wal_bytes(),
         longest_read_seconds=database.longest_read(),
         free_bytes=free,
         warnings=warnings,
+    )
+
+
+# --- Jobs and live events ------------------------------------------------------------------------------------
+
+
+class JobInfo(ContractModel):
+    """A piece of slow work, such as an import or a training run."""
+
+    id: Id
+    kind: str
+    title: str
+    """In plain words, for example "Train Claims triage"."""
+    state: jobs.JobState
+    project_id: Id | None
+    screen_path: str | None
+    """The screen that shows it."""
+    done: BigInt | None
+    total: BigInt | None
+    note: str | None
+    """What it is doing now."""
+    seconds_left: float | None
+    """Empty as long as there is too little history to say."""
+    seconds: float
+    """How long it has worked, without the time it waited or the computer slept."""
+    code: str | None
+    reason: str | None
+    """Why it failed."""
+    next_step: str | None
+    can_pause: bool
+    can_start_again: bool
+    stopping: jobs.Stop | None
+    """What the user asked for, and what has not happened yet."""
+    is_saved: bool
+    """False when the last change is not on the disk yet, for example because the disk is full."""
+    created_at: UtcDatetime
+    started_at: UtcDatetime | None
+    finished_at: UtcDatetime | None
+    changed_at: UtcDatetime
+
+
+def _job(job: jobs.Job) -> JobInfo:
+    names = JobInfo.model_fields.keys() - {"can_start_again"}
+    return JobInfo(
+        **{name: getattr(job, name) for name in names},
+        can_start_again=job.state in (jobs.JobState.FAILED, jobs.JobState.CANCELLED),
+    )
+
+
+@router.get("/jobs")
+def list_jobs(
+    page: PageQuery,
+    state: Annotated[
+        Literal["active", "ended"] | jobs.JobState | None,
+        Query(description="`active` is queued, running or paused. `ended` is all others."),
+    ] = None,
+    project_id: Id | None = None,
+    kind: str | None = None,
+) -> Page[JobInfo]:
+    """List jobs, the newest first."""
+    match state:
+        case None:
+            states: tuple[jobs.JobState, ...] = ()
+        case "active":
+            states = jobs.ACTIVE
+        case "ended":
+            states = jobs.FINAL
+        case one:
+            states = (jobs.JobState(one),)
+    found = jobs.find(page, states=states, project_id=project_id, kind=kind)
+    return Page[JobInfo](items=[_job(job) for job in found.items], next_cursor=found.next_cursor)
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: Id) -> JobInfo:
+    """Return one job."""
+    return _job(jobs.get(job_id))
+
+
+@router.post("/jobs/{job_id}/pause", openapi_extra={"x-audit": ["core.job_paused"]})
+def pause_job(job_id: Id) -> JobInfo:
+    """Stop a job so that it can go on later. A running job stops at the next point it can go on from."""
+    job = jobs.pause(job_id)
+    host.note("core.job_paused", "job", job_id)
+    return _job(job)
+
+
+@router.post("/jobs/{job_id}/resume", openapi_extra={"x-audit": ["core.job_resumed"]})
+def resume_job(job_id: Id) -> JobInfo:
+    """Let a paused job go on."""
+    job = jobs.resume(job_id)
+    host.note("core.job_resumed", "job", job_id)
+    return _job(job)
+
+
+@router.post("/jobs/{job_id}/cancel", openapi_extra={"x-audit": ["core.job_cancelled"]})
+def cancel_job(job_id: Id) -> JobInfo:
+    """Stop a job for good, within 10 seconds. A job that has ended already stays as it is."""
+    job = jobs.cancel(job_id)
+    host.note("core.job_cancelled", "job", job_id)
+    return _job(job)
+
+
+@router.post("/jobs/{job_id}/start-again", openapi_extra={"x-audit": ["core.job_started_again"]})
+def start_job_again(job_id: Id) -> JobInfo:
+    """Put a failed or cancelled job back in the queue."""
+    job = jobs.start_again(job_id)
+    host.note("core.job_started_again", "job", job_id)
+    return _job(job)
+
+
+@router.get(
+    "/events",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Events as they happen. Each has an `id`, a topic as `event`, and JSON as `data`.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        }
+    },
+)
+async def listen_to_events(
+    topics: Annotated[
+        str | None,
+        Query(description="Separated by commas. `jobs` also stands for `jobs.progress`."),
+    ] = None,
+    last_event_id: Annotated[
+        str | None, Header(description="The last event that arrived. The stream goes on after it.")
+    ] = None,
+) -> StreamingResponse:
+    """Send events as they happen, as [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html).
+
+    `events.missed` means that some are gone for good, because the caller was away for too long. Load everything
+    again then.
+    """
+    wanted = [topic.strip() for topic in (topics or "").split(",") if topic.strip()]
+    last = int(last_event_id) if last_event_id and last_event_id.isdecimal() else None
+    return StreamingResponse(
+        stream(events.hub(), wanted, last),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
