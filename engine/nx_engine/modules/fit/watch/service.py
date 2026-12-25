@@ -354,6 +354,7 @@ class WatchService:
         version = versions.live(line_id) if versions else None
         if version is None:
             return None
+        line = self._projects.get_line(line_id)
         running, rivals = None, []
         if inputs is not None:
             no_one_time = inputs.model_copy(
@@ -363,7 +364,7 @@ class WatchService:
             rivals = self._rivals.compare(line_id, inputs).rivals
         return advise(
             Given(
-                live=Live(version_id=version.id, name=version.name),
+                live=Live(version_id=version.id, name=f"{line.name} {version.name}"),
                 running=running,
                 serving=_serving(inputs, running) if inputs and running else "",
                 volume=inputs.volume if inputs else None,

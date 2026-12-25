@@ -103,6 +103,15 @@ class Watched(Check):
         return self.versions
 
 
+def worth_tuning(line: Watched) -> Watched:
+    """2 billion tokens a month at 7.20 USD against two H100, so the answer is yes."""
+    line.price("7.20")
+    line.test()
+    line.estimate()
+    assert line.decide()["verdict"] == "fine_tune"
+    return line
+
+
 @pytest.fixture
 def new(options: Options) -> Watched:
     """Without an answer."""
@@ -111,12 +120,7 @@ def new(options: Options) -> Watched:
 
 @pytest.fixture
 def line(new: Watched) -> Watched:
-    """2 billion tokens a month at 7.20 USD against two H100, so the answer is yes."""
-    new.price("7.20")
-    new.test()
-    new.estimate()
-    assert new.decide()["verdict"] == "fine_tune"
-    return new
+    return worth_tuning(new)
 
 
 # --- a new check

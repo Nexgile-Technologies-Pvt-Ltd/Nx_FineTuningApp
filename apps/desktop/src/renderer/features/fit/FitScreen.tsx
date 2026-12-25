@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { useLiveReload } from '../../app/live';
 import { ago } from './days';
 import { EstimateTab } from './estimate/EstimateTab';
 import { OptionsTab } from './options/OptionsTab';
@@ -22,6 +23,9 @@ import { AnswerTab } from './verdict/AnswerTab';
 import { NextStep } from './verdict/NextStep';
 import { SaveVerdict } from './verdict/SaveVerdict';
 import type { Part, Verdict } from './verdict/words';
+import { CheckAlert } from './watch/CheckAlert';
+import { WatchTab } from './watch/WatchTab';
+import { TOPICS } from './watch/words';
 import { type Line, WithLine } from './WithLine';
 import './fit.css';
 
@@ -43,6 +47,7 @@ const PARTS: ReadonlyArray<Tab<Part>> = [
   { id: 'answer', label: 'Answer' },
   { id: 'options', label: 'Cheaper options' },
   { id: 'cost', label: 'Cost and payback' },
+  { id: 'watch', label: 'Baseline and changes' },
 ];
 
 function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
@@ -63,23 +68,32 @@ function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
   const params = { query: { line_id: line.id } };
   const found = useRequest(
     async (signal) => {
-      const [start, verdicts] = await Promise.all([
+      const [start, verdicts, alerts] = await Promise.all([
         unwrap(engine.GET('/api/v1/fit/start-check', { params, signal })),
         unwrap(engine.GET('/api/v1/fit/verdicts', { params, signal })),
+        unwrap(
+          engine.GET('/api/v1/fit/alerts', {
+            params: { query: { project_id: projectId } },
+            signal,
+          }),
+        ),
       ]);
-      return { start, verdicts };
+      return { start, verdicts, alert: alerts.find((it) => it.line_id === line.id) };
     },
-    [line.id],
+    [line.id, projectId],
   );
   const { reload } = found;
   const changed = useCallback(() => {
     reload();
     setRound((old) => old + 1);
   }, [reload]);
+  // the app can give a new answer by itself while this screen is open
+  useLiveReload(TOPICS, changed);
   return (
     <Load state={found} loadingLabel="Loading the answer">
-      {({ start, verdicts }) => (
+      {({ start, verdicts, alert }) => (
         <div className="nx-stack">
+          {alert && <CheckAlert alert={alert} onShow={() => lead('watch')} onSeen={changed} />}
           <div {...spot('answer')} aria-live="polite">
             <Answer
               line={line}
@@ -102,6 +116,8 @@ function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
                 <OptionsTab line={line} onChanged={changed} />
               ) : part === 'cost' ? (
                 <EstimateTab line={line} onSaved={changed} />
+              ) : part === 'watch' ? (
+                <WatchTab line={line} projectId={projectId} onChanged={changed} />
               ) : (
                 <AnswerTab
                   line={line}

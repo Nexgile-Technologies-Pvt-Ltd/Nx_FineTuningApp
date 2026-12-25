@@ -51,13 +51,14 @@ def price(
     if known is None:
         return None
     name = known.text.split(",")[0]
-    return _amounts(
+    found = _amounts(
         about,
         name,
         (before.amount, before.per) if before else None,
         (now.amount, now.per) if now else None,
         limit,
     )
+    return found.model_copy(update={"name": f"Price of {name}"})
 
 
 def rival(

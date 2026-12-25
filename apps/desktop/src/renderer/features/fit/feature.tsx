@@ -1,6 +1,6 @@
 import { defineFeature } from '../../app/feature';
 import { FitScreen } from './FitScreen';
-import { OverruledNow } from './OverruledNow';
+import { TopBar } from './TopBar';
 import { ImportUsageScreen } from './usage/ImportUsageScreen';
 import { UsageScreen } from './usage/UsageScreen';
 
@@ -16,5 +16,5 @@ export default defineFeature({
     { path: '/fit/usage', title: 'Token use', screen: UsageScreen },
     { path: '/fit/usage/import', title: 'Import token use', screen: ImportUsageScreen },
   ],
-  topBar: OverruledNow,
+  topBar: TopBar,
 });

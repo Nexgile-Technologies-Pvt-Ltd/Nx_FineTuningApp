@@ -143,7 +143,7 @@ function answer(path: string): unknown {
       notes: [],
     };
   }
-  if (path === '/api/v1/fit/verdicts') return [];
+  if (path === '/api/v1/fit/verdicts' || path === '/api/v1/fit/alerts') return [];
   if (path === '/api/v1/fit/overrides')
     return engine.overruled
       ? [

@@ -145,3 +145,60 @@ test('a “no” goes out as a file, is overruled until a day, and blocks again'
   const start = await request.get(`/api/v1/fit/start-check?line_id=${line}`);
   expect(await start.json()).toMatchObject({ allowed: false, code: 'verdict_is_no' });
 });
+
+test('a price cut gives a new answer by itself, and the frozen baseline stays', async ({
+  page,
+  request,
+}) => {
+  const { project, line } = await newLine(request);
+  const model = `sample-large-${Date.now()}`;
+  const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+  const usd = (amount: number) => ({ amount_micros: String(amount * 1_000_000), currency: 'USD' });
+  const send = async (path: string, data: object) => {
+    const answer = await request.post(`/api/v1${path}`, { data });
+    expect(answer.ok(), await answer.text()).toBe(true);
+  };
+  const price = (amount: string, starts_on: string) =>
+    send('/pricing/prices', {
+      item: model,
+      path: 'direct:sample',
+      currency: 'USD',
+      starts_on,
+      read_on: day(0),
+      source_note: 'Made up',
+      rates: [{ input: amount, output: amount }],
+    });
+  await price('7.20', day(1));
+  await send('/fit/estimates', {
+    line_id: line,
+    inputs: {
+      volume: '2000000000',
+      replaces: { model, path: 'direct:sample' },
+      serving: { own_hourly: usd(4), tokens_per_second: '100000' },
+      training: { low: usd(100), note: 'Made up.' },
+    },
+  });
+  await send('/fit/verdicts', { line_id: line, answers: {} });
+
+  await page.goto(`/#/fit?project=${project}&line=${line}&part=watch`);
+  await expect(page.getByText('Nothing has changed enough for a new check.')).toBeVisible();
+  await page.getByRole('button', { name: 'Freeze the baseline' }).press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('$14,400.00');
+  await expectAccessible(page);
+  await dialog.getByRole('button', { name: 'Freeze it for good' }).press('Enter');
+  await expect(page.getByText('Baseline 1, frozen on')).toBeVisible();
+
+  // the open screen shows what the engine found, without a click
+  await price('1.00', day(0));
+  const bar = page
+    .getByRole('banner')
+    .getByRole('link', { name: /^Sample letters: The answer is/ });
+  await expect(bar).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('grid', { name: 'Checks so far' })).toContainText('fell by 86%');
+  await expect(page.getByText('The baseline keeps the price of its day.')).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'I have read this' }).press('Enter');
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByRole('grid', { name: 'Checks so far' })).not.toContainText('not yet');
+});

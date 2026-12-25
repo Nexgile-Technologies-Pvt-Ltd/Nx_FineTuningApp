@@ -85,6 +85,7 @@ const yes: Verdict = {
 interface Engine {
   verdicts: Verdict[];
   start: Record<string, unknown>;
+  alerts?: unknown[];
   sent: { path: string; body: Record<string, unknown> }[];
 }
 let engine: Engine;
@@ -107,6 +108,8 @@ function answer(path: string): unknown {
       return [{ id: LINE, name: 'Sample letters', is_archived: false }];
     case '/api/v1/fit/start-check':
       return engine.start;
+    case '/api/v1/fit/alerts':
+      return engine.alerts ?? [];
     case '/api/v1/fit/verdicts':
       return engine.verdicts;
     case '/api/v1/fit/verdicts/questions':
@@ -119,6 +122,10 @@ function answer(path: string): unknown {
       return new Promise(() => {}); // the other parts have tests of their own
     case '/api/v1/fit/limits':
       return notYet.limits;
+    case '/api/v1/fit/watch':
+    case '/api/v1/fit/checks':
+    case '/api/v1/fit/baselines':
+      return new Promise(() => {}); // the tab has tests of its own
     default:
       return [];
   }
@@ -280,4 +287,28 @@ it('changes the limits only with a reason', async () => {
     limits: { usable_examples: 250, test_cases: 30 },
     reason: 'Made up.',
   });
+});
+
+it('leads from an alert to what has changed', async () => {
+  open({
+    verdicts: [notYet],
+    start: start({}),
+    alerts: [
+      {
+        check_id: '0193f000-0000-7000-8000-000000000005',
+        line_id: LINE,
+        line_name: 'Sample letters',
+        since: '2026-12-25T10:00:00Z',
+        headline: 'The answer is “Not yet” now',
+        detail: 'The price of a sample fell by 86%.',
+        answer_before: 'fine_tune',
+        answer: 'not_yet',
+        advice: null,
+      },
+    ],
+  });
+  expect(await screen.findByText('The answer is “Not yet” now')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show what changed' }));
+  const tab = await screen.findByRole('tab', { name: 'Baseline and changes' });
+  await waitFor(() => expect(tab.getAttribute('aria-selected')).toBe('true'));
 });
