@@ -44,7 +44,7 @@ from .sample_cluster import SampleCluster
 from .sample_run import prepare
 from .sample_server import free_port
 from .test_estimates import Desk
-from .test_runs import ENGINE, wait_for
+from .test_runs import ENGINE, LONG, wait_for
 
 API = "/api/v1/compute/cluster"
 PROJECTS = {"claims-1": "project-a", "claims-2": "project-b", "sales-1": "project-c"}
@@ -185,7 +185,7 @@ def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> Non
     assert "The cluster has 1 GPU, and the other units have 1 of them." in too_much.text
 
     app.submit("claims-1")
-    wait_for(lambda: app.service.get_run("claims-1").state is RunState.RUNNING, 60)
+    wait_for(lambda: app.service.get_run("claims-1").state is RunState.RUNNING)
     app.submit("claims-2")
     app.submit("sales-1")
 
@@ -208,8 +208,8 @@ def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> Non
     assert changed.json()["priority"] == "urgent"
     # It belongs to another project, so nobody says its name to those who see this one.
     words = "It was interrupted, because a more urgent run took its GPU."
-    wait_for(lambda: words in str(app.service.get_run("claims-1").reason), 60)
-    app.service._runs.join("claims-2", 60)
+    wait_for(lambda: words in str(app.service.get_run("claims-1").reason))
+    app.service._runs.join("claims-2", LONG)
     assert app.service.get_run("claims-2").state is RunState.SUCCEEDED
     assert app.service.get_run("claims-1").interruptions == 1
     entries = registry.get(Security).audit.search(AuditFilter(), limit=200).entries
@@ -218,7 +218,7 @@ def test_shares_the_queue_and_an_urgent_run(app: App, client: TestClient) -> Non
     assert actions.count("compute.run_priority_changed") == 1
     assert actions.count("compute.run_interrupted") == 1
     app.service.cancel("claims-1")
-    assert app.service._runs.join("sales-1", 60).state is RunState.SUCCEEDED
+    assert app.service._runs.join("sales-1", LONG).state is RunState.SUCCEEDED
 
 
 @NEEDS_LINUX

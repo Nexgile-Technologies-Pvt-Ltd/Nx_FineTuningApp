@@ -99,6 +99,22 @@ def test_the_pack_for_running_models(packs: Packs, folder: Path) -> None:
     assert "version" in said.stdout + said.stderr
 
 
+def test_the_pack_for_reading_documents(packs: Packs) -> None:
+    """The tests of `sources` read with it: docs/decisions/E08.5.md."""
+    kind = PackKind.DOCUMENTS
+    if packs.status(kind).state is not PackState.READY:
+        packs.install(kind)
+    status = packs.wait(kind, 1500)
+    assert status.state is PackState.READY, status.reason
+    pack = packs.require(kind)
+    words = "import docling.document_converter, rapidocr, torch, torchvision, cv2"
+    said = subprocess.run(
+        [str(pack.programs["python"]), "-I", "-c", words], capture_output=True, timeout=300
+    )
+    assert said.returncode == 0, said.stderr
+    assert len(list((pack.root / "models").rglob("*.safetensors"))) == 14
+
+
 def test_install_train_and_remove(
     packs: Packs, folder: Path, tmp_path: Path, workspace: Database, security: RealNetwork
 ) -> None:

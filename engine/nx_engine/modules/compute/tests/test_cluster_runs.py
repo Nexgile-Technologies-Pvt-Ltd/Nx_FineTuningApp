@@ -52,7 +52,7 @@ from nx_engine.modules.compute.servers.place import Pace
 
 from .sample_cluster import SampleCluster, SamplePod
 from .sample_server import free_port
-from .test_runs import ENGINE, PACK, wait_for
+from .test_runs import ENGINE, LONG, PACK, wait_for
 from .test_server_runs import ROWS, count, steps
 
 pytestmark = pytest.mark.skipif(
@@ -248,7 +248,7 @@ def has_more(run_dir: Path, kind: str, than: int) -> bool:
 def test_a_run_from_the_queue_to_its_end(bench: Bench) -> None:
     runs = bench.start()
     run_dir = bench.submit(runs, "run-1")
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     assert (run.state, run.reason) == (RunState.SUCCEEDED, None)
     assert list(dict.fromkeys(state for _, state in bench.states)) == [
         "queued",
@@ -273,11 +273,11 @@ def test_a_unit_gets_no_more_than_its_share_while_others_wait(bench: Bench) -> N
     for number in range(1, 5):
         bench.submit(runs, f"claims-{number}", CLAIMS, speed=SLOW)
     # Nobody else waits, so Claims uses the whole cluster.
-    wait_for(lambda: works(runs, "claims-1", "claims-2", "claims-3", "claims-4"), 60)
+    wait_for(lambda: works(runs, "claims-1", "claims-2", "claims-3", "claims-4"))
     bench.submit(runs, "sales-1", SALES, speed=SLOW)
     bench.submit(runs, "sales-2", SALES, speed=SLOW)
     bench.submit(runs, "sales-3", SALES, speed=SLOW)
-    wait_for(lambda: works(runs, "sales-1", "sales-2"), 60)
+    wait_for(lambda: works(runs, "sales-1", "sales-2"))
     shares = {share.unit: share for share in bench.overview().shares}
     assert (shares[CLAIMS].in_use, shares[CLAIMS].waiting) == (2, 2)
     assert (shares[SALES].in_use, shares[SALES].waiting) == (2, 1)
@@ -307,11 +307,11 @@ def test_an_urgent_run_interrupts_and_the_other_goes_on_from_its_checkpoint(benc
     bench.cluster.give(CLAIMS, 4)
     speeds = {"a": SLOW, "b": SLOW, "c": SLOW, "d": STEADY}
     dirs = {name: bench.submit(runs, name, speed=speed) for name, speed in speeds.items()}
-    wait_for(lambda: works(runs, *dirs), 60)
-    wait_for(lambda: count(dirs["d"], "checkpoint") >= 1, 60)
+    wait_for(lambda: works(runs, *dirs))
+    wait_for(lambda: count(dirs["d"], "checkpoint") >= 1)
     bench.submit(runs, "later")
     bench.submit(runs, "urgent", priority=RunPriority.URGENT)
-    wait_for(lambda: runs.get("d").state is RunState.QUEUED, 30)
+    wait_for(lambda: runs.get("d").state is RunState.QUEUED)
     reason = "because the more urgent run “Sample urgent” took its GPU"
     wait_for(lambda: reason in str(runs.get("d").reason))
     # Its place is before the run that came later.
@@ -319,8 +319,8 @@ def test_an_urgent_run_interrupts_and_the_other_goes_on_from_its_checkpoint(benc
     assert waiting[-2:] == ["d", "later"]
     assert ("d", "queued") in bench.states
     bench.speed["d"] = 1_000_000.0
-    assert runs.join("urgent", 60).state is RunState.SUCCEEDED
-    run = runs.join("d", 60)
+    assert runs.join("urgent", LONG).state is RunState.SUCCEEDED
+    run = runs.join("d", LONG)
     assert (run.state, run.interruptions) == (RunState.SUCCEEDED, 1)
     starts = bench.events(dirs["d"], "start")
     assert len(starts) == 2
@@ -341,20 +341,20 @@ def test_a_run_that_is_interrupted_again_and_again_is_protected(bench: Bench) ->
     runs.join("unlucky")
     runs.resume("unlucky")
     for number in (2, 3):
-        wait_for(partial(has_more, run_dir, "checkpoint", count(run_dir, "checkpoint")), 60)
+        wait_for(partial(has_more, run_dir, "checkpoint", count(run_dir, "checkpoint")))
         name = f"urgent-{number}"
         bench.submit(runs, name, priority=RunPriority.URGENT)
-        runs.join(name, 60)
+        runs.join(name, LONG)
         assert runs.get("unlucky").interruptions == number
-    wait_for(lambda: works(runs, "unlucky"), 60)
+    wait_for(lambda: works(runs, "unlucky"))
     # The next urgent run has to wait, although it is more urgent.
     bench.submit(runs, "urgent-4", priority=RunPriority.URGENT)
     wait_for(lambda: bench.there.job("urgent-4"))
     (unlucky,) = [run for run in bench.overview().runs if run.run_id == "unlucky"]
     assert unlucky.is_protected and unlucky.is_at_work
-    assert runs.join("unlucky", 60).state is RunState.SUCCEEDED
+    assert runs.join("unlucky", LONG).state is RunState.SUCCEEDED
     assert runs.get("unlucky").interruptions == 3
-    assert runs.join("urgent-4", 60).state is RunState.SUCCEEDED
+    assert runs.join("urgent-4", LONG).state is RunState.SUCCEEDED
 
 
 @pytest.mark.slow
@@ -364,7 +364,7 @@ def test_a_share_is_lowered_below_what_the_unit_uses(bench: Bench) -> None:
     names = [f"claims-{n}" for n in range(4)]
     for name in names:
         bench.submit(runs, name, speed=STEADY)
-    wait_for(lambda: works(runs, *names), 60)
+    wait_for(lambda: works(runs, *names))
     bench.cluster.give(CLAIMS, 1)
     bench.cluster.give(SALES, 3)
     bench.submit(runs, "claims-late")
@@ -376,7 +376,7 @@ def test_a_share_is_lowered_below_what_the_unit_uses(bench: Bench) -> None:
     held = "The share of Claims was made smaller. It starts when enough of its runs have ended."
     wait_for(lambda: runs.get("claims-late").reason == held)
     for name in (*names, "sales-1", "claims-late"):
-        assert runs.join(name, 100).state is RunState.SUCCEEDED
+        assert runs.join(name, LONG).state is RunState.SUCCEEDED
         assert runs.get(name).interruptions == 0
     shares = {share.unit: share for share in bench.overview().shares}
     wait_for(lambda: [share.now for share in bench.overview().shares] == [1, 3])
@@ -404,14 +404,14 @@ def test_nobody_gives_away_more_gpus_than_there_are(bench: Bench) -> None:
 def test_a_server_of_the_cluster_dies(bench: Bench) -> None:
     runs = bench.start()
     run_dir = bench.submit(runs, "run-1", speed=STEADY)
-    wait_for(lambda: count(run_dir, "checkpoint"), 60)
+    wait_for(lambda: count(run_dir, "checkpoint"))
     # The checkpoint is here before the server is gone.
     wait_for(lambda: list(RunFolder(run_dir).checkpoints.rglob(CHECKPOINT_FILE)))
     first = bench.there.pod("run-1")
     assert first
     bench.speed["run-1"] = 1_000_000.0
     bench.there.fail_node(first.node)
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     # Nobody interrupted it, so this does not count towards its protection.
     assert (run.state, run.reason, run.interruptions) == (RunState.SUCCEEDED, None, 0)
     starts = bench.events(run_dir, "start")
@@ -425,12 +425,12 @@ def test_a_server_of_the_cluster_hangs(bench: Bench, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(service, "WATCH_SECONDS", 0.2)
     runs = bench.start()
     run_dir = bench.submit(runs, "run-1", speed=STEADY)
-    wait_for(lambda: list(RunFolder(run_dir).checkpoints.rglob(CHECKPOINT_FILE)), 60)
+    wait_for(lambda: list(RunFolder(run_dir).checkpoints.rglob(CHECKPOINT_FILE)))
     first = bench.there.pod("run-1")
     assert first
     bench.speed["run-1"] = 1_000_000.0
     bench.there.freeze_node(first.node)
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     assert (run.state, run.reason, run.interruptions) == (RunState.SUCCEEDED, None, 0)
     starts = bench.events(run_dir, "start")
     assert len(starts) == 2 and starts[1]["resumed_from_step"] > 0
@@ -452,7 +452,7 @@ def test_a_place_that_is_lost_again_and_again(bench: Bench) -> None:
         if pod := bench.there.pod("run-1"):
             seen.append(pod)
             pod.kill()
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     assert run.state is RunState.FAILED
     assert run.reason and "was lost 3 times before the run could save a checkpoint" in run.reason
     assert not list(run_dir.rglob("*.part"))
@@ -462,12 +462,12 @@ def test_a_place_that_is_lost_again_and_again(bench: Bench) -> None:
 def test_the_pod_has_too_little_memory(bench: Bench) -> None:
     runs = bench.start()
     bench.submit(runs, "run-1", speed=SLOW)
-    wait_for(lambda: works(runs, "run-1"), 60)
+    wait_for(lambda: works(runs, "run-1"))
     pod = bench.there.pod("run-1")
     assert pod
     pod.ended_by = "OOMKilled"
     pod.kill()
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     assert run.state is RunState.FAILED
     assert run.reason and "needed more memory than its place" in run.reason
     assert run.next_step and "cluster.memory" in run.next_step
@@ -479,7 +479,7 @@ def test_the_app_is_closed_meanwhile(bench: Bench) -> None:
     bench.there.shrink()
     runs = bench.start()
     run_dir = bench.submit(runs, "works", speed=STEADY)
-    wait_for(lambda: steps(run_dir) > 2, 60)
+    wait_for(lambda: steps(run_dir) > 2)
     bench.submit(runs, "waits")
     wait_for(lambda: "next one" in str(runs.get("waits").reason))
     worker, jobs = bench.there.pod("works"), bench.there.kinds("jobs")
@@ -493,14 +493,14 @@ def test_the_app_is_closed_meanwhile(bench: Bench) -> None:
     }
     again.pick_up()
     seen = steps(run_dir)
-    wait_for(lambda: steps(run_dir) > seen + 5, 60)
+    wait_for(lambda: steps(run_dir) > seen + 5)
     assert bench.there.pod("works") is worker
     assert [job["metadata"]["uid"] for job in bench.there.kinds("jobs")] == [
         job["metadata"]["uid"] for job in jobs
     ]
     assert ("works", "queued") not in bench.states
     for name in ("works", "waits"):
-        assert again.join(name, 100).state is RunState.SUCCEEDED
+        assert again.join(name, LONG).state is RunState.SUCCEEDED
     assert len(bench.events(run_dir, "start")) == 1
 
 
@@ -508,7 +508,7 @@ def test_pause_and_cancel_in_the_queue(bench: Bench) -> None:
     bench.there.shrink()
     runs = bench.start()
     bench.submit(runs, "works", speed=SLOW)
-    wait_for(lambda: works(runs, "works"), 60)
+    wait_for(lambda: works(runs, "works"))
     for name in ("paused", "cancelled"):
         bench.submit(runs, name)
         wait_for(partial(bench.there.job, name))
@@ -518,24 +518,24 @@ def test_pause_and_cancel_in_the_queue(bench: Bench) -> None:
     assert runs.join("cancelled").state is RunState.CANCELLED
     assert bench.there.job("paused") is bench.there.job("cancelled") is None
     runs.cancel("works")
-    assert runs.join("works", 60).state is RunState.CANCELLED
+    assert runs.join("works", LONG).state is RunState.CANCELLED
     assert runs.get("paused").reason is None
     runs.resume("paused")
-    assert runs.join("paused", 60).state is RunState.SUCCEEDED
+    assert runs.join("paused", LONG).state is RunState.SUCCEEDED
 
 
 def test_pause_at_work_and_resume(bench: Bench) -> None:
     runs = bench.start()
     run_dir = bench.submit(runs, "run-1", speed=STEADY)
-    wait_for(lambda: count(run_dir, "checkpoint"), 60)
+    wait_for(lambda: count(run_dir, "checkpoint"))
     runs.pause("run-1")
-    assert runs.join("run-1", 60).state is RunState.PAUSED
+    assert runs.join("run-1", LONG).state is RunState.PAUSED
     # The GPU is free for others, and everything that the run needs is here.
     assert bench.there.in_use() == 0
     assert list(RunFolder(run_dir).checkpoints.rglob(CHECKPOINT_FILE))
     bench.speed["run-1"] = 1_000_000.0
     runs.resume("run-1")
-    assert runs.join("run-1", 60).state is RunState.SUCCEEDED
+    assert runs.join("run-1", LONG).state is RunState.SUCCEEDED
     assert bench.events(run_dir, "start")[1]["resumed_from_step"] > 0
 
 
@@ -545,9 +545,9 @@ def test_an_interrupted_run_is_cancelled_while_it_waits(bench: Bench) -> None:
     runs = bench.start()
     bench.cluster.give(CLAIMS, 1)
     bench.submit(runs, "run-1", speed=STEADY)
-    wait_for(lambda: works(runs, "run-1"), 60)
+    wait_for(lambda: works(runs, "run-1"))
     bench.submit(runs, "urgent", priority=RunPriority.URGENT, speed=SLOW)
-    wait_for(lambda: works(runs, "urgent"), 60)
+    wait_for(lambda: works(runs, "urgent"))
     assert runs.get("run-1").state is RunState.QUEUED
     runs.cancel("run-1")
     assert runs.join("run-1").state is RunState.CANCELLED
@@ -561,12 +561,12 @@ def test_the_cluster_does_not_answer_for_a_while(bench: Bench) -> None:
     wait_for(lambda: "does not answer" in str(runs.get("run-1").reason))
     assert runs.get("run-1").state is RunState.QUEUED
     bench.there.is_away = False
-    wait_for(lambda: steps(run_dir) > 2, 60)
+    wait_for(lambda: steps(run_dir) > 2)
     bench.there.is_away = True
     seen = steps(run_dir)
     wait_for(lambda: steps(run_dir) > seen + 5, 60)  # The line to the pod is another one.
     bench.there.is_away = False
-    run = runs.join("run-1", 100)
+    run = runs.join("run-1", LONG)
     assert (run.state, run.reason) == (RunState.SUCCEEDED, None)
 
 
@@ -601,7 +601,7 @@ def test_no_data_goes_to_another_region(bench: Bench) -> None:
     wait_for(lambda: "does not answer" in str(runs.get("run-1").reason))
     bench.security.residency.regions = ("eu-central-1",)
     bench.there.is_away = False
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     assert run.state is RunState.FAILED and run.reason and "The cluster is in" in run.reason
     assert not bench.there.job("run-1")
     target = bench.cluster.target()
@@ -617,11 +617,11 @@ def test_no_data_goes_to_another_region(bench: Bench) -> None:
 def test_somebody_removes_the_job(bench: Bench) -> None:
     runs = bench.start()
     run_dir = bench.submit(runs, "run-1", speed=STEADY)
-    wait_for(lambda: count(run_dir, "checkpoint"), 60)
+    wait_for(lambda: count(run_dir, "checkpoint"))
     job = bench.there.job("run-1")
     assert job
     bench.there.remove("jobs", job["metadata"]["name"])
-    run = runs.join("run-1", 60)
+    run = runs.join("run-1", LONG)
     assert run.state is RunState.PAUSED
     assert run.reason and "Somebody removed the job" in run.reason
 
@@ -633,5 +633,5 @@ def test_the_pod_does_not_reach_the_app(bench: Bench, monkeypatch: pytest.Monkey
     bench.port = free_port()
     runs = bench.start()
     bench.submit(runs, "run-1")
-    wait_for(lambda: f"does not reach the app at {there}" in str(runs.get("run-1").reason), 60)
+    wait_for(lambda: f"does not reach the app at {there}" in str(runs.get("run-1").reason))
     assert "network policy" in str(runs.get("run-1").next_step)

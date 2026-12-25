@@ -53,12 +53,82 @@ MODEL_SERVER = Path(__file__).with_name("model_server")
 """The Python packages of the pack for running models."""
 GPU_SERVER = Path(__file__).with_name("gpu_server")
 """The same for vLLM."""
+DOCUMENTS = Path(__file__).with_name("documents")
+"""The same for the document reader."""
 
 LLAMA_CPP = "https://github.com/ggml-org/llama.cpp"
 LLAMA_CPP_TAG = "b13710"
 
+HUGGING_FACE = "https://huggingface.co"
+HUGGING_FACE_FILES = "*.hf.co"
+"""Where it sends a download to depends on the place of the user:
+https://huggingface.co/docs/hub/models-downloading#downloading-behind-a-proxy-or-firewall"""
+
 NVIDIA = GpuNeeds(vendor=GpuVendor.NVIDIA, minimum_driver="580")
 """See docs/decisions/E15.1.md for the source of the driver version."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PublishedModel:
+    """Files of a model on Hugging Face, always from the same commit."""
+
+    repository: str
+    commit: str
+    to: str
+    """The folder in the pack."""
+    files: tuple[str, ...]
+    licence: str = "Apache-2.0"
+
+
+def _reads_text(name: str, commit: str, *more: str) -> PublishedModel:
+    """PaddlePaddle publishes all of these as safetensors. So no pickle comes to a user, and the
+    pack has no file of our own."""
+    return PublishedModel(
+        repository=f"PaddlePaddle/{name}_safetensors",
+        commit=commit,
+        to=f"models/text/{name}",
+        files=("config.json", "model.safetensors", *more),
+    )
+
+
+LETTERS = "preprocessor_config.json"
+"""Holds the letters that a model can read."""
+DOCUMENT_MODELS = (
+    PublishedModel(
+        repository="docling-project/docling-layout-heron",
+        commit="8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
+        to="models/docling-project--docling-layout-heron",
+        files=("config.json", "preprocessor_config.json", "model.safetensors"),
+    ),
+    PublishedModel(
+        repository="docling-project/docling-models",
+        commit="fc0f2d45e2218ea24bce5045f58a389aed16dc23",  # The tag v2.3.0, which Docling wants.
+        to="models/docling-project--docling-models",
+        files=(
+            "model_artifacts/tableformer/accurate/tableformer_accurate.safetensors",
+            "model_artifacts/tableformer/accurate/tm_config.json",
+        ),
+        licence="CDLA-Permissive-2.0",
+    ),
+    _reads_text("PP-OCRv6_small_det", "eae2ee920a39fb3087637d3dbb58df1896ec1f24"),
+    _reads_text("PP-LCNet_x0_25_textline_ori", "1e6737131dedda1e87f7c01de171c20e81789c49"),
+    _reads_text("PP-OCRv6_small_rec", "fe049fb103f57443fe8840c54ed06b702f3c1de5", LETTERS),
+    *(
+        _reads_text(f"{script}_PP-OCRv5_mobile_rec", commit, LETTERS)
+        for script, commit in {
+            "arabic": "4941f944a2d298f4cefa46c894e7ef129ba84c39",
+            "cyrillic": "365e51a40970de46b7f2cba9cfc2fe529d2575cc",
+            "devanagari": "4b1f19893a36d00408b1151460aa1e45afec8903",
+            "el": "0d7a6ed5020d57efffb993b7979328481bb04c3b",
+            "eslav": "feb3757f69257ed5320044604217032a7b90b789",
+            "korean": "6ef525a357645ce46495c7ed1fef622c4e009e7a",
+            "ta": "d1a8d42f3938fc52e2c88b7ca1b8cb62856820d1",
+            "te": "1949a6f874f1d73559900d0f531847eb7a7b947a",
+            "th": "4cc4c996b8690bd623683e8d2be06eaf5919584b",
+        }.items()
+    ),
+)
+"""What docs/decisions/E08.5.md names."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,12 +428,13 @@ def loaded_part(url: str, **values: Any) -> tuple[Part, int]:
                 file.write(chunk)
         others = {final} - {urlsplit(url).hostname}
         part = Part(
-            **{"name": name} | values,
+            **{"name": name, "passes_on_to": tuple(sorted(others))} | values,
             url=url,
             size=size,
             sha256=digest.hexdigest(),
-            passes_on_to=tuple(sorted(others)),
         )
+        if part.format == "file":
+            return part, size
         file.seek(0)
         if part.format == "zip":
             with zipfile.ZipFile(file) as archive:
@@ -469,11 +540,43 @@ def build_gpu_server(version: str) -> dict[str, Manifest]:
     return {"gpu_server-linux-x86_64": pack}
 
 
+def model_parts(model: PublishedModel) -> list[tuple[Part, int]]:
+    page = f"{HUGGING_FACE}/{model.repository}"
+    parts = []
+    for file in model.files:
+        inner = PurePosixPath(model.to, file)
+        parts.append(
+            loaded_part(
+                f"{page}/resolve/{model.commit}/{file}",
+                name=inner.name,
+                format="file",
+                to=str(inner.parent),
+                licence=model.licence,
+                homepage=page,
+                passes_on_to=(HUGGING_FACE_FILES,),
+            )
+        )
+    return parts
+
+
+def build_documents(version: str) -> dict[str, Manifest]:
+    """What reads PDF, Office and scanned files. All of it runs on the processor."""
+    lock = locked(DOCUMENTS)
+    models = [part for model in DOCUMENT_MODELS for part in model_parts(model)]
+    return {
+        f"documents-{system.os.value}-{system.architecture}": python_pack(
+            PackKind.DOCUMENTS, version, system, choose_wheels(lock, system), gpu=None, more=models
+        )
+        for system in (LINUX, WINDOWS, MACOS)
+    }
+
+
 BUILDERS = {
     "trainer": build_trainer,
     "trainer_mlx": build_trainer_mlx,
     "model_server": build_model_server,
     "gpu_server": build_gpu_server,
+    "documents": build_documents,
 }
 
 
