@@ -61,6 +61,7 @@ jobs:
         if: runner.os == 'Linux'
         # Ubuntu 24.04 stops programs from making their own sandbox unless this is set. Electron needs one.
         run: |
+          sudo apt-get update --quiet
           sudo apt-get install --yes --no-install-recommends gnome-keyring dbus xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
