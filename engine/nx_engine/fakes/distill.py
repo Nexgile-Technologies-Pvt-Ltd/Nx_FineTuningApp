@@ -20,6 +20,7 @@ from nx_engine.contracts.distill import (
     BudgetChoice,
     Distillation,
     DistillError,
+    DistilOverride,
     DistilRun,
     DistilRunNotFoundError,
     DistilSpec,
@@ -54,6 +55,7 @@ class FakeDistill:
 
     def __init__(self) -> None:
         self.runs: dict[str, DistilRun] = {}
+        self.overruled: list[DistilOverride] = []
 
     def launch(self, spec: DistilSpec, *, project_id: str, line_id: str) -> DistilRun:
         number = len(self.runs) + 1
@@ -98,3 +100,6 @@ class FakeDistill:
                 next_step="Start a new one.",
             )
         return self.move(run_id, state=DistilState.CANCELLED)
+
+    def overrides(self, line_id: str) -> Sequence[DistilOverride]:
+        return [one for one in reversed(self.overruled) if one.line_id == line_id]

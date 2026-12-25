@@ -47,6 +47,7 @@ def test_a_file_from_another_computer_finds_the_same_prompts(bench: Bench, choic
 
 
 def test_a_start_is_recorded_and_tells_the_screens(bench: Bench, choices: Make) -> None:
+    bench.evaluation.finish_at_once = False
     seen: list[events.Event] = []
     stop = events.subscribe("distill.run.changed", seen.extend)
     run = bench.start(choices())
@@ -54,7 +55,7 @@ def test_a_start_is_recorded_and_tells_the_screens(bench: Bench, choices: Make) 
     while not seen and time.monotonic() < until:
         time.sleep(0.01)
     stop()
-    assert (run["state"], run["step"], run["prompts"]) == ("queued", "test", 200)
+    assert (run["state"], run["step"], run["prompts"]) == ("running", "test", 200)
     assert seen[0].data["run_id"] == run["id"]
     entry = bench.security.audit.entries[-1]
     assert (entry.action, entry.object_id) == ("distill.run_started", run["id"])

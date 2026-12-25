@@ -231,6 +231,7 @@
     "answers_per_prompt": 1,
     "longest_answer": 1024,
     "several_answers_temperature": 0.7,
+    "minimum_gap": 5.0,
     "adapter": {
       "type": "lora",
       "rank": 16,

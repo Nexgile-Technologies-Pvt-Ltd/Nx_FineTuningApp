@@ -16,15 +16,30 @@ from pathlib import Path
 
 from nx_engine import __main__ as engine
 from nx_engine.core.modules import all_modules
-from nx_engine.fakes import catalogue, curation, llm, pricing
-from nx_engine.fakes.catalogue import OTHER_STUDENT_ID
+from nx_engine.fakes import catalogue, curation, evaluation, llm, pricing
+from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, OTHER_STUDENT_ID
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.pricing import FakePricing
 
-from .stand_ins import HOSTED_ID, catalogue_with_files, made_up_price, sample_passages
+from .stand_ins import (
+    HOSTED_ID,
+    SampleEvaluation,
+    catalogue_with_files,
+    made_up_price,
+    sample_passages,
+)
 
 REAL = ("distill", "training")
+
+
+def tests_of_models() -> SampleEvaluation:
+    """The open teacher is better in both categories. The hosted one is better in “Motor” only."""
+    found = SampleEvaluation()
+    found.set_categories(OPEN_TEACHER_ID, {"Motor": (185, 200), "Travel": (190, 200)})
+    found.set_categories(HOSTED_ID, {"Motor": (194, 200), "Travel": (130, 200)})
+    found.set_categories(OPEN_STUDENT_ID, {"Motor": (110, 200), "Travel": (156, 200)})
+    return found
 
 
 def main() -> int:
@@ -40,6 +55,7 @@ def main() -> int:
         vars(catalogue)["FakeCatalogue"] = lambda: models
         vars(llm)["FakeLlm"] = lambda: FakeLlm(models)
         vars(pricing)["FakePricing"] = lambda: FakePricing(token_prices=[made_up_price()])
+        vars(evaluation)["FakeEvaluation"] = tests_of_models
         vars(curation)["FakeCuration"] = lambda: FakeCuration(sample_passages())
         return engine.main()
 

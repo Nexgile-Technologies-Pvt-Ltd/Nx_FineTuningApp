@@ -1,0 +1,281 @@
+{
+  "passed": {
+    "outcome": "passed",
+    "verdict": null,
+    "headline": "The teacher is clearly better than the untuned student.",
+    "detail": "Teacher passed 180 of 200 test cases (90%), and the untuned Student passed 110 of 200 test cases (55%). The gap is 35 points, and with 95% confidence it lies between 26.6 and 42.7 points. This run asks for at least 5 points.",
+    "next_step": "",
+    "teacher": {
+      "cases": 200,
+      "passed": 180,
+      "errors": 0,
+      "rate": 0.9
+    },
+    "student": {
+      "cases": 200,
+      "passed": 110,
+      "errors": 0,
+      "rate": 0.55
+    },
+    "gap": {
+      "points": 35.0,
+      "low": 26.6,
+      "high": 42.7
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": null,
+    "categories": [],
+    "offer": [],
+    "notes": []
+  },
+  "gap_too_small": {
+    "outcome": "gap_too_small",
+    "verdict": null,
+    "headline": "The teacher is not better enough to learn from.",
+    "detail": "Teacher passed 815 of 1,000 test cases (81.5%), and the untuned Student passed 795 of 1,000 test cases (79.5%). The gap is 2 points, and with 95% confidence it lies between -1.5 and 5.5 points. This run asks for at least 5 points.",
+    "next_step": "Choose a better teacher, or tune the student on examples that experts approved.",
+    "teacher": {
+      "cases": 1000,
+      "passed": 815,
+      "errors": 0,
+      "rate": 0.815
+    },
+    "student": {
+      "cases": 1000,
+      "passed": 795,
+      "errors": 0,
+      "rate": 0.795
+    },
+    "gap": {
+      "points": 2.0,
+      "low": -1.5,
+      "high": 5.5
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": null,
+    "categories": [],
+    "offer": [],
+    "notes": []
+  },
+  "not_enough_cases": {
+    "outcome": "not_enough_cases",
+    "verdict": null,
+    "headline": "There are not enough cases: 20 cannot show whether the teacher is better enough.",
+    "detail": "Teacher passed 18 of 20 test cases (90%), and the untuned Student passed 15 of 20 test cases (75%). The gap is 15 points, and with 95% confidence it lies between -9.4 and 38 points. This run asks for at least 5 points.",
+    "next_step": "Add about 33 cases to the test set, if they go like those so far, then test again.",
+    "teacher": {
+      "cases": 20,
+      "passed": 18,
+      "errors": 0,
+      "rate": 0.9
+    },
+    "student": {
+      "cases": 20,
+      "passed": 15,
+      "errors": 0,
+      "rate": 0.75
+    },
+    "gap": {
+      "points": 15.0,
+      "low": -9.4,
+      "high": 38.0
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": 33,
+    "categories": [],
+    "offer": [],
+    "notes": []
+  },
+  "student_good_enough": {
+    "outcome": "student_good_enough",
+    "verdict": "use_smaller_model",
+    "headline": "Use a smaller stock model: Student is already good enough.",
+    "detail": "Teacher passed 400 of 400 test cases (100%), and the untuned Student passed 360 of 400 test cases (90%). The gap is 10 points, and with 95% confidence it lies between 7.3 and 13.3 points. This run asks for at least 5 points.",
+    "next_step": "Take Student as it is. It passes the rules of this model line without any training, so there is no gap that would pay for a distillation.",
+    "teacher": {
+      "cases": 400,
+      "passed": 400,
+      "errors": 0,
+      "rate": 1.0
+    },
+    "student": {
+      "cases": 400,
+      "passed": 360,
+      "errors": 0,
+      "rate": 0.9
+    },
+    "gap": {
+      "points": 10.0,
+      "low": 7.3,
+      "high": 13.3
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": null,
+    "categories": [],
+    "offer": [],
+    "notes": []
+  },
+  "teacher_fails": {
+    "outcome": "teacher_fails",
+    "verdict": null,
+    "headline": "Teacher fails the test itself, so it cannot be the teacher.",
+    "detail": "Teacher passed 140 of 200 test cases (70%), and the untuned Student passed 60 of 200 test cases (30%). The gap is 40 points, and with 95% confidence it lies between 30.6 and 48.4 points. This run asks for at least 5 points.",
+    "next_step": "Choose a better teacher, or look at the cases that failed: the test set may ask for something that no model can know. A student rarely gets better than the answers it learns from.",
+    "teacher": {
+      "cases": 200,
+      "passed": 140,
+      "errors": 0,
+      "rate": 0.7
+    },
+    "student": {
+      "cases": 200,
+      "passed": 60,
+      "errors": 0,
+      "rate": 0.3
+    },
+    "gap": {
+      "points": 40.0,
+      "low": 30.6,
+      "high": 48.4
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": null,
+    "categories": [],
+    "offer": [],
+    "notes": []
+  },
+  "some_categories": {
+    "outcome": "some_categories",
+    "verdict": null,
+    "headline": "The teacher is better on the whole, but clearly worse in “Travel”.",
+    "detail": "Teacher passed 561 of 625 test cases (89.8%), and the untuned Student passed 485 of 625 test cases (77.6%). The gap is 12.2 points, and with 95% confidence it lies between 8.1 and 16.2 points. This run asks for at least 5 points.",
+    "next_step": "In “Travel”, the student would learn worse answers than it gives today. You can also go on with “Motor” only, where the teacher is clearly better.",
+    "teacher": {
+      "cases": 625,
+      "passed": 561,
+      "errors": 0,
+      "rate": 0.8976
+    },
+    "student": {
+      "cases": 625,
+      "passed": 485,
+      "errors": 0,
+      "rate": 0.776
+    },
+    "gap": {
+      "points": 12.2,
+      "low": 8.1,
+      "high": 16.2
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": null,
+    "categories": [
+      {
+        "name": "Motor",
+        "teacher": {
+          "cases": 300,
+          "passed": 285,
+          "errors": 0,
+          "rate": 0.95
+        },
+        "student": {
+          "cases": 300,
+          "passed": 180,
+          "errors": 0,
+          "rate": 0.6
+        },
+        "gap": {
+          "points": 35.0,
+          "low": 27.4,
+          "high": 42.3
+        },
+        "finding": "better",
+        "prompts": 90
+      },
+      {
+        "name": "Home",
+        "teacher": {
+          "cases": 25,
+          "passed": 24,
+          "errors": 0,
+          "rate": 0.96
+        },
+        "student": {
+          "cases": 25,
+          "passed": 20,
+          "errors": 0,
+          "rate": 0.8
+        },
+        "gap": {
+          "points": 16.0,
+          "low": -8.2,
+          "high": 40.0
+        },
+        "finding": "too_few_cases",
+        "prompts": 0
+      },
+      {
+        "name": "Travel",
+        "teacher": {
+          "cases": 300,
+          "passed": 252,
+          "errors": 0,
+          "rate": 0.84
+        },
+        "student": {
+          "cases": 300,
+          "passed": 285,
+          "errors": 0,
+          "rate": 0.95
+        },
+        "gap": {
+          "points": -11.0,
+          "low": -17.1,
+          "high": -5.1
+        },
+        "finding": "worse",
+        "prompts": 60
+      }
+    ],
+    "offer": [
+      "Motor"
+    ],
+    "notes": []
+  },
+  "incomplete": {
+    "outcome": "incomplete",
+    "verdict": null,
+    "headline": "The test says nothing yet: 30 of 200 answers of Teacher ended in an error.",
+    "detail": "Teacher passed 150 of 200 test cases (75%), and the untuned Student passed 110 of 200 test cases (55%). The gap is 20 points, and with 95% confidence it lies between 10.7 and 28.8 points. This run asks for at least 5 points.",
+    "next_step": "Open the test run under Evaluation, look at the errors, then test again.",
+    "teacher": {
+      "cases": 200,
+      "passed": 150,
+      "errors": 30,
+      "rate": 0.75
+    },
+    "student": {
+      "cases": 200,
+      "passed": 110,
+      "errors": 0,
+      "rate": 0.55
+    },
+    "gap": {
+      "points": 20.0,
+      "low": 10.7,
+      "high": 28.8
+    },
+    "paired": false,
+    "minimum_points": 5.0,
+    "more_cases": null,
+    "categories": [],
+    "offer": [],
+    "notes": []
+  }
+}

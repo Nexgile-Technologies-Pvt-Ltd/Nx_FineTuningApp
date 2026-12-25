@@ -51,6 +51,7 @@ distillation:
     set_id: 01900000-0000-7000-8000-0000000d5e70
     digest: sha256:9dd43bb1c5cc8fb0406ee0ec4d90297d7bc4ad78629efc0bb4021dfaecb995a3
     use: 200
+    categories: []
   budget:
     amount: '25.00'
     currency: USD
@@ -59,3 +60,4 @@ distillation:
   temperature: 0.0
   keep_reasoning: false
   show_passages: true
+  minimum_gap: 5.0

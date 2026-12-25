@@ -64,6 +64,8 @@ class DistilChoices(Choices):
     """None means 0 for one answer, and 0.7 for several."""
     keep_reasoning: bool = False
     show_passages: bool = True
+    minimum_gap: Annotated[float, Field(ge=0, le=100)] = 5.0
+    """Points. The run stops after its first test when the teacher is not so much better."""
 
     adapter: Adapter = Adapter()
     precision: Precision = Precision()
@@ -113,6 +115,7 @@ def build_spec(
             temperature=temperature,
             keep_reasoning=choices.keep_reasoning,
             show_passages=choices.show_passages,
+            minimum_gap=choices.minimum_gap,
         ),
         name=f"{choices.name}: {student.name} from {teacher.name}"[:200],
         base_model={"id": student.id, "commit": student.revision},

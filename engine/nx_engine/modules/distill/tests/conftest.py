@@ -34,7 +34,6 @@ from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
-from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.pricing import FakePricing
@@ -42,7 +41,13 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FakeProj
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 
-from .stand_ins import catalogue_with_files, made_up_price, sample_passages
+from .stand_ins import (
+    HOSTED_ID,
+    SampleEvaluation,
+    catalogue_with_files,
+    made_up_price,
+    sample_passages,
+)
 
 
 @dataclass
@@ -55,11 +60,15 @@ class Bench:
     cost: FakeCost
     curation: FakeCuration
     datasets: FakeDatasets
-    evaluation: FakeEvaluation
+    evaluation: SampleEvaluation
     llm: FakeLlm
     projects: FakeProjects
     security: FakeSecurity
     api: str = "/api/v1/distill"
+
+    def score(self, model_id: str, passed: int, cases: int = 200) -> None:
+        """What the next tests of this model give."""
+        self.evaluation.set_result(model_id, passed=passed, cases=cases)
 
     def get(self, path: str, *, status: int = 200, **query: str | int) -> Any:
         answer = self.client.get(self.api + path, params=query)
@@ -115,11 +124,14 @@ def bench(client: TestClient, tmp_path: Path) -> Bench:
         cost=FakeCost(pricing),
         curation=FakeCuration(sample_passages()),
         datasets=FakeDatasets(),
-        evaluation=FakeEvaluation(),
+        evaluation=SampleEvaluation(),
         llm=FakeLlm(catalogue),
         projects=FakeProjects(),
         security=FakeSecurity(),
     )
+    made.score(OPEN_TEACHER_ID, 180)
+    made.score(HOSTED_ID, 180)
+    made.score(OPEN_STUDENT_ID, 110)
     provided: list[tuple[type[Any], Any]] = [
         (Catalogue, catalogue),
         (Compute, made.compute),

@@ -3,13 +3,18 @@ DOCUMENTS HERE ARE MADE UP."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields, replace
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from nx_engine.contracts.curation import Chunk
+from nx_engine.contracts.evaluation import EvaluationRun, SliceResult, TestSet
 from nx_engine.contracts.pricing import PurchasePath, TokenPrice, TokenRates
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, FakeCatalogue
 from nx_engine.fakes.curation import make_chunk
+from nx_engine.fakes.evaluation import FakeEvaluation, make_score
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
 
 #: A hosted teacher. In these tests it has a made-up approval and a made-up price.
@@ -59,3 +64,44 @@ def catalogue_with_files(folder: Path) -> FakeCatalogue:
         (place / "model.safetensors").write_bytes(b"sample")
         catalogue.put_local_files(model.id, place)
     return catalogue
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JudgedTestSet(TestSet):
+    """With the field that `evaluation` will have (#16)."""
+
+    __test__ = False
+
+    judge_model_ids: Sequence[str] = ()
+
+
+class SampleEvaluation(FakeEvaluation):
+    """Gives a result for each category too, and can say who the judges are."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self.by_category: dict[str, Mapping[str, tuple[int, int]]] = {}
+        """Model to category to how many cases passed, of how many."""
+
+    def set_categories(self, model_id: str, parts: Mapping[str, tuple[int, int]]) -> None:
+        self.by_category[model_id] = parts
+        passed, cases = (sum(part[place] for part in parts.values()) for place in (0, 1))
+        self.set_result(model_id, passed=passed, cases=cases)
+
+    def judge_with(self, test_set_id: str, *model_ids: str) -> None:
+        old = self.test_sets[test_set_id]
+        values = {one.name: getattr(old, one.name) for one in fields(TestSet)}
+        self.test_sets[test_set_id] = JudgedTestSet(**values, judge_model_ids=model_ids)
+
+    def _finished(self, run: EvaluationRun) -> EvaluationRun:
+        done = super()._finished(run)
+        parts = self.by_category.get(run.subject.model_id or "")
+        if parts is None:
+            return done
+        return replace(
+            done,
+            slices=tuple(
+                SliceResult(name=name, score=make_score(*counts), enough_cases=counts[1] >= 30)
+                for name, counts in parts.items()
+            ),
+        )

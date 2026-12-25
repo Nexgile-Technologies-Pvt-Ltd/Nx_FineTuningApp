@@ -54,10 +54,10 @@ def test_prompts_of_the_test_set_are_removed_and_counted(
             if "in the test" in (row.messages[-1].content or "")
         }
 
-    monkeypatch.setattr(bench.datasets, "find_test_overlaps", find, raising=False)
+    monkeypatch.setattr(bench.datasets, "find_test_overlaps", find)
     made = bench.add_file("One?\nThis one is in the test?\nTwo?\ntwo?\n")
     assert left_out(made) == {"repeated": 1, "in_test_data": 1}
-    assert (made["count"], made["test_data_checked"]) == (2, True)
+    assert made["count"] == 2
 
 
 def test_a_file_without_any_prompt_is_not_kept(bench: Bench) -> None:

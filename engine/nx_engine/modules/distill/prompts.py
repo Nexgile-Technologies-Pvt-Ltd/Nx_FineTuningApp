@@ -142,6 +142,11 @@ def digest_of(prompts: Iterable[Prompt]) -> str:
     return total.hexdigest()
 
 
+def same_category(name: str) -> str:
+    """Two names of a category mean the same when this is equal."""
+    return " ".join(name.split()).casefold()
+
+
 def choose(digests: Sequence[str], count: int, seed: int) -> list[int]:
     """The places of a sample. A larger sample with the same seed contains the smaller one, so
     answers that were paid for stay useful."""

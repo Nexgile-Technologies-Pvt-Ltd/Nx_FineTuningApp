@@ -22,10 +22,20 @@ import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
 import { placeOf, type Run } from './data';
 import { EstimateView } from './PlanView';
+import { TestPart } from './TestPart';
 import { promptsInWords, STEPS } from './words';
 import './distill.css';
 
 const ENDED: ReadonlySet<Run['state']> = new Set(['succeeded', 'failed', 'cancelled']);
+
+const SAID_BY_THE_TEST: ReadonlySet<string> = new Set([
+  'student_good_enough',
+  'teacher_fails',
+  'gap_too_small',
+  'not_enough_cases',
+  'some_categories',
+  'incomplete',
+]);
 
 export function RunScreen({ params }: ScreenProps) {
   const id = params.id ?? '';
@@ -69,7 +79,8 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
           The models are made up. The result is no more than a test of the path.
         </SampleDataNotice>
       )}
-      {run.reason && (
+      {/* What the test found stands with both scores in its own part. */}
+      {run.reason && !SAID_BY_THE_TEST.has(run.code ?? '') && (
         <Notice tone={tone} title={run.reason}>
           {run.next_step}
         </Notice>
@@ -80,6 +91,7 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
         </div>
         <Steps run={run} />
       </Card>
+      <TestPart run={run} onChanged={onChanged} />
       <Card title="What was estimated before the start">
         <EstimateView estimate={run.estimate} />
       </Card>

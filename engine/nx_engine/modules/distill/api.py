@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Mapping
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
@@ -14,7 +15,15 @@ from pydantic import Field
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.datasets import Datasets, VersionState
-from nx_engine.contracts.distill import DistilState, DistilStep, load_distil_file
+from nx_engine.contracts.distill import (
+    DistilOverride,
+    DistilState,
+    DistilStep,
+    load_distil_file,
+)
+from nx_engine.contracts.evaluation import EvaluationRun, RunState
+from nx_engine.contracts.fit import Fit, OverrideReason
+from nx_engine.contracts.fit import Override as FitOverride
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.training import (
     Adapter,
@@ -27,6 +36,8 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
 from .choices import SEVERAL_ANSWERS_TEMPERATURE, Choices, DistilChoices
+from .flow import tests_of
+from .gap import DistilTestResult
 from .models import RunRow
 from .money import DistilEstimate
 from .plan import DistilModelOption, DistilPlan
@@ -63,7 +74,6 @@ class PromptSetView(ContractModel):
     left_out: list[PromptsLeftOut]
     problems: list[str]
     """The first lines of the file that could not be read, with the reason."""
-    test_data_checked: bool
     created_at: UtcDatetime
 
 
@@ -99,6 +109,7 @@ class DistilDefaults(ContractModel):
     answers_per_prompt: int
     longest_answer: int
     several_answers_temperature: float
+    minimum_gap: float
     adapter: Adapter
     precision: Precision
     settings: Settings
@@ -183,6 +194,59 @@ class DistilRunView(ContractModel):
     sample: bool
 
 
+class DistilTestRun(ContractModel):
+    """One of the two test runs, as it is now."""
+
+    run_id: Id
+    state: RunState
+    cases_done: int
+    cases_total: int
+    waits_for: str | None
+    """Why it is paused or did not finish."""
+
+
+class DistilOverrideView(ContractModel):
+    id: Id
+    overrules: str
+    approver: str
+    kind: OverrideReason
+    reason: str
+    created_at: UtcDatetime
+    ends_on: date
+    closed_because: str | None
+    counts_now: bool
+    from_fit_check: bool
+    """The person overruled the same answer in the fit check, so nobody is asked again."""
+
+
+class DistilTestView(ContractModel):
+    """The test of the teacher and the untuned student."""
+
+    test_set_id: Id | None
+    test_set_version: int | None
+    teacher: DistilTestRun | None
+    student: DistilTestRun | None
+    result: DistilTestResult | None
+    can_test_again: bool
+    can_be_overruled: bool
+    overruled: DistilOverrideView | None
+
+
+class DistilOverrideInput(Choices):
+    approver: Annotated[str, Field(max_length=200)]
+    kind: OverrideReason
+    reason: Annotated[str, Field(max_length=2000)]
+    ends_on: date
+
+
+class DistilOverrideEnd(Choices):
+    reason: Annotated[str, Field(max_length=2000)]
+
+
+class DistilCategoryChoice(Choices):
+    categories: Annotated[tuple[Name, ...], Field(min_length=1, max_length=200)]
+
+
 # --- the start screen --------------------------------------------------------
 
 
@@ -229,6 +293,7 @@ def get_options(project_id: Id, line_id: Id) -> DistilOptions:
             answers_per_prompt=DistilChoices.model_fields["answers_per_prompt"].default,
             longest_answer=DistilChoices.model_fields["longest_answer"].default,
             several_answers_temperature=SEVERAL_ANSWERS_TEMPERATURE,
+            minimum_gap=DistilChoices.model_fields["minimum_gap"].default,
             adapter=Adapter(),
             precision=Precision(),
             settings=Settings(),
@@ -366,7 +431,113 @@ def cancel_distil_run(run_id: Id) -> DistilRunView:
     return get_distil_run(run_id)
 
 
+# --- the test of teacher and student ------------------------------------------------
+
+
+@router.get("/runs/{run_id}/test")
+def get_distil_test(run_id: Id) -> DistilTestView:
+    """Return how the two tests go, and what their result means."""
+    row = service().row(run_id)
+    teacher, student = tests_of(row)
+    waits = row.state == DistilState.PAUSED and row.step == DistilStep.TEST
+    result = DistilTestResult.model_validate(row.test_result) if row.test_result else None
+    return DistilTestView(
+        test_set_id=row.test_set_id,
+        test_set_version=row.test_set_version,
+        teacher=_test_run(teacher),
+        student=_test_run(student),
+        result=result,
+        can_test_again=waits,
+        can_be_overruled=waits and result is not None and result.outcome.can_be_overruled,
+        overruled=_overruled(row),
+    )
+
+
+@router.post("/runs/{run_id}/test-again", openapi_extra={"x-audit": ["distill.tested_again"]})
+def test_teacher_and_student_again(run_id: Id) -> DistilRunView:
+    """Test both models again, with the test set as it is now."""
+    service().test_again(run_id)
+    return get_distil_run(run_id)
+
+
+@router.post("/runs/{run_id}/categories", openapi_extra={"x-audit": ["distill.run_narrowed"]})
+def distil_only_in(run_id: Id, body: DistilCategoryChoice) -> DistilRunView:
+    """Go on with the prompts of some categories, in which the teacher is clearly better."""
+    service().only_in(run_id, body.categories)
+    return get_distil_run(run_id)
+
+
+@router.post(
+    "/runs/{run_id}/overrule",
+    openapi_extra={"x-audit": ["distill.override_recorded", "distill.test_overruled"]},
+)
+def overrule_distil_test(run_id: Id, body: DistilOverrideInput) -> DistilRunView:
+    """Go on although the test says no. It needs a name, a reason and a last day."""
+    service().overrule(
+        run_id, approver=body.approver, kind=body.kind, reason=body.reason, ends_on=body.ends_on
+    )
+    return get_distil_run(run_id)
+
+
+@router.get("/overrides")
+def list_distil_overrides(line_id: Id) -> list[DistilOverrideView]:
+    """List who overruled a test in this model line, the newest first. Ended ones stay."""
+    return [_override_view(one) for one in service().overrides(line_id)]
+
+
+@router.post("/overrides/{override_id}/end", openapi_extra={"x-audit": ["distill.override_closed"]})
+def end_distil_override(override_id: Id, body: DistilOverrideEnd) -> DistilOverrideView:
+    """End an override before its last day. A distillation that is under way goes on."""
+    return _override_view(service().decisions.end(override_id, body.reason))
+
+
 # --- what the screens get --------------------------------------------------------
+
+
+def _test_run(run: EvaluationRun | None) -> DistilTestRun | None:
+    if run is None:
+        return None
+    return DistilTestRun(
+        run_id=run.id,
+        state=run.state,
+        cases_done=run.cases_done,
+        cases_total=run.cases_total,
+        waits_for=run.failure_reason,
+    )
+
+
+def _overruled(row: RunRow) -> DistilOverrideView | None:
+    """The decision that let this run go on. It can be one of the fit check."""
+    if row.override_id is None:
+        return None
+    mine = service().decisions.get(row.override_id)
+    if mine is not None:
+        return _override_view(mine)
+    fit = registry.get(Fit)
+    for one in fit.overrides(row.line_id):
+        if one.id == row.override_id:
+            return _override_view(one, active=fit.active_override(row.line_id) == one)
+    return None
+
+
+def _override_view(
+    one: DistilOverride | FitOverride, *, active: bool | None = None
+) -> DistilOverrideView:
+    mine = isinstance(one, DistilOverride)
+    return DistilOverrideView(
+        id=one.id,
+        overrules=one.overrules.value,
+        approver=one.approver,
+        kind=one.kind,
+        reason=one.reason,
+        created_at=one.created_at,
+        ends_on=one.ends_on,
+        closed_because=one.closed_because,
+        counts_now=service().decisions.counts(one)
+        if isinstance(one, DistilOverride)
+        else bool(active),
+        from_fit_check=not mine,
+    )
 
 
 def _set_view(one: PromptSet) -> PromptSetView:
@@ -378,7 +549,6 @@ def _set_view(one: PromptSet) -> PromptSetView:
         found=one.found,
         left_out=[PromptsLeftOut(reason=why, count=count) for why, count in one.left_out.items()],
         problems=list(one.problems),
-        test_data_checked=one.test_data_checked,
         created_at=one.created_at,
     )
 

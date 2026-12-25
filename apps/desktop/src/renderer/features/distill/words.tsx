@@ -96,4 +96,7 @@ export function timeRange(low: number | null, high: number | null): string {
   return low === high ? formatDuration(high) : `${formatDuration(low)} to ${formatDuration(high)}`;
 }
 
+/** A gap between two scores: "35 points". */
+export const points = (value: number) => plural(value, 'point', 'points');
+
 export const promptsInWords = (count: number) => plural(count, 'prompt', 'prompts');

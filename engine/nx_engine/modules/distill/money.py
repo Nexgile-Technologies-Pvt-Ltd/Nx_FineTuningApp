@@ -129,7 +129,7 @@ def estimate_of(
         total=_range(
             total_low,
             total_high,
-            "Teacher and training together."
+            "Teacher and training together. The test of both models comes on top."
             if total_high is not None
             else "One of the two parts has no known price.",
         ),

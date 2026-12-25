@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, UniqueConstraint
@@ -42,7 +42,6 @@ class PromptSetRow(Base):
     """Reason to count."""
     problems: Mapped[list[str]] = mapped_column(default=list)
     """The first lines of a file that could not be read."""
-    test_data_checked: Mapped[bool]
     passage_in_prompt: Mapped[bool]
     created_at: Mapped[datetime]
 
@@ -87,6 +86,16 @@ class RunRow(Base):
         ForeignKey("distill_prompt_sets.id", ondelete="RESTRICT"), index=True
     )
     test_set_id: Mapped[str | None]
+    test_set_version: Mapped[int | None]
+    teacher_test_id: Mapped[str | None]
+    """The run of `evaluation` with the teacher."""
+    student_test_id: Mapped[str | None]
+    test_attempt: Mapped[int] = mapped_column(default=1, server_default="1")
+    """Counted from 1. A new attempt makes new runs."""
+    test_result: Mapped[dict[str, Any] | None]
+    """A `DistilTestResult`. None until both have finished."""
+    override_id: Mapped[str | None]
+    """The decision of a person that let the run go on although the test said no."""
     target_id: Mapped[str]
     state: Mapped[str] = mapped_column(index=True)
     step: Mapped[str]
@@ -103,3 +112,24 @@ class RunRow(Base):
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+
+
+class OverrideRow(Base):
+    """A person who goes on although the test of teacher and student says no."""
+
+    __tablename__ = "distill_overrides"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    run_id: Mapped[str]
+    teacher_id: Mapped[str]
+    student_id: Mapped[str]
+    overrules: Mapped[str]
+    approver: Mapped[str]
+    kind: Mapped[str]
+    reason: Mapped[str]
+    created_at: Mapped[datetime]
+    ends_on: Mapped[date]
+    closed_at: Mapped[datetime | None]
+    closed_because: Mapped[str | None]

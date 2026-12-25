@@ -301,6 +301,15 @@ function Settings(props: {
   return (
     <details className="ds-more">
       <summary>Settings</summary>
+      <h3>Test before the start</h3>
+      <div className="ds-settings">
+        <NumberField
+          label="Smallest gap"
+          unit="points"
+          hint="So much better than the untuned student the teacher has to be on your test set. Otherwise the run stops before it costs money."
+          {...form.field('minimum_gap')}
+        />
+      </div>
       <h3>Answers of the teacher</h3>
       <div className="ds-settings">
         <NumberField

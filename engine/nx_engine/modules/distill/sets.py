@@ -53,6 +53,7 @@ from .prompts import (
     from_json,
     from_passage,
     from_row,
+    same_category,
     without_repeats,
 )
 
@@ -72,10 +73,6 @@ class PromptSet:
     found: int
     left_out: Mapping[WhyLeftOut, int]
     problems: tuple[str, ...]
-    test_data_checked: bool
-    """False when nobody could compare the prompts with the test sets of the model line. The
-    dataset is then compared before anything is trained on it."""
-
     passage_in_prompt: bool
     created_at: datetime
 
@@ -207,7 +204,7 @@ class PromptSets:
         line = registry.get(Projects).require_writable(line_id)
         total = len(found.prompts) + sum(found.left_out.values())
         prompts, repeated = without_repeats(found.prompts)
-        prompts, in_test_data, checked = self._without_test_data(line_id, prompts)
+        prompts, in_test_data = self._without_test_data(line_id, prompts)
         left_out = found.left_out + Counter(
             {WhyLeftOut.REPEATED: repeated, WhyLeftOut.IN_TEST_DATA: in_test_data}
         )
@@ -228,7 +225,6 @@ class PromptSets:
             found=total,
             left_out={reason.value: count for reason, count in left_out.items() if count},
             problems=found.problems,
-            test_data_checked=checked,
             passage_in_prompt=source is PromptSource.PASSAGES,
             created_at=utc_now(),
         )
@@ -261,17 +257,9 @@ class PromptSets:
             )
             return _view(row)
 
-    def _without_test_data(
-        self, line_id: str, prompts: list[Prompt]
-    ) -> tuple[list[Prompt], int, bool]:
-        """Leave out what the test sets of the model line ask. The third value says whether
-        anybody could compare."""
-        # TODO(#11): dev24 adds this call to the contract. Until then the dataset with the answers
-        # is compared before it is frozen, which is safe and only later.
-        find = getattr(registry.get(Datasets), "find_test_overlaps", None)
-        if find is None:
-            return prompts, 0, False
-        hits = find(
+    def _without_test_data(self, line_id: str, prompts: list[Prompt]) -> tuple[list[Prompt], int]:
+        """Leave out what the test sets of the model line ask, near copies too."""
+        hits = registry.get(Datasets).find_test_overlaps(
             line_id,
             [
                 NewRow(
@@ -286,7 +274,7 @@ class PromptSets:
             ],
         )
         kept = [prompt for place, prompt in enumerate(prompts) if place not in hits]
-        return kept, len(prompts) - len(kept), True
+        return kept, len(prompts) - len(kept)
 
     # --- passages -------------------------------------------------------------
 
@@ -356,19 +344,35 @@ class PromptSets:
             next_step="Add the same prompts to this model line, then try again.",
         )
 
-    def chosen(self, set_id: str, use: int, seed: int) -> list[int]:
+    def chosen(self, set_id: str, use: int, seed: int, categories: Sequence[str] = ()) -> list[int]:
         """The places of the prompts that the teacher answers."""
         with db.read_session() as session:
             self._row(session, set_id)
-            digests = session.scalars(
-                sa.select(PromptRow.digest)
+            rows = session.execute(
+                sa.select(PromptRow.position, PromptRow.digest, PromptRow.category)
                 .where(PromptRow.set_id == set_id)
                 .order_by(PromptRow.position)
             ).all()
-        return choose(digests, use, seed)
+        wanted = {same_category(name) for name in categories}
+        able = [
+            (place, digest)
+            for place, digest, category in rows
+            if not wanted or same_category(category or "") in wanted
+        ]
+        return [able[found][0] for found in choose([digest for _, digest in able], use, seed)]
 
-    def sizes(self, set_id: str, use: int, seed: int) -> Sizes:
-        places = set(self.chosen(set_id, use, seed))
+    def categories(self, set_id: str) -> dict[str, int]:
+        """The names of the categories in a set, with the number of their prompts."""
+        query = (
+            sa.select(PromptRow.category, sa.func.count())
+            .where(PromptRow.set_id == set_id, PromptRow.category.is_not(None))
+            .group_by(PromptRow.category)
+        )
+        with db.read_session() as session:
+            return {name: count for name, count in session.execute(query) if name}
+
+    def sizes(self, set_id: str, use: int, seed: int, categories: Sequence[str] = ()) -> Sizes:
+        places = set(self.chosen(set_id, use, seed, categories))
         with db.read_session() as session:
             rows = session.execute(
                 sa.select(PromptRow.position, PromptRow.tokens, PromptRow.passage_tokens).where(
@@ -405,7 +409,6 @@ def _view(row: PromptSetRow) -> PromptSet:
         found=row.found,
         left_out={WhyLeftOut(reason): count for reason, count in row.left_out.items()},
         problems=tuple(row.problems),
-        test_data_checked=row.test_data_checked,
         passage_in_prompt=row.passage_in_prompt,
         created_at=row.created_at,
     )

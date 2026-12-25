@@ -13,6 +13,7 @@
   "temperature": null,
   "keep_reasoning": false,
   "show_passages": true,
+  "minimum_gap": 5,
   "adapter": {
     "type": "lora",
     "rank": 16,

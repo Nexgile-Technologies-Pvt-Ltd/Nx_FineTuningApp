@@ -25,7 +25,7 @@ from nx_engine.contracts.catalogue import (
 from nx_engine.contracts.compute import LOCAL_TARGET_ID, Compute, Estimate
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.distill import DistillError, DistilSpec
-from nx_engine.contracts.evaluation import Evaluation, TestSet
+from nx_engine.contracts.evaluation import Evaluation, TestSet, TestSetKind
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.llm import Llm, Place
 from nx_engine.contracts.pricing import Pricing
@@ -41,7 +41,8 @@ from .money import (
     estimate_of,
     prompts_in_words,
 )
-from .sets import PromptSet, PromptSets, Sizes
+from .overrides import Overrides
+from .sets import PromptSets, Sizes
 
 FEW_PROMPTS = 100
 """Below this the student sees too little of the task (proposed)."""
@@ -58,6 +59,25 @@ NO_TEST_SET = DistilProblem(
     "the untuned student, before anything is paid for.",
     next_step="Add a test set under Evaluation.",
 )
+
+
+NO_PROMPT_LEFT = DistilProblem(
+    code="distill.no_prompt_in_categories",
+    detail="No prompt of this set has one of the categories that the run file names.",
+    next_step="Name other categories in the run file, or take them out.",
+)
+
+
+def about_the_judge(test_set: TestSet, teacher_id: str, teacher_name: str) -> list[str]:
+    """A model that grades answers tends to like its own."""
+    # TODO(#16): dev172 adds this field to the contract. Until then nobody can say it.
+    if teacher_id not in getattr(test_set, "judge_model_ids", ()):
+        return []
+    return [
+        f"{teacher_name} is the teacher and also a judge in the test set “{test_set.name}”. A "
+        "judge tends to like its own answers, so the score of the teacher may be too high. "
+        "Choose another judge under Evaluation."
+    ]
 
 
 class DistilModelOption(Answer):
@@ -125,6 +145,7 @@ class Planner:
     llm: Llm
     pricing: Pricing
     prompts: PromptSets
+    decisions: Overrides
     now: Callable[[], datetime] = utc_now
 
     # --- what can be chosen ---------------------------------------------------
@@ -219,14 +240,18 @@ class Planner:
         teacher, student = self._model(choice.teacher.id), self._model(spec.run.base_model.id)
         prompts = self.prompts.find(choice.prompts, line_id)
         target = self._target(target_id_of(spec))
-        sizes = self.prompts.sizes(prompts.id, choice.prompts.use, spec.run.seed)
+        sizes = self.prompts.sizes(
+            prompts.id, choice.prompts.use, spec.run.seed, choice.prompts.categories
+        )
         shown = self._option(teacher, Purpose.TEACHER, project_id, line_id)
 
         problems = self._teacher_problems(spec, teacher, shown, project_id, line_id)
         teacher_can_answer = not problems
         training = training_estimate(spec, student, sizes, self.compute, target.id)
         problems += self._student_problems(spec, student, project_id, line_id, target)
-        test_set = self._test_set(line_id)
+        if sizes.count == 0:
+            problems.append(NO_PROMPT_LEFT)
+        test_set = self.test_set(line_id)
         if test_set is None:
             problems.append(NO_TEST_SET)
         may_start = self.fit.may_start(line_id, RunKind.DISTIL)
@@ -264,7 +289,10 @@ class Planner:
             for model, purpose in ((teacher, Purpose.TEACHER), (student, Purpose.BASE))
         ]
         warnings = [*may_start.notes, *licence[0], *licence[1]]
-        warnings += _warnings(spec, teacher, student, prompts, sizes, training)
+        if test_set is not None:
+            warnings += about_the_judge(test_set, teacher.id, teacher.name)
+        warnings += self._overruled(line_id, teacher, student)
+        warnings += _warnings(spec, teacher, student, sizes, training)
         return DistilPlan(
             can_start=not problems,
             problems=problems,
@@ -304,10 +332,24 @@ class Planner:
             next_step="Choose another one.",
         )
 
-    def _test_set(self, line_id: str) -> TestSet | None:
-        """The one with the most cases, because it shows a gap best."""
-        sets = self.evaluation.list_test_sets(line_id)
-        return max(sets, key=lambda one: one.open_cases + one.blind_cases, default=None)
+    def test_set(self, line_id: str) -> TestSet | None:
+        """The one with the most open cases, because it shows a gap best. The test never uses
+        the blind ones, and a safety set does not say how good the answers are."""
+        able = [
+            one
+            for one in self.evaluation.list_test_sets(line_id)
+            if one.kind is TestSetKind.QUALITY and one.open_cases
+        ]
+        return max(able, key=lambda one: one.open_cases, default=None)
+
+    def _overruled(self, line_id: str, teacher: ModelEntry, student: ModelEntry) -> list[str]:
+        found = self.decisions.active(line_id, teacher.id, student.id)
+        if found is None:
+            return []
+        return [
+            f"{found.approver} has overruled the test of these two models until {found.ends_on}: "
+            f"{found.reason}"
+        ]
 
     # --- what stands in the way -----------------------------------------------
 
@@ -431,7 +473,6 @@ def _warnings(
     spec: DistilSpec,
     teacher: ModelEntry,
     student: ModelEntry,
-    prompts: PromptSet,
     sizes: Sizes,
     training: Estimate | None,
 ) -> list[str]:
@@ -443,11 +484,6 @@ def _warnings(
             f"{prompts_in_words(sizes.count)} {'is' if sizes.count == 1 else 'are'} few. With "
             f"fewer than {FEW_PROMPTS}, the student sees too little of the task, and may only "
             "learn these answers by heart. Add more prompts if you can."
-        )
-    if not prompts.test_data_checked:
-        warnings.append(
-            "The prompts were not compared with the test sets yet. The app does it before the "
-            "training, and leaves out what is in both."
         )
     window = teacher.context_length.value
     shown = sizes.longest_with_passage if choice.show_passages else sizes.longest_tokens

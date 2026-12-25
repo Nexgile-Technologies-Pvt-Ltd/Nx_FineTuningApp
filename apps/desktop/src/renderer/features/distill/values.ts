@@ -22,6 +22,7 @@ export interface Values {
   temperature: string;
   keep_reasoning: boolean;
   show_passages: boolean;
+  minimum_gap: string;
   target: string;
   bits: Bits;
   rank: string;
@@ -59,6 +60,7 @@ export function startValues(options: Options): Values {
     temperature: '',
     keep_reasoning: false,
     show_passages: true,
+    minimum_gap: text(defaults.minimum_gap),
     target: options.targets[0]?.id ?? 'local',
     bits: text(defaults.precision.weights_bits ?? 16) as Bits,
     rank: text(defaults.adapter.rank ?? 16),
@@ -73,6 +75,7 @@ export function startValues(options: Options): Values {
 const NUMBERS = {
   answers: [1, 8, true],
   longest_answer: [16, 32_768, true],
+  minimum_gap: [0, 100, false],
   rank: [1, 1024, true],
   epochs: [0.01, 1000, false],
   learning_rate: [1e-9, 1, false],
@@ -152,6 +155,7 @@ export function toChoices(
     temperature: values.temperature.trim() ? number(values.temperature) : null,
     keep_reasoning: values.keep_reasoning,
     show_passages: values.show_passages,
+    minimum_gap: number(values.minimum_gap),
     // The scale of the adapter stays the same when the rank changes.
     adapter: {
       ...defaults.adapter,

@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { createServer as createWebServer, type ViteDevServer } from 'vite';
 
 const ENGINE = resolve(import.meta.dirname, '../../../engine');
@@ -80,6 +80,17 @@ test.afterAll(async () => {
 const questions = (count: number) =>
   Array.from({ length: count }, (_, number) => `Sample question ${number} about a claim?`);
 
+async function addPrompts(page: Page, lines: readonly string[]) {
+  await page.getByRole('button', { name: 'Add prompts' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add prompts' });
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: 'Sample questions.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(lines.join('\n')),
+  });
+  await dialog.getByRole('button', { name: 'Add prompts' }).press('Enter');
+}
+
 test('a teacher, a student, prompts and a budget: plan, one confirmation and the run', async ({
   page,
 }) => {
@@ -102,14 +113,7 @@ test('a teacher, a student, prompts and a budget: plan, one confirmation and the
   ).toBeVisible();
 
   // Prompts from a file. One repeats.
-  await page.getByRole('button', { name: 'Add prompts' }).press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Add prompts' });
-  await dialog.locator('input[type="file"]').setInputFiles({
-    name: 'Sample questions.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from([...questions(400), questions(1)[0]].join('\n')),
-  });
-  await dialog.getByRole('button', { name: 'Add prompts' }).press('Enter');
+  await addPrompts(page, [...questions(400), ...questions(1)]);
   await expect(page.getByText('400 prompts. 1 left out: 1 repeated.')).toBeVisible();
 
   // The budget covers a part of them, and the plan offers the ways out.
@@ -129,11 +133,40 @@ test('a teacher, a student, prompts and a budget: plan, one confirmation and the
   await expect(
     page.getByRole('heading', { name: 'Distillation: Sample Open Student 4B' }),
   ).toBeVisible();
-  await expect(page.getByText('Test both models')).toBeVisible();
+
+  // Both models were tested first. The teacher is clearly better, so the run goes on by itself.
+  await expect(
+    page.getByText('The teacher is clearly better than the untuned student.'),
+  ).toBeVisible();
+  await expect(page.getByRole('grid', { name: 'Test of both models' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Cancel the distillation' }).press('Enter');
   await expect(page.getByText('Somebody cancelled it.')).toBeVisible();
   await page.getByRole('link', { name: 'Distillation', exact: true }).last().press('Enter');
   await expect(page.getByRole('grid', { name: 'Distillations' })).toBeVisible();
+});
+
+test('a test that says no: a person overrules it, with a name, a reason and a last day', async ({
+  page,
+}) => {
+  await page.goto(`${url}/distill/new?${LINE}`);
+  await addPrompts(page, questions(200));
+  await expect(page.getByText('200 prompts. Nothing was left out.')).toBeVisible();
+  await page.getByLabel('Budget', { exact: true }).fill('25');
+  await page.locator('summary', { hasText: 'Settings' }).press('Enter');
+  await page.getByLabel('Smallest gap').fill('60');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  await page.getByRole('button', { name: 'Start the distillation' }).press('Enter');
+
+  await expect(page.getByText('The teacher is not better enough to learn from.')).toBeVisible();
+  await expect(page.getByText(/passed 375 of 400 test cases .* passed 266 of 400/)).toBeVisible();
+  await page.getByRole('button', { name: 'Overrule this' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Overrule the test' });
+  await dialog.getByLabel('Who answers for this').fill('Sample Person');
+  await dialog.getByLabel('Main reason').selectOption('privacy');
+  await dialog.getByLabel('Why it is worth it').fill('Sample: the data has to stay here.');
+  await dialog.getByRole('button', { name: 'Overrule the test' }).press('Enter');
+  await expect(page.getByText(/Sample Person overruled this test, until/)).toBeVisible();
+  await expect(page.locator('[aria-current="step"]')).toContainText('Ask the teacher');
 });

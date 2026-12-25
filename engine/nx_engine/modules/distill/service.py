@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import replace
+from datetime import date
 from typing import Any
 
 import sqlalchemy as sa
@@ -15,15 +18,17 @@ from nx_engine.contracts.distill import (
     DISTIL_CHANGED,
     Distill,
     DistillError,
+    DistilOverride,
     DistilRun,
     DistilRunNotFoundError,
     DistilSpec,
     DistilState,
     DistilStep,
+    DistilTestOutcome,
     load_distil_file,
 )
-from nx_engine.contracts.evaluation import Evaluation
-from nx_engine.contracts.fit import Fit
+from nx_engine.contracts.evaluation import Evaluation, EvaluationError
+from nx_engine.contracts.fit import Fit, OverrideReason
 from nx_engine.contracts.llm import Llm
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import (
@@ -40,9 +45,11 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from .choices import DistilChoices, target_id_of
+from .flow import Flow, must_wait_for_a_decision
 from .line import DistillationsOfALine
 from .models import RunRow
 from .money import teacher_limit
+from .overrides import Overrides
 from .plan import DistilPlan, Planner
 from .sets import PromptSets
 
@@ -56,7 +63,13 @@ def create() -> Distill:
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
-    registry.get(Projects).register(DistillationsOfALine(service().rows))
+    found = service()
+    registry.get(Projects).register(DistillationsOfALine(found.rows))
+    found.flow.start()
+
+
+def stop() -> None:
+    service().flow.stop()
 
 
 def service() -> DistillService:
@@ -70,6 +83,8 @@ def service() -> DistillService:
 class DistillService:
     def __init__(self) -> None:
         self.prompts = PromptSets()
+        self.decisions = Overrides()
+        self.flow = Flow(self)
 
     @property
     def planner(self) -> Planner:
@@ -82,6 +97,7 @@ class DistillService:
             llm=registry.get(Llm),
             pricing=registry.get(Pricing),
             prompts=self.prompts,
+            decisions=self.decisions,
         )
 
     # --- start ----------------------------------------------------------------
@@ -202,25 +218,31 @@ class DistillService:
             )
             session.flush()
             self._tell(session, run_id)
-        limit = teacher_limit(spec.distillation, plan.estimate)
-        if limit is not None:
-            # The `llm` module asks this budget before every answer.
-            registry.get(Cost).set_budget(
-                Budget(
-                    name=f"Teacher of “{spec.run.name}”"[:200],
-                    scope=BudgetScope.JOB,
-                    scope_id=run_id,
-                    limit=limit,
-                    period=BudgetPeriod.TOTAL,
-                )
-            )
+        self._limit_the_teacher(run_id, spec, plan)
         self.log(
             line_id,
             run_id,
             Outcome.STARTED,
             f"Distillation of {plan.student.name} from {plan.teacher.name} started.",
         )
+        self.flow.advance(run_id)
         return self.get_run(run_id)
+
+    @staticmethod
+    def _limit_the_teacher(run_id: str, spec: DistilSpec, plan: DistilPlan) -> None:
+        """The `llm` module asks this budget before every answer."""
+        limit = teacher_limit(spec.distillation, plan.estimate)
+        if limit is None:
+            return
+        registry.get(Cost).set_budget(
+            Budget(
+                name=f"Teacher of “{spec.run.name}”"[:200],
+                scope=BudgetScope.JOB,
+                scope_id=run_id,
+                limit=limit,
+                period=BudgetPeriod.TOTAL,
+            )
+        )
 
     # --- read -----------------------------------------------------------------
 
@@ -237,11 +259,115 @@ class DistillService:
         with db.read_session() as session:
             return session.scalars(query).all()
 
+    def unfinished(self) -> Sequence[RunRow]:
+        """The oldest first."""
+        query = sa.select(RunRow).where(RunRow.state.in_(ACTIVE)).order_by(RunRow.id)
+        with db.read_session() as session:
+            return session.scalars(query).all()
+
     def get_run(self, run_id: str) -> DistilRun:
         return run_of(self.row(run_id))
 
     def list_runs(self, line_id: str) -> Sequence[DistilRun]:
         return [run_of(row) for row in self.rows(line_id)]
+
+    def overrides(self, line_id: str) -> Sequence[DistilOverride]:
+        return self.decisions.of_line(line_id)
+
+    # --- after the test ---------------------------------------------------------
+
+    def test_again(self, run_id: str) -> DistilRun:
+        """With the test set as it is now. Answers that did not change are used again."""
+        row = self.row(run_id)
+        must_wait_for_a_decision(row)
+        test_set = self.planner.test_set(row.line_id)
+        if test_set is None:
+            raise DistillError(
+                "This model line has no test set any more.",
+                code="distill.no_test_set",
+                status=409,
+                next_step="Add a test set under Evaluation, then test again.",
+            )
+        self.change(
+            run_id,
+            action="distill.tested_again",
+            state=DistilState.QUEUED,
+            test_attempt=row.test_attempt + 1,
+            test_set_id=test_set.id,
+            teacher_test_id=None,
+            student_test_id=None,
+            test_result=None,
+            code=None,
+            reason=None,
+            next_step=None,
+        )
+        self.flow.advance(run_id)
+        return self.get_run(run_id)
+
+    def overrule(
+        self, run_id: str, *, approver: str, kind: OverrideReason, reason: str, ends_on: date
+    ) -> DistilRun:
+        """A named person goes on although the test says no."""
+        row = self.row(run_id)
+        result = must_wait_for_a_decision(row)
+        if result is None or not result.outcome.can_be_overruled:
+            raise DistillError(
+                "The test has no result that somebody could overrule.",
+                code="distill.nothing_to_overrule",
+                status=409,
+                next_step="Test again first.",
+            )
+        made = self.decisions.record(
+            row, result.outcome, approver=approver, kind=kind, reason=reason, ends_on=ends_on
+        )
+        self.log(
+            row.line_id,
+            run_id,
+            Outcome.INFO,
+            f"{made.approver} overruled the test of teacher and student.",
+            f"{result.headline} {made.approver} goes on until {made.ends_on}: {made.reason}",
+        )
+        self.flow.ask_the_teacher(row, "distill.test_overruled", override_id=made.id)
+        return self.get_run(run_id)
+
+    def only_in(self, run_id: str, categories: Sequence[str]) -> DistilRun:
+        """Go on with the prompts of some categories, in which the teacher is clearly better."""
+        row = self.row(run_id)
+        result = must_wait_for_a_decision(row)
+        if result is None or not categories or not set(categories) <= set(result.offer):
+            raise DistillError(
+                "The test does not show for all of these categories that the teacher is better.",
+                code="distill.category_not_offered",
+                status=409,
+                next_step="Choose from the categories that the test offers.",
+            )
+        spec = load_distil_file(row.run_file)
+        prompts = spec.distillation.prompts
+        there = sum(one.prompts for one in result.categories if one.name in categories)
+        prompts = prompts.model_copy(
+            update={"categories": tuple(categories), "use": min(prompts.use, there)}
+        )
+        spec = replace(spec, distillation=spec.distillation.model_copy(update={"prompts": prompts}))
+        plan = self.planner.check(
+            spec,
+            project_id=row.project_id,
+            line_id=row.line_id,
+            accept_part=True,  # It needs less than what somebody has agreed to.
+            override_reason=row.override_reason,
+        )
+        if plan.problems:
+            first = plan.problems[0]
+            raise DistillError(first.detail, code=first.code, status=409, next_step=first.next_step)
+        self._limit_the_teacher(run_id, spec, plan)
+        self.flow.ask_the_teacher(
+            row,
+            "distill.run_narrowed",
+            details={"categories": ", ".join(categories)[:300], "prompts": prompts.use},
+            run_file=plan.run_file,
+            digest=plan.digest,
+            estimate=plan.estimate.model_dump(mode="json"),
+        )
+        return self.get_run(run_id)
 
     # --- change ---------------------------------------------------------------
 
@@ -254,6 +380,10 @@ class DistillService:
                 status=409,
                 next_step="Start a new one.",
             )
+        for test_id in (row.teacher_test_id, row.student_test_id):
+            if test_id is not None and row.step == DistilStep.TEST:
+                with suppress(EvaluationError):  # It is gone, and that is as good.
+                    registry.get(Evaluation).cancel_run(test_id)
         self.change(
             run_id,
             action="distill.run_cancelled",
@@ -266,12 +396,20 @@ class DistillService:
         self.log(row.line_id, run_id, Outcome.CANCELLED, "The distillation was cancelled.")
         return self.get_run(run_id)
 
-    def change(self, run_id: str, *, action: str | None = None, **values: Any) -> None:
+    def change(
+        self,
+        run_id: str,
+        *,
+        action: str | None = None,
+        details: Mapping[str, Any] | None = None,
+        **values: Any,
+    ) -> None:
         """Write new values, tell the screens, and note it in the activity log when `action`
-        says what happened."""
+        says what happened. A run that has ended stays as it is."""
         with db.session() as session:
             row = session.get(RunRow, run_id)
-            if row is None:  # Its model line was deleted a moment ago.
+            # Somebody deleted its model line, or cancelled it, a moment ago.
+            if row is None or DistilState(row.state).is_final:
                 return
             for name, value in values.items():
                 setattr(row, name, getattr(value, "value", value))
@@ -280,7 +418,7 @@ class DistillService:
                     action,
                     "distillation",
                     run_id,
-                    {"state": row.state, "step": row.step},
+                    {"state": row.state, "step": row.step, **(details or {})},
                     category=AuditCategory.JOB,
                     project_id=row.project_id,
                     session=session,
@@ -335,6 +473,9 @@ def run_of(row: RunRow) -> DistilRun:
         next_step=row.next_step,
         dataset_version_id=row.dataset_version_id,
         training_run_id=row.training_run_id,
+        teacher_test_id=row.teacher_test_id,
+        student_test_id=row.student_test_id,
+        test_outcome=DistilTestOutcome(row.test_result["outcome"]) if row.test_result else None,
         created_at=row.created_at,
         ended_at=row.ended_at,
         sample=row.sample,

@@ -18,7 +18,7 @@ from nx_engine.contracts.projects import (
 )
 from nx_engine.core import db
 
-from .models import PromptSetRow, RunRow
+from .models import OverrideRow, PromptSetRow, RunRow
 
 
 class DistillationsOfALine:
@@ -51,7 +51,8 @@ class DistillationsOfALine:
         return [LineHolding(kind=kind, count=count) for kind, count in found if count]
 
     def delete_line(self, line_id: str) -> None:
-        """The runs and the prompts. The entries in the activity log and the ledger stay."""
+        """The runs, the prompts and the overrides. The entries in the activity log and the ledger stay."""
         with db.session() as session:
             session.execute(sa.delete(RunRow).where(RunRow.line_id == line_id))
+            session.execute(sa.delete(OverrideRow).where(OverrideRow.line_id == line_id))
             session.execute(sa.delete(PromptSetRow).where(PromptSetRow.line_id == line_id))

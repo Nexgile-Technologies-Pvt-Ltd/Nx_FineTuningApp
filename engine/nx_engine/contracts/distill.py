@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +31,7 @@ from typing import Annotated, Any, Literal, Protocol, Self, runtime_checkable
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
+from nx_engine.contracts.fit import OverrideReason
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
     Commit,
@@ -120,6 +121,9 @@ class PromptChoice(_Part):
     """How many prompts of the set the teacher answers. Fewer than all of them is a sample, which
     `seed` chooses. A larger sample contains the smaller one."""
 
+    categories: tuple[Text, ...] = ()
+    """Only prompts of these categories. Empty means every prompt of the set."""
+
 
 class BudgetChoice(_Part):
     amount: Annotated[str, Field(pattern=r"^\d{1,9}(\.\d{1,6})?$")]
@@ -154,6 +158,10 @@ class Distillation(_Part):
     show_passages: StrictBool = True
     """The teacher sees the passage that a prompt cites. The student never does, unless the
     passage is part of the prompt."""
+
+    minimum_gap: Annotated[Number, Field(ge=0, le=100)] = 5.0
+    """Points. So much better than the untuned student the teacher has to be on the test set, or
+    the run stops before it asks the teacher for answers."""
 
     @model_validator(mode="after")
     def _samples_differ(self) -> Self:
@@ -324,6 +332,64 @@ class DistilState(StrEnum):
         return self in (DistilState.SUCCEEDED, DistilState.FAILED, DistilState.CANCELLED)
 
 
+class DistilTestOutcome(StrEnum):
+    """What the test of teacher and untuned student says about the rest of the run."""
+
+    PASSED = "passed"
+    """The teacher is clearly better, and by enough."""
+
+    STUDENT_GOOD_ENOUGH = "student_good_enough"
+    """The untuned student already passes the rules of the model line."""
+
+    TEACHER_FAILS = "teacher_fails"
+    """The teacher itself does not reach the floor. Nobody can overrule this."""
+
+    GAP_TOO_SMALL = "gap_too_small"
+    NOT_ENOUGH_CASES = "not_enough_cases"
+    """The test set is too small to see a gap of this size."""
+
+    SOME_CATEGORIES = "some_categories"
+    """Better on the whole, and clearly worse in a category that the prompts have too."""
+
+    INCOMPLETE = "incomplete"
+    """Too many cases ended in an error, so the scores say nothing."""
+
+    @property
+    def can_be_overruled(self) -> bool:
+        return self not in (
+            DistilTestOutcome.PASSED,
+            DistilTestOutcome.TEACHER_FAILS,
+            DistilTestOutcome.INCOMPLETE,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DistilOverride:
+    """A named person goes on although the test says "no", until a date. The same rules hold as
+    for a "no" of the fit check: a reason, a last day, and it stays on the record.
+
+    It counts for the same teacher and student in this model line, and only against this
+    outcome. Another "no" needs another decision."""
+
+    id: str
+    line_id: str
+    run_id: str
+    """The distillation that it was recorded for."""
+
+    teacher_id: str
+    student_id: str
+    overrules: DistilTestOutcome
+    approver: str
+    kind: OverrideReason
+    reason: str
+    created_at: datetime
+    ends_on: date
+    """The last day on which it counts, in UTC."""
+
+    closed_at: datetime | None = None
+    closed_because: str | None = None
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DistilRun:
     id: str
@@ -342,6 +408,13 @@ class DistilRun:
     """The version with the answers of the teacher."""
 
     training_run_id: str | None = None
+    teacher_test_id: str | None = None
+    """The run of `evaluation` that tested the teacher."""
+
+    student_test_id: str | None = None
+    """The one that tested the student before any training."""
+
+    test_outcome: DistilTestOutcome | None = None
     created_at: datetime
     ended_at: datetime | None = None
     sample: bool = False
@@ -366,4 +439,9 @@ class Distill(Protocol):
 
     def cancel(self, run_id: str) -> DistilRun:
         """Stop the step that runs now. What was paid for stays, such as answers."""
+        ...
+
+    def overrides(self, line_id: str) -> Sequence[DistilOverride]:
+        """Who overruled the test of a teacher in this model line, ended ones too, the newest
+        first. For the evidence pack."""
         ...
