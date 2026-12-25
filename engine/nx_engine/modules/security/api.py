@@ -65,22 +65,15 @@ router.include_router(log_export_routes.router)
 router.include_router(retention_routes.router)
 
 
-_NOT_IN_THE_TABLE = {
-    EgressPurpose.DOCUMENT_READING,
-    EgressPurpose.IDENTITY_PROVIDER,
-    EgressPurpose.KEY_SERVICE,
-    EgressPurpose.TEAM_SERVER,
-    EgressPurpose.TICKETS,
-    EgressPurpose.VAULT,
-}
+_NOT_IN_THE_TABLE = {EgressPurpose.KEY_SERVICE}
 ShownPurpose = Annotated[
     EgressPurpose,
     WithJsonSchema(
         {"type": "string", "enum": [it for it in EgressPurpose if it not in _NOT_IN_THE_TABLE]}
     ),
 ]
-"""Leaves some out of the description until the table of dev39 in
-`features/desktop/connection/steps.ts` knows them (asked on #3). The answers have them already."""
+"""Leaves a new purpose out of the description until the table of dev39 in
+`features/desktop/connection/steps.ts` knows it (asked on #3). The answers have it already."""
 
 
 def _service() -> SecurityService:
