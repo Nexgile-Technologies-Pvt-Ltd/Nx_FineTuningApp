@@ -502,6 +502,18 @@ def test_the_command_gives_the_same_information(
     assert "Backups" in text
 
 
+def test_two_screens_ask_at_the_same_time(
+    client: TestClient, settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    threads = [threading.Thread(target=console().watch.ask) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert "not written down" not in caplog.text
+    assert command.written_down(state_file(settings.data_dir), utc_now(), is_server=True)[1]
+
+
 def test_the_command_says_that_the_engine_stands_still(
     client: TestClient, settings: Settings
 ) -> None:

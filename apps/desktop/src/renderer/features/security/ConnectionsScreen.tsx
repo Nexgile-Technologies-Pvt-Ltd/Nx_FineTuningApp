@@ -27,7 +27,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { useRights } from './rights';
+import { useMe } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import {
   type Address,
@@ -60,10 +60,10 @@ export function ConnectionsScreen() {
   // Everything here belongs together: a new permission changes what the lists show.
   const [version, setVersion] = useState(0);
   const reload = () => setVersion((old) => old + 1);
-  const can = useRights();
-  const mayChange = can('manage', null);
+  const me = useMe();
+  const mayChange = me.can('manage', null);
   return (
-    <SecurityFrame active="/security/connections" can={can}>
+    <SecurityFrame active="/security/connections" me={me}>
       <p>
         The app connects only to addresses that you allowed, each for one purpose. It notes the
         address, the size and the time, and never what was sent.

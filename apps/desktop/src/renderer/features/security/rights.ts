@@ -12,14 +12,20 @@ export type Right = Schemas['Right'];
 /** `null` as the project stands for what all projects share. */
 export type Can = (right: Right, projectId: string | null) => boolean;
 
-export function useRights(): Can {
+export interface Me {
+  can: Can;
+  /** False in the desktop app, which has one user and no login. */
+  peopleSignIn: boolean;
+}
+
+export function useMe(): Me {
   const state = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/security/my-rights', { signal })),
     [],
   );
   const mine = state.status === 'ready' ? state.data : null;
   const unknown = state.status === 'error' || state.status === 'stopped';
-  return useCallback<Can>(
+  const can = useCallback<Can>(
     (right, projectId) => {
       // When nobody knows, the button stays, and the engine says why it refuses.
       if (!mine) return unknown;
@@ -29,4 +35,5 @@ export function useRights(): Can {
     },
     [mine, unknown],
   );
+  return { can, peopleSignIn: mine?.people_sign_in ?? false };
 }

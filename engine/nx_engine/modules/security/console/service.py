@@ -77,6 +77,7 @@ class Console:
         self.gpus = Gpus()
         self.started_at = utc_now()
         self._start = threading.Lock()
+        self._write = threading.Lock()
         self.watch = Watch(all_checks(_security, self.gpus), tell=_tell, after=self.write_down)
 
     # -- what there is to see ---------------------------------------------------- #
@@ -107,8 +108,9 @@ class Console:
         """For the command, which also works when nobody can reach or open the console."""
         file = state_file(host.packs_dir().parent)
         part = file.with_suffix(".part")
-        part.write_text(self.state().model_dump_json(), "utf-8")
-        disks.replace(part, file)
+        with self._write:  # two screens may ask at the same time
+            part.write_text(self.state().model_dump_json(), "utf-8")
+            disks.replace(part, file)
 
     def backups(self) -> ConsoleBackups:
         if host.current().is_server:

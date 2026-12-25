@@ -22,7 +22,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { useRights } from './rights';
+import { useMe } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import { actionWords, CATEGORIES, type Category, detailWords, type Entry, RESULTS } from './words';
 
@@ -60,7 +60,7 @@ export function ActivityScreen() {
   const [check, setCheck] = useState<Check | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
 
-  const can = useRights();
+  const me = useMe();
 
   const filter = {
     ...(text.trim() && { text: text.trim() }),
@@ -108,10 +108,10 @@ export function ActivityScreen() {
   return (
     <SecurityFrame
       active="/security"
-      can={can}
+      me={me}
       actions={
         <>
-          {can('look', null) && (
+          {me.can('look', null) && (
             <Button icon="check" busy={busy === 'check'} onClick={() => run('check')}>
               Check the log
             </Button>

@@ -24,7 +24,7 @@ import {
 } from '@nexgile/ui';
 import { type ReactNode, useEffect, useState } from 'react';
 import { engine } from '../../app/engine';
-import { useRights } from './rights';
+import { useMe } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import { actionWords, RESULTS } from './words';
 
@@ -35,6 +35,7 @@ type Done = Schemas['ConsoleEntry'];
 type LongAction = Schemas['ConsoleJob']['action'];
 
 const POLL_SECONDS = 15;
+const POLL_SECONDS_WHILE_IT_RUNS = 3;
 export const COMMAND = 'python -m nx_engine.modules.security.console.command';
 
 const STATES: Record<NonNullable<Part['state']>, { tone: Tone; words: string }> = {
@@ -59,18 +60,20 @@ const LONG: Record<LongAction, { title: string; explains: string }> = {
 };
 
 export function ConsoleScreen() {
-  const can = useRights();
+  const me = useMe();
   const state = useRequest(
     (signal) => unwrap(engine.GET('/api/v1/security/console', { signal })),
     [],
   );
   const { reload } = state;
+  const isRunning = state.status === 'ready' && state.data.running.length > 0;
   useEffect(() => {
-    const timer = setInterval(reload, POLL_SECONDS * 1000);
+    const seconds = isRunning ? POLL_SECONDS_WHILE_IT_RUNS : POLL_SECONDS;
+    const timer = setInterval(reload, seconds * 1000);
     return () => clearInterval(timer);
-  }, [reload]);
+  }, [reload, isRunning]);
   return (
-    <SecurityFrame active="/security/console" can={can}>
+    <SecurityFrame active="/security/console" me={me}>
       <Load state={state} loadingLabel="Asking all parts of the app">
         {(view) => (
           <>
@@ -403,13 +406,20 @@ function Actions({ view, onDone }: { view: Console; onDone: () => void }) {
   );
 }
 
+const DONE: Record<string, string> = {
+  'security.console_parts_asked': 'Asked all parts',
+  'security.console_log_check': LONG.check_log.title,
+  'security.console_backup_test': LONG.test_backup.title,
+  'security.console_everybody_signed_out': 'Signed everybody out',
+};
+
 const DONE_COLUMNS: Array<Column<Done & { index: number }>> = [
   { id: 'at', header: 'Time', cell: (row) => formatDateTime(row.at), minWidth: 11 },
   { id: 'by', header: 'Who', cell: (row) => row.by, minWidth: 9 },
   {
     id: 'action',
     header: 'What',
-    cell: (row) => actionWords(row.action).replace(/^Console /, ''),
+    cell: (row) => DONE[row.action] ?? actionWords(row.action),
     minWidth: 14,
     grow: 2,
   },

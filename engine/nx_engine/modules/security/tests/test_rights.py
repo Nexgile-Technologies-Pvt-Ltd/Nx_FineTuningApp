@@ -229,6 +229,7 @@ def test_the_app_learns_what_to_hide(server: TeamServer) -> None:
             {"project_id": CLAIMS, "rights": ["look", "read_content", "review", "build", "manage"]},
             {"project_id": PAYMENTS, "rights": ["look", "review", "manage"]},
         ],
+        "people_sign_in": True,
     }
 
 
@@ -250,7 +251,11 @@ def test_the_page_about_the_roles_is_up_to_date() -> None:
 def test_the_user_of_the_desktop_app_may_do_everything(client: TestClient) -> None:
     identity = for_workspace().identity
     mine = client.get("/api/v1/security/my-rights").json()
-    assert mine == {"everywhere": [it.value for it in Right], "projects": []}
+    assert mine == {
+        "everywhere": [it.value for it in Right],
+        "projects": [],
+        "people_sign_in": False,
+    }
     assert all(identity.can(right) and identity.can(right, CLAIMS) for right in Right)
     identity.check_not_own_work([identity.current().id])
 

@@ -90,3 +90,25 @@ export function addressWords(item: { host: string; port: number }): string {
   if (!item.host) return 'Not readable';
   return item.port === 443 || item.port === 0 ? item.host : `${item.host}:${item.port}`;
 }
+
+/** The table with all rights is in docs/roles.md. */
+export const ROLES: Record<Schemas['Role'], { title: string; explains: string }> = {
+  admin: {
+    title: 'Admin',
+    explains:
+      'Manages settings, budgets, prices and allowed models. Does not read documents or training data.',
+  },
+  builder: {
+    title: 'Builder',
+    explains: 'Connects sources, prepares data, trains and compares. Approves nothing.',
+  },
+  approver: {
+    title: 'Approver',
+    explains:
+      'Writes the rules for a release, opens the blind test set, and approves datasets, models and routing. Nobody approves their own work.',
+  },
+  viewer: {
+    title: 'Viewer',
+    explains: 'Sees dashboards, lists, logs and evidence packs, and reviews answers.',
+  },
+};

@@ -7,6 +7,7 @@ import { ActivityScreen } from './ActivityScreen';
 import { ConnectionsScreen } from './ConnectionsScreen';
 import { COMMAND, ConsoleScreen } from './ConsoleScreen';
 import { SecretsScreen } from './SecretsScreen';
+import { SignInScreen } from './SignInScreen';
 import { actionWords, addressWords } from './words';
 
 // The simulated browser has no dialogs yet.
@@ -18,7 +19,7 @@ HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
 };
 
 /** What the user of the desktop app may do. */
-const everything = { everywhere: ['look', 'manage'], projects: [] };
+const everything = { everywhere: ['look', 'manage'], projects: [], people_sign_in: false };
 
 type Answer = [status: number, body: unknown];
 
@@ -349,4 +350,101 @@ it('names the command when the console does not answer', async () => {
   playEngine({ 'GET /console': () => [503, problem] });
   open(<ConsoleScreen />);
   await screen.findByText(COMMAND);
+});
+
+// -- the login --------------------------------------------------------------------------------- //
+
+const onServer: Answer = [200, { ...everything, people_sign_in: true }];
+const empty = {
+  address: null,
+  answer_addresses: [],
+  limits: { longest_minutes: 480, idle_minutes: 60 },
+  setup_is_open: true,
+  providers: [],
+  role_rules: [],
+};
+const PROVIDER = '01900000-0000-7000-8000-00000000000a';
+const provider = {
+  id: PROVIDER,
+  kind: 'saml',
+  name: 'Made-up AD FS',
+  address: 'https://login.example.com/adfs',
+  client_id: null,
+  groups_from: 'groups',
+  certificates: [{ fingerprint: 'ab:cd', ends_at: at(-86_400) }],
+  ends_soon_at: at(-86_400),
+};
+const ready = {
+  ...empty,
+  address: 'https://nx.example.com',
+  answer_addresses: ['https://nx.example.com/oidc', 'https://nx.example.com/saml'],
+  providers: [provider],
+};
+
+it('leads through the first setup, one step after the other', async () => {
+  const request = playEngine({
+    'GET /my-rights': () => onServer,
+    'GET /identity': () => [200, empty],
+    'PUT /identity/address': () => [200, { address: 'https://nx.example.com' }],
+  });
+  open(<SignInScreen />);
+  await screen.findByText(/nobody has signed in as an admin yet/);
+  expect(screen.getAllByText('To do')).toHaveLength(4);
+  const add = screen.getByRole('button', { name: 'Add with OIDC' });
+  expect(add.getAttribute('aria-disabled')).toBe('true');
+
+  const address = screen.getByLabelText('Address');
+  fireEvent.change(address, { target: { value: 'http://nx.example.com' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save the address' }));
+  await screen.findByText(/Enter an address such as https/);
+  fireEvent.change(address, { target: { value: 'https://nx.example.com' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save the address' }));
+  await waitFor(() => expect(request.mock.calls.some(([one]) => one.method === 'PUT')).toBe(true));
+});
+
+it('gives a role to a group, for all projects unless somebody chooses one', async () => {
+  const sent: unknown[] = [];
+  playEngine({
+    'GET /my-rights': () => onServer,
+    'GET /identity': () => [200, ready],
+    'POST /identity/role-rules': (body) => {
+      sent.push(JSON.parse(body ?? ''));
+      return [201, { ...JSON.parse(body ?? ''), id: PROVIDER }];
+    },
+  });
+  open(<SignInScreen />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Give a role to a group' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('Group'), { target: { value: ' nx-admins ' } });
+  fireEvent.change(dialog.getByLabelText('Role'), { target: { value: 'admin' } });
+  dialog.getByText(/Does not read documents or training data/);
+  fireEvent.click(dialog.getByRole('button', { name: 'Give the role' }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toEqual({
+    provider_id: PROVIDER,
+    group: 'nx-admins',
+    role: 'admin',
+    project_id: null,
+  });
+});
+
+it('warns before a certificate ends, and never removes the only one', async () => {
+  playEngine({ 'GET /my-rights': () => onServer, 'GET /identity': () => [200, ready] });
+  open(<SignInScreen />);
+  await screen.findByText(/The login stops on .*Add the next one/);
+  fireEvent.click(screen.getByRole('button', { name: 'Certificates' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  const remove = dialog.getByRole('button', { name: 'Remove' });
+  expect(remove.getAttribute('aria-disabled')).toBe('true');
+});
+
+it('shows the sign-in only where people sign in', async () => {
+  playEngine({ 'GET /console': () => [200, health] });
+  open(<ConsoleScreen />);
+  await screen.findByRole('tab', { name: 'Passwords and keys' });
+  expect(screen.queryByRole('tab', { name: 'Sign-in' })).toBeNull();
+  cleanup();
+  playEngine({ 'GET /my-rights': () => onServer, 'GET /console': () => [200, health] });
+  open(<ConsoleScreen />);
+  await screen.findByRole('tab', { name: 'Sign-in' });
 });

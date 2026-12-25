@@ -287,6 +287,8 @@ class MyRights(ContractModel):
     everywhere: list[Right]
     """For every project, and for what all projects share."""
     projects: list[ProjectRights]
+    people_sign_in: bool
+    """False in the desktop app, and on a server that has one token for all."""
 
 
 class RightView(ContractModel):
@@ -312,6 +314,7 @@ def get_my_rights() -> MyRights:
     return MyRights(
         everywhere=everywhere,
         projects=[ProjectRights(project_id=it, rights=rights) for it, rights in projects.items()],
+        people_sign_in=who.on_server(),
     )
 
 
