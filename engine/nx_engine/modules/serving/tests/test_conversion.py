@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import shutil
 import sys
 import threading
@@ -162,6 +163,15 @@ def test_an_adapter_is_converted_for_its_base(setup: Setup) -> None:
     assert "--base" in setup.calls()[0]
     with pytest.raises(NotTrustedError, match="changed after its training"):
         setup.converter.adapter(adapter(digest="1" * 64), setup.source)
+
+
+def test_a_changed_adapter_with_its_old_date_is_made_again(setup: Setup) -> None:
+    first = setup.converter.adapter(adapter(), setup.source)
+    right, state = first.path.read_bytes(), first.path.stat()
+    first.path.write_bytes(right[:-1] + b"?")
+    os.utime(first.path, ns=(state.st_atime_ns, state.st_mtime_ns))
+    again = setup.converter.adapter(adapter(), setup.source)
+    assert again.path.read_bytes() == right
 
 
 def test_rslora_gets_the_scale_that_peft_uses() -> None:

@@ -138,6 +138,8 @@ class Vllm:
             write_adapter(source, config, folder / "files")
 
         self._trained[folder] = frozenset({source.digest})
+        # A date can be set by anybody. An adapter is small, so it is written every time.
+        self._checked.pop(folder, None)
         place = self._place(folder, fill) / "files"
         return LoadedAdapter(source.digest, place, _size(place), rank)
 
