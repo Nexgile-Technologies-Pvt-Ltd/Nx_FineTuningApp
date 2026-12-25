@@ -610,7 +610,7 @@ class FakeDatasets:
             ),
         )
 
-    def require_trainable(self, version_id: str) -> DatasetVersion:
+    def require_trainable(self, version_id: str, *, ask: bool = True) -> DatasetVersion:
         """Unlike the real module, it does not refuse pairs that cannot teach anything. For those,
         look at `preference_report`."""
         version = self.get_version(version_id)

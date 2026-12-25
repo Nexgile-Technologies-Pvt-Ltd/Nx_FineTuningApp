@@ -645,13 +645,14 @@ class Datasets(Protocol):
         """What the preference rows of a version can teach. All counts are 0 without any."""
         ...
 
-    def require_trainable(self, version_id: str) -> DatasetVersion:
+    def require_trainable(self, version_id: str, *, ask: bool = True) -> DatasetVersion:
         """Return the version when training may start on it.
 
         Raises `VersionNotReadyError` for a draft, and `OverlapOpenError` while the version
         overlaps with the test data and nobody gave a reason to keep that. A version with
         nothing but preference rows is refused with the `problem` of its report. Where the project
-        wants a decision before a dataset is used, `Gates.require` raises `GateOpenError`.
+        wants a decision before a dataset is used, `Gates.require` raises `GateOpenError`. With
+        `ask=False`, for a list to choose from, nobody is asked and that error does not come.
         Call it outside of your own `db.session()`, and right before a run starts, because a
         test set can change after a version was frozen.
         """

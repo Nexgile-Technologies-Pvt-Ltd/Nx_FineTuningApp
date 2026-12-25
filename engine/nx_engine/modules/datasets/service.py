@@ -1578,11 +1578,58 @@ class DatasetsService:
     def forget_test_set(self, test_set_id: str) -> None:
         self.overlaps.forget_test_set(test_set_id)
 
-    def require_trainable(self, version_id: str) -> DatasetVersion:
+    def require_trainable(self, version_id: str, *, ask: bool = True) -> DatasetVersion:
         version = self.overlaps.require_trainable(version_id)
         self.preferences.require_enough(version)
-        self._gates().require(self._question(version))
+        if ask:
+            self._gates().require(self._question(version))
         return version
+
+    def require_teacher(
+        self, version_id: str, model_id: str, purpose: Purpose, work: str, steps: int | None = None
+    ) -> None:
+        """Ask a person before a model writes or scores training data (REG-4). A yes holds for the
+        project and for the terms of today, so the next run with this model starts at once."""
+        version = self.get_version(version_id)
+        terms = self.catalogue.licence_check(
+            model_id,
+            purpose,
+            project_id=version.project_id,
+            line_id=version.line_id,
+            only_look=True,
+        )
+        name = f"“{version.dataset_name}”, version {version.number}"
+        self._gates().require(
+            GateRequest(
+                kind=GateKind.TEACHER,
+                project_id=version.project_id,
+                title=f"Let {model_id} write training data"
+                if purpose is Purpose.TEACHER
+                else f"Let {model_id} judge training data",
+                subjects=(
+                    GateSubject(
+                        type="model",
+                        id=model_id,
+                        name=model_id,
+                        version=f"{purpose.value}, terms {terms.terms_version or 'unknown'}",
+                    ),
+                ),
+                evidence=(
+                    GateEvidence(
+                        label="Licence",
+                        value=terms.reason,
+                        is_ok=terms.allowed,
+                        screen_path=f"/catalogue/models/{model_id}",
+                    ),
+                    GateEvidence(label="First work", value=f"{work}, for {name}"),
+                    GateEvidence(
+                        label="Steps of this work",
+                        value="Not known yet" if steps is None else f"{steps:,}",
+                    ),
+                ),
+                screen_path=f"/datasets/versions/{version_id}",
+            )
+        )
 
     def _question(self, version: DatasetVersion) -> GateRequest:
         """What a person sees before a version may be used for training (REG-4)."""

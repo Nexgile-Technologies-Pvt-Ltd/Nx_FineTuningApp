@@ -552,6 +552,8 @@ def test_a_version_waits_for_a_decision_before_it_is_trained_on(world: World) ->
     draft = service.create_draft(project_id=PROJECT, line_id=LINE, name="Claims").id
     service.add_rows(draft, [chat("Who files a claim?")])
     first = world.freeze(draft)
+    assert service.require_trainable(first.id, ask=False) == first
+    assert not world.gates.list_gates().items, "a list to choose from asks nobody"
     with pytest.raises(GateOpenError):
         service.require_trainable(first.id)
     (gate,) = world.gates.list_gates().items
