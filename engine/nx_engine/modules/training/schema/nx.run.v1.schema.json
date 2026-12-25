@@ -194,6 +194,35 @@
       "title": "Scheduler",
       "type": "string"
     },
+    "ScriptRef": {
+      "additionalProperties": false,
+      "description": "A custom training script (TRN-16): the package that runs instead of the worker's own\ntraining loop, on the same GPUs and with the same limits and records.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "gpus": {
+          "default": 1,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Gpus",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "ScriptRef",
+      "type": "object"
+    },
     "Settings": {
       "additionalProperties": false,
       "description": "The settings of one stage. docs/decisions/E14.6.md gives the source of each default.",
@@ -506,6 +535,17 @@
     },
     "target": {
       "$ref": "#/$defs/Target"
+    },
+    "script": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScriptRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

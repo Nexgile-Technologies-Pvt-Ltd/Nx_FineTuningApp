@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from nx_engine.contracts.security import WorkspaceFiles
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
+    SCRIPT_WORK,
     CheckpointState,
     CheckpointVersionError,
     RunFolder,
@@ -41,7 +42,9 @@ CHECKPOINT_SCHEMA = "nx.checkpoint/v1"
 
 def parts_of(folder: RunFolder) -> tuple[Path, ...]:
     """What a worker leaves that holds the customer's documents or was trained on them."""
-    return folder.data, folder.checkpoints, folder.adapter, folder.path / START
+    # What a custom script wrote: its checkpoints and its output.
+    work = folder.path / SCRIPT_WORK
+    return folder.data, folder.checkpoints, folder.adapter, folder.path / START, work
 
 
 def lock_run(files: WorkspaceFiles, folder: RunFolder) -> None:

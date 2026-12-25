@@ -159,3 +159,41 @@ class TrialRow(Base):
     used_seconds: Mapped[int] = mapped_column(default=0)
     has_files: Mapped[bool] = mapped_column(default=True)
     """False when its checkpoints were deleted, because others were better."""
+
+
+class ScriptRow(Base):
+    """A custom training script of a project (TRN-16). Its files are in the folder of the
+    scripts, by digest."""
+
+    __tablename__ = "training_scripts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    digest: Mapped[str]
+    entry: Mapped[str]
+    gpus: Mapped[int]
+    silence_minutes: Mapped[int]
+    wheels: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    """Name and version of each dependency."""
+    holes: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    """Known security holes of the dependencies, when they were checked."""
+    checked_at: Mapped[datetime | None] = mapped_column(default=None)
+    """None when the holes could not be checked."""
+    check_problem: Mapped[str | None] = mapped_column(default=None)
+    added_by: Mapped[str]
+    added_at: Mapped[datetime]
+
+
+class ScriptRuleRow(Base):
+    """The admin's rule for custom scripts, one for the workspace."""
+
+    __tablename__ = "training_script_rules"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    allowed: Mapped[bool]
+    max_gpus: Mapped[int]
+    block_from: Mapped[str]
+    block_unchecked: Mapped[bool]
+    changed_by: Mapped[str]
+    changed_at: Mapped[datetime]

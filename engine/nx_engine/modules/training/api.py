@@ -31,7 +31,7 @@ from nx_engine.contracts.training import (
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
-from . import api_search
+from . import api_scripts, api_search
 from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices, Wish
 from .compare import CandidateResult, common_cause, result_of
@@ -44,6 +44,7 @@ from .service import changes_of, service
 
 router = APIRouter()
 router.include_router(api_search.router)
+router.include_router(api_scripts.router)
 
 EVENTS_AT_ONCE = 5000
 
@@ -99,6 +100,9 @@ class RunView(ContractModel):
     """Of the fit check that allowed the start, for VIS-8."""
     version_id: str | None = None
     """The model version that the registry made from this run, once there is one."""
+    custom: bool = False
+    """A custom training script trained it (TRN-16)."""
+    script_name: str | None = None
     created_at: UtcDatetime
     started_at: UtcDatetime | None
     ended_at: UtcDatetime | None
@@ -613,6 +617,8 @@ def _run_view(row: RunRow) -> RunView:
         estimate_id=row.estimate_id,
         verdict_id=row.verdict_id,
         version_id=service().version_of(row),
+        custom=spec.script is not None,
+        script_name=spec.script.name if spec.script else None,
         created_at=row.created_at,
         started_at=row.started_at,
         ended_at=row.ended_at,

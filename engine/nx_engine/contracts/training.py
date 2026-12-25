@@ -393,6 +393,17 @@ class StartFrom(_Choices):
     adapter_digest: Digest
 
 
+class ScriptRef(_Choices):
+    """A custom training script (TRN-16): the package that runs instead of the worker's own
+    training loop, on the same GPUs and with the same limits and records."""
+
+    name: Text
+    digest: Digest
+    """Of the package file, as it was checked. The run folder holds its unpacked files."""
+    gpus: Annotated[StrictInt, Field(ge=1, le=8)] = 1
+    """How many GPUs it may use. A script that uses another one is stopped."""
+
+
 class Precision(_Choices):
     weights_bits: Literal[16, 8, 4] = 16
     """8 and 4 need bitsandbytes on NVIDIA, or a quantised MLX model on a Mac."""
@@ -449,6 +460,10 @@ class RunSpec(_Choices):
     checkpoints: Checkpoints = Checkpoints()
     seed: Annotated[StrictInt, Field(ge=0, le=2**32 - 1)] = 42
     target: Target
+    script: ScriptRef | None = None
+    """A custom training script trains instead of the worker's own loop (TRN-16). The stages
+    still name the data, and their settings are hints for the script. Left out of the file
+    when there is none, so that the file and the digest of every other run stay as they were."""
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, validate_default=True, populate_by_name=True
@@ -486,6 +501,15 @@ class RunSpec(_Choices):
                     "frozen copy of itself, and with adapter.type 'none' that would be a second "
                     "whole model. Train an adapter, or use the method 'orpo'"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _a_script_has_one_stage(self) -> Self:
+        if self.script is not None and len(self.stages) != 1:
+            raise ValueError(
+                "stages must hold one stage when a script trains the model, because the script "
+                "makes one result"
+            )
         return self
 
     @property
@@ -643,8 +667,11 @@ def load_run_file(source: str | bytes | Path) -> RunSpec:
 def dump_run_file(spec: RunSpec) -> str:
     """The one way to write a run file. Every field is written, with its value of today, so
     that a later change of a default does not change an old run."""
+    data = spec.model_dump(mode="json", by_alias=True)
+    if data["script"] is None:
+        del data["script"]
     return yaml.safe_dump(
-        spec.model_dump(mode="json", by_alias=True),
+        data,
         sort_keys=False,
         allow_unicode=True,
         default_flow_style=False,
@@ -674,6 +701,11 @@ class RunFolder:
     record.json     what happened, for TRN-9                        written by the worker
     checkpoints/    to resume from                                  written by the worker
     adapter/        the result of each stage, as stage-0, stage-1   written by the worker
+
+    With a custom script (TRN-16):
+    script/         the unpacked package, read only                 written by the engine
+    script_env/     its wheels, unpacked                            written by the worker
+    script_work/    the only folder that the script may write       written by the script
     """
 
     def __init__(self, path: Path) -> None:
@@ -1420,6 +1452,8 @@ class RunRecord(_Report):
     """The stages that have a result, each with the reason why it ended."""
     adapter: AdapterResult | None = None
     sample: bool = False
+    custom: bool = False
+    """A custom training script trained it (TRN-16), not the worker's own loop."""
 
     model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
 
@@ -1538,3 +1572,185 @@ class Training(Protocol):
     def resume(self, run_id: str) -> Run: ...
 
     def cancel(self, run_id: str) -> Run: ...
+
+
+# --------------------------------------------------------------------------------------
+# 7. Custom training scripts (TRN-16)
+# --------------------------------------------------------------------------------------
+
+SCRIPT_SCHEMA = "nx.script/v1"
+SCRIPT_MANIFEST = "nx_script.toml"
+"""At the top of the package. It names the script, its entry point and its dependencies."""
+SCRIPT_FOLDER = "script"
+"""In the run folder: the unpacked package, which the worker only reads."""
+SCRIPT_WORK = "script_work"
+"""In the run folder: the only folder that the script may write."""
+MAX_SCRIPT_FILES = 2000
+MAX_SCRIPT_BYTES = 8 * 1024**3
+"""Unpacked. Dependencies come as wheels in the package, because the script has no network."""
+_WHEEL = re.compile(
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._]*)-(?P<version>[^-]+)(-[^-]+)?-[^-]+-[^-]+-[^-]+\.whl$"
+)
+
+
+def package_name(name: str) -> str:
+    """As PyPI compares names (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+class ScriptError(TrainingError):
+    """The package of a custom script cannot be used."""
+
+    code = "training.script_invalid"
+    status = 422
+    next_step = "Correct the package, then add it again."
+
+
+class ScriptWheel(_Report):
+    """One dependency, as a wheel inside the package."""
+
+    name: Text
+    version: Text
+    file: RelativePath
+    sha256: Digest
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ScriptManifest(_Report):
+    """`nx_script.toml`. Example:
+
+    ```toml
+    schema = "nx.script/v1"
+    name = "Sample trainer"
+    entry = "train.py"
+    gpus = 1
+    silence_minutes = 15
+
+    [[wheels]]
+    name = "einops"
+    version = "0.8.1"
+    file = "wheels/einops-0.8.1-py3-none-any.whl"
+    sha256 = "sha256:..."
+    ```
+
+    The script runs with the Python and the libraries of the worker (PyTorch, Transformers,
+    PEFT, safetensors), and the wheels on top of them."""
+
+    schema_: Literal["nx.script/v1"] = Field(default="nx.script/v1", alias="schema")
+    name: Text
+    entry: RelativePath
+    """A Python file in the package. It runs as `__main__`."""
+    gpus: Annotated[StrictInt, Field(ge=1, le=8)] = 1
+    silence_minutes: Annotated[StrictInt, Field(ge=1, le=240)] = 15
+    """A script that reports nothing for this long is ended (proposed)."""
+    wheels: Annotated[tuple[ScriptWheel, ...], Field(max_length=200)] = ()
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+
+def read_manifest(folder: Path) -> ScriptManifest:
+    """Raises `ScriptError` with the name of each wrong field."""
+    import tomllib
+
+    path = folder / SCRIPT_MANIFEST
+    if not path.is_file() or path.is_symlink():
+        raise ScriptError(f"The package has no {SCRIPT_MANIFEST} at its top.")
+    try:
+        data = tomllib.loads(path.read_text("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ScriptError(f"{SCRIPT_MANIFEST} cannot be read: {str(error)[:200]}") from None
+    if data.get("schema", SCRIPT_SCHEMA) != SCRIPT_SCHEMA:
+        raise ScriptError(
+            f"{SCRIPT_MANIFEST} was written for {str(data.get('schema'))[:40]}, and this version "
+            f"of the app reads {SCRIPT_SCHEMA}.",
+            next_step="Update the app, or write the package for this version.",
+        )
+    try:
+        return ScriptManifest.model_validate(data)
+    except ValidationError as error:
+        said = "; ".join(str(problem) for problem in field_problems(error))
+        raise ScriptError(f"{SCRIPT_MANIFEST} has wrong fields: {said}.") from None
+
+
+def check_package(folder: Path) -> ScriptManifest:
+    """Every file that the manifest names is there, unchanged, and nothing links outside."""
+    manifest = read_manifest(folder)
+    for path in folder.rglob("*"):
+        if path.is_symlink():
+            raise ScriptError(
+                f"{path.relative_to(folder).as_posix()} is a link. A package holds files only."
+            )
+    entry = folder / manifest.entry
+    if not manifest.entry.endswith(".py") or not entry.is_file():
+        raise ScriptError(f"The entry point {manifest.entry} is not a Python file of the package.")
+    seen = set()
+    for wheel in manifest.wheels:
+        name = package_name(wheel.name)
+        if name in seen:
+            raise ScriptError(f"{wheel.name} is named twice.")
+        seen.add(name)
+        found = _WHEEL.match(PurePosixPath(wheel.file).name)
+        if found is None or not (folder / wheel.file).is_file():
+            raise ScriptError(f"{wheel.file} is not a wheel in the package.")
+        if (package_name(found["name"]), found["version"]) != (name, wheel.version):
+            raise ScriptError(
+                f"{wheel.file} is not {wheel.name} {wheel.version}, as {SCRIPT_MANIFEST} says."
+            )
+        if file_digest(folder / wheel.file) != wheel.sha256:
+            raise ScriptError(f"{wheel.file} is not the file that {SCRIPT_MANIFEST} names.")
+    return manifest
+
+
+def package_digest(folder: Path) -> str:
+    """One value for the whole unpacked package: every file by its path and its content. The
+    worker compares it with `ScriptRef.digest` before it runs anything."""
+    lines = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            lines.append(f"{path.relative_to(folder).as_posix()}\t{file_digest(path)}\n")
+    return "sha256:" + hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
+def unpack_package(archive: Path, target: Path) -> ScriptManifest:
+    """Unpacks a package (a zip file) into the empty folder `target`, and checks it. A name
+    outside the folder, a link, too many files or too many bytes are refused before anything
+    is written."""
+    import stat
+    import zipfile
+
+    try:
+        package = zipfile.ZipFile(archive)
+    except (zipfile.BadZipFile, OSError):
+        raise ScriptError("The package is not a zip file.") from None
+    with package:
+        members = package.infolist()
+        if len(members) > MAX_SCRIPT_FILES:
+            raise ScriptError(f"The package has more than {MAX_SCRIPT_FILES} files.")
+        if sum(member.file_size for member in members) > MAX_SCRIPT_BYTES:
+            raise ScriptError(
+                f"The package is larger than {MAX_SCRIPT_BYTES // 1024**3} GB unpacked."
+            )
+        for member in members:
+            name = member.filename
+            if _ABSOLUTE.match(name) or "\\" in name or ".." in name.split("/") or ":" in name:
+                raise ScriptError(f"{name[:200]} would be written outside the package.")
+            if stat.S_ISLNK(member.external_attr >> 16):
+                raise ScriptError(f"{name[:200]} is a link. A package holds files only.")
+        target.mkdir(parents=True, exist_ok=True)
+        written = 0
+        for member in members:
+            path = target / member.filename
+            if member.is_dir():
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with package.open(member) as source, path.open("wb") as out:
+                while part := source.read(1024 * 1024):
+                    written += len(part)
+                    if written > MAX_SCRIPT_BYTES:  # the sizes in the zip can lie
+                        raise ScriptError(
+                            f"The package is larger than {MAX_SCRIPT_BYTES // 1024**3} GB unpacked."
+                        )
+                    out.write(part)
+    return check_package(target)

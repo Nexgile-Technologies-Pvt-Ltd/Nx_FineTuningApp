@@ -68,8 +68,26 @@ def test_a_file_survives_the_round_trip_byte_for_byte() -> None:
 def test_the_file_holds_every_setting_and_not_only_the_chosen_ones() -> None:
     # Otherwise a later change of a default would change an old run.
     written = yaml.safe_load(dump_run_file(parse_run_spec(choices())))
-    assert set(written) == {"schema", *(set(RunSpec.model_fields) - {"schema_"})}
+    # `script` is written only for a custom script (TRN-16), so older files keep their digest.
+    assert set(written) == {"schema", *(set(RunSpec.model_fields) - {"schema_", "script"})}
     assert set(written["stages"][0]["settings"]) == set(contract.Settings.model_fields)
+
+
+def test_a_custom_script_is_kept_in_the_file_and_changes_the_digest() -> None:
+    plain = parse_run_spec(choices())
+    data = choices()
+    data["script"] = {"name": "Sample trainer", "digest": "sha256:" + "a" * 64, "gpus": 2}
+    custom = parse_run_spec(data)
+    assert custom.script is not None and custom.script.gpus == 2
+    assert load_run_file(dump_run_file(custom)).script == custom.script
+    assert custom.digest != plain.digest
+    assert "script" not in yaml.safe_load(dump_run_file(plain))
+
+
+def test_a_script_may_not_ask_for_more_than_eight_gpus() -> None:
+    data = choices()
+    data["script"] = {"name": "Big", "digest": "sha256:" + "a" * 64, "gpus": 9}
+    assert set(problems(data)) == {"script.gpus"}
 
 
 def test_layout_and_comments_do_not_change_the_digest() -> None:

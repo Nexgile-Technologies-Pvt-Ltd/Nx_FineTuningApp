@@ -207,6 +207,8 @@ function run(values: Partial<Run> = {}): Run {
     estimate_id: null,
     verdict_id: null,
     version_id: null,
+    custom: false,
+    script_name: null,
     created_at: '2026-12-25T09:00:00Z',
     started_at: '2026-12-25T09:00:01Z',
     ended_at: null,

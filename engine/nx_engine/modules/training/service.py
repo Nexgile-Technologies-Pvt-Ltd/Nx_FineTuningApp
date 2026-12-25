@@ -110,6 +110,7 @@ from .plan import (
 )
 from .prepare import check_dataset, prepare_run_folder
 from .rules import require_confirmed, unusual
+from .scripts import Scripts
 from .searches import Searches
 from .starts import FOLDER as START_FOLDER
 from .starts import StartAdapter, bring, check_start, find, finished_adapters
@@ -178,6 +179,7 @@ class TrainingService:
         self._downloads = Downloads()
         self._gpus: dict[str, tuple[float, Gpu | None]] = {}
         self.searches = Searches(self)
+        self.scripts = Scripts(folder)
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -305,6 +307,8 @@ class TrainingService:
 
         target_id = run_spec.target.id or LOCAL_TARGET_ID
         ask(lambda: self.check_line(project_id, line_id))
+        if run_spec.script is not None:
+            ask(lambda: self.scripts.require_runnable(run_spec, project_id))
         ask(lambda: self._may_use(run_spec, project_id, line_id))
         entry: list[ModelEntry] = []
         if not ask(lambda: entry.append(self._catalogue.get_model(run_spec.base_model.id))):
@@ -502,6 +506,13 @@ class TrainingService:
         the run file, such as `stages[0].settings.epochs`, to their new values."""
         row = self.row(run_id)
         old = load_run_file(row.run_file)
+        if old.script is not None:
+            raise TrainingError(
+                "A run of a custom script cannot be forked, because its checkpoints belong to "
+                "the script.",
+                code="training.script_run_cannot_fork",
+                next_step="Resume the run, or start a new one with changed settings.",
+            )
         if stage >= len(old.stages):
             raise TrainingError(f"This run has no stage {stage + 1}.")
         source = checkpoint_folder(self.folder(run_id), stage, step)
@@ -660,6 +671,8 @@ class TrainingService:
         spec = load_run_file(row.run_file)
         try:
             self._check_licence(row, spec)
+            if spec.script is not None:
+                self.scripts.require_runnable(spec, row.project_id)
             entry = self._catalogue.get_model(spec.base_model.id)
             check_target(spec, entry, None)
             if spec.start_from:
@@ -722,6 +735,8 @@ class TrainingService:
             if begin
             else None
         )
+        if spec.script is not None:
+            self.scripts.bring(spec, folder)
         inputs = prepare_run_folder(
             folder,
             spec,

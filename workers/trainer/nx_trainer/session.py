@@ -283,9 +283,11 @@ def run_worker(
     make_backend: Callable[[], Backend],
     *,
     clock: Callable[[], float] = time.monotonic,
+    make_script_backend: Callable[[RunSpec], Backend] | None = None,
 ) -> int:
     """Runs until the end, and always leaves an `end` event and a record, unless the process
-    is killed."""
+    is killed. A run file with a custom script (TRN-16) gets `make_script_backend` instead of
+    `make_backend`, which tests replace."""
     folder = RunFolder(run_dir)
     before = EventReader(folder.events).read()
     writer = EventWriter(
@@ -302,7 +304,10 @@ def run_worker(
         writer.mark_sample(inputs.sample)
         deadline = Deadline(writer, inputs.max_seconds)
         old_record = read_record(folder)
-        backend = make_backend()
+        if spec.script is not None:
+            backend = (make_script_backend or _script_backend)(spec)
+        else:
+            backend = make_backend()
         devices = backend.devices()
         compute, changed = backend.choose_format(spec)
         now = environment(inputs.code_version, inputs.container_digest, devices)
@@ -394,6 +399,14 @@ def run_worker(
         EndState.CANCELLED: ExitCode.CANCELLED,
         EndState.FAILED: ExitCode.FAILED,
     }[state]
+
+
+def _script_backend(spec: RunSpec) -> Backend:
+    # Imported here, because it imports this module.
+    from nx_trainer.script.backend import ScriptBackend
+
+    assert spec.script is not None
+    return ScriptBackend(spec.script.gpus)
 
 
 def _read_folder(folder: RunFolder) -> tuple[RunSpec, RunInputs]:
@@ -492,6 +505,7 @@ def _record(
         stages=tuple(outcome for _, outcome in sorted(session.outcomes.items())),
         adapter=result.adapter if result else None,
         sample=inputs.sample,
+        custom=spec.script is not None,
     )
 
 
