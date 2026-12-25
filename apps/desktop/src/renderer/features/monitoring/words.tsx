@@ -115,7 +115,6 @@ const ALERT: Record<Alert['kind'], string> = {
   stepped_back: 'A live version failed',
   failures_not_seen: 'Nobody can see failures',
   refresh_failed: 'A refresh gave no better version',
-  removal_waits: 'A removal waits for somebody',
 };
 
 const ABOUT_TRAFFIC: ReadonlyArray<Alert['kind']> = [

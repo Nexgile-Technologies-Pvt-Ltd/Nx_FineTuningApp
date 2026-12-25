@@ -220,9 +220,6 @@ class AlertKind(StrEnum):
     """Nobody can see whether the live versions fail, so the app would not step back."""
     REFRESH_FAILED = "refresh_failed"
     """A refresh failed three times, or its candidate is worse than the live version."""
-    REMOVAL_WAITS = "removal_waits"
-    """The removal of a document or a person cannot go on without somebody, or the end date of a
-    risk that somebody accepted has passed."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
