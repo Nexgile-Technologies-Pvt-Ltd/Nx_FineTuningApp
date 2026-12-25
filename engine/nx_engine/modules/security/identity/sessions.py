@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.security import Actor, ActorKind, AuditCategory, SecurityError
 from nx_engine.core.ids import new_id
 from nx_engine.modules.security.audit.service import AuditService
+from nx_engine.modules.security.emergency.service import Emergency, EmergencyCodeError
 from nx_engine.modules.security.identity.options import Options, digest
 from nx_engine.modules.security.identity.provider import refused_by_list
 from nx_engine.modules.security.identity.roles import RoleRules
@@ -60,6 +61,7 @@ class OpenSessions:
         options: Options,
         rules: RoleRules,
         directory: Directory,
+        emergency: Emergency,
         now: Callable[[], datetime],
     ) -> None:
         self._sessions = sessions
@@ -67,6 +69,7 @@ class OpenSessions:
         self._options = options
         self._rules = rules
         self._directory = directory
+        self._emergency = emergency
         self._now = now
 
     def begin(
@@ -82,12 +85,40 @@ class OpenSessions:
         ends_at = now + self._options.limits().longest
         if until is not None:
             ends_at = min(ends_at, until)
-        token = TOKEN_START + secrets.token_urlsafe(32)
+        token = self._add(session, new_id(), person.id, groups, device, ends_at)
+        return NewSession(token=token, ends_at=ends_at, actor=actor_of(person))
+
+    def begin_emergency(self, code: str, *, name: str, why: str, device: str) -> NewSession:
+        """For somebody who cannot sign in. This session ends with the emergency access."""
+        session_id = new_id()
+        try:
+            with self._sessions.session() as session:
+                use = self._emergency.take(
+                    session, code, session_id=session_id, person_id=None, name=name, why=why
+                )
+                token = self._add(session, session_id, use.id, "[]", device, use.ends_at)
+        except EmergencyCodeError:
+            self._emergency.note_wrong_code()
+            raise
+        self._emergency.tell()
+        return NewSession(token=token, ends_at=use.ends_at, actor=use.actor)
+
+    def _add(
+        self,
+        session: Session,
+        session_id: str,
+        person_id: str,
+        groups: str,
+        device: str,
+        ends_at: datetime,
+    ) -> str:
+        """Returns the token. The database keeps only its digest."""
+        now, token = self._now(), TOKEN_START + secrets.token_urlsafe(32)
         session.add(
             SessionRow(
-                id=new_id(),
+                id=session_id,
                 token_digest=digest(token),
-                person_id=person.id,
+                person_id=person_id,
                 groups=groups,
                 device=device,
                 started_at=now,
@@ -95,7 +126,7 @@ class OpenSessions:
                 ends_at=ends_at,
             )
         )
-        return NewSession(token=token, ends_at=ends_at, actor=actor_of(person))
+        return token
 
     def find(self, token: str, *, counts_as_use: bool = True) -> Caller:
         """The person behind this token. Raises SignedOutError."""
@@ -105,11 +136,24 @@ class OpenSessions:
                 sa.select(SessionRow).where(SessionRow.token_digest == digest(token))
             )
             person = session.get(PersonRow, row.person_id) if row else None
-        if row is None or person is None:
+        if row is None:
             raise SignedOutError("Nobody is signed in here, or the session was ended.")
         if now >= min(row.ends_at, row.used_at + self._options.limits().idle):
             self._delete(SessionRow.id == row.id)
             raise SignedOutError("Your session has ended.")
+        if counts_as_use and now - row.used_at >= NOTE_USE_EVERY:
+            with self._sessions.session() as session:
+                session.execute(
+                    sa.update(SessionRow).where(SessionRow.id == row.id).values(used_at=now)
+                )
+        use = self._emergency.running(row.id)
+        if person is None:
+            if use is None:
+                raise SignedOutError("Nobody is signed in here, or the emergency access has ended.")
+            return Caller(
+                actor=use.actor, session_id=row.id, grants=use.grants, ends_at=row.ends_at,
+                emergency=use.id,
+            )  # fmt: skip
         standing = self._directory.standing(person.provider_id, person.subject)
         if standing.refusal:
             self._end_because(standing.refusal.value, row, person)
@@ -123,12 +167,13 @@ class OpenSessions:
                 "You have no role on this server any more.",
                 next_step="Ask an admin of this server.",
             )
-        if counts_as_use and now - row.used_at >= NOTE_USE_EVERY:
-            with self._sessions.session() as session:
-                session.execute(
-                    sa.update(SessionRow).where(SessionRow.id == row.id).values(used_at=now)
-                )
-        return Caller(actor=actor_of(person), session_id=row.id, grants=grants, ends_at=row.ends_at)
+        return Caller(
+            actor=actor_of(person),
+            session_id=row.id,
+            grants=use.grants if use else grants,
+            ends_at=row.ends_at,
+            emergency=use.id if use else None,
+        )
 
     def _end_because(self, reason: str, row: SessionRow, person: PersonRow) -> None:
         with self._sessions.session() as session:

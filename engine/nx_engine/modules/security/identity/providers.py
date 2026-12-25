@@ -22,6 +22,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
+from nx_engine.modules.security.identity import who
 from nx_engine.modules.security.identity.oidc import Oidc, OidcSettings
 from nx_engine.modules.security.identity.options import Options
 from nx_engine.modules.security.identity.provider import Certificate, Provider, clean_name
@@ -187,8 +188,22 @@ class Providers:
             )
         self._take_back_places()
 
+    def _keep_approvers_safe(self, provider_id: str) -> None:
+        """Whoever has the key to a certificate can say who is in which group. During emergency access
+        nobody can become an approver that way (ADM-11)."""
+        found = who.caller()
+        if found and found.emergency:
+            for rule in self._rules.all():
+                if rule.provider_id == provider_id and who.lets_approve(rule.role):
+                    raise who.NotInEmergencyError(
+                        f"Whoever is in “{rule.group}” at this login service may approve.",
+                        next_step="Remove that role from the group first. An admin can give it back "
+                        "after the emergency.",
+                    )
+
     def add_certificate(self, provider_id: str, text: str) -> None:
         known = self.get(provider_id)
+        self._keep_approvers_safe(provider_id)
         settings = _saml(known)
         more = replace(settings, certificates=(*settings.certificates, text))
         self.change(provider_id, name=known.name, settings=more)

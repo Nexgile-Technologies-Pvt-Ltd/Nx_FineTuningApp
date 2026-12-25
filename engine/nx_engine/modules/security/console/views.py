@@ -82,7 +82,8 @@ class ConsoleCapacity(ContractModel):
 
 
 class ConsoleBackups(ContractModel):
-    count: int
+    count: int | None
+    """None: on a team server only the storage knows it, and the console does not wait for it."""
     last_at: UtcDatetime | None
     last_size_bytes: BigInt | None
     tested_at: UtcDatetime | None

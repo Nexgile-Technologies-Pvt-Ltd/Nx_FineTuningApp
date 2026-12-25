@@ -126,8 +126,12 @@ class Gate:
             try:
                 reach &= rights.check(need, caller.grants)
             except (RightRequiredError, rights.DesktopOnlyError):
-                self._identity().note_refusal(caller, scope["method"], route, need)
+                with who.acting(caller):
+                    self._identity().note_refusal(caller, scope["method"], route, need)
                 raise
+        if caller.emergency and (counts_as_use or scope["method"] != "GET"):
+            with who.acting(caller):
+                self._identity().emergency.note_request(scope["method"], path)
         return replace(caller, reach=reach), f"{scope['method']} {meant[0][0]}"
 
     def _routes_of(self, app: FastAPI) -> rights.Routes:
@@ -159,6 +163,8 @@ class Gate:
                 try:
                     now = await run_in_threadpool(self._find, token, False)
                 except SignedOutError:
+                    now = None
+                if now is None or (caller.emergency and not now.emergency and ours is None):
                     await send({"type": "http.response.body", "body": b"", "more_body": False})
                     whole.cancel()
                     return

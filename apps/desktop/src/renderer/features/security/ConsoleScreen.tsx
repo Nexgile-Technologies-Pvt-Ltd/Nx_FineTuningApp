@@ -59,6 +59,9 @@ const LONG: Record<LongAction, { title: string; explains: string }> = {
   },
 };
 
+const TEST_ON_SERVER =
+  'The server restores its latest backup beside the real data, compares both, and removes it again. This can take hours. Your data stays as it is.';
+
 export function ConsoleScreen() {
   const me = useMe();
   const state = useRequest(
@@ -284,7 +287,7 @@ function About({ view }: { view: Console }) {
       value: copies ? (
         <>
           {copies.last_at &&
-            `${plural(copies.count, 'copy', 'copies')}, the last one ${formatDateTime(copies.last_at)}. `}
+            `${copies.count === null ? 'The' : `${plural(copies.count, 'copy', 'copies')}, the`} last one ${formatDateTime(copies.last_at)}. `}
           {copies.says} {copies.next_step}
         </>
       ) : (
@@ -346,16 +349,14 @@ function Actions({ view, onDone }: { view: Console; onDone: () => void }) {
           <Button blockedReason={why('check_log')} onClick={() => setAsked('check_log')}>
             {LONG.check_log.title}
           </Button>
-          {!view.is_server && (
-            <Button
-              blockedReason={
-                view.backups?.last_at ? why('test_backup') : 'There is no copy to test yet.'
-              }
-              onClick={() => setAsked('test_backup')}
-            >
-              {LONG.test_backup.title}
-            </Button>
-          )}
+          <Button
+            blockedReason={
+              view.backups?.last_at ? why('test_backup') : 'There is no copy to test yet.'
+            }
+            onClick={() => setAsked('test_backup')}
+          >
+            {LONG.test_backup.title}
+          </Button>
           {view.people_sign_in && (
             <Button variant="danger" onClick={() => setAsked('sign_out')}>
               Sign everybody out
@@ -384,7 +385,7 @@ function Actions({ view, onDone }: { view: Console; onDone: () => void }) {
           onDone();
         }}
       >
-        {long && LONG[long].explains}
+        {long === 'test_backup' && view.is_server ? TEST_ON_SERVER : long && LONG[long].explains}
       </ConfirmDialog>
       <ConfirmDialog
         open={asked === 'sign_out'}

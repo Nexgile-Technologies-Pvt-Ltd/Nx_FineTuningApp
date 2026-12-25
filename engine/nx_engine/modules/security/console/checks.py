@@ -17,6 +17,7 @@ from nx_engine.core import db, disks, host, jobs, registry
 from nx_engine.core.types import MAX_PAGE_SIZE, PageRequest, utc_now
 from nx_engine.modules.security.console.capacity import Gpus, count
 from nx_engine.modules.security.console.watch import Answer, Check, PartState
+from nx_engine.modules.security.emergency.service import OFTEN, OFTEN_WITHIN
 from nx_engine.modules.security.identity.provider import WARN_BEFORE
 
 if TYPE_CHECKING:
@@ -35,6 +36,7 @@ def all_checks(security: Callable[[], SecurityService], gpus: Gpus) -> Sequence[
         Check("encryption", "Encryption", lambda: _encryption(security())),
         Check("secrets", "Passwords and keys", lambda: _secrets(security())),
         Check("connections", "Outgoing connections", lambda: _connections(security())),
+        Check("log_export", "Log export and alerts", lambda: _log_export(security())),
         Check("jobs", "Background jobs", _jobs),
         Check("gpu", "GPU", gpus.ask),
         Check("gateway", "Gateway for agents", _gateway),
@@ -43,6 +45,7 @@ def all_checks(security: Callable[[], SecurityService], gpus: Gpus) -> Sequence[
     ]
     if host.current().mode == "server":
         found.insert(3, Check("sign_in", "Login service", lambda: _sign_in(security())))
+        found.insert(4, Check("emergency", "Emergency access", lambda: _emergency(security())))
     return found
 
 
@@ -118,6 +121,52 @@ def _sign_in(security: SecurityService) -> Answer:
             "Add the new certificate under “Sign-in”. Two at the same time are fine.",
         )
     return Answer(WORKS, f"{count(len(known), 'login service is', 'login services are')} set up.")
+
+
+def _emergency(security: SecurityService) -> Answer:
+    emergency = security.identity.emergency
+    uses, codes = emergency.uses(), emergency.codes()
+    if any(it.ended_at is None for it in uses):
+        return Answer(CARE, "Somebody uses it now.", "Look under “Emergency access” who and why.")
+    if unread := sum(it.checked_at is None for it in uses):
+        return Answer(
+            CARE,
+            count(unread, "report waits", "reports wait") + " for an admin.",
+            "Read them under “Emergency access”.",
+        )
+    if (lately := emergency.times_lately()) >= OFTEN:
+        return Answer(
+            CARE,
+            f"It was used {lately} times in {OFTEN_WITHIN.days} days.",
+            "Perhaps somebody needs a role. Look under “Emergency access”.",
+        )
+    if ready := sum(it.used_at is None for it in codes):
+        return Answer(WORKS, count(ready, "code is", "codes are") + " ready.")
+    return Answer(OFF, "There is no code for it.", "Make one under “Emergency access”.")
+
+
+def _log_export(security: SecurityService) -> Answer:
+    export = security.log_export
+    targets = [it for it in export.all() if it.is_on]
+    if failing := next((it for it in targets if it.failing_since), None):
+        waiting = export.waiting(failing)
+        says = f"“{failing.name}” gets no entries. {count(waiting.entries, 'entry waits', 'entries wait')}"
+        if waiting.size_mb >= export.limit_mb:
+            return Answer(
+                BROKEN,
+                f"{says}, more than your limit. The clean-up of old entries does not wait any more.",
+                "Repair the connection to the SIEM, or raise the limit.",
+            )
+        return Answer(BROKEN, f"{says}.", failing.next_step)
+    if missed := security.alerts.not_arrived():
+        return Answer(
+            CARE,
+            count(missed, "alert", "alerts") + " of the last day did not go out.",
+            "Check the address for alerts under “Log export”.",
+        )
+    if not targets:
+        return Answer(OFF, "The activity log goes to no SIEM.")
+    return Answer(WORKS, f"{count(len(targets), 'SIEM gets', 'SIEMs get')} the activity log.")
 
 
 def _connections(security: SecurityService) -> Answer:

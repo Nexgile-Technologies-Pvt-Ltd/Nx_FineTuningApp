@@ -43,6 +43,7 @@ def read() -> str | None:
             "name": caller.actor.name,
             "id": caller.actor.id,
             "roles": [[_said(it.role), it.project_id] for it in caller.grants],
+            "emergency": caller.emergency,
             "projects": None if caller.reach.everywhere else sorted(caller.reach.projects),
         }
     )
@@ -78,5 +79,6 @@ def _caller(said: dict[str, Any]) -> who.Caller:
         session_id=None,
         grants=tuple(Grant(_role(role), project) for role, project in said["roles"]),
         ends_at=None,
+        emergency=said.get("emergency"),
         reach=EVERYWHERE if said["projects"] is None else Reach(frozenset(said["projects"])),
     )

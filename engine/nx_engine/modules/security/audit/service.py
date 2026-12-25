@@ -52,6 +52,8 @@ FORMAT_WITH_ID = "nx-audit-2"
 """For the entries of the team server, which also have the ID of the person."""
 FIRST_PREVIOUS = "0" * 64
 MAX_PAGE = 200
+EMERGENCY = "emergency"
+"""The detail of each entry that somebody left during emergency access: which use it was (ADM-11)."""
 _BATCH = 1000
 
 _entries = cast(sa.Table, AuditRow.__table__)
@@ -60,10 +62,15 @@ _head = cast(sa.Table, AuditHeadRow.__table__)
 
 class AuditService:
     def __init__(
-        self, sessions: Sessions, who_is_acting: Callable[[], Actor] = lambda: LOCAL_USER
+        self,
+        sessions: Sessions,
+        who_is_acting: Callable[[], Actor] = lambda: LOCAL_USER,
+        mark: Callable[[], Details] = dict,
     ) -> None:
+        """`mark` gives details that every entry gets, whatever the module says that records it."""
         self._sessions = sessions
         self._who_is_acting = who_is_acting
+        self._mark = mark
         self._lock = threading.Lock()
         self._missed = 0
         self._missed_since: datetime | None = None
@@ -83,7 +90,7 @@ class AuditService:
         actor: Actor | None = None,
         session: Session | None = None,
     ) -> AuditEntry:
-        checked = check_details(action, details)
+        checked = {**check_details(action, details), **self._mark()}
         check_object(object_type, object_id)
         actor = actor or self._who_is_acting()
         new = {
@@ -185,6 +192,12 @@ class AuditService:
             if len(rows) < _BATCH:
                 return
             after = rows[-1].number
+
+    def after(self, number: int, *, limit: int) -> list[AuditEntry]:
+        """The next entries, the oldest first, for whoever passes the log on."""
+        wanted = sa.select(AuditRow).where(AuditRow.number > number).order_by(AuditRow.number)
+        with self._sessions.read_session() as session:
+            return [_entry(row) for row in session.scalars(wanted.limit(limit))]
 
     def head(self) -> AuditHead | None:
         with self._sessions.read_session() as session:

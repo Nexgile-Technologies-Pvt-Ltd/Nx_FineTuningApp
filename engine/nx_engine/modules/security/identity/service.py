@@ -17,8 +17,10 @@ from nx_engine.contracts.security import (
     Right,
 )
 from nx_engine.core.types import utc_now
+from nx_engine.modules.security.alerts.service import Alerts
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
+from nx_engine.modules.security.emergency.service import Emergency
 from nx_engine.modules.security.identity import separation, who
 from nx_engine.modules.security.identity.custom_roles import CustomRoles
 from nx_engine.modules.security.identity.options import Options
@@ -46,6 +48,7 @@ class IdentityService:
         audit: AuditService,
         secrets: SecretService,
         egress: EgressService,
+        alerts: Alerts,
         now: Callable[[], datetime] = utc_now,
     ) -> None:
         self.options = Options(sessions, audit)
@@ -55,7 +58,10 @@ class IdentityService:
         )
         self.providers = Providers(sessions, audit, secrets, egress, self.options, self.rules)
         self.directory = Directory(sessions, audit, self.rules, now)
-        self.sessions = OpenSessions(sessions, audit, self.options, self.rules, self.directory, now)
+        self.emergency = Emergency(sessions, audit, self.options, alerts, now)
+        self.sessions = OpenSessions(
+            sessions, audit, self.options, self.rules, self.directory, self.emergency, now
+        )
         self.sign_ins = SignIns(
             sessions,
             audit,

@@ -21,7 +21,7 @@ from nx_engine.contracts.security import (
     AuditResult,
     SecurityError,
 )
-from nx_engine.core import disks, host, jobs
+from nx_engine.core import backup, backup_watch, disks, host, jobs
 from nx_engine.core import workspace as files
 from nx_engine.core.errors import AppError
 from nx_engine.core.types import PageRequest, utc_now
@@ -65,11 +65,11 @@ _JOB_OF: Final[Mapping[ActionName, tuple[str, str]]] = {
 }
 
 
-class SignInNeededError(SecurityError):
-    code = "security.no_sign_in_here"
-    status = 409
-    title = "Nobody signs in here"
-    next_step = "This works on a team server where people sign in."
+def _jobs_here() -> Mapping[ActionName, tuple[str, str]]:
+    """A team server tests its backups with a job of the core."""
+    if host.current().is_server:
+        return {**_JOB_OF, "test_backup": (backup.TEST, BACKUP_TESTED)}
+    return _JOB_OF
 
 
 class Console:
@@ -114,11 +114,7 @@ class Console:
 
     def backups(self) -> ConsoleBackups:
         if host.current().is_server:
-            return _none(
-                "The app does not know of a backup of this server.",
-                "Back up the database and the storage with the tools of your provider, and restore "
-                "both once as a test.",
-            )
+            return _of_the_server(backup_watch.status())
         found = files.list_backups(host.workspace())
         if not found:
             return _none("There is no copy yet. The app makes one each day.", None)
@@ -135,7 +131,7 @@ class Console:
 
     def working(self) -> list[ConsoleJob]:
         found: list[ConsoleJob] = []
-        for action, (kind, _) in _JOB_OF.items():
+        for action, (kind, _) in _jobs_here().items():
             page = jobs.find(PageRequest(limit=1), states=jobs.ACTIVE, kind=kind)
             found += [
                 ConsoleJob(
@@ -166,11 +162,11 @@ class Console:
 
     def run(self, action: ActionName) -> ConsoleJob:
         """Start a long action. When it runs already, return that one and start nothing."""
-        kind, entry = _JOB_OF[action]
+        kind, entry = _jobs_here()[action]
         with self._start:
             if running := next((it for it in self.working() if it.action == action), None):
                 return running
-            if action == "test_backup" and not self.backups().count:
+            if action == "test_backup" and not self.backups().last_at:
                 raise NoBackupError("There is no copy of the database that the app could test.")
             by = who.current().name
             # First the entry, then the job: without the log nothing happens.
@@ -185,7 +181,7 @@ class Console:
         """Everybody but the person who asks for it."""
         caller = who.caller()
         if caller is None or caller.session_id is None:
-            raise SignInNeededError("Everybody here works without signing in.")
+            raise who.SignInNeededError("Everybody here works without signing in.")
         return _security().identity.sessions.end_others(caller.session_id, EVERYBODY_OUT)
 
 
@@ -205,6 +201,23 @@ def _security() -> SecurityService:
     from nx_engine.modules.security.service import for_workspace
 
     return for_workspace()
+
+
+def _of_the_server(status: backup_watch.Status) -> ConsoleBackups:
+    """The core makes them, watches them and restores one each month as a test (E02.3)."""
+    last, tested, problems = status.last_backup, status.last_test, status.problems
+    test_failed = any(isinstance(it, backup_watch.BackupTestFailedError) for it in problems)
+    return ConsoleBackups(
+        count=None if last else 0,
+        last_at=last.result["snapshot_at"] if last else None,
+        last_size_bytes=last.result["size"] if last else None,
+        tested_at=tested.finished_at if tested else None,
+        test_was_good=not test_failed if tested or test_failed else None,
+        says=problems[0].detail
+        if problems
+        else "The copies hold the database and the stored files, encrypted, in a place of their own.",
+        next_step=problems[0].next_step if problems else None,
+    )
 
 
 def _none(says: str, next_step: str | None) -> ConsoleBackups:

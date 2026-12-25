@@ -10,7 +10,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,15 +20,16 @@ from nx_engine.contracts.compute import Compute, Target, TargetKind
 from nx_engine.contracts.router import GatewayState, Router
 from nx_engine.contracts.security import AuditUnavailableError, SecretStoreState
 from nx_engine.contracts.serving import EndpointState, Serving
-from nx_engine.core import db, disks, host, jobs, registry
+from nx_engine.core import backup_watch, db, disks, host, jobs, registry
 from nx_engine.core import workspace as files
 from nx_engine.core.api import create_app
+from nx_engine.core.backup_place import BackupsOffError
 from nx_engine.core.errors import AppError
 from nx_engine.core.settings import Settings
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.modules.security.console import command, tasks
-from nx_engine.modules.security.console.service import console, state_file
+from nx_engine.modules.security.console.service import _of_the_server, console, state_file
 from nx_engine.modules.security.console.watch import (
     EVERY,
     TIME_LIMIT,
@@ -313,8 +315,8 @@ def test_all_parts_of_a_new_workspace_are_shown(client: TestClient) -> None:
     client.post(f"{API}/ask")
     view = client.get(API).json()
     assert [part["id"] for part in view["parts"]] == [
-        "database", "storage", "activity_log", "encryption", "secrets", "connections", "jobs",
-        "gpu", "gateway", "model_servers", "modules",
+        "database", "storage", "activity_log", "encryption", "secrets", "connections",
+        "log_export", "jobs", "gpu", "gateway", "model_servers", "modules",
     ]  # fmt: skip
     assert all(part["answered_at"] for part in view["parts"])
     assert view["version"]
@@ -544,3 +546,23 @@ def test_the_command_shows_a_broken_part(
     assert not good
     assert any("BROKEN" in line and "Background jobs" in line for line in lines)
     assert "Triage" not in json.dumps(lines)
+
+
+def test_the_backups_of_a_team_server_come_from_the_core() -> None:
+    made = SimpleNamespace(result={"snapshot_at": "2026-12-25T02:00:00Z", "size": 5_000})
+    tried = SimpleNamespace(finished_at=datetime(2026, 12, 20, 3, 0, tzinfo=UTC))
+    status = backup_watch.Status(
+        is_on=True, last_backup=cast(Any, made), last_test=cast(Any, tried)
+    )
+    good = _of_the_server(status)
+    assert (good.count, good.last_size_bytes, good.test_was_good) == (None, 5_000, True)
+    assert good.says.startswith("The copies hold the database and the stored files")
+    failed = replace(
+        status,
+        problems=[backup_watch.BackupTestFailedError("A piece is damaged.", next_step="Look.")],
+    )
+    bad = _of_the_server(failed)
+    assert (bad.says, bad.next_step, bad.test_was_good) == ("A piece is damaged.", "Look.", False)
+    none = _of_the_server(backup_watch.Status(is_on=False, problems=[BackupsOffError()]))
+    assert (none.count, none.last_at, none.test_was_good) == (0, None, None)
+    assert none.next_step

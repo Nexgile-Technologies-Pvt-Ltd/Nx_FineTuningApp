@@ -198,6 +198,7 @@ class CustomRoles:
             return {row.project_id: Labels(row.data_class, row.region) for row in rows}
 
     def label(self, project_id: str, labels: Labels) -> None:
+        who.not_in_an_emergency()  # a label can widen a role that may approve
         if project_id not in {it.id for it in _projects()}:
             raise ProjectNotKnownError(
                 "This project does not exist any more.", next_step="Load the page again."

@@ -269,7 +269,8 @@ def test_a_role_is_taken_away_during_a_long_job(server: TeamServer, tmp_path: Pa
     """The job goes on. What the person asks for from now on is refused."""
     server.add("ben", (Role.BUILDER, CLAIMS))
     done = tmp_path / "done"
-    with who.acting(server._find("ben")):
+    in_claims = Reach(frozenset({CLAIMS}))  # the gate would find it out from the route
+    with who.acting(server._find("ben")), who.reaching(in_claims):
         job = jobs.submit("security.wait_for_test", {"until": str(done)}, CLAIMS)
     assert server.ask("ben", "GET", f"core/jobs/{job}").status_code == 200
     server.add("ben", (Role.VIEWER, CLAIMS))
@@ -325,6 +326,7 @@ NO_TRAINING_CONTENT = {
     "POST cost/counting-rule": "the rule for counting model lines",
     "GET datasets/versions/{version_id}/imports": COLUMNS,
     "GET datasets/versions/{version_id}/passages": COLUMNS,
+    "GET training/options": REPORT,
     "GET distill/options": COLUMNS,
     "GET evaluation/runs": INSTRUCTION,
     "GET evaluation/runs/{run_id}": INSTRUCTION,

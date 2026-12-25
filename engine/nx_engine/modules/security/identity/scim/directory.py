@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.security import Actor, ActorKind, AuditCategory, SecurityError
 from nx_engine.core.ids import new_id
 from nx_engine.modules.security.audit.service import AuditService
+from nx_engine.modules.security.identity import who
 from nx_engine.modules.security.identity.options import digest
 from nx_engine.modules.security.identity.provider import Refusal
 from nx_engine.modules.security.identity.roles import RoleRules, manages_the_server
@@ -99,6 +100,7 @@ class Directory:
 
     def turn_on(self, provider_id: str) -> str:
         """Return a new token. It is shown once, and an earlier one stops working now."""
+        who.not_in_an_emergency()  # with it, anybody could join the group of the approvers
         token, now = TOKEN_START + secrets.token_urlsafe(32), self._now()
         with self._sessions.session() as session:
             row = session.get(SyncRow, provider_id)
@@ -130,6 +132,8 @@ class Directory:
 
     def let_it_decide(self, provider_id: str, decides: bool) -> None:
         """From then on only people from the list get in, and their roles come from its groups."""
+        if decides:
+            who.not_in_an_emergency()
         with self._sessions.session() as session:
             row = self._row(session, provider_id)
             if decides and not self._has_admin(session, provider_id):

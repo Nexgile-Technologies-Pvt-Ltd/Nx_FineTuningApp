@@ -20,7 +20,7 @@ from nx_engine.modules.security.audit.routes import leaves
 from nx_engine.modules.security.identity import pages, who
 from nx_engine.modules.security.identity.oidc import SCOPES, OidcSettings
 from nx_engine.modules.security.identity.options import Limits
-from nx_engine.modules.security.identity.provider import ending_soon
+from nx_engine.modules.security.identity.provider import clean_name, ending_soon
 from nx_engine.modules.security.identity.providers import ROUTES, KnownProvider, answer_addresses
 from nx_engine.modules.security.identity.rights import (
     MARK,
@@ -72,6 +72,7 @@ router = APIRouter()
 # -- sign in ------------------------------------------------------------------------------- #
 
 Text = Annotated[str, Field(min_length=1, max_length=300)]
+ONE_LINE = r"^[^\x00-\x1f\x7f]*$"
 
 
 class SignInChoice(ContractModel):
@@ -189,6 +190,31 @@ def _back_to_app(done: Done) -> Response:
 def get_saml_metadata(service: Service) -> Response:
     """For the provider: the name and the address of this server."""
     return Response(service.providers.our_metadata(), media_type="application/samlmetadata+xml")
+
+
+class EmergencySignIn(ContractModel):
+    code: Annotated[SecretStr, Field(max_length=100)]
+    name: Annotated[str, Field(min_length=2, max_length=100, pattern=ONE_LINE)]
+    """Nobody can check it. The log and the alert say so."""
+    why: Annotated[str, Field(min_length=10, max_length=250, pattern=ONE_LINE)]
+    device: Text
+
+
+@router.post("/sign-in/emergency", openapi_extra=leaves("security.emergency_started"))
+def sign_in_with_emergency_code(service: Service, body: EmergencySignIn) -> NewSessionView:
+    """When the login service does not work: an hour with what an Admin may do, to repair the login."""
+    opened = service.sessions.begin_emergency(
+        body.code.get_secret_value(),
+        name=clean_name(body.name, "Unknown"),
+        why=body.why.strip(),
+        device=clean_name(body.device, "Unknown device")[:100],
+    )
+    return NewSessionView(
+        token=opened.token,
+        ends_at=opened.ends_at,
+        person_id=opened.actor.id,
+        name=opened.actor.name,
+    )
 
 
 @router.post("/sign-in/exchange", openapi_extra=leaves("security.signed_in"))
@@ -668,11 +694,14 @@ def give_access_back(service: Service, provider_id: Id, synced_person_id: Id) ->
 def add_role_rule(service: Service, body: NewRoleRule) -> RoleRuleView:
     """Give everybody in a group of the provider a role, for one project or for all."""
     service.providers.get(body.provider_id)
+    role = service.rules.role(body.role)
+    if who.lets_approve(role):
+        who.not_in_an_emergency()
     return RoleRuleView.of(
         service.rules.add(
             provider_id=body.provider_id,
             group=body.group.strip(),
-            role=body.role,
+            role=role,
             project_id=body.project_id or "",
         )
     )

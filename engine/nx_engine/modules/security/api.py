@@ -37,13 +37,16 @@ from nx_engine.core import db, host
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.security import licences
+from nx_engine.modules.security.alerts import routes as alert_routes
 from nx_engine.modules.security.audit import export
 from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.console import routes as console_routes
 from nx_engine.modules.security.egress.journal import Destination
+from nx_engine.modules.security.emergency import routes as emergency_routes
 from nx_engine.modules.security.identity import people_routes
 from nx_engine.modules.security.identity import routes as identity_routes
 from nx_engine.modules.security.identity.scim import routes as scim_routes
+from nx_engine.modules.security.log_export import routes as log_export_routes
 from nx_engine.modules.security.service import SecurityService, for_workspace, keeper
 
 router = APIRouter()
@@ -51,6 +54,9 @@ router.include_router(identity_routes.router)
 router.include_router(scim_routes.router)
 router.include_router(people_routes.router)
 router.include_router(console_routes.router)
+router.include_router(emergency_routes.router)
+router.include_router(alert_routes.router)
+router.include_router(log_export_routes.router)
 
 
 ShownPurpose = Annotated[

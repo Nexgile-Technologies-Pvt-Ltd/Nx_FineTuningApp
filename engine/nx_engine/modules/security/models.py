@@ -306,3 +306,80 @@ class ProjectLabelRow(Base):
     project_id: Mapped[str] = mapped_column(primary_key=True)
     data_class: Mapped[str | None]
     region: Mapped[str | None]
+
+
+class LogTargetRow(Base):
+    """A SIEM that gets the activity log (ADM-9). The log itself is the waiting line: the row only
+    remembers the last entry that arrived."""
+
+    __tablename__ = "security_log_targets"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    kind: Mapped[str]
+    settings: Mapped[str]
+    """JSON: the address and how to send. A token is with the other secrets."""
+    is_on: Mapped[bool]
+    added_at: Mapped[datetime]
+    last_number: Mapped[int]
+    """The last entry that the SIEM has confirmed."""
+    last_sent_at: Mapped[datetime | None]
+    failing_since: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    limit_warned: Mapped[bool]
+
+
+class AlertRow(Base):
+    """A message that has to reach a person soon. It stays here until it was sent or given up."""
+
+    __tablename__ = "security_alerts"
+    __table_args__ = (Index(None, "state"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    about: Mapped[str]
+    """The action in the activity log that it is about."""
+    object_id: Mapped[str]
+    says: Mapped[str]
+    made_at: Mapped[datetime]
+    state: Mapped[str]
+    tries: Mapped[int]
+    next_try_at: Mapped[datetime]
+    problem: Mapped[str | None]
+
+
+class EmergencyCodeRow(Base):
+    """A code for emergency access (ADM-11). It works once."""
+
+    __tablename__ = "security_emergency_codes"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    code_digest: Mapped[str] = mapped_column(unique=True)
+    place: Mapped[str]
+    """Where it is kept, in the words of the admin who made it."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]
+
+
+class EmergencyUseRow(Base):
+    """One time that somebody used emergency access."""
+
+    __tablename__ = "security_emergency_uses"
+    __table_args__ = (Index(None, "session_id"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    place: Mapped[str]
+    session_id: Mapped[str]
+    person_id: Mapped[str | None]
+    """None: they were not signed in, because the login service did not work, for example."""
+    name: Mapped[str]
+    """Without a sign-in, this is only what they typed."""
+    why: Mapped[str]
+    started_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    ended_because: Mapped[str | None]
+    checked_by: Mapped[str | None]
+    """Who has read the report."""
+    checked_at: Mapped[datetime | None]

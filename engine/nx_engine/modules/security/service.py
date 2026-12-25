@@ -24,15 +24,18 @@ from nx_engine.core import artifacts, db, host, jobs, outside, web
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
+from nx_engine.modules.security.alerts.service import Alerts
 from nx_engine.modules.security.audit.last_seen import LastSeen
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.console import service as console
+from nx_engine.modules.security.courier import Courier
 from nx_engine.modules.security.egress import guard
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.encryption.keys import WorkspaceKey
 from nx_engine.modules.security.encryption.workspace import Files, Unlocked, WorkspaceKeeper
 from nx_engine.modules.security.identity import gate, job_caller, separation, who
 from nx_engine.modules.security.identity.service import IdentityService
+from nx_engine.modules.security.log_export.service import LogExport
 from nx_engine.modules.security.models import Sessions, SettingRow
 from nx_engine.modules.security.scanner.service import FileScanner
 from nx_engine.modules.security.secret_store.base import OsStore
@@ -61,7 +64,7 @@ class SecurityService:
         files: Files | None = None,
     ) -> None:
         self.workspace_id = _workspace_id(sessions)
-        self.audit = AuditService(sessions, who.current)
+        self.audit = AuditService(sessions, who.current, who.mark)
         self.egress = EgressService(sessions=sessions, audit=self.audit)
         self.secrets = SecretService(
             workspace_id=self.workspace_id,
@@ -73,7 +76,11 @@ class SecurityService:
         self.last_seen = LastSeen(
             notes_folder / "activity-log-last-seen.json", self.workspace_id, self.audit
         )
-        self.identity = IdentityService(sessions, self.audit, self.secrets, self.egress)
+        self.alerts = Alerts(sessions, self.audit, self.secrets, self.egress)
+        self.identity = IdentityService(
+            sessions, self.audit, self.secrets, self.egress, self.alerts
+        )
+        self.log_export = LogExport(sessions, self.audit, self.secrets, self.egress, self.alerts)
         self._files = files
         self.scanner = FileScanner(self.audit)
 
@@ -94,6 +101,7 @@ _open: tuple[db.Database, SecurityService] | None = None
 _keeper: WorkspaceKeeper | None = None
 _known_keys: dict[bytes, WorkspaceKey] = {}
 _logs_are_masked = False
+_couriers: list[Courier] = []
 
 REQUIRED = True
 """The engine does not run without this module, and starts it before the others (NFR-7)."""
@@ -191,12 +199,15 @@ def start() -> None:
         service.audit.record(_keeper.news[0], "workspace", service.workspace_id)
         del _keeper.news[0]
     console.start()
+    _start_couriers(service)
 
 
 def stop() -> None:
     """Call this before the workspace closes."""
     global _open, _keeper
     console.forget()
+    while _couriers:
+        _couriers.pop().stop()
     artifacts.use_cipher(None)
     jobs.use_caller(None)
     with _lock:
@@ -204,6 +215,23 @@ def stop() -> None:
         _keeper = None
     if opened:
         opened[1].last_seen.save()
+
+
+def _start_couriers(service: SecurityService) -> None:
+    """One sends the alerts and ends the emergency access, the other sends the activity log. So a SIEM
+    that hangs does not hold up an alert."""
+    emergency, alerts, log_export = service.identity.emergency, service.alerts, service.log_export
+
+    def look_after_people() -> bool:
+        still_runs = emergency.end_due()
+        return alerts.send_due() or still_runs
+
+    people = Courier("security-alerts", look_after_people)
+    entries = Courier("security-log-export", log_export.send_all)
+    alerts.wake, log_export.wake = people.wake, entries.wake
+    for courier in (people, entries):
+        courier.start()
+        _couriers.append(courier)
 
 
 def _workspace_id(sessions: Sessions) -> str:

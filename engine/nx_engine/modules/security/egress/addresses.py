@@ -15,10 +15,12 @@ DEFAULT_PORTS = {
     "sftp": 22,
     "smtps": 465,
     "smtp": 587,
+    "tls": 6514,
+    "tcp": 514,
 }
-"""The schemes the app knows. Every other one is refused."""
+"""The schemes the app knows. Every other one is refused. The last two are for syslog."""
 
-NOT_ENCRYPTED = frozenset({"http", "ws"})
+NOT_ENCRYPTED = frozenset({"http", "ws", "tcp"})
 """`smtp` is not here: the notification module has to use STARTTLS on it."""
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})

@@ -8,11 +8,26 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, Right
+from nx_engine.contracts.security import (
+    LOCAL_USER,
+    THE_APP,
+    Actor,
+    Details,
+    Right,
+    SecurityError,
+)
 from nx_engine.core import host
 from nx_engine.core.errors import NotAvailableError
-from nx_engine.modules.security.identity.rights import EVERYWHERE, NOWHERE, Reach, reach_of
-from nx_engine.modules.security.identity.roles import EVERY_PROJECT, Grant
+from nx_engine.modules.security.audit.service import EMERGENCY
+from nx_engine.modules.security.identity.rights import (
+    EVERYWHERE,
+    NOWHERE,
+    RIGHTS_OF,
+    Reach,
+    reach_of,
+    rights_of,
+)
+from nx_engine.modules.security.identity.roles import EVERY_PROJECT, AnyRole, Grant, Role
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -28,6 +43,20 @@ class Caller:
     """The projects in which they have the right that this request needs."""
     provider_id: str | None = None
     """Set for a login service that sends its people and groups. It may do nothing else."""
+    emergency: str | None = None
+    """The ID of this use of emergency access. The log marks everything with it (ADM-11)."""
+
+
+class SignInNeededError(SecurityError):
+    code = "security.no_sign_in_here"
+    status = 409
+    title = "Nobody signs in here"
+    next_step = "This works on a team server where people sign in."
+
+
+class NotInEmergencyError(SecurityError):
+    code = "security.emergency_not_allowed"
+    next_step = "End the emergency access first, or ask an admin of this server."
 
 
 _caller: ContextVar[Caller | None] = ContextVar("security_caller", default=None)
@@ -53,6 +82,26 @@ def acting(caller: Caller | None) -> Iterator[None]:
         yield
     finally:
         _caller.reset(token)
+
+
+def mark() -> Details:
+    """What the activity log adds to each entry."""
+    found = _caller.get()
+    return {EMERGENCY: found.emergency} if found and found.emergency else {}
+
+
+def not_in_an_emergency() -> None:
+    """For what watches over emergency access, and for who may approve. Nobody can use the emergency
+    to switch this off."""
+    found = _caller.get()
+    if found and found.emergency:
+        raise NotInEmergencyError("Nobody can change this during emergency access.")
+
+
+def lets_approve(role: AnyRole) -> bool:
+    """Whether this role has a right that only an Approver has."""
+    others = (rights for it, rights in RIGHTS_OF.items() if it is not Role.APPROVER)
+    return bool(rights_of(role) & RIGHTS_OF[Role.APPROVER].difference(*others))
 
 
 def reach() -> Reach:

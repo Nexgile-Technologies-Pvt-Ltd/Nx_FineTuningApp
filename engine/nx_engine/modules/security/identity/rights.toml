@@ -538,6 +538,7 @@
 "POST /sign-in/saml/answer" = "everyone"
 "GET /sign-in/saml/metadata" = "everyone"
 "POST /sign-in/exchange" = "everyone"
+"POST /sign-in/emergency" = "everyone"
 "GET /session" = "everyone"
 "DELETE /session" = "everyone"
 "GET /sessions" = "everyone"

@@ -126,7 +126,8 @@ def _backups(found: ConsoleBackups | None) -> Iterator[str]:
     if found is None:
         yield "Backups: not known, because the workspace is not open."
         return
-    last = f"{count(found.count, 'copy', 'copies')}, the last one {_time(found.last_at)}. "
+    copies = "" if found.count is None else f"{count(found.count, 'copy', 'copies')}, "
+    last = f"{copies}the last one {_time(found.last_at)}. "
     yield f"Backups: {last if found.last_at else ''}{found.says}"
     if found.tested_at:
         yield f"Last test: {_time(found.tested_at)}, {'good' if found.test_was_good else 'FAILED'}."

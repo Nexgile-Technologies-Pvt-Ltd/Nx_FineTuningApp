@@ -37,6 +37,7 @@ from nx_engine.modules.security.egress.addresses import (
     read_url,
 )
 from nx_engine.modules.security.egress.journal import Journal
+from nx_engine.modules.security.identity import who
 from nx_engine.modules.security.models import Sessions
 
 if TYPE_CHECKING:
@@ -311,6 +312,8 @@ class EgressService:
                 purpose=rule.purpose,
                 next_step="Ask the person who manages this app in your company.",
             )
+        if rule.purpose in (EgressPurpose.EXPORT, EgressPurpose.NOTIFICATION):
+            who.not_in_an_emergency()
         details: Details = {"host": rule.host, "port": rule.port, "purpose": rule.purpose.value}
         self._note("security.address_taken_back", f"{rule.host}:{rule.port}", details)
         self._rules.remove(rule_id)
@@ -322,6 +325,8 @@ class EgressService:
         return self._rules.setting(rules.OFFLINE_MODE) == "1"
 
     def set_offline(self, offline: bool) -> None:
+        if offline:
+            who.not_in_an_emergency()  # no alert and no entry for the SIEM would get out
         self._note("security.offline_mode_changed", "offline_mode", {"offline": offline})
         self._rules.save_setting(rules.OFFLINE_MODE, "1" if offline else None)
 

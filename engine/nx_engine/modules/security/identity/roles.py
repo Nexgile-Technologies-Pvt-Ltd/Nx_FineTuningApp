@@ -130,18 +130,18 @@ class RoleRules:
             if rule.provider_id == provider_id and rule.group in wanted
         ]
 
-    def add(self, *, provider_id: str, group: str, role: str, project_id: str) -> RoleRule:
+    def add(self, *, provider_id: str, group: str, role: AnyRole, project_id: str) -> RoleRule:
         rule = RoleRule(
             id=new_id(),
             provider_id=provider_id,
             group=group,
-            role=self._role(role),
+            role=role,
             project_id=project_id,
         )
         if any(_same(rule, it) for it in self.all()):
             raise RoleRuleExistsError("This group has this role already.")
         with self._sessions.session() as session:
-            if role_id := custom_id(role):
+            if role_id := custom_id(key_of(role)):
                 self._keep(session, role_id)
             self._audit.record(
                 "security.role_rule_added", "role_rule", rule.id, _details(rule),
@@ -152,7 +152,7 @@ class RoleRules:
                     id=rule.id,
                     provider_id=provider_id,
                     group_name=group,
-                    role=role,
+                    role=key_of(role),
                     project_id=project_id,
                     added_at=utc_now(),
                 )
@@ -186,11 +186,11 @@ class RoleRules:
             id=row.id,
             provider_id=row.provider_id,
             group=row.group_name,
-            role=self._role(row.role),
+            role=self.role(row.role),
             project_id=row.project_id,
         )
 
-    def _role(self, key: str) -> AnyRole:
+    def role(self, key: str) -> AnyRole:
         role_id = custom_id(key)
         return Role(key) if role_id is None else self._find(role_id)
 
