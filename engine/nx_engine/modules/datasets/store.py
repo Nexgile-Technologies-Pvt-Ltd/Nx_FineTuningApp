@@ -82,6 +82,8 @@ class LeftOutReason(StrEnum):
     """Another row asks and answers the same (DAT-6)."""
     CONTRADICTS = "contradicts"
     """A person decided that another answer is the right one (DAT-6)."""
+    FOR_TESTING = "for_testing"
+    """It asks nearly the same as a conversation of an agent that is for testing (TRC-6)."""
 
 
 def count_up(session: Session, name: str, by: int = 1) -> int:

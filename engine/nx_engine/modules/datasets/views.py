@@ -238,6 +238,10 @@ class DatasetFreezeResult(ContractModel):
     already_there: bool = Field(
         description="An earlier version has the same content. `version` is that one."
     )
+    left_out_for_testing: int = Field(
+        description="Rows that were left out now, because they ask nearly the same as "
+        "conversations of an agent that are for testing"
+    )
 
 
 class DatasetToolCall(ContractModel):

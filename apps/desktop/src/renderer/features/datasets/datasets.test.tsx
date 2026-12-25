@@ -143,16 +143,25 @@ it('says why a draft cannot be frozen, and why a used version cannot be deleted'
 
 it('points to the version that has the same rows already', async () => {
   const twin = { ...version, id: `${ID.slice(0, -1)}9`, number: 1, state: 'frozen' };
-  playEngine({
+  const request = playEngine({
     [`GET /versions/${ID}`]: [200, details],
     [`GET /versions/${ID}/rows`]: [200, one(row)],
-    [`POST /versions/${ID}/freeze`]: [200, { version: twin, already_there: true }],
+    [`POST /versions/${ID}/freeze`]: [
+      200,
+      { version: twin, already_there: true, left_out_for_testing: 1 },
+    ],
   });
   open(`/datasets/versions/${ID}`);
   fireEvent.click(await screen.findByRole('button', { name: 'Freeze version' }));
   const question = within(await screen.findByRole('alertdialog'));
   fireEvent.click(question.getByRole('button', { name: 'Freeze version' }));
   await screen.findByText('“Sample questions” version 1 already has exactly these rows');
+  // One row was a copy of a conversation that will test the model.
+  await screen.findByText('1 row was left out, because the conversation is for testing');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the rows left out' }));
+  await waitFor(() =>
+    expect(request.mock.calls.some(([call]) => call.path.includes('left_out=true'))).toBe(true),
+  );
 });
 
 it('offers no change on a frozen version', async () => {

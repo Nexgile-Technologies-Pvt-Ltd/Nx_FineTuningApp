@@ -57,6 +57,10 @@ export const LEFT_OUT: Record<NonNullable<Row['left_out']>, { state: string; tit
     state: 'Contradicts',
     title: 'A person decided that another answer to this question is right',
   },
+  for_testing: {
+    state: 'For testing',
+    title: 'This row asks nearly the same as a conversation of an agent that is for testing',
+  },
 };
 
 export const MISTAKE: Record<Mistake, string> = {

@@ -129,7 +129,9 @@ def freeze_dataset_version(version_id: Id) -> v.DatasetFreezeResult:
     """Freeze a draft for good, or point to an earlier version with the same content."""
     result = _service().freeze_or_find(version_id)
     return v.DatasetFreezeResult(
-        version=v.version_view(result.version), already_there=result.already_there
+        version=v.version_view(result.version),
+        already_there=result.already_there,
+        left_out_for_testing=result.for_testing,
     )
 
 

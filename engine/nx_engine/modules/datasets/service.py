@@ -87,7 +87,7 @@ from nx_engine.core import artifacts, db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.jobs import JobState
 from nx_engine.core.types import utc_now
-from nx_engine.modules.datasets import store
+from nx_engine.modules.datasets import conversations, store
 from nx_engine.modules.datasets.audience_service import Audiences
 from nx_engine.modules.datasets.comparing import Comparing
 from nx_engine.modules.datasets.comparisons import Comparisons
@@ -194,6 +194,8 @@ class FreezeResult:
     version: DatasetVersion
     # True when an earlier version has the same content. The draft then stays a draft.
     already_there: bool
+    # Rows that were left out now, because they resemble conversations for testing.
+    for_testing: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -755,6 +757,7 @@ class DatasetsService:
         """
         # A check after an import still changes the draft: it gives the new rows a side.
         self.wait_for_checks(version_id)
+        for_testing = conversations.leave_out(self, version_id)
         self.copies.check(version_id)
         self.overlaps.check(version_id)
         self.lookup.forget_old(version_id)
@@ -780,7 +783,9 @@ class DatasetsService:
             ).one_or_none()
             if twin is not None:
                 return FreezeResult(
-                    version=self._version(session, twin[0], twin[1]), already_there=True
+                    version=self._version(session, twin[0], twin[1]),
+                    already_there=True,
+                    for_testing=for_testing,
                 )
             summary = self._count(session, version)
             key = version.key
@@ -826,7 +831,9 @@ class DatasetsService:
             self.tell(version, dataset, "frozen")
             self.log_work(version, dataset, "Dataset frozen", Outcome.SUCCEEDED)
             return FreezeResult(
-                version=self._version(session, version, dataset), already_there=False
+                version=self._version(session, version, dataset),
+                already_there=False,
+                for_testing=for_testing,
             )
 
     @staticmethod
