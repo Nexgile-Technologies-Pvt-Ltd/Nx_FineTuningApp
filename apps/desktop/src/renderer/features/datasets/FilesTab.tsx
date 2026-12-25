@@ -4,8 +4,6 @@ import {
   announce,
   Button,
   Card,
-  type Column,
-  DataTable,
   EmptyState,
   ErrorState,
   FileDrop,
@@ -20,7 +18,6 @@ import {
   SelectField,
   SidePanel,
   StatusLabel,
-  useCursorRows,
   useRequest,
 } from '@nexgile/ui';
 import { useEffect, useRef, useState } from 'react';
@@ -43,42 +40,69 @@ import { FORMATS, versionName } from './labels';
 
 const isActive = (item: Import) => ['queued', 'running', 'paused'].includes(item.state);
 
-const noteColumns: ReadonlyArray<Column<ImportNote>> = [
-  { id: 'place', header: 'Line', cell: (it) => formatNumber(it.place), align: 'end', minWidth: 5 },
-  {
-    id: 'what',
-    header: 'What happened',
-    cell: (it) =>
-      it.skipped ? (
-        <StatusLabel tone="bad">Left out</StatusLabel>
-      ) : (
-        <StatusLabel tone="warn">Came in changed</StatusLabel>
-      ),
-    minWidth: 9,
-  },
-  { id: 'reason', header: 'Why', cell: (it) => it.reason, minWidth: 14, grow: 3 },
-  { id: 'excerpt', header: 'How it starts', cell: (it) => it.excerpt, minWidth: 12, grow: 2 },
-];
+const NOTES = 50;
 
+/** A list and not a table, because the reason is a sentence that has to be read whole. */
 function Notes({ item }: { item: Import }) {
-  const rows = useCursorRows<ImportNote>(
-    ({ cursor, limit, signal }) =>
-      page(
+  const [older, setOlder] = useState<readonly ImportNote[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const next = useRequest(
+    (signal) =>
+      page<ImportNote>(
         engine.GET('/api/v1/datasets/imports/{import_id}/notes', {
-          params: { path: { import_id: item.id }, query: { cursor, limit } },
+          params: { path: { import_id: item.id }, query: { cursor, limit: NOTES } },
           signal,
         }),
       ),
-    [item.id],
+    [item.id, cursor],
   );
   return (
-    <DataTable
-      label={`Notes about ${item.file.name}`}
-      columns={noteColumns}
-      rows={rows}
-      rowId={(it) => String(it.number)}
-      whenEmpty={<EmptyState title="No notes" />}
-    />
+    <div className="nx-stack">
+      <NoteList notes={older} />
+      <Load state={next} loadingLabel="Loading the notes">
+        {({ items, nextCursor }) => (
+          <>
+            <NoteList notes={items} />
+            {nextCursor && (
+              <Button
+                onClick={() => {
+                  setOlder([...older, ...items]);
+                  setCursor(nextCursor);
+                }}
+              >
+                Show more notes
+              </Button>
+            )}
+          </>
+        )}
+      </Load>
+    </div>
+  );
+}
+
+function NoteList({ notes }: { notes: readonly ImportNote[] }) {
+  if (notes.length === 0) return null;
+  return (
+    <ul className="ds-trail">
+      {notes.map((note) => (
+        <li key={note.number}>
+          <div className="nx-row">
+            {note.skipped ? (
+              <StatusLabel tone="bad">Left out</StatusLabel>
+            ) : (
+              <StatusLabel tone="warn">Came in changed</StatusLabel>
+            )}
+            <strong>Line {formatNumber(note.place)}</strong>
+          </div>
+          <p>{note.reason}</p>
+          {note.excerpt && (
+            <p className="ds-text ds-quote" dir="auto">
+              {note.excerpt}
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -160,7 +160,7 @@ export function ImportForm(props: {
   const [encoding, setEncoding] = useState('');
   const [columns, setColumns] = useState<ColumnMap | null>(null);
   const [roles, setRoles] = useState<Readonly<Record<string, RoleName>>>({});
-  const [side, setSide] = useState<Side | ''>('');
+  const [side, setSide] = useState<Side>('train');
   const [writer, setWriter] = useState<'people' | 'model' | 'in_file' | ''>('');
   const [model, setModel] = useState<ChosenModel | null>(null);
   const [licence, setLicence] = useState('');
@@ -170,7 +170,7 @@ export function ImportForm(props: {
     encoding: encoding || null,
     columns,
     roles,
-    split: side || null,
+    split: side,
     written_by: writer || null,
     model_id: writer === 'model' ? (model?.id ?? null) : null,
     licence: licence.trim(),
@@ -324,14 +324,12 @@ export function ImportForm(props: {
         value={licence}
         onChange={setLicence}
       />
-      <SelectField<Side | ''>
-        label="Where the rows go"
+      <SelectField
+        label="Side of the split"
+        hint="For rows whose side is not in the file. You can split all rows again later."
         value={side}
         onChange={setSide}
-        options={[
-          { value: '', label: 'As the file says, and otherwise to training' },
-          ...SIDES.map((it) => ({ value: it, label: `All to ${SIDE[it].toLowerCase()}` })),
-        ]}
+        options={SIDES.map((it) => ({ value: it, label: SIDE[it] }))}
       />
       {action.problem && <ErrorState problem={action.problem} compact />}
       <div className="nx-row">
