@@ -502,6 +502,8 @@ class EgressPurpose(StrEnum):
     LOCAL_PROCESS = "local_process"
     """Talk to a process that this app started, on this computer only. It needs no
     permission, and it is refused for every address except 127.0.0.1 and ::1."""
+    NOT_DECLARED = "not_declared"
+    """A library tried to connect by itself. Always refused, and shown to the user."""
 
 
 class EgressRefusal(StrEnum):
@@ -510,7 +512,8 @@ class EgressRefusal(StrEnum):
     INTERNAL_ADDRESS = "internal_address"
     """The name leads to an address inside the network. The user can allow it."""
     NOT_ENCRYPTED = "not_encrypted"
-    """Plain HTTP to another computer."""
+    """Plain HTTP to a computer outside the network. Inside, it needs a permission for
+    an internal address."""
     BAD_ADDRESS = "bad_address"
     NAME_NOT_FOUND = "name_not_found"
     BLOCKED_BY_POLICY = "blocked_by_policy"

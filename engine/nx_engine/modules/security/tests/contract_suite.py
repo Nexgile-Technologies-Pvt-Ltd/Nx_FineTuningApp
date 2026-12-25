@@ -340,6 +340,25 @@ class EgressSuite:
         egress.allow("files.example.com", 443, self.PURPOSE, internal=True)
         assert list(egress.check("https://files.example.com/", self.PURPOSE).addresses) == [address]
 
+    def test_plain_http_inside_the_network_needs_a_permission(
+        self, egress: Egress, lead: Callable[[str, list[str]], None]
+    ) -> None:
+        lead("gpu1.example.com", ["10.0.0.5"])
+        rule = egress.allow("gpu1.example.com", 8000, self.PURPOSE)
+        url = "http://gpu1.example.com:8000/v1"
+        assert self.refusal(egress, url) is EgressRefusal.INTERNAL_ADDRESS
+        egress.take_back(rule.id)
+        egress.allow("gpu1.example.com", 8000, self.PURPOSE, internal=True)
+        assert egress.check(url, self.PURPOSE).scheme == "http"
+        lead("gpu1.example.com", ["10.0.0.5", "93.184.216.34"])
+        assert self.refusal(egress, url) is EgressRefusal.NOT_ENCRYPTED
+
+    def test_a_connection_needs_a_purpose(self, egress: Egress) -> None:
+        for purpose in (EgressPurpose.NOT_DECLARED, "model_download", None):
+            with pytest.raises(EgressRefusedError) as error:
+                egress.check("https://models.example.com/", purpose)  # type: ignore[arg-type]
+            assert not error.value.can_be_allowed
+
     @pytest.mark.parametrize("url", ["", "nonsense", "https://", "https://x:99999/", "file:///etc"])
     def test_bad_addresses_are_refused(self, egress: Egress, url: str) -> None:
         assert self.refusal(egress, url) is EgressRefusal.BAD_ADDRESS

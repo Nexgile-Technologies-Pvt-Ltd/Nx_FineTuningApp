@@ -360,11 +360,12 @@ class FakeEgress:
             port = parts.port or _DEFAULT_PORTS.get(parts.scheme, 0)
         except ValueError:
             host, port = "", 0
-        if not host or not port or not isinstance(purpose, EgressPurpose):
+        if not host or not port:
             raise self._refuse(purpose, host, port, EgressRefusal.BAD_ADDRESS)
+        if not isinstance(purpose, EgressPurpose) or purpose is EgressPurpose.NOT_DECLARED:
+            raise self._refuse(EgressPurpose.NOT_DECLARED, host, port, EgressRefusal.NOT_ALLOWED)
 
         addresses = self._look_up(host)
-        loopback = all(ipaddress.ip_address(a).is_loopback for a in addresses)
         rule_id = None
         if purpose is EgressPurpose.LOCAL_PROCESS:
             if host not in {"127.0.0.1", "::1"}:
@@ -375,11 +376,11 @@ class FakeEgress:
             rule = next((r for r in self._rules.values() if _covers(r, host, port, purpose)), None)
             if rule is None:
                 raise self._refuse(purpose, host, port, EgressRefusal.NOT_ALLOWED)
-            if parts.scheme == "http" and not loopback:
-                raise self._refuse(purpose, host, port, EgressRefusal.NOT_ENCRYPTED)
-            inside = any(_is_internal(a) for a in addresses)
-            if inside and not rule.internal:
+            inside = [_is_internal(a) for a in addresses]
+            if any(inside) and not rule.internal:
                 raise self._refuse(purpose, host, port, EgressRefusal.INTERNAL_ADDRESS)
+            if parts.scheme == "http" and not all(inside):
+                raise self._refuse(purpose, host, port, EgressRefusal.NOT_ENCRYPTED)
             rule_id = rule.id
         return EgressPermit(
             purpose=purpose,
@@ -529,7 +530,8 @@ class FakeEgress:
                 refusal=refusal,
             )
         )
-        can_be_allowed = purpose != EgressPurpose.LOCAL_PROCESS and refusal in {
+        nobody = {EgressPurpose.LOCAL_PROCESS, EgressPurpose.NOT_DECLARED}
+        can_be_allowed = purpose not in nobody and refusal in {
             EgressRefusal.NOT_ALLOWED,
             EgressRefusal.INTERNAL_ADDRESS,
         }

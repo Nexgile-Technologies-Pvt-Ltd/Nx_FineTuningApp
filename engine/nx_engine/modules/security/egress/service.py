@@ -1,0 +1,407 @@
+"""`security.egress`: one check in front of every outgoing connection.
+
+The order matters. The rule comes before the name lookup, because the lookup itself
+already tells a name to the outside. And the addresses that were checked are the ones
+that are used, because a second lookup could give another answer.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from nx_engine.contracts.security import (
+    Audit,
+    AuditCategory,
+    Details,
+    EgressPermit,
+    EgressPurpose,
+    EgressRefusal,
+    EgressRefusedError,
+    EgressRule,
+    EgressState,
+)
+from nx_engine.modules.security.egress import guard, network, rules, tracking
+from nx_engine.modules.security.egress.addresses import (
+    LOOPBACK_HOSTS,
+    NOT_ENCRYPTED,
+    BadAddressError,
+    Target,
+    can_be_a_target,
+    clean_rule_host,
+    is_internal,
+    read_url,
+)
+from nx_engine.modules.security.egress.journal import Journal
+from nx_engine.modules.security.models import Sessions
+
+if TYPE_CHECKING:
+    import httpx
+
+_log = logging.getLogger(__name__)
+
+_CAN_BE_ALLOWED = frozenset({EgressRefusal.NOT_ALLOWED, EgressRefusal.INTERNAL_ADDRESS})
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """A permit, and the way to use it."""
+
+    permit: EgressPermit
+    proxy: network.Proxy | None
+
+
+@dataclass(slots=True)
+class CheckedConnection:
+    """A connection that is not HTTP."""
+
+    permit: EgressPermit
+    sent: int = 0
+    received: int = 0
+
+    def count(self, *, sent: int = 0, received: int = 0) -> None:
+        self.sent += sent
+        self.received += received
+
+
+class EgressService:
+    def __init__(
+        self,
+        *,
+        sessions: Sessions,
+        audit: Audit,
+        look_up: network.LookUp = network.look_up,
+    ) -> None:
+        self._rules = rules.Rules(sessions)
+        self._audit = audit
+        self._look_up = look_up
+        self.journal = Journal(sessions)
+
+    # -- the check ----------------------------------------------------------- #
+
+    def check(self, url: str, purpose: EgressPurpose) -> EgressPermit:
+        return self.route(url, purpose).permit
+
+    def route(self, url: str, purpose: EgressPurpose) -> Route:
+        """Like `check`, and it also says whether to go through the company's proxy."""
+        host, port = "", 0
+        try:
+            target = read_url(url)
+            host, port = target.host, target.port
+            if not isinstance(purpose, EgressPurpose) or purpose is EgressPurpose.NOT_DECLARED:
+                raise _No(EgressRefusal.NOT_ALLOWED, "This connection has no purpose.")
+            if purpose is EgressPurpose.LOCAL_PROCESS:
+                return Route(self._local(target), None)
+            return self._outgoing(target, purpose)
+        except BadAddressError as error:
+            refusal, detail = EgressRefusal.BAD_ADDRESS, str(error)
+        except _No as no:
+            refusal, detail = no.refusal, no.detail
+        except Exception as error:
+            # The check itself failed: a database that cannot be read, or a mistake here.
+            # The answer is no (NFR-7). The type is enough, the text could hold the URL.
+            _log.error("The check of an outgoing connection failed (%s).", type(error).__name__)
+            refusal = EgressRefusal.CHECK_FAILED
+            detail = "The app could not check this connection, so it did not open it."
+        raise self._refused(purpose, host, port, refusal, detail)
+
+    @staticmethod
+    def _local(target: Target) -> EgressPermit:
+        if target.host not in LOOPBACK_HOSTS:
+            raise _No(
+                EgressRefusal.NOT_ALLOWED,
+                f"{target.host} is not a process of this app on this computer.",
+            )
+        return EgressPermit(
+            purpose=EgressPurpose.LOCAL_PROCESS,
+            scheme=target.scheme,
+            host=target.host,
+            port=target.port,
+            addresses=(target.host,),
+        )
+
+    def _outgoing(self, target: Target, purpose: EgressPurpose) -> Route:
+        host, port = target.host, target.port
+        if self.offline:
+            raise _No(
+                EgressRefusal.OFFLINE_MODE,
+                f"The app works offline, so it did not connect to {host}.",
+            )
+        rule = self._rules.find(purpose, host, port)
+        if rule is None:
+            raise _No(
+                EgressRefusal.NOT_ALLOWED,
+                f"Nobody has allowed the app to connect to {host} (port {port}) for this purpose.",
+            )
+        proxy = self._proxy_for(target)
+        addresses = self._find_addresses(host, port, needed=proxy is None)
+        if not all(can_be_a_target(address) for address in addresses):
+            raise _No(EgressRefusal.BAD_ADDRESS, f"{host} does not lead to one computer.")
+        if any(map(is_internal, addresses)) and not rule.internal:
+            raise _No(
+                EgressRefusal.INTERNAL_ADDRESS,
+                f"{host} leads to an address inside your network or on this computer.",
+            )
+        if target.scheme in NOT_ENCRYPTED and not (addresses and all(map(is_internal, addresses))):
+            raise _No(
+                EgressRefusal.NOT_ENCRYPTED,
+                f"The connection to {host} would not be encrypted.",
+            )
+        permit = EgressPermit(
+            purpose=purpose,
+            scheme=target.scheme,
+            host=host,
+            port=port,
+            addresses=tuple(addresses),
+            rule_id=rule.id,
+        )
+        return Route(permit, proxy)
+
+    def _find_addresses(self, host: str, port: int, *, needed: bool) -> Sequence[str]:
+        try:
+            addresses = self._look_up(host, port)
+        except OSError:
+            addresses = ()
+        if not addresses and needed:
+            raise _No(EgressRefusal.NAME_NOT_FOUND, f"The network does not know the name {host}.")
+        # Behind a proxy the computer often cannot look up outside names. The proxy does
+        # it then, and the permission for this name is what counts.
+        return addresses
+
+    def _proxy_for(self, target: Target) -> network.Proxy | None:
+        if target.scheme not in {"http", "https"}:
+            return None
+        choice = self.proxy_setting
+        if choice == network.NO_PROXY or target.host in LOOPBACK_HOSTS:
+            return None
+        if choice == network.SYSTEM_PROXY:
+            return network.system_proxy(target.scheme, target.host)
+        return network.read_proxy(choice)
+
+    def look_up_proxy(self, proxy: network.Proxy) -> Sequence[str]:
+        try:
+            return self._look_up(proxy.host, proxy.port)
+        except OSError:
+            raise network.ProxyError(f"The network does not know the proxy {proxy.host}.") from None
+
+    def _refused(
+        self,
+        purpose: EgressPurpose,
+        host: str,
+        port: int,
+        refusal: EgressRefusal,
+        detail: str,
+    ) -> EgressRefusedError:
+        known = purpose if isinstance(purpose, EgressPurpose) else EgressPurpose.NOT_DECLARED
+        self.journal.refused(known, host, port, refusal)
+        possible = known not in {EgressPurpose.LOCAL_PROCESS, EgressPurpose.NOT_DECLARED}
+        return EgressRefusedError(
+            detail,
+            refusal=refusal,
+            purpose=known,
+            host=host or None,
+            port=port or None,
+            can_be_allowed=possible and refusal in _CAN_BE_ALLOWED,
+            next_step=_NEXT_STEPS.get(refusal),
+        )
+
+    # -- connections ----------------------------------------------------------- #
+
+    def client(self, purpose: EgressPurpose, **options: Any) -> httpx.Client:
+        from nx_engine.modules.security.egress import http
+
+        return http.client(self, purpose, options)
+
+    def async_client(self, purpose: EgressPurpose, **options: Any) -> httpx.AsyncClient:
+        from nx_engine.modules.security.egress import http
+
+        return http.async_client(self, purpose, options)
+
+    def connection(
+        self, url: str, purpose: EgressPurpose
+    ) -> AbstractContextManager[CheckedConnection]:
+        return self._connection(url, purpose)
+
+    @contextmanager
+    def _connection(self, url: str, purpose: EgressPurpose) -> Iterator[CheckedConnection]:
+        permit = self.check(url, purpose)
+        note = self.start(Route(permit, None))
+        connection = CheckedConnection(permit)
+        state = EgressState.FAILED
+        try:
+            # The name may be looked up again, but only a checked address can be used.
+            with guard.allowed(names=[permit.host], addresses=permit.addresses):
+                yield connection
+            state = EgressState.DONE
+        finally:
+            self.end(note, state, connection.sent, connection.received)
+
+    def start(self, route: Route) -> str | None:
+        """Note the connection before it opens. If that fails, it does not open."""
+        permit = route.permit
+        if permit.purpose is EgressPurpose.LOCAL_PROCESS:
+            return None  # it does not leave the computer
+        try:
+            return self.journal.start(
+                permit.purpose, permit.host, permit.port, via_proxy=route.proxy is not None
+            )
+        except Exception as error:
+            _log.error("An outgoing connection could not be noted (%s).", type(error).__name__)
+            raise self._refused(
+                permit.purpose,
+                permit.host,
+                permit.port,
+                EgressRefusal.CHECK_FAILED,
+                "The app could not note this connection, so it did not open it.",
+            ) from None
+
+    def end(self, note: str | None, state: EgressState, sent: int, received: int) -> None:
+        if note is not None:
+            self.journal.end(note, state, sent, received)
+
+    # -- what the user allows ---------------------------------------------------- #
+
+    def rules(self) -> Sequence[EgressRule]:
+        return sorted(self._rules.all(), key=lambda rule: (rule.purpose, rule.host, rule.port))
+
+    def allow(
+        self,
+        host: str,
+        port: int,
+        purpose: EgressPurpose,
+        *,
+        internal: bool = False,
+        note: str = "",
+    ) -> EgressRule:
+        try:
+            host = clean_rule_host(host)
+            if not 1 <= port <= 65535:
+                raise BadAddressError("This port is not valid.")
+        except BadAddressError as error:
+            raise EgressRefusedError(
+                str(error), refusal=EgressRefusal.BAD_ADDRESS, purpose=purpose
+            ) from None
+        if purpose in {EgressPurpose.LOCAL_PROCESS, EgressPurpose.NOT_DECLARED}:
+            raise EgressRefusedError(
+                "Addresses cannot be allowed for this purpose.",
+                refusal=EgressRefusal.NOT_ALLOWED,
+                purpose=purpose,
+            )
+        details: Details = {
+            "host": host,
+            "port": port,
+            "purpose": purpose.value,
+            "internal": internal,
+        }
+        self._note("security.address_allowed", f"{host}:{port}", details)
+        return self._rules.save(purpose, host, port, internal=internal, note=note.strip()[:200])
+
+    def take_back(self, rule_id: str) -> None:
+        rule = self._rules.get(rule_id)
+        if rule is None:
+            return
+        if rule.managed:
+            raise EgressRefusedError(
+                f"Your company allowed {rule.host}, so you cannot take it back.",
+                refusal=EgressRefusal.BLOCKED_BY_POLICY,
+                purpose=rule.purpose,
+                next_step="Ask the person who manages this app in your company.",
+            )
+        details: Details = {"host": rule.host, "port": rule.port, "purpose": rule.purpose.value}
+        self._note("security.address_taken_back", f"{rule.host}:{rule.port}", details)
+        self._rules.remove(rule_id)
+
+    # -- settings ------------------------------------------------------------------ #
+
+    @property
+    def offline(self) -> bool:
+        return self._rules.setting(rules.OFFLINE_MODE) == "1"
+
+    def set_offline(self, offline: bool) -> None:
+        self._note("security.offline_mode_changed", "offline_mode", {"offline": offline})
+        self._rules.save_setting(rules.OFFLINE_MODE, "1" if offline else None)
+
+    @property
+    def proxy_setting(self) -> str:
+        """`system`, `none` or the address of a proxy."""
+        return self._rules.setting(rules.PROXY) or network.SYSTEM_PROXY
+
+    def set_proxy(self, choice: str) -> None:
+        kind = choice
+        if choice not in {network.SYSTEM_PROXY, network.NO_PROXY}:
+            proxy = network.read_proxy(choice)
+            if "@" in choice:
+                raise network.ProxyError(
+                    "The address of the proxy holds a password.",
+                    next_step="Enter the address without a user name and a password.",
+                )
+            kind = f"{proxy.host}:{proxy.port}"
+        self._note("security.proxy_changed", "proxy", {"proxy": kind})
+        self._rules.save_setting(
+            rules.PROXY, None if choice == network.SYSTEM_PROXY else choice.strip()
+        )
+
+    @property
+    def certificate_file(self) -> str | None:
+        return self._rules.setting(rules.CERTIFICATE_FILE)
+
+    def set_certificate_file(self, path: str | None) -> None:
+        network.trusted_certificates(path)  # raises when the file is not usable
+        self._note("security.certificate_file_changed", "certificate_file", {"set": bool(path)})
+        self._rules.save_setting(rules.CERTIFICATE_FILE, path)
+
+    def worker_environment(self) -> Mapping[str, str]:
+        return {**tracking.NO_TRACKING, **tracking.OFFLINE}
+
+    # -- the start of the engine ------------------------------------------------------ #
+
+    def protect_this_process(self) -> None:
+        """Stop each connection of this process that did not go through the check, and
+        turn off the usage tracking of its libraries."""
+        tracking.stop_tracking_here(os.environ)
+        network.close_ways_out()
+        guard.install(self._undeclared)
+        self.journal.after_a_stop()
+
+    def _undeclared(self, host: str, port: int) -> EgressRefusedError:
+        _log.error("A library tried to connect to %s, port %d. It was stopped.", host, port)
+        purpose, refusal = EgressPurpose.NOT_DECLARED, EgressRefusal.NOT_ALLOWED
+        self.journal.refused_later(purpose, host, port, refusal)
+        return EgressRefusedError(
+            f"A part of the app tried to connect to {host} without asking. It was stopped.",
+            refusal=refusal,
+            purpose=purpose,
+            host=host,
+            port=port,
+            next_step="Nothing was sent. Please report this as a fault of the app.",
+        )
+
+    def _note(self, action: str, object_id: str, details: Details) -> None:
+        self._audit.record(
+            action, "address", object_id, details, category=AuditCategory.POLICY_CHANGE
+        )
+
+
+class _No(Exception):
+    def __init__(self, refusal: EgressRefusal, detail: str) -> None:
+        super().__init__(detail)
+        self.refusal = refusal
+        self.detail = detail
+
+
+_NEXT_STEPS: Mapping[EgressRefusal, str] = {
+    EgressRefusal.INTERNAL_ADDRESS: (
+        "If this is a computer of your company that you trust, allow it as an internal address."
+    ),
+    EgressRefusal.NOT_ENCRYPTED: "Use an address that starts with https.",
+    EgressRefusal.BAD_ADDRESS: "Check the address for a typing mistake.",
+    EgressRefusal.NAME_NOT_FOUND: "Check the name and your connection to the network.",
+    EgressRefusal.OFFLINE_MODE: (
+        "Open Security, then “Outgoing connections”, and turn offline mode off."
+    ),
+    EgressRefusal.CHECK_FAILED: "Restart the app. If it happens again, open the activity log.",
+}
