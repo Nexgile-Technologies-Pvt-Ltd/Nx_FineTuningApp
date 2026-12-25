@@ -17,3 +17,11 @@ __pycache__/
 *.gguf
 .DS_Store
 Thumbs.db
+# Local state of the task runner: logs, caches, development data
+.nx/
+# Built from the engine's OpenAPI description, never committed
+packages/api-client/generated/
+*.tsbuildinfo
+test-results/
+playwright-report/
+release/

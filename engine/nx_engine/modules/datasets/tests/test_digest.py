@@ -4,7 +4,6 @@ from dataclasses import replace
 
 from hypothesis import given
 from hypothesis import strategies as st
-
 from nx_engine.contracts.datasets import (
     Citation,
     Message,

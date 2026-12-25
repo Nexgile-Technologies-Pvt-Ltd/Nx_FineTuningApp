@@ -14,6 +14,18 @@ Version 1 (release R1) is for one user, with no login and no roles. A shared tea
 | [docs/prompts/](docs/prompts/) | The starting prompt for each of the 14 developers |
 | [docs/reference/](docs/reference/) | The Lyzr screens and the competitor research |
 
-There is no application code yet. The first task is [E01.1](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/23), which sets up the repository.
+## Start
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.9 or newer and [Node.js](https://nodejs.org/en/download) 22.12 or newer. uv brings Python 3.12.
+
+```
+uv run nx setup    # install everything. Safe to run again
+uv run nx dev      # start the app. `--web` shows it in a browser instead of a window
+uv run nx check    # lint, types, rules and tests of what you changed. `--all` checks everything
+uv run nx test     # tests only. Name modules to run just theirs
+uv run nx e2e      # start the app and test its screens
+```
+
+To build a module, read [docs/adding-a-module.md](docs/adding-a-module.md) and copy `hello`. When two people change a lockfile at the same moment, see [E01.1](docs/decisions/E01.1.md#two-people-change-a-lockfile-at-the-same-moment).
 
 The work is in [22 epics and 193 tasks](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues). To start as one of the developers, open Claude Code in a clone of this repository and type `You are dev209. Read docs/prompts/dev209.md and follow it.`, with your own name in both places.

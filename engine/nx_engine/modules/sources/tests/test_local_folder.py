@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from nx_engine.modules.sources.connectors import local
 from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,

@@ -55,6 +55,8 @@ Library versions are not listed here on purpose. Use the latest stable release w
 | `apps/desktop/src/renderer/app/` | App frame, routes, theme | dev168 |
 | `apps/desktop/src/renderer/features/<module>/` | The screens of one module | Module owner |
 | `packages/ui/` | Shared components and the chart kit | dev168 |
+| `tools/nx_tasks/` | The task runner behind `uv run nx` ([E01.1](decisions/E01.1.md)) | dev209 |
+| `packages/api-client/` | The typed client for the engine, built and never committed | dev209 |
 | `engine/nx_engine/core/` | Settings, storage, jobs, events, artefacts, errors, API app | dev209 |
 | `engine/nx_engine/contracts/<module>.py` | What a module offers the others | Module owner |
 | `engine/nx_engine/fakes/<module>.py` | A working stand-in for that contract | Module owner |

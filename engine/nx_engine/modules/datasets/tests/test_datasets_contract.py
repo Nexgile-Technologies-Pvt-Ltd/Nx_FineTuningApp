@@ -7,7 +7,6 @@ import json
 from collections.abc import Callable
 
 import pytest
-
 from nx_engine.contracts.datasets import (
     Citation,
     Datasets,

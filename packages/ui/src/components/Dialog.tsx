@@ -8,7 +8,6 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react';
-import { flushSync } from 'react-dom';
 
 import { cx } from '../lib/cx';
 import { toProblem, type Problem } from '../lib/problem';
@@ -39,16 +38,7 @@ function Modal(
 
   useLayoutEffect(() => {
     const dialog = ref.current;
-    if (dialog && !dialog.open) {
-      dialog.showModal();
-      // The browser would choose the close button, because it comes first.
-      const target =
-        dialog.querySelector<HTMLElement>('[data-autofocus]') ??
-        dialog.querySelector<HTMLElement>(
-          '.nx-dialog-body :is(input, select, textarea):not([type="checkbox"], [hidden])',
-        );
-      target?.focus();
-    }
+    if (dialog && !dialog.open) dialog.showModal();
     // Closing before React removes it gives the focus back to where it was.
     return () => dialog?.close();
   }, []);
@@ -105,15 +95,13 @@ function Modal(
           onClose={() => setAsking(false)}
           footer={
             <>
-              <Button variant="primary" data-autofocus onClick={() => setAsking(false)}>
+              <Button variant="primary" autoFocus onClick={() => setAsking(false)}>
                 Keep editing
               </Button>
               <Button
                 variant="danger"
                 onClick={() => {
-                  // First this question, then the dialog, so that the focus goes back
-                  // step by step to the button that opened it all.
-                  flushSync(() => setAsking(false));
+                  setAsking(false);
                   onClose();
                 }}
               >
@@ -182,7 +170,7 @@ function ConfirmBody(props: ConfirmDialogProps) {
       onClose={busy ? () => undefined : onClose}
       footer={
         <>
-          <Button data-autofocus={typeToConfirm === undefined || undefined} onClick={onClose}>
+          <Button onClick={onClose} blockedReason={null}>
             Cancel
           </Button>
           <Button

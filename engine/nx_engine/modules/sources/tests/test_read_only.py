@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from nx_engine.modules.sources.connectors.base import ALLOWED_METHODS, Connector, ReadStream
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
 from nx_engine.modules.sources.sync import Syncer

@@ -6,9 +6,6 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-
 from nx_engine.contracts.curation import Chunk, ChunkFilter
 from nx_engine.contracts.datasets import (
     CheckResult,
@@ -31,6 +28,8 @@ from nx_engine.modules.datasets.digest import version_digest
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
 from nx_engine.modules.datasets.service import LeftOut, PassageState, RowFilter
 from nx_engine.modules.datasets.tests.conftest import World
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 PROJECT = "01900000-0000-7000-8000-000000000001"
 DIGEST = "nx_engine.modules.datasets.service.version_digest"

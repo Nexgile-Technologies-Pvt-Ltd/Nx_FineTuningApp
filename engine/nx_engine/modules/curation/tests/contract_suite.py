@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+
 from nx_engine.contracts.curation import (
     MAX_PAGE_SIZE,
     Chunk,

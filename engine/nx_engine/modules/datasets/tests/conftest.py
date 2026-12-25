@@ -10,14 +10,13 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 import pytest
-from sqlalchemy import Engine, create_engine, event, text
-from sqlalchemy.orm import Session
-
 from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.datasets.models import Base, trigger_statements
 from nx_engine.modules.datasets.service import DatasetsService, SessionFactory
+from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.orm import Session
 
 
 class MemoryArtifacts:

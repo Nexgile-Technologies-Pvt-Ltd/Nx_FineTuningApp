@@ -1,0 +1,12 @@
+title = "Model catalogue"
+owner = "dev12"
+# Set to true when the module works. Until then it adds no route, no table and no menu entry.
+# `uv run nx dev --enable catalogue` starts it on your computer only.
+enabled = false
+# Modules whose contract this one calls.
+depends_on = ["security"]
+
+# Give the module an entry in the menu once it has a screen in `features/catalogue/index.tsx`.
+# [menu]
+# label = "Model catalogue"
+# order = 500

@@ -122,7 +122,12 @@ function Fields() {
   const [checked, setChecked] = useState(true);
   return (
     <div className="g-two">
-      <TextField label={t('Name')} hint={t('Shown in every list.')} value={text} onChange={setText} />
+      <TextField
+        label={t('Name')}
+        hint={t('Shown in every list.')}
+        value={text}
+        onChange={setText}
+      />
       <TextField
         label={t('Cost centre')}
         optional
@@ -627,7 +632,10 @@ seed: 7
 precision: 4bit
 target: local
 `;
-const AFTER = BEFORE.replace('rank: 16', 'rank: 32').replace('epochs: 3\n', 'epochs: 2\nwarmup: 50\n');
+const AFTER = BEFORE.replace('rank: 16', 'rank: 32').replace(
+  'epochs: 3\n',
+  'epochs: 2\nwarmup: 50\n',
+);
 
 function Code() {
   return (

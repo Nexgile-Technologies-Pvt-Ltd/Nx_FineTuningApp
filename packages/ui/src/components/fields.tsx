@@ -229,7 +229,9 @@ export function CheckboxField(props: CheckboxFieldProps) {
           ref={(element) => {
             if (element) element.indeterminate = Boolean(mixed);
           }}
-          aria-describedby={cx(hint !== undefined && hintId, Boolean(error) && errorId) || undefined}
+          aria-describedby={
+            cx(hint !== undefined && hintId, Boolean(error) && errorId) || undefined
+          }
           aria-invalid={error ? true : undefined}
           onChange={(event) => onChange(event.target.checked)}
         />

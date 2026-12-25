@@ -1,0 +1,199 @@
+"""`nx check` and `nx test`."""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+
+from . import architecture
+from .changed import DEFAULT_BASE, ENGINE, Scope, changed_files, everything, scope_of
+from .client import build_client, module_names
+from .shell import ROOT, TaskError, pnpm, python_module, run, say
+
+DESKTOP = ROOT / "apps" / "desktop"
+NO_TESTS = 5
+"""The exit code of pytest when a folder has no tests."""
+
+
+@dataclass(frozen=True)
+class Step:
+    """One check. `run` returns an empty text when it passes, otherwise what is wrong."""
+
+    name: str
+    run: Callable[[], str]
+
+
+def check(*, everything: bool, base: str | None, fix: bool) -> int:
+    """Run lint, types, architecture rules and tests on what changed."""
+    scope = _scope(everything, base)
+    if fix:
+        _fix()
+    steps = _python_steps(scope) + _web_steps(scope)
+    steps.append(Step("architecture rules", architecture.check))
+    steps.append(Step("documents", architecture.check_documents))
+    return _run_steps(steps)
+
+
+def _scope(all_parts: bool, base: str | None) -> Scope:
+    if all_parts:
+        say("Checking everything.")
+        return everything()
+    files = changed_files(base)
+    if not files:
+        say(f"Nothing differs from {base or DEFAULT_BASE}, so this checks everything.")
+        return everything()
+    scope = scope_of(files)
+    parts = ["the whole engine"] if scope.engine else sorted(scope.modules)
+    parts += sorted(scope.packages)
+    parts += (
+        ["all screens"]
+        if scope.web
+        else [f"the screen of {name}" for name in sorted(scope.features)]
+    )
+    say(
+        f"{len(files)} changed files. Checking: {', '.join(parts) or 'documents only'}. Use --all to check everything."
+    )
+    for contract, users in sorted(scope.contract_users.items()):
+        say(f"The contract `{contract}` changed. Used by: {', '.join(users) or 'no module yet'}.")
+    return scope
+
+
+def _fix() -> None:
+    run(python_module("ruff", "format", "."))
+    run(python_module("ruff", "check", "--fix", "--quiet", "."))
+    run([*pnpm(), "exec", "biome", "check", "--write", "."])
+
+
+def _python_steps(scope: Scope) -> list[Step]:
+    if not scope.python:
+        return []
+    code = _python_paths(scope)
+    tests = _test_paths(scope)
+    steps = [
+        Step("Python format", _command(python_module("ruff", "format", "--check", *code))),
+        Step(
+            "Python lint",
+            _command(python_module("ruff", "check", "--output-format", "concise", *code)),
+        ),
+        Step("Python types", _command(python_module("mypy", *code))),
+    ]
+    if tests:
+        steps.append(Step("Python tests", _command(_pytest(tests), passing=(0, NO_TESTS))))
+    return steps
+
+
+def _python_paths(scope: Scope) -> list[str]:
+    if scope.engine:
+        return ["engine", "conftest.py", *sorted(scope.packages)]
+    paths = []
+    for name in sorted(scope.modules):
+        paths += [
+            f"{ENGINE}/modules/{name}",
+            f"{ENGINE}/contracts/{name}.py",
+            f"{ENGINE}/fakes/{name}.py",
+        ]
+    return [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
+
+
+def _test_paths(scope: Scope) -> list[str]:
+    if scope.engine:
+        return ["engine", *sorted(scope.packages)]
+    paths = [f"{ENGINE}/modules/{name}/tests" for name in sorted(scope.modules)]
+    if scope.modules:
+        # Small tests that look at every module, such as "each stand-in fits its contract".
+        paths.append("engine/tests/test_modules.py")
+    return [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
+
+
+def _pytest(paths: Sequence[str]) -> list[str]:
+    workers = str(min(8, os.cpu_count() or 1))
+    return python_module("pytest", "-q", "-n", workers, *paths)
+
+
+def _web_steps(scope: Scope) -> list[Step]:
+    if not scope.screens:
+        return []
+
+    def types() -> str:
+        try:
+            build_client()
+        except TaskError as error:
+            return str(error)
+        problems = [
+            _command([*pnpm(), "exec", "tsc", "-p", str(project)])()
+            for project in (DESKTOP / "tsconfig.node.json", DESKTOP / "tsconfig.web.json")
+        ]
+        return "\n".join(problem for problem in problems if problem)
+
+    steps = [
+        Step("TypeScript types", types),
+        Step(
+            "TypeScript format and lint",
+            _command([*pnpm(), "exec", "biome", "check", "--diagnostic-level=error", "."]),
+        ),
+    ]
+    if scope.web or scope.features:
+        filters = (
+            []
+            if scope.web
+            else [f"src/renderer/features/{name}/" for name in sorted(scope.features)]
+        )
+        steps.append(
+            Step(
+                "TypeScript tests",
+                _command([*pnpm(), "--dir", str(DESKTOP), "run", "test", *filters]),
+            )
+        )
+    return steps
+
+
+def _command(command: Sequence[str], *, passing: tuple[int, ...] = (0,)) -> Callable[[], str]:
+    def call() -> str:
+        result = run(command)
+        if result.returncode in passing:
+            return ""
+        return result.stdout.strip() or f"`{' '.join(command)}` ended with code {result.returncode}"
+
+    return call
+
+
+def _run_steps(steps: Sequence[Step]) -> int:
+    started = time.monotonic()
+    failed: list[tuple[str, str]] = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        waiting = {pool.submit(_timed, step): step for step in steps}
+        for done in as_completed(waiting):
+            problem, seconds = done.result()
+            say(f"  {'FAILED' if problem else 'ok    '}  {waiting[done].name} ({seconds:.1f} s)")
+            if problem:
+                failed.append((waiting[done].name, problem))
+    for name, problem in failed:
+        say(f"\n--- {name} ---\n{problem}")
+    total = time.monotonic() - started
+    if failed:
+        say(
+            f"\n{len(failed)} of {len(steps)} checks failed: {', '.join(name for name, _ in failed)} ({total:.0f} s)"
+        )
+        return 1
+    say(f"All {len(steps)} checks passed ({total:.0f} s).")
+    return 0
+
+
+def _timed(step: Step) -> tuple[str, float]:
+    started = time.monotonic()
+    return step.run(), time.monotonic() - started
+
+
+def test(modules: Sequence[str]) -> int:
+    """Run the Python and TypeScript tests of the named modules, or of everything."""
+    if unknown := sorted(set(modules) - set(module_names())):
+        raise TaskError(
+            f"There is no module named {', '.join(unknown)}. Known: {', '.join(module_names())}"
+        )
+    scope = Scope(modules=set(modules), features=set(modules)) if modules else everything()
+    steps = [Step("Python tests", _command(_pytest(_test_paths(scope)), passing=(0, NO_TESTS)))]
+    steps += [step for step in _web_steps(scope) if step.name == "TypeScript tests"]
+    return _run_steps(steps)

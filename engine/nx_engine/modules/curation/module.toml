@@ -1,0 +1,12 @@
+title = "Curation"
+owner = "dev18"
+# Set to true when the module works. Until then it adds no route, no table and no menu entry.
+# `uv run nx dev --enable curation` starts it on your computer only.
+enabled = false
+# Modules whose contract this one calls.
+depends_on = ["projects", "security", "sources"]
+
+# Give the module an entry in the menu once it has a screen in `features/curation/index.tsx`.
+# [menu]
+# label = "Curation"
+# order = 500

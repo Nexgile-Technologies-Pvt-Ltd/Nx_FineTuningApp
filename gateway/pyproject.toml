@@ -1,0 +1,14 @@
+[project]
+name = "nx-gateway"
+version = "0.1.0"
+description = "The router process: an OpenAI-compatible endpoint in front of every model"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "nx_gateway"
+module-root = ""

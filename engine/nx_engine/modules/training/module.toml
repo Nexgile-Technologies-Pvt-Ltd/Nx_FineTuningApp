@@ -1,0 +1,12 @@
+title = "Training"
+owner = "dev111"
+# Set to true when the module works. Until then it adds no route, no table and no menu entry.
+# `uv run nx dev --enable training` starts it on your computer only.
+enabled = false
+# Modules whose contract this one calls.
+depends_on = ["projects", "security", "catalogue", "datasets", "compute", "cost"]
+
+# Give the module an entry in the menu once it has a screen in `features/training/index.tsx`.
+# [menu]
+# label = "Training"
+# order = 500

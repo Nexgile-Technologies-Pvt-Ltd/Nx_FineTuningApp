@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+
 from nx_engine.contracts.sources import (
     DocumentFilter,
     DocumentState,

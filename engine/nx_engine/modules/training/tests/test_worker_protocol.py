@@ -278,7 +278,7 @@ def prepared(tmp_path: Path, **options: Any) -> RunFolder:
 
 def test_the_fake_worker_runs_as_a_process_and_leaves_a_record(tmp_path: Path) -> None:
     folder = prepared(tmp_path)
-    done = subprocess.run(  # noqa: S603
+    done = subprocess.run(
         [
             sys.executable,
             "-m",

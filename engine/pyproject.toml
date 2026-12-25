@@ -1,0 +1,31 @@
+[project]
+name = "nx-engine"
+version = "0.1.0"
+description = "The engine of Nx FineTuningApp: storage, jobs, events and every module"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.20",
+    "cryptography>=49",
+    "fastapi>=0.168",
+    "httpx>=0.29",
+    "keyring>=25.7",
+    "platformdirs>=4.16",
+    "psutil>=7.2",
+    "pydantic>=2.14",
+    "pypdfium2>=5.0",
+    "pyyaml>=6.0",
+    "sqlalchemy>=2.1",
+    "uvicorn>=0.58",
+]
+
+[project.scripts]
+nx-engine = "nx_engine.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "nx_engine"
+module-root = ""
+wheel-exclude = ["**/tests/**"]

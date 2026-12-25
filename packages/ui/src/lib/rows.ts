@@ -102,7 +102,8 @@ export function useCursorRows<Row>(
   const onVisible = useCallback(
     (_first: number, last: number) => {
       const now = stateRef.current;
-      if (!now.done && !now.problem && last >= now.items.length - Math.floor(limit / 2)) next(false);
+      if (!now.done && !now.problem && last >= now.items.length - Math.floor(limit / 2))
+        next(false);
     },
     [limit, next],
   );

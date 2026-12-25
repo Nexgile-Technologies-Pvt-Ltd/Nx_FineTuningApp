@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from nx_engine.contracts.serving import (
     EndpointNotFoundError,
     EndpointState,

@@ -118,8 +118,8 @@
 :root {
   /* Only fonts that every system already has, so nothing is downloaded. */
   --nx-font: system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;
-  --nx-font-code: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono',
-    monospace;
+  --nx-font-code:
+    ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 
   /* rem, so that a larger text size in the system or a zoom moves everything. */
   --nx-text-s: 0.8125rem;

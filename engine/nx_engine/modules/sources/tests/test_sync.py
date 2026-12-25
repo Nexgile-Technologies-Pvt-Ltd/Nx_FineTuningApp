@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import select
+
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.modules.sources.archives import ArchiveLimits
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
@@ -13,7 +15,6 @@ from nx_engine.modules.sources.models import DocumentRow, SyncEntryRow, SyncRow,
 from nx_engine.modules.sources.sync import Limits, Syncer
 from nx_engine.modules.sources.tests import samples
 from nx_engine.modules.sources.tests.standins import World
-from sqlalchemy import select
 
 
 class Folder:

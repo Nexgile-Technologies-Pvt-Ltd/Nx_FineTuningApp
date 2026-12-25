@@ -18,8 +18,6 @@ export interface ButtonProps extends Omit<ComponentProps<'button'>, 'type' | 'di
    * There is no plain `disabled`, because it never says why.
    */
   blockedReason?: string | null | undefined;
-  /** In a dialog: this button gets the focus when the dialog opens. */
-  'data-autofocus'?: boolean | undefined;
 }
 
 export function Button({
@@ -50,7 +48,12 @@ export function Button({
     <button
       {...rest}
       type={type}
-      className={cx('nx-button', `nx-button-${variant}`, size === 'small' && 'nx-button-s', className)}
+      className={cx(
+        'nx-button',
+        `nx-button-${variant}`,
+        size === 'small' && 'nx-button-s',
+        className,
+      )}
       aria-disabled={inactive || undefined}
       aria-busy={busy || undefined}
       aria-describedby={cx(rest['aria-describedby'], blocked && reasonId) || undefined}

@@ -1,0 +1,110 @@
+# Root of the Python workspace. Owner: dev209.
+#
+# The root package holds only the task runner `nx` and has no dependencies of its own.
+# That way `uv run nx setup` starts without a network, and can explain what is wrong
+# in its own words. `nx setup` then installs everything else.
+[project]
+name = "nx-finetuningapp"
+version = "0.1.0"
+description = "Task runner for the Nx FineTuningApp repository"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[project.scripts]
+nx = "nx_tasks.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.9.0"
+default-groups = []
+
+[tool.uv.build-backend]
+module-name = "nx_tasks"
+module-root = "tools"
+
+[tool.uv.workspace]
+members = ["engine", "gateway"]
+# The training workers bring PyTorch or MLX, which are far too large for everyone. Each is a uv project of
+# its own, with its own lockfile. Owner: dev111.
+exclude = ["workers/trainer", "workers/mlx"]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18", # what the test client of FastAPI uses
+    "hypothesis>=6.179",
+    "mypy>=2.5",
+    "pytest>=9.2",
+    "pytest-timeout>=2.4",
+    "pytest-xdist>=3.9",
+    "ruff>=0.17",
+    "types-psutil>=7.2",
+    "types-pyyaml>=6.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["node_modules", "packages/api-client/generated"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "PTH", "DTZ", "S", "T20"]
+ignore = [
+    "E501",   # the formatter wraps code. Long sentences in text may stay on one line
+    "PTH105", # os.replace is the documented way to replace a file in one step
+    "RUF007",
+    "PTH207",
+    "C416",
+    "S105",   # flags every constant with "password" in its name
+    "S106",
+    "S101",   # assert is how pytest works
+    "S311",   # random is fine for samples. For keys and tokens, use secrets
+    "S603",   # we start processes with argument lists, never through a shell
+    "S607",   # uv, node and pnpm are found on PATH on purpose
+    "RUF001", # curly quotes and dashes are allowed in text for people
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/**" = ["T20"]
+"**/tests/**" = ["S", "T20", "DTZ"]
+"tests/**" = ["S", "T20", "DTZ"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Path"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+# An `ignore` that one system needs is unused on the others.
+warn_unused_ignores = false
+plugins = ["pydantic.mypy"]
+mypy_path = ["engine", "gateway", "workers/trainer", "workers/mlx", "tools"]
+explicit_package_bases = true
+namespace_packages = true
+# The registry takes an abstract contract class and returns its implementation.
+disable_error_code = ["type-abstract"]
+cache_dir = ".nx/mypy"
+
+[[tool.mypy.overrides]]
+module = ["*.tests.*", "tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["engine", "gateway", "workers", "tools", "tests/api"]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+pythonpath = ["engine", "gateway", "workers/trainer", "workers/mlx", "tools"]
+timeout = 120
+cache_dir = ".nx/pytest"
+markers = [
+    "needs_gpu: needs an NVIDIA or Apple GPU. Skipped unless NX_GPU_TESTS=1.",
+    "needs_postgres: needs PostgreSQL. Skipped unless NX_TEST_POSTGRES_URL is set.",
+    "slow: takes more than about ten seconds. Runs in `nx check --all`.",
+]

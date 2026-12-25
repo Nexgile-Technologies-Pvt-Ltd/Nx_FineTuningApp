@@ -10,12 +10,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, BinaryIO
 
-from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.sources.models import Base, SourceRow
-from nx_engine.modules.sources.ports import OpenSession, Ports
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+
+from nx_engine.fakes.security import FakeSecurity
+from nx_engine.modules.sources.models import Base, SourceRow
+from nx_engine.modules.sources.ports import OpenSession, Ports
 
 
 class MemoryArtifacts:

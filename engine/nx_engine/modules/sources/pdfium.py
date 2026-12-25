@@ -14,6 +14,7 @@ from typing import BinaryIO
 
 import pypdfium2  # type: ignore[import-untyped]
 import pypdfium2.raw as pdfium_c  # type: ignore[import-untyped]
+
 from nx_engine.modules.sources import problems
 from nx_engine.modules.sources.problems import Problem
 

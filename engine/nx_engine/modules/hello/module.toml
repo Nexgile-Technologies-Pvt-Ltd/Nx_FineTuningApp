@@ -1,0 +1,11 @@
+title = "Hello"
+owner = "dev209"
+# Set to false to hide unfinished work: no route, no table, no menu entry.
+enabled = true
+# Modules whose contract this one calls.
+depends_on = []
+
+# Leave this table out when the module has no screen of its own.
+[menu]
+label = "Hello"
+order = 900

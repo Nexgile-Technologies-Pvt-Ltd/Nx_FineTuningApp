@@ -12,7 +12,6 @@ from dataclasses import dataclass
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-
 from nx_engine.contracts.datasets import (
     DatasetRow,
     Message,

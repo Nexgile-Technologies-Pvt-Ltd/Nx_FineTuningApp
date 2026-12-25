@@ -8,7 +8,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-
 from nx_engine.contracts.compute import (
     Ability,
     GpuVendor,

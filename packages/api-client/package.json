@@ -1,0 +1,20 @@
+{
+  "name": "@nexgile/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Typed client for the engine. `generated/` is built by `nx dev` and `nx check`, never committed.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "openapi-typescript generated/openapi.json --output generated/schema.d.ts --root-types --root-types-no-schema-prefix"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

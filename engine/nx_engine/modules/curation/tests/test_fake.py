@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+
 from nx_engine.contracts.curation import ChunkFilter, ChunkFlag, ChunkKind, StaleReason
 from nx_engine.fakes.curation import (
     SAMPLE_CHUNK_SET_ID,

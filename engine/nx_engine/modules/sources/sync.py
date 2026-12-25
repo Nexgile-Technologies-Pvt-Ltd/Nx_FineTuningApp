@@ -20,6 +20,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, cast
 
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
 from nx_engine.contracts.security import THE_APP, Actor, AuditCategory, AuditResult
 from nx_engine.contracts.sources import (
     TOPIC_DOCUMENT_CHANGED,
@@ -51,8 +54,6 @@ from nx_engine.modules.sources.models import (
 from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, Ports
 from nx_engine.modules.sources.problems import Problem, ProblemCode
 from nx_engine.modules.sources.rules import Rules
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
 
 #: These are never documents, so they appear in the report but not in the list.
 _NOT_DOCUMENTS = frozenset(

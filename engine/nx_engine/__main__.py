@@ -1,0 +1,130 @@
+"""Starts the engine: `python -I -m nx_engine --mode desktop --data-dir <folder>`.
+
+How the engine and the program that starts it talk (docs/decisions/E01.1.md, agreed with dev39):
+
+- The first line on standard input is `{"protocol": 1, "token": "..."}`. The token never appears on a command
+  line or in a log.
+- Standard input stays open. `{"command": "shutdown"}`, or the end of standard input, asks for a clean stop.
+  That way no engine is left behind when the app is gone, on any system.
+- Standard output carries only messages, one JSON object a line: `ready` with the port, or `failed` with a code,
+  a plain sentence and a next step. Logs go to standard error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import socket
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+
+from . import __version__
+from .core.api import create_app
+from .core.settings import Settings
+
+PROTOCOL = 1
+log = logging.getLogger("nx_engine")
+
+
+class _Server(uvicorn.Server):
+    """Tells the program that started the engine when it is ready, and on which port."""
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        if self.started and sockets:
+            port = sockets[0].getsockname()[1]
+            _send(event="ready", protocol=PROTOCOL, port=port, version=__version__)
+
+
+def _send(**message: Any) -> None:
+    sys.stdout.write(json.dumps(message, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
+
+
+def _fail(error: Exception) -> int:
+    """Say why the engine cannot start, in words for the start screen."""
+    code, detail = getattr(error, "code", None), getattr(error, "detail", None)
+    next_step = getattr(error, "next_step", None)
+    if not (code and detail and next_step):
+        log.error("The engine could not start", exc_info=error)
+        code = "core.start_failed"
+        detail = "The engine could not start."
+        next_step = (
+            "Start the app again. If it happens again, create a diagnostics file for support."
+        )
+    _send(event="failed", code=code, detail=detail, next_step=next_step)
+    return 1
+
+
+def _read_token() -> str:
+    line = sys.stdin.readline()
+    try:
+        message = json.loads(line)
+        if message["protocol"] != PROTOCOL:
+            raise ValueError("unknown protocol")
+        return str(message["token"])
+    except (ValueError, KeyError, TypeError):
+        # Never log the line itself: it may hold a token.
+        raise SystemExit(
+            'nx-engine: the first line of standard input must be {"protocol": 1, "token": "..."}. '
+            "Developers start the engine with `uv run nx dev`."
+        ) from None
+
+
+def _stop_with_parent(server: uvicorn.Server) -> None:
+    """Stop cleanly on a shutdown command, or when the program that started the engine is gone."""
+    for line in sys.stdin:
+        try:
+            if json.loads(line).get("command") == "shutdown":
+                break
+        except (ValueError, AttributeError):
+            log.warning("Ignored a line on standard input that is not a command")
+    server.should_exit = True
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the engine and return its exit code."""
+    parser = argparse.ArgumentParser(prog="nx-engine", description="The engine of Nx FineTuningApp")
+    parser.add_argument("--mode", choices=["desktop"], default="desktop")
+    parser.add_argument("--data-dir", type=Path, help="where workspaces are kept")
+    parser.add_argument(
+        "--write-openapi", type=Path, metavar="FILE", help="describe the API, then stop"
+    )
+    args = parser.parse_args(argv)
+
+    if args.write_openapi:
+        app = create_app(Settings.from_env())
+        text = json.dumps(app.openapi(), indent=2, ensure_ascii=False)
+        args.write_openapi.parent.mkdir(parents=True, exist_ok=True)
+        args.write_openapi.write_text(text, encoding="utf-8")
+        return 0
+
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    token = _read_token()
+    try:
+        app = create_app(Settings.from_env(data_dir=args.data_dir, token=token))
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        config = uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=5)
+        server = _Server(config)
+        threading.Thread(target=_stop_with_parent, args=(server,), daemon=True).start()
+        server.run(sockets=[listener])
+    except Exception as error:
+        return _fail(error)
+    if not server.started:
+        start_error = getattr(app.state, "start_error", None)
+        return _fail(start_error or RuntimeError("the server did not start"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

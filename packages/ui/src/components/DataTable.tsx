@@ -157,7 +157,8 @@ export function DataTable<Row>(props: DataTableProps<Row>) {
   const measure = useCallback(() => {
     const box = scroller.current;
     if (!box || !scrolls) return;
-    const height = ROW_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    const height =
+      ROW_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
     setRowHeight(height);
     const space = box.clientHeight || 600;
     const first = Math.max(0, Math.floor(box.scrollTop / height) - EXTRA_ROWS);
@@ -433,7 +434,9 @@ export function DataTable<Row>(props: DataTableProps<Row>) {
                     onOpenRow && 'nx-table-open',
                   )}
                   style={
-                    scrolls ? { insetBlockStart: index * rowHeight, blockSize: rowHeight } : undefined
+                    scrolls
+                      ? { insetBlockStart: index * rowHeight, blockSize: rowHeight }
+                      : undefined
                   }
                   onKeyDown={(event) => handleKeyDown(event, index)}
                   onFocus={() => {

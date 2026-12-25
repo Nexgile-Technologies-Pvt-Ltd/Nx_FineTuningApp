@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import pytest
+
 from nx_engine.contracts.sources import (
     DocumentFilter,
     DocumentNotFoundError,

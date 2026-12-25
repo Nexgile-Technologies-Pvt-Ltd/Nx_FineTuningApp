@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import BinaryIO, Protocol
 
-from nx_engine.contracts.security import Security
 from sqlalchemy.orm import Session
+
+from nx_engine.contracts.security import Security
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
 """``with open_session() as session:`` commits at the end, or rolls back on an error."""

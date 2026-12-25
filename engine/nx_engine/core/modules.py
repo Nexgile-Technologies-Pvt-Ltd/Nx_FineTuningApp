@@ -1,0 +1,90 @@
+"""Finds the modules and reads each one's `module.toml`."""
+
+from __future__ import annotations
+
+import tomllib
+from collections.abc import Collection
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+MODULES_DIR = Path(__file__).resolve().parent.parent / "modules"
+
+
+@dataclass(frozen=True)
+class Menu:
+    """The module's entry in the app's menu."""
+
+    label: str
+    order: int
+
+
+@dataclass(frozen=True)
+class ModuleInfo:
+    """What `module.toml` says about a module."""
+
+    name: str
+    title: str
+    owner: str
+    enabled: bool
+    depends_on: tuple[str, ...]
+    menu: Menu | None
+    path: Path
+
+    @property
+    def package(self) -> str:
+        return f"nx_engine.modules.{self.name}"
+
+    @property
+    def migrations(self) -> Path:
+        return self.path / "migrations"
+
+
+class ModuleFileError(Exception):
+    """A `module.toml` is missing something or has a wrong value."""
+
+
+def read_module(folder: Path) -> ModuleInfo:
+    """Read one `module.toml`."""
+    file = folder / "module.toml"
+    data = tomllib.loads(file.read_text(encoding="utf-8"))
+    known = {"title", "owner", "enabled", "depends_on", "menu"}
+    if unknown := sorted(set(data) - known):
+        raise ModuleFileError(
+            f"{file}: unknown setting {', '.join(unknown)}. Known: {', '.join(sorted(known))}"
+        )
+    for key, kind in (("title", str), ("owner", str), ("enabled", bool)):
+        if not isinstance(data.get(key), kind):
+            raise ModuleFileError(f"{file}: `{key}` is missing or is not a {kind.__name__}")
+    menu = data.get("menu")
+    return ModuleInfo(
+        name=folder.name,
+        title=data["title"],
+        owner=data["owner"],
+        enabled=data["enabled"],
+        depends_on=tuple(data.get("depends_on", ())),
+        menu=Menu(label=menu["label"], order=menu.get("order", 500)) if menu else None,
+        path=folder,
+    )
+
+
+@cache
+def all_modules() -> tuple[ModuleInfo, ...]:
+    """Return every module, enabled or not, sorted by name."""
+    return tuple(read_module(file.parent) for file in sorted(MODULES_DIR.glob("*/module.toml")))
+
+
+def enabled_modules(
+    enable: Collection[str] = frozenset(), disable: Collection[str] = frozenset()
+) -> tuple[ModuleInfo, ...]:
+    """Return the modules to start. `enable` and `disable` win over `module.toml`."""
+    names = {module.name for module in all_modules()}
+    if unknown := sorted((set(enable) | set(disable)) - names):
+        raise ModuleFileError(
+            f"There is no module named {', '.join(unknown)}. Known: {', '.join(sorted(names))}"
+        )
+    return tuple(
+        module
+        for module in all_modules()
+        if module.name not in disable and (module.enabled or module.name in enable)
+    )

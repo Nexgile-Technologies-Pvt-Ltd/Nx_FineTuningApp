@@ -37,7 +37,12 @@ function Frame(props: { label: string; summary?: ReactNode; copy?: string; child
         {props.copy !== undefined && <CopyButton text={props.copy} />}
       </figcaption>
       {/* The arrow keys scroll it once it has the focus. */}
-      <div className="nx-code-scroll" tabIndex={0} role="group" aria-label={`Text of ${props.label}`}>
+      <div
+        className="nx-code-scroll"
+        tabIndex={0}
+        role="group"
+        aria-label={`Text of ${props.label}`}
+      >
         {props.children}
       </div>
     </figure>

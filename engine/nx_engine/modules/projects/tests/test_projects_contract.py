@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
-
 from nx_engine.contracts.projects import (
     LineArchivedError,
     LineEvent,

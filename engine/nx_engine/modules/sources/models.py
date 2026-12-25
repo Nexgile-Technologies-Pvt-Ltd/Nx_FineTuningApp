@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from nx_engine.modules.sources.ids import new_id
 from sqlalchemy import JSON, BigInteger, DateTime, Dialect, Index, String, Text, TypeDecorator
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from nx_engine.modules.sources.ids import new_id
 
 
 class UtcTime(TypeDecorator[datetime]):

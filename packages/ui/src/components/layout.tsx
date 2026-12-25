@@ -55,9 +55,7 @@ export function Card({ title, actions, children, className }: CardProps) {
 }
 
 /** Labels and values of one thing. A value that is not known says so in words. */
-export function KeyValueList(props: {
-  items: ReadonlyArray<{ label: string; value: ReactNode }>;
-}) {
+export function KeyValueList(props: { items: ReadonlyArray<{ label: string; value: ReactNode }> }) {
   return (
     <dl className="nx-key-values">
       {props.items.map((item) => (
@@ -94,7 +92,13 @@ export interface TabsProps<Id extends string> {
   children: ReactNode;
 }
 
-export function Tabs<Id extends string>({ label, tabs, active, onChange, children }: TabsProps<Id>) {
+export function Tabs<Id extends string>({
+  label,
+  tabs,
+  active,
+  onChange,
+  children,
+}: TabsProps<Id>) {
   const base = useId();
   const list = useRef<HTMLDivElement>(null);
 

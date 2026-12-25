@@ -1,0 +1,173 @@
+"""`nx dev` and `nx e2e`: start the engine and the screens together."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .client import build_client
+from .setup import electron_ready
+from .shell import ROOT, STATE, TaskError, pnpm, python_module, run, say, start, stop
+
+DESKTOP = ROOT / "apps" / "desktop"
+START_TIMEOUT = 60.0
+
+
+@dataclass(frozen=True)
+class Engine:
+    """A running engine."""
+
+    process: subprocess.Popen[str]
+    url: str
+    token: str
+
+    @property
+    def env(self) -> dict[str, str]:
+        return {"NX_ENGINE_URL": self.url, "NX_ENGINE_TOKEN": self.token}
+
+
+@contextmanager
+def running_engine(
+    data_dir: Path, *, enable: Sequence[str] = (), disable: Sequence[str] = ()
+) -> Iterator[Engine]:
+    """Start the engine on a free port, and stop it at the end of the block."""
+    token = secrets.token_urlsafe(32)
+    env = {
+        "NX_ALLOW_FAKES": "1",
+        "NX_ENABLE_MODULES": ",".join(enable),
+        "NX_DISABLE_MODULES": ",".join(disable),
+    }
+    process = start(python_module("nx_engine", "--data-dir", str(data_dir)), env=env, pipe=True)
+    try:
+        assert process.stdin
+        process.stdin.write(json.dumps({"protocol": 1, "token": token}) + "\n")
+        process.stdin.flush()
+        yield Engine(process, f"http://127.0.0.1:{_wait_until_ready(process)}", token)
+    finally:
+        if process.stdin:
+            process.stdin.close()  # asks for a clean stop
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(10)
+        stop(process)
+
+
+def _wait_until_ready(process: subprocess.Popen[str]) -> int:
+    ports: list[int] = []
+
+    def read() -> None:
+        assert process.stdout
+        for line in process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                say(line.rstrip())
+                continue
+            if message.get("event") == "ready":
+                ports.append(message["port"])
+            elif message.get("event") == "failed":
+                say(f"{message['detail']} {message['next_step']}")
+
+    threading.Thread(target=read, daemon=True).start()
+    deadline = time.monotonic() + START_TIMEOUT
+    while not ports:
+        if process.poll() is not None:
+            raise TaskError("The engine stopped while it was starting. The reason is above.")
+        if time.monotonic() > deadline:
+            raise TaskError(f"The engine did not start within {START_TIMEOUT:.0f} seconds.")
+        time.sleep(0.05)
+    return ports[0]
+
+
+def dev(*, web: bool, enable: Sequence[str], disable: Sequence[str]) -> int:
+    """Start the app with development data in `.nx/data`, and stop everything when the window closes."""
+    if not web and not electron_ready():
+        raise TaskError(
+            "The desktop window (Electron) is not installed. Run `uv run nx setup` to download it, "
+            "or use `uv run nx dev --web` to see the same screens in a browser."
+        )
+    build_client()
+    with running_engine(STATE / "data", enable=enable, disable=disable) as engine:
+        say(f"The engine runs at {engine.url}")
+        env = dict(engine.env)
+        if web:
+            port = free_port(5180)
+            env["NX_WEB_PORT"] = str(port)
+            say(f"Open http://127.0.0.1:{port} in a browser. Press Ctrl+C here to stop.")
+        screens = start([*pnpm(), "--dir", DESKTOP, "run", "dev:web" if web else "dev"], env=env)
+        try:
+            while screens.poll() is None:
+                if engine.process.poll() is not None:
+                    raise TaskError("The engine stopped. The reason is above.")
+                time.sleep(0.3)
+        finally:
+            stop(screens)
+        return screens.returncode
+
+
+def e2e() -> int:
+    """Test the screens: in the desktop window when it is installed, otherwise in a browser."""
+    build_client()
+    window = electron_ready()
+    if not window:
+        say(
+            "The desktop window (Electron) is not installed, so the screens are tested in a browser only."
+        )
+    browser = _test_browser()
+    if window:
+        built = run([*pnpm(), "--dir", DESKTOP, "run", "build"])
+        if built.returncode != 0:
+            raise TaskError(f"The app could not be built:\n{built.stdout}")
+    with (
+        tempfile.TemporaryDirectory(prefix="nx e2e é ", ignore_cleanup_errors=True) as folder,
+        running_engine(Path(folder)) as engine,
+    ):
+        env = {
+            **engine.env,
+            "NX_WEB_PORT": str(free_port(0)),
+            "NX_E2E_WINDOW": "1" if window else "0",
+        }
+        env["NX_CHROMIUM"] = browser
+        tests = start([*pnpm(), "--dir", DESKTOP, "run", "e2e"], env=env)
+        try:
+            return tests.wait()
+        finally:
+            stop(tests)
+
+
+def _test_browser() -> str:
+    """Return the path of a browser that this computer already has for tests, or download Playwright's own."""
+    ready = os.environ.get("NX_CHROMIUM") or str(
+        Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")) / "chromium"
+    )
+    if Path(ready).is_file():
+        return ready
+    result = run([*pnpm(), "--dir", DESKTOP, "exec", "playwright", "install", "chromium"])
+    if result.returncode != 0:
+        raise TaskError(
+            "The test browser could not be downloaded. Set NX_CHROMIUM to the path of a Chromium or Chrome "
+            f"on this computer, then try again.\n{result.stdout[-1500:]}"
+        )
+    return ""
+
+
+def free_port(preferred: int) -> int:
+    """Return the preferred port when nobody uses it, otherwise any free one."""
+    for port in (preferred, 0):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return int(probe.getsockname()[1])
+    raise TaskError("This computer has no free network port.")

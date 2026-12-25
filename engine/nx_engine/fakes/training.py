@@ -132,7 +132,7 @@ def sample_events(
     seed: int = 0,
 ) -> list[Event]:
     """All events of a made-up run. The same arguments always give the same events."""
-    noise = random.Random(seed)  # noqa: S311  (made-up numbers, not a secret)
+    noise = random.Random(seed)
     events: list[Event] = []
     elapsed = 0.0
 

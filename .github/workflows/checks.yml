@@ -1,0 +1,28 @@
+name: checks
+
+# Runs on every push to main. Every commit gets its own result: a newer push never cancels an older run.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, types, rules and tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv run nx setup --locked
+      - run: uv run nx check --base "${{ github.event.before || 'HEAD~1' }}"

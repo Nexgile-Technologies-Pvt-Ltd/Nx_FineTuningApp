@@ -1,0 +1,15 @@
+{
+  "name": "nx-finetuningapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript workspace of Nx FineTuningApp. Run everything through `uv run nx`.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "pnpm@12.30.1",
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "typescript": "7.1.2"
+  }
+}

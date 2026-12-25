@@ -51,7 +51,8 @@ export function useForm<V extends object>(options: FormOptions<V>): FormState<V>
   const running = useRef(false);
 
   const dirty = useMemo(
-    () => (Object.keys(values) as Array<keyof V>).some((key) => !Object.is(values[key], start[key])),
+    () =>
+      (Object.keys(values) as Array<keyof V>).some((key) => !Object.is(values[key], start[key])),
     [values, start],
   );
 
@@ -153,7 +154,10 @@ export function Form<V>(props: FormProps<V>) {
       <div className="nx-form-fields">{children}</div>
       <div role="alert">
         {wrong > 0 && (
-          <Notice tone="bad" title={`${plural(wrong, 'field needs', 'fields need')} your attention.`} />
+          <Notice
+            tone="bad"
+            title={`${plural(wrong, 'field needs', 'fields need')} your attention.`}
+          />
         )}
       </div>
       {form.problem && <ErrorState problem={form.problem} compact />}
