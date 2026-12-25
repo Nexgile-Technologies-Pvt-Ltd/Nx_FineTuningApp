@@ -29,7 +29,7 @@ jobs:
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -43,13 +43,29 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: What makes the RPM
+      - name: What makes the RPM, and a sandbox and a screen for the window
         if: runner.os == 'Linux'
-        run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends rpm
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends rpm xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
       - run: uv run python apps/desktop/build/package.py
-      - name: Install, use and remove it (scenario 12)
+      - name: Install, use, update and remove it (scenario 12)
         run: uv run python tests/acceptance/scenario_12/on_this_computer.py
+      - name: Make a workspace for the other systems
+        if: always()
+        run: >-
+          ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }}
+          uv run python tests/acceptance/scenario_12/on_this_computer.py --make .nx/workspace
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: workspace-${{ runner.os }}
+          path: .nx/workspace
+          include-hidden-files: true
+          retention-days: 5
+          if-no-files-found: ignore
       - name: Keep the result
         if: always()
         uses: actions/upload-artifact@v7
@@ -111,9 +127,55 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+  moved:
+    name: Workspaces of the three systems (${{ matrix.name }})
+    needs: installers
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS on Apple Silicon, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.longpaths true
+        if: runner.os == 'Windows'
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: A sandbox and a screen for the window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: uv run nx setup --ci
+      - { uses: actions/download-artifact@v8, with: { pattern: workspace-*, path: .nx/workspaces } }
+      - name: Open each of them
+        run: >-
+          ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }}
+          uv run python tests/acceptance/scenario_12/on_this_computer.py --open .nx/workspaces
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-${{ runner.os }}-moved
+          path: .nx/acceptance/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   side-by-side:
     name: The three systems side by side
-    needs: [installers, scenarios]
+    needs: [installers, scenarios, moved]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

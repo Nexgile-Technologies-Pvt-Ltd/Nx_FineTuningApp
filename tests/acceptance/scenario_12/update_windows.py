@@ -1,0 +1,147 @@
+"""Updates the installed app on this Windows computer from a file, as a user does (#215).
+
+    uv run python apps/desktop/build/engine.py                      # once
+    uv run python tests/acceptance/scenario_12/update_windows.py
+
+It builds two versions of the app, which differ only in their database, and signs their records with a key that it makes
+for this run. Then it installs the older one, makes a workspace, updates the app and looks at the workspace again. Use a
+test computer. `apps/desktop/build/check_update.py` does more of this for the AppImage on Linux.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+DESKTOP = Path(__file__).resolve().parents[3] / "apps" / "desktop"
+sys.path.insert(0, str(DESKTOP / "build"))
+
+# The scripts of dev39 import each other by their plain names, and one is called like our folder `engine`.
+check_here, check_update, engine, package = (
+    importlib.import_module(name) for name in ("check_here", "check_update", "engine", "package")
+)
+
+TARGET = "win-x64"
+OLD, NEW = "0.1.0", "0.1.1"
+WORK = DESKTOP / "dist" / "update-check"
+
+
+def main() -> None:
+    if sys.platform != "win32":
+        raise SystemExit("This is for Windows. For Linux there is check_update.py.")
+    build_versions()
+    computer = check_here.Windows()
+    check_here.say(f"Installing {OLD} ...")
+    check_here.run(str(installer(OLD)), "/S")
+    start(computer, OLD)
+    request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
+    request("POST", "/api/v1/hello/greetings", {"name": "Before"})
+
+    check_here.say(f"Updating to {NEW} from a file ...")
+    state = in_page(
+        f"""
+        const [file] = await nx.files.fromDrop([await chosen({json.dumps(str(installer(NEW)))})]);
+        return await nx.updates.fromFile(file.id);
+        """
+    )
+    check_here.expect(state["step"] == "ready" and state["problem"] is None, str(state))
+    in_page("return void nx.updates.install();")
+    log = computer.data / "logs" / "desktop.log"
+    until(lambda: f"Started version {NEW} " in log.read_text("utf-8"), f"{NEW} did not start.")
+
+    # An app that has started by itself has no port for this check.
+    check_here.stop(computer.program)
+    check_here.wait_for_the_end(computer)
+    start(computer, NEW)
+    news = in_page("return await nx.updates.state()")["news"]
+    check_here.expect(news == {"kind": "updated", "from": OLD, "to": NEW}, str(news))
+    greetings = request("GET", "/api/v1/hello/greetings")["items"]
+    names = [one["name"] for one in greetings]
+    check_here.expect(names == ["Before"], f"The workspace holds {names}.")
+
+    check_here.stop(computer.program)
+    check_here.wait_for_the_end(computer)
+    computer.remove()
+    check_here.say("The update from a file works on this computer.")
+
+
+def build_versions() -> None:
+    shutil.rmtree(WORK, ignore_errors=True)
+    key = check_update.Key()
+    package.pnpm("exec", "electron-vite", "build")
+    for version in (OLD, NEW):
+        check_here.say(f"Building {version} ...")
+        changed, out = WORK / "engine", WORK / "out"
+        shutil.copytree(DESKTOP / "dist" / "engine" / TARGET, changed)
+        if version == NEW:
+            migrations = changed / "python" / "Lib" / "site-packages" / "nx_engine" / "modules"
+            text = check_update.MIGRATION.format(number=2, before=1, more="")
+            (migrations / "hello" / "migrations" / "hello_0002_test.py").write_text(text, "utf-8")
+        engine.write_records(TARGET, changed, version)
+        package.build(
+            *(TARGET, out, f"--config.extraMetadata.version={version}"),
+            env={
+                "NX_SIGN": "0",
+                "NX_ENGINE_FOLDER": str(changed),
+                "NX_UPDATE_TEST_KEY": f"{key.id}:{key.public}",
+            },
+        )
+        (WORK / version).mkdir()
+        shutil.move(next(out.glob("*.exe")), WORK / version)
+        shutil.rmtree(out)
+        shutil.rmtree(changed)
+        key.sign(WORK / version, version)
+
+
+def installer(version: str) -> Path:
+    return next((WORK / version).glob("*.exe"))
+
+
+# --- The app from the outside ------------------------------------------------------------------------------------
+
+
+def start(computer: Any, version: str) -> None:
+    subprocess.Popen(
+        [str(computer.program), f"--remote-debugging-port={check_here.PORT}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    got = in_page(
+        "return (await nx.engine.state()).status === 'ready' && (await nx.app.info()).version"
+    )
+    check_here.expect(got == version, f"Version {got} runs instead of {version}.")
+
+
+def in_page(code: str) -> Any:
+    script = str(check_here.BUILD / "in_page.mjs")
+    return json.loads(check_here.run("node", script, check_here.PORT, code).splitlines()[-1])
+
+
+def request(method: str, path: str, body: object = None) -> Any:
+    """Ask the engine the way the screens do."""
+    wanted = json.dumps({"method": method, "path": path, "json": body})
+    code = f"""
+        const answer = await nx.api.request({wanted});
+        const text = new TextDecoder().decode(answer.body);
+        if (!answer.ok) throw new Error(text);
+        return {{ value: text ? JSON.parse(text) : null }};
+    """
+    return in_page(code)["value"]
+
+
+def until(done: Callable[[], bool], problem: str) -> None:
+    end = time.monotonic() + 180  # Defender looks at each of the 9,000 files.
+    while not done():
+        check_here.expect(time.monotonic() < end, problem)
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
