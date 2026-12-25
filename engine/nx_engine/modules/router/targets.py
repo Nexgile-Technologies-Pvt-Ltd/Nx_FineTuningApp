@@ -239,7 +239,6 @@ class Targets:
             region=_region_of(endpoint.base_url),
             is_free=_region_of(endpoint.base_url) == LOCAL_REGION,
             refusal=self._no_release(version_id) or _not_ready(endpoint),
-            proofs=self._gate(version_id, line_id),
             secret=secret,
         )
         return Resolved(target, SecretStr(endpoint.api_key))
@@ -253,8 +252,16 @@ class Targets:
             name = f"{self.line_name(version.line_id)} {version.name}"
             return name, version.line_id, version.base.model_id
 
-        found: tuple[str, str | None, str | None] = self._ask("name", version_id, look_up)
+        found: tuple[str, str | None, str | None] = self.ask("name", version_id, look_up)
         return found
+
+    def display_name(self, model: str) -> str:
+        """The name of a model line or a model, also of one that was removed."""
+        if model.startswith(LINE):
+            return self.line_name(model.removeprefix(LINE))
+        with self._parts.read_session() as session:
+            row = session.get(TargetRow, model)
+        return row.name if row is not None else model
 
     def line_name(self, line_id: str) -> str:
         try:
@@ -279,15 +286,12 @@ class Targets:
             reason=" ".join(check.reasons) or "This version is not released.",
         )
 
-    def _gate(self, version_id: str, line_id: str | None) -> tuple[gateway.Proof, ...]:
-        return ()
-
     def _outside(self, row: TargetRow) -> Resolved:
-        refusal = self._ask("licence", row.id, lambda: self._licence(row))
-        refusal = refusal or self._ask("address", row.id, lambda: self._address(row))
+        refusal = self.ask("licence", row.id, lambda: self._licence(row))
+        refusal = refusal or self.ask("address", row.id, lambda: self._address(row))
         secret: SecretStr | None = None
         if row.secret_name is not None:
-            found = self._ask("key", row.secret_name, lambda: self._secret(row.secret_name or ""))
+            found = self.ask("key", row.secret_name, lambda: self._secret(row.secret_name or ""))
             if isinstance(found, gateway.Refusal):
                 refusal = refusal or found
             else:
@@ -301,14 +305,14 @@ class Targets:
             model_id=row.model_id,
             region=row.region,
             refusal=refusal,
-            prices=self._ask("price", row.id, lambda: self._prices(row)),
+            prices=self.ask("price", row.id, lambda: self._prices(row)),
             secret=row.secret_name,
         )
         return Resolved(target, secret)
 
     # Checks
 
-    def _ask(self, kind: str, name: str, check: Callable[[], Any]) -> Any:
+    def ask(self, kind: str, name: str, check: Callable[[], Any]) -> Any:
         """The answer from up to a minute ago, or a new one."""
         now = time.monotonic()
         known = self._checked.get((kind, name))

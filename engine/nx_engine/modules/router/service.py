@@ -15,7 +15,6 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from nx_gateway import decide as rules
 from nx_gateway.settings import DEFAULT_PORT, Listen
 
 from nx_engine.contracts.catalogue import Catalogue
@@ -30,6 +29,7 @@ from nx_engine.contracts.router import (
     LOCAL_REGION,
     TOPIC_DECISIONS_LOGGED,
     TOPIC_GATEWAY_CHANGED,
+    TOPIC_POLICY_ACTIVATED,
     Agent,
     Decision,
     DecisionEntry,
@@ -66,7 +66,6 @@ from nx_engine.modules.router.decision_log import (
     FREE_CURRENCY,
     GATEWAY_ROW,
     DecisionLog,
-    as_candidate,
 )
 from nx_engine.modules.router.link import (
     GatewayLink,
@@ -76,7 +75,9 @@ from nx_engine.modules.router.link import (
 )
 from nx_engine.modules.router.models import GatewayRow
 from nx_engine.modules.router.parts import Parts, later
-from nx_engine.modules.router.snapshot import Snapshot, put_together
+from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
+from nx_engine.modules.router.routing import Routing
+from nx_engine.modules.router.snapshot import Snapshot
 from nx_engine.modules.router.targets import Targets
 
 log = logging.getLogger(__name__)
@@ -139,6 +140,7 @@ class RouterService:
         self._parts = parts
         self.agents = Agents(parts)
         self.targets = Targets(parts)
+        self.routing = Routing(parts, self.agents, self.targets)
         self.log = DecisionLog(parts, self._cost_of)
         self._link: GatewayLink | None = None
         self._lock = threading.Lock()
@@ -249,14 +251,7 @@ class RouterService:
                 log.warning("The gateway has not taken the change yet: %s", error)
 
     def snapshot(self) -> Snapshot:
-        agents = self.agents.rows()
-        named = {row.model for row in agents if row.model is not None}
-        return put_together(
-            listen=self._listen(),
-            agents=agents,
-            keys=self.agents.key_rows(),
-            models={model: self.targets.resolve(model) for model in sorted(named)},
-        )
+        return self.routing.snapshot(self._listen())
 
     # Entries of the gateway
 
@@ -324,6 +319,22 @@ class RouterService:
         except RouterError:
             return None
 
+    # The policy
+
+    def activate_draft(self, *, revision: int, reason: str) -> PolicyVersion:
+        """The gateway uses it for each new request when this returns."""
+        return self._activated(self.routing.activate_draft(revision=revision, reason=reason))
+
+    def return_to(self, version_id: str, *, reason: str = "") -> PolicyVersion:
+        return self._activated(self.routing.return_to(version_id, reason=reason))
+
+    def _activated(self, version: PolicyVersion) -> PolicyVersion:
+        self._parts.publish(
+            TOPIC_POLICY_ACTIVATED, {"policy_version_id": version.id, "number": version.number}
+        )
+        self.changed()
+        return version
+
     # The contract: agents
 
     def get_agent(self, agent_id: str) -> Agent:
@@ -353,9 +364,22 @@ class RouterService:
         self.changed()
 
     def add_key(
-        self, agent_id: str, *, expires_at: datetime | None = None, is_test: bool = False
+        self,
+        agent_id: str,
+        *,
+        expires_at: datetime | None = None,
+        is_test: bool = False,
+        tasks: Sequence[str] | None = None,
     ) -> tuple[KeyInfo, str]:
-        issued = self.agents.add_key(agent_id, expires_at=expires_at, is_test=is_test)
+        """With ``tasks``, the key is for these tasks only, whatever its agent says."""
+        if tasks is not None:
+            known = {t.name for t in self.routing.policies.active().intact().tasks}
+            if not tasks or not set(tasks) <= known:
+                raise PolicyNotAllowedError(
+                    "A key can only be for tasks that the active policy knows.",
+                    next_step="Choose at least one task from the list.",
+                )
+        issued = self.agents.add_key(agent_id, expires_at=expires_at, is_test=is_test, tasks=tasks)
         self.changed()
         return issued
 
@@ -426,32 +450,7 @@ class RouterService:
     # The contract: decisions
 
     def decide(self, request: RouteRequest) -> Decision:
-        self.agents.get(request.agent_id)
-        book = self.snapshot().book
-        decision = rules.decide(
-            book,
-            rules.Request(
-                agent_id=request.agent_id,
-                at=self._parts.clock(),
-                named_task=request.task,
-                data_class=request.data_class,
-                region=request.region,
-                user_group=request.user_group,
-                input_tokens=request.input_tokens,
-                max_output_tokens=request.max_output_tokens,
-            ),
-        )
-        candidates = decision.as_dict(book)["candidates"]
-        return Decision(
-            policy_version_id=decision.policy_version_id or "",
-            policy_number=decision.policy_number or 0,
-            agent_id=request.agent_id,
-            task=decision.task,
-            rule_ids=decision.rule_ids,
-            candidates=tuple(as_candidate(c, decision.task, c["cost_picos"]) for c in candidates),
-            reason=decision.reason,
-            target_id=decision.plan[0] if decision.plan else None,
-        )
+        return self.routing.try_out(request).decision
 
     def list_decisions(
         self,

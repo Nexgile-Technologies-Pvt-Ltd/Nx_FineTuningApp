@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -13,11 +15,19 @@ import httpx
 import psutil
 import pytest
 
+from nx_engine.contracts.evaluation import Subject
 from nx_engine.contracts.router import DecisionFilter, GatewayState, Result
 from nx_engine.contracts.serving import RequestOutcome
+from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.router.agents import AgentValues
+from nx_engine.modules.router.policy import (
+    RoutingMatch,
+    RoutingPolicy,
+    RoutingRule,
+    RoutingTask,
+)
 
 from .support import World, free_port, until
 
@@ -80,14 +90,19 @@ def models() -> Iterator[tuple[ModelServer, ModelServer]]:
         server.server_close()
 
 
-def ask(world: World, agent_id: str, key: str) -> httpx.Response:
+def ask(world: World, agent_id: str, key: str, model: str = "auto") -> httpx.Response:
     return httpx.post(
         f"{world.router.get_agent(agent_id).address}/chat/completions",
-        json={"model": "auto", "messages": [{"role": "user", "content": ASKED}]},
+        json={"model": model, "messages": [{"role": "user", "content": ASKED}]},
         headers={"authorization": f"Bearer {key}"},
         trust_env=False,
         timeout=20,
     )
+
+
+def name_of_answer(answer: httpx.Response) -> str:
+    """Which stand-in model answered."""
+    return str(answer.json()["choices"][0]["message"]["content"].split()[0])
 
 
 def running(world: World) -> int:
@@ -284,3 +299,92 @@ def test_the_port_can_change_while_it_runs(world: World, gateway_port: int) -> N
     world.router.change_listen(port, network_access=False)
     running(world)
     assert httpx.get(f"http://127.0.0.1:{port}/health", trust_env=False).json() == {"status": "ok"}
+
+
+def test_a_policy_decides_as_a_whole_and_a_return_counts_at_once(
+    world: World, models: tuple[ModelServer, ModelServer], gateway_port: int
+) -> None:
+    usual, passed = (
+        world.add_model(server.base_url, name=f"Sample: {server.name}", region="local")
+        for server in models
+    )
+    world.evaluation.run(CLAIMS_TEST_SET_ID, Subject.stock_model("sample-open-student"))
+    agent_id = world.add_agent(usual)
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    running(world)
+
+    def answered_by(task: str) -> str:
+        return name_of_answer(ask(world, agent_id, key, task))
+
+    # Two tasks that always change together. Many requests run while the policy changes.
+    policies = world.router.routing.policies
+    first = policies.active()
+    tasks = tuple(RoutingTask(name=name, line_id=CLAIMS_LINE_ID) for name in ("a", "b"))
+    rules = tuple(
+        RoutingRule(id=t.name, name=t.name, when=RoutingMatch(tasks=(t.name,)), models=(passed,))
+        for t in tasks
+    )
+    policies.save_draft(RoutingPolicy(tasks=tasks, rules=rules), revision=None)
+    done = threading.Event()
+
+    def keep_asking(task: str) -> None:
+        while not done.is_set():
+            answered_by(task)
+
+    with ThreadPoolExecutor(4) as pool:
+        asking = [pool.submit(keep_asking, task) for task in ("a", "b", "a", "b")]
+        time.sleep(0.3)
+        second = world.router.activate_draft(revision=1, reason="Sample")
+        assert (answered_by("a"), answered_by("b")) == ("second", "second")
+        time.sleep(0.3)
+        began = time.monotonic()
+        world.router.return_to(first.id)
+        assert (answered_by("a"), answered_by("b")) == ("first", "first")
+        assert time.monotonic() - began < 5
+        done.set()
+        for one in asking:
+            one.result(timeout=20)
+    assert answered_by("nobody knows it") == "first"
+
+    def all_stored() -> bool:
+        status = world.router.status()
+        return status.waiting_entries == 0 and world.router.routing.task_traffic().requests > 0
+
+    until(all_stored)
+    entries = world.router.list_decisions(limit=200).items
+    expected = {first.id: usual, second.id: passed}
+    seen = {e.decision.policy_version_id for e in entries}
+    assert seen == {first.id, second.id}
+    for entry in entries:
+        assert entry.result is Result.ANSWERED
+        assert entry.decision.target_id == expected[entry.decision.policy_version_id]
+    # Counted since the last change: the first policy knows no task at all.
+    traffic = world.router.routing.task_traffic()
+    assert traffic.unknown_task == traffic.requests
+
+
+def test_a_false_task_does_not_open_another_model(
+    world: World, models: tuple[ModelServer, ModelServer], gateway_port: int
+) -> None:
+    usual, passed = (
+        world.add_model(server.base_url, name=f"Sample: {server.name}", region="local")
+        for server in models
+    )
+    world.evaluation.run(CLAIMS_TEST_SET_ID, Subject.stock_model("sample-open-student"))
+    agent_id = world.add_agent(usual)
+    claims, other = RoutingTask(name="claims", line_id=CLAIMS_LINE_ID), RoutingTask(name="other")
+    rule = RoutingRule(id="r", name="Claims", models=(passed,))
+    world.router.routing.policies.save_draft(
+        RoutingPolicy(tasks=(claims, other), rules=(rule,)), revision=None
+    )
+    world.router.activate_draft(revision=1, reason="Sample")
+    _, free = world.router.add_key(agent_id)
+    _, bound = world.router.add_key(agent_id, tasks=("other",))
+    world.router.start()
+    running(world)
+
+    def answered_by(key: str) -> str:
+        return name_of_answer(ask(world, agent_id, key, "claims"))
+
+    assert (answered_by(free), answered_by(bound)) == ("second", "first")

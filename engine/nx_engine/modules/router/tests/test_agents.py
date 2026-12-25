@@ -99,6 +99,7 @@ def test_a_key_cannot_end_in_the_past(world: World) -> None:
 
 
 def test_every_change_is_recorded_and_none_happens_without_the_log(world: World) -> None:
+    world.router.routing.policies.active()
     model = world.add_model()
     agent_id = world.add_agent(model)
     info, _ = world.router.add_key(agent_id)
@@ -108,6 +109,7 @@ def test_every_change_is_recorded_and_none_happens_without_the_log(world: World)
     world.router.remove_target(model)
     world.router.change_listen(18_000, network_access=True)
     assert world.security.audit.actions() == [
+        "router.policy_activated",
         "router.model_added",
         "router.agent_added",
         "router.key_issued",

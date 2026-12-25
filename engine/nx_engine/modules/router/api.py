@@ -11,11 +11,22 @@ from nx_engine.contracts.router import (
     Agent,
     GatewayStatus,
     ModelKind,
+    RouteRequest,
+    RouterNotFoundError,
     Target,
     TargetSpec,
 )
 from nx_engine.core.types import ContractModel, UtcDatetime
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
+from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
+from nx_engine.modules.router.policy import RoutingPolicy
+from nx_engine.modules.router.policy_words import PolicyWords
+from nx_engine.modules.router.routing import (
+    DraftReview,
+    PolicyComparison,
+    TaskTraffic,
+    TriedRequest,
+)
 from nx_engine.modules.router.service import RouterService, current
 from nx_engine.modules.router.targets import LINE
 
@@ -99,6 +110,9 @@ class AgentView(ContractModel):
 
 class NewAgentKey(ContractModel):
     expires_at: UtcDatetime | None = None
+    tasks: list[str] | None = Field(
+        default=None, description="The only tasks this key is for. Leave it out for every task."
+    )
 
 
 class IssuedKey(ContractModel):
@@ -140,7 +154,7 @@ def archive_agent(agent_id: str, service: Service) -> Response:
 @router.post("/agents/{agent_id}/keys", status_code=201, openapi_extra=_logs("router.key_issued"))
 def issue_key(agent_id: str, body: NewAgentKey, service: Service) -> IssuedKey:
     """Make a key for an agent. The answer is the only place where it is ever shown."""
-    info, key = service.add_key(agent_id, expires_at=body.expires_at)
+    info, key = service.add_key(agent_id, expires_at=body.expires_at, tasks=body.tasks)
     return IssuedKey(info=info, key=key)
 
 
@@ -192,8 +206,8 @@ def list_targets(service: Service) -> list[RoutedModelView]:
 
 @router.get("/choices")
 def list_choices(service: Service, project_id: str) -> list[ModelChoice]:
-    """List what an agent of this project can use: the model lines of the project, each with
-    the version that is live, and the models that the app does not run itself."""
+    """List what an agent or a rule can use: the model lines of the project, each with the
+    version that is live, and the models that the app does not run itself."""
     lines = [LINE + line.id for line in service.lines(project_id)]
     outside = [t.id for t in service.list_targets() if t.version_id is None]
     choices = []
@@ -234,6 +248,161 @@ def remove_target(target_id: str, service: Service) -> Response:
     """Remove a model that gets no requests any more."""
     service.remove_target(target_id)
     return Response(status_code=204)
+
+
+# The policy
+
+
+class PolicyVersionView(ContractModel):
+    version: PolicyVersion
+    words: PolicyWords | None = Field(description="None when it was changed outside of the app.")
+    problem: str | None = Field(description="Why this version cannot become active again.")
+
+
+class PolicyDraftView(ContractModel):
+    draft: PolicyDraft
+    words: PolicyWords
+
+
+class PolicyOverview(ContractModel):
+    active: PolicyVersionView
+    draft: PolicyDraftView | None
+    previous: PolicyVersionView | None = Field(
+        description="The newest version before the active one that can become active again."
+    )
+    traffic: TaskTraffic
+
+
+class DraftBody(ContractModel):
+    policy: RoutingPolicy
+    revision: int | None = Field(description="The draft that you have seen. None for a new one.")
+    based_on: str | None = Field(
+        default=None,
+        description="The active version that the person has compared the draft with.",
+    )
+
+
+class DraftActivation(ContractModel):
+    revision: int
+    reason: Annotated[str, Field(max_length=1000)]
+
+
+class PolicyReturn(ContractModel):
+    version_id: str
+    reason: Annotated[str, Field(max_length=1000)] = ""
+
+
+class RouteTrial(ContractModel):
+    agent_id: str
+    task: str | None = None
+    data_class: str | None = None
+    region: str | None = None
+    user_group: str | None = None
+    has_tools: bool = False
+    input_tokens: Annotated[int, Field(ge=0, le=100_000_000)] | None = None
+    max_output_tokens: Annotated[int, Field(ge=0, le=100_000_000)] | None = None
+    key_id: str | None = Field(default=None, description="Decide as if this key was used.")
+    use_draft: bool = Field(default=False, description="Decide with the draft.")
+
+
+@router.get("/policy")
+def get_policy(service: Service) -> PolicyOverview:
+    """Return the active policy, the draft, and the version that one button returns to."""
+    return _policy_overview(service)
+
+
+@router.put("/policy/draft", openapi_extra=_logs("router.policy_draft_saved"))
+def save_policy_draft(body: DraftBody, service: Service) -> PolicyOverview:
+    """Save the draft. No request uses it before it is activated."""
+    service.routing.policies.save_draft(body.policy, revision=body.revision, based_on=body.based_on)
+    return _policy_overview(service)
+
+
+@router.delete(
+    "/policy/draft", status_code=204, openapi_extra=_logs("router.policy_draft_discarded")
+)
+def discard_policy_draft(service: Service) -> Response:
+    """Throw the draft away."""
+    service.routing.policies.discard_draft()
+    return Response(status_code=204)
+
+
+@router.get("/policy/draft/review")
+def review_policy_draft(service: Service) -> DraftReview:
+    """Check the draft, and say in words what it changes."""
+    review = service.routing.review()
+    if review is None:
+        raise RouterNotFoundError(
+            "There is no draft of the policy.", next_step="Change the policy to begin one."
+        )
+    return review
+
+
+@router.post("/policy/draft/activate", openapi_extra=_logs("router.policy_activated"))
+def activate_policy_draft(body: DraftActivation, service: Service) -> PolicyOverview:
+    """Make the draft the active policy, all of it at once."""
+    service.activate_draft(revision=body.revision, reason=body.reason)
+    return _policy_overview(service)
+
+
+@router.post("/policy/return", openapi_extra=_logs("router.policy_returned"))
+def return_to_policy(body: PolicyReturn, service: Service) -> PolicyOverview:
+    """Make an older version active again, exactly as it was."""
+    service.return_to(body.version_id, reason=body.reason)
+    return _policy_overview(service)
+
+
+@router.get("/policy/versions")
+def list_policy_versions(service: Service) -> list[PolicyVersionView]:
+    """List all versions, the newest first."""
+    return [_version_view(service, version) for version in service.routing.policies.versions()]
+
+
+@router.get("/policy/compare")
+def compare_policies(service: Service, before: str, after: str) -> PolicyComparison:
+    """Say in words what changes from one version to another."""
+    policies = service.routing.policies
+    return service.routing.compare(policies.get(before).intact(), policies.get(after).intact())
+
+
+@router.post("/policy/try", openapi_extra={"x-audit": "It only answers what would happen."})
+def try_request(body: RouteTrial, service: Service) -> TriedRequest:
+    """Say which model would get a request, and why. Nothing is sent and nothing is logged."""
+    draft = service.routing.policies.draft() if body.use_draft else None
+    return service.routing.try_out(
+        RouteRequest(
+            agent_id=body.agent_id,
+            task=body.task or None,
+            data_class=body.data_class or None,
+            region=body.region or None,
+            user_group=body.user_group or None,
+            input_tokens=body.input_tokens,
+            max_output_tokens=body.max_output_tokens,
+        ),
+        policy=draft.policy if draft else None,
+        has_tools=body.has_tools,
+        key_id=body.key_id,
+    )
+
+
+def _policy_overview(service: RouterService) -> PolicyOverview:
+    routing = service.routing
+    active, draft = routing.policies.active(), routing.policies.draft()
+    previous = routing.usable_before(active)
+    return PolicyOverview(
+        active=_version_view(service, active),
+        draft=PolicyDraftView(draft=draft, words=routing.words(draft.policy)) if draft else None,
+        previous=_version_view(service, previous) if previous else None,
+        traffic=routing.task_traffic(),
+    )
+
+
+def _version_view(service: RouterService, version: PolicyVersion) -> PolicyVersionView:
+    return PolicyVersionView(
+        version=version,
+        words=service.routing.words(version.policy) if version.policy is not None else None,
+        problem=service.routing.problem_of(version),
+    )
 
 
 def _save_target(

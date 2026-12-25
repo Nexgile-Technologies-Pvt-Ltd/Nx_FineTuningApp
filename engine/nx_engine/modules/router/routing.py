@@ -1,0 +1,371 @@
+"""Puts the policy, the agents, the models and their proofs together.
+
+The gateway gets the active policy this way, and the screens the same for a draft. So the
+test field and the comparison use the very decision that a real request gets.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+
+from nx_gateway import decide as rules
+from nx_gateway.settings import Key, Listen, Refusal
+from sqlalchemy import func, select
+
+from nx_engine.contracts.projects import ProjectsError
+from nx_engine.contracts.router import Decision, RouteRequest, RouterError
+from nx_engine.modules.router.agents import Agents
+from nx_engine.modules.router.decision_log import as_candidate
+from nx_engine.modules.router.models import AgentRow, DecisionRow
+from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.policies import (
+    Policies,
+    PolicyDraft,
+    PolicyNotAllowedError,
+    PolicyVersion,
+)
+from nx_engine.modules.router.policy import RoutingPolicy, RoutingTask, for_gateway
+from nx_engine.modules.router.policy_checks import (
+    Facts,
+    FindingLevel,
+    PolicyFinding,
+    problems,
+    warnings,
+)
+from nx_engine.modules.router.policy_words import (
+    Names,
+    PolicyChange,
+    PolicyWords,
+    TrafficMove,
+    changes,
+    moves,
+    words_of,
+)
+from nx_engine.modules.router.proofs import Proofs
+from nx_engine.modules.router.snapshot import Snapshot, put_together
+from nx_engine.modules.router.targets import LINE, Resolved, Targets
+
+DAMAGED = Refusal(
+    code="router.policy_damaged",
+    reason="The routing policy was changed outside of the app, so nobody knows its hard limits.",
+)
+
+
+class TaskNotForKeyError(RouterError):
+    code = "router.task_not_allowed"
+    status = 403
+    next_step = "Use a key that is for this task, or leave the task out."
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PolicyComparison:
+    changes: tuple[PolicyChange, ...]
+    """What is written differently."""
+    moves: tuple[TrafficMove, ...]
+    """Which requests would go to another model, by the tests and prices of today."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DraftReview:
+    revision: int
+    findings: tuple[PolicyFinding, ...]
+    against_active: PolicyComparison
+    active_changed: PolicyComparison | None
+    """What another person or window changed since the draft was begun. None: nothing."""
+    can_activate: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TriedRequest:
+    """What the test field shows."""
+
+    decision: Decision
+    rule_names: tuple[str, ...]
+    """All rules that fit. The first one decided."""
+    limit_names: tuple[str, ...]
+    """The hard limits that counted."""
+    unknown_task: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskTraffic:
+    """How many requests the policy could not give a task."""
+
+    requests: int
+    unknown_task: int
+    """The agent named a task that the policy does not know."""
+    no_task: int
+    """The agent named none, and no sign recognised one."""
+
+
+class Routing:
+    def __init__(self, parts: Parts, agents: Agents, targets: Targets) -> None:
+        self._parts = parts
+        self._agents = agents
+        self._targets = targets
+        self._proofs = Proofs(parts, targets)
+        self.policies = Policies(parts)
+
+    # For the gateway
+
+    def snapshot(self, listen: Listen) -> Snapshot:
+        """When the active policy was changed outside of the app, nobody knows its hard limits
+        any more. Then every request is refused, with that reason."""
+        version = self.policies.active()
+        if version.policy is not None:
+            return self._snapshot(version.policy, version, listen)
+        return self._snapshot(RoutingPolicy(), version, listen, refusal=DAMAGED)
+
+    def _snapshot(
+        self,
+        policy: RoutingPolicy,
+        version: PolicyVersion | None,
+        listen: Listen | None = None,
+        *,
+        refusal: Refusal | None = None,
+    ) -> Snapshot:
+        agents = self._agents.rows()
+        named = {row.model for row in agents if row.model is not None} | policy.model_names()
+        models = {name: self._resolve(name, policy.tasks) for name in sorted(named)}
+        if refusal is not None:
+            models = {
+                name: replace(found, target=found.target.model_copy(update={"refusal": refusal}))
+                for name, found in models.items()
+            }
+        return put_together(
+            listen=listen or Listen(),
+            agents=agents,
+            keys=self._agents.key_rows(),
+            models=models,
+            policy=for_gateway(
+                policy,
+                version.id if version else "",
+                version.number if version else 0,
+                {name: model.target.id for name, model in models.items()},
+            ),
+        )
+
+    def _resolve(self, name: str, tasks: Sequence[RoutingTask]) -> Resolved:
+        found = self._targets.resolve(name)
+        proofs = self._proofs.of(found.target, tasks)
+        return replace(found, target=found.target.model_copy(update={"proofs": proofs}))
+
+    # Changing the policy
+
+    def review(self) -> DraftReview | None:
+        """The check of the draft, and what it changes. None without a draft."""
+        draft = self.policies.draft()
+        if draft is None:
+            return None
+        active = self.policies.active()
+        findings = self.check(draft.policy)
+        return DraftReview(
+            revision=draft.revision,
+            findings=tuple(findings),
+            can_activate=draft.based_on == active.id
+            and not any(finding.level is FindingLevel.PROBLEM for finding in findings),
+            against_active=self.compare(active.policy or RoutingPolicy(), draft.policy),
+            active_changed=None
+            if draft.based_on == active.id
+            else self.compare(
+                self.policies.get(draft.based_on).policy or RoutingPolicy(),
+                active.policy or RoutingPolicy(),
+            ),
+        )
+
+    def check(self, policy: RoutingPolicy) -> list[PolicyFinding]:
+        facts = self._facts(policy)
+        found = problems(policy, facts)
+        there = policy.model_names() - facts.removed_models
+        models = {name: self._resolve(name, policy.tasks).target for name in sorted(there)}
+        return found + warnings(policy, facts, models)
+
+    def _facts(self, policy: RoutingPolicy) -> Facts:
+        everybody = self._agents.with_archived()
+        agents = policy.agent_ids()
+        lines = {task.line_id for task in policy.tasks if task.line_id is not None}
+        return Facts(
+            removed_models=frozenset(m for m in policy.model_names() if not self._is_there(m)),
+            missing_agents=frozenset(agents - everybody.keys()),
+            archived_agents=frozenset(
+                a for a in agents & everybody.keys() if everybody[a].archived_at is not None
+            ),
+            missing_lines=frozenset(line for line in lines if not self._has_line(line)),
+            names=self._names(everybody),
+        )
+
+    def _is_there(self, model: str) -> bool:
+        if model.startswith(LINE):
+            return self._has_line(model.removeprefix(LINE))
+        return self._targets.row(model) is not None
+
+    def _has_line(self, line_id: str) -> bool:
+        try:
+            self._parts.projects.get_line(line_id)
+        except ProjectsError:
+            return False
+        return True
+
+    def compare(self, before: RoutingPolicy, after: RoutingPolicy) -> PolicyComparison:
+        names = self._names(self._agents.with_archived())
+        return PolicyComparison(
+            changes=tuple(changes(before, after, names)),
+            moves=tuple(
+                moves(
+                    self._snapshot(before, None).book,
+                    self._snapshot(after, None).book,
+                    names,
+                    self._parts.clock(),
+                )
+            ),
+        )
+
+    def words(self, policy: RoutingPolicy) -> PolicyWords:
+        return words_of(policy, self._names(self._agents.with_archived()))
+
+    def _names(self, everybody: Mapping[str, AgentRow]) -> Names:
+        return Names(
+            model=self._targets.display_name,
+            agent=lambda agent_id: everybody[agent_id].name if agent_id in everybody else agent_id,
+            line=self._targets.line_name,
+        )
+
+    def activate_draft(self, *, revision: int, reason: str) -> PolicyVersion:
+        draft = self.policies.draft()
+        if draft is not None and draft.revision == revision:
+            self._require_no_problem(draft)
+        return self.policies.activate_draft(revision=revision, reason=reason)
+
+    def _require_no_problem(self, draft: PolicyDraft) -> None:
+        found = problems(draft.policy, self._facts(draft.policy))
+        if found:
+            more = f" There are {len(found) - 1} more problems." if len(found) > 1 else ""
+            raise PolicyNotAllowedError(found[0].text + more)
+
+    def return_to(self, version_id: str, *, reason: str = "") -> PolicyVersion:
+        """With one click, so a reason is welcome but not needed."""
+        version = self.policies.get(version_id)
+        if (problem := self.problem_of(version)) is not None:
+            usable = self.usable_before(version)
+            raise PolicyNotAllowedError(
+                f"Version {version.number} cannot become active again. {problem}",
+                next_step=f"Return to version {usable.number}, the last one before it that "
+                "still works."
+                if usable is not None
+                else "No version before it works either. Change the active policy instead.",
+            )
+        reason = reason if reason.strip() else f"Return to version {version.number}."
+        return self.policies.return_to(version_id, reason=reason)
+
+    def problem_of(self, version: PolicyVersion) -> str | None:
+        """Why an old version cannot become active again."""
+        if version.policy is None:
+            return "It was changed outside of the app."
+        found = problems(version.policy, self._facts(version.policy))
+        return found[0].text if found else None
+
+    def usable_before(self, version: PolicyVersion) -> PolicyVersion | None:
+        """The newest version before this one that can become active."""
+        return next(
+            (
+                earlier
+                for earlier in self.policies.versions()
+                if earlier.number < version.number and self.problem_of(earlier) is None
+            ),
+            None,
+        )
+
+    # The test field
+
+    def try_out(
+        self,
+        request: RouteRequest,
+        *,
+        policy: RoutingPolicy | None = None,
+        has_tools: bool = False,
+        key_id: str | None = None,
+    ) -> TriedRequest:
+        """What would happen to this request with the active policy, or with another one."""
+        self._agents.get(request.agent_id)
+        active = self.policies.active()
+        if policy is None:
+            snapshot = self._snapshot(active.intact(), active)
+        else:
+            snapshot = self._snapshot(policy, None)
+        book = snapshot.book
+        try:
+            decision = rules.decide(
+                book,
+                rules.Request(
+                    agent_id=request.agent_id,
+                    at=self._parts.clock(),
+                    named_task=request.task,
+                    data_class=request.data_class,
+                    region=request.region,
+                    user_group=request.user_group,
+                    has_tools=has_tools,
+                    input_tokens=request.input_tokens,
+                    max_output_tokens=request.max_output_tokens,
+                ),
+                _key(snapshot, key_id, request.agent_id),
+            )
+        except rules.TaskNotAllowedError:
+            raise TaskNotForKeyError(
+                f"This key is not for the task “{request.task}”."
+                if request.task
+                else "This key is only for some tasks, and the request names none."
+            ) from None
+        used = book.settings.policy
+        assert used is not None
+        candidates = decision.as_dict(book)["candidates"]
+        return TriedRequest(
+            decision=Decision(
+                policy_version_id=decision.policy_version_id or "",
+                policy_number=decision.policy_number or 0,
+                agent_id=request.agent_id,
+                task=decision.task,
+                rule_ids=decision.rule_ids,
+                candidates=tuple(
+                    as_candidate(c, decision.task, c["cost_picos"]) for c in candidates
+                ),
+                reason=decision.reason,
+                target_id=decision.plan[0] if decision.plan else None,
+            ),
+            rule_names=tuple(r.name for r in used.rules if r.id in decision.rule_ids),
+            limit_names=tuple(
+                limit.name for limit in used.limits if limit.id in decision.limit_ids
+            ),
+            unknown_task=decision.unknown_task,
+        )
+
+    def task_traffic(self) -> TaskTraffic:
+        """Counted since the active policy is active, without test requests."""
+        active = self.policies.active()
+        with self._parts.read_session() as session:
+            row = session.execute(
+                select(
+                    func.count(),
+                    func.count().filter(DecisionRow.unknown_task.is_(True)),
+                    func.count().filter(
+                        DecisionRow.unknown_task.is_(False), DecisionRow.task.is_(None)
+                    ),
+                ).where(
+                    DecisionRow.is_test.is_(False),
+                    DecisionRow.policy_version_id == active.id,
+                    DecisionRow.at >= active.activated_at,
+                )
+            ).one()
+        return TaskTraffic(requests=row[0], unknown_task=row[1], no_task=row[2])
+
+
+def _key(snapshot: Snapshot, key_id: str | None, agent_id: str) -> Key | None:
+    if key_id is None:
+        return None
+    for key in snapshot.bundle.settings.keys:
+        if key.id == key_id and key.agent_id == agent_id:
+            return key
+    raise PolicyNotAllowedError(
+        "This key does not belong to the agent, or it does not count any more.",
+        next_step="Choose another key.",
+    )

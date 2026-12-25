@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -44,6 +45,8 @@ class KeyInfo:
     agent_id: str
     ending: str
     is_test: bool
+    tasks: tuple[str, ...] | None
+    """The only tasks this key is for. None means every task."""
     created_at: datetime
     expires_at: datetime | None
     revoked_at: datetime | None
@@ -60,6 +63,11 @@ class Agents:
             query = query.where(AgentRow.project_id == project_id)
         with self._parts.read_session() as session:
             return session.scalars(query).all()
+
+    def with_archived(self) -> dict[str, AgentRow]:
+        """Every agent there ever was, for names in an old policy."""
+        with self._parts.read_session() as session:
+            return {row.id: row for row in session.scalars(select(AgentRow))}
 
     def get(self, agent_id: str) -> AgentRow:
         with self._parts.read_session() as session:
@@ -127,7 +135,12 @@ class Agents:
             ).all()
 
     def add_key(
-        self, agent_id: str, *, expires_at: datetime | None = None, is_test: bool = False
+        self,
+        agent_id: str,
+        *,
+        expires_at: datetime | None = None,
+        is_test: bool = False,
+        tasks: Sequence[str] | None = None,
     ) -> tuple[KeyInfo, str]:
         """The second value is the key. It is shown once, and stored nowhere."""
         now = self._parts.clock()
@@ -144,6 +157,7 @@ class Agents:
                 digest=digest_of(key),
                 ending=key[-4:],
                 is_test=is_test,
+                tasks=json.dumps(list(dict.fromkeys(tasks))) if tasks is not None else None,
                 created_at=now,
                 expires_at=expires_at,
             )
@@ -152,6 +166,7 @@ class Agents:
                 "key_ending": row.ending,
                 "expires_at": expires_at.isoformat() if expires_at else None,
                 "is_test": is_test,
+                "tasks": ", ".join(tasks)[:300] if tasks is not None else None,
             }
             self._record(
                 session, "router.key_issued", agent, details, AuditCategory.SECURITY, row.id
@@ -244,12 +259,17 @@ def _details(row: AgentRow) -> dict[str, str | None]:
     }
 
 
+def tasks_of(row: KeyRow) -> tuple[str, ...] | None:
+    return tuple(json.loads(row.tasks)) if row.tasks is not None else None
+
+
 def _key_info(row: KeyRow) -> KeyInfo:
     return KeyInfo(
         id=row.id,
         agent_id=row.agent_id,
         ending=row.ending,
         is_test=row.is_test,
+        tasks=tasks_of(row),
         created_at=row.created_at,
         expires_at=row.expires_at,
         revoked_at=row.revoked_at,

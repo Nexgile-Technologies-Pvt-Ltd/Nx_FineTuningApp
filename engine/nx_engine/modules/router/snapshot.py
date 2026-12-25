@@ -6,9 +6,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from nx_gateway.decide import Book
-from nx_gateway.settings import Agent, Bundle, Key, Listen, Settings, Target
+from nx_gateway.settings import Agent, Bundle, Key, Listen, Policy, Settings, Target
 from pydantic import SecretStr
 
+from nx_engine.modules.router.agents import tasks_of
 from nx_engine.modules.router.models import AgentRow, KeyRow
 from nx_engine.modules.router.targets import Resolved
 
@@ -33,6 +34,7 @@ def put_together(
     agents: Sequence[AgentRow],
     keys: Sequence[KeyRow],
     models: Mapping[str, Resolved],
+    policy: Policy,
 ) -> Snapshot:
     """``models`` holds each model that an agent or the policy names, under that name."""
     targets: dict[str, Target] = {m.target.id: m.target for m in models.values()}
@@ -64,8 +66,10 @@ def put_together(
                 digest=row.digest,
                 expires_at=row.expires_at,
                 is_test=row.is_test,
+                tasks=tasks_of(row),
             )
             for row in keys
         ),
+        policy=policy,
     )
     return Snapshot(Bundle(settings=settings, secrets=secrets))

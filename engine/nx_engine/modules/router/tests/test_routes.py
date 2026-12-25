@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi.testclient import TestClient
 
+from nx_engine.contracts.security import EgressPurpose, Security
+from nx_engine.core import registry as modules
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
 URL = "/api/v1/router"
@@ -71,3 +75,86 @@ def test_errors_say_what_to_do(client: TestClient) -> None:
     wrong = client.post(f"{URL}/targets", json=MODEL | {"base_url": "nowhere"})
     assert wrong.status_code == 403
     assert "https://" in wrong.json()["next_step"]
+
+
+def test_the_policy_from_a_draft_to_the_return(client: TestClient) -> None:
+    # A model that the real catalogue knows, at an address that is allowed.
+    egress = modules.get(Security).egress
+    egress.allow("127.0.0.1", 9, EgressPurpose.MODEL_CALL, internal=True)
+    model = MODEL | {"model_id": "granite-4.2-3b", "base_url": "http://127.0.0.1:9/v1"}
+    added = client.post(f"{URL}/targets", json=model).json()["target"]
+    assert added["ready"], added["not_ready_reason"]
+    model_id = added["id"]
+    agent = {"name": "Sample: Agent", "project_id": CLAIMS_PROJECT_ID, "model": model_id}
+    agent_id = client.post(f"{URL}/agents", json=agent).json()["agent"]["id"]
+    first = client.get(f"{URL}/policy").json()
+    assert (first["active"]["version"]["number"], first["draft"], first["previous"]) == (
+        1,
+        None,
+        None,
+    )
+    assert client.get(f"{URL}/policy/draft/review").status_code == 404
+
+    policy: dict[str, Any] = {
+        "tasks": [{"name": "Claims triage", "line_id": CLAIMS_LINE_ID}],
+        "data_classes": ["personal"],
+        "rules": [{"id": "r1", "name": "Claims", "models": [model_id]}],
+        "limits": [
+            {
+                "id": "l1",
+                "name": "Personal data stays here",
+                "when": {"data_classes": ["personal"]},
+                "regions": [],
+            }
+        ],
+    }
+    saved = client.put(f"{URL}/policy/draft", json={"policy": policy, "revision": None}).json()
+    words = saved["draft"]["words"]
+    assert words["rules"] == {"r1": "Every request goes to “Sample: A model”."}
+    assert words["limits"] == {"l1": "For the data class “personal”: only on this computer."}
+    review = client.get(f"{URL}/policy/draft/review").json()
+    assert (review["can_activate"], review["active_changed"]) == (True, None)
+    assert [f["level"] for f in review["findings"]] == ["warning"]
+    assert "gets no model any more" in review["against_active"]["moves"][0]["text"]
+
+    trial = {"agent_id": agent_id, "task": "Claims triage", "data_class": "personal"}
+    now = client.post(f"{URL}/policy/try", json=trial).json()
+    then = client.post(f"{URL}/policy/try", json=trial | {"use_draft": True}).json()
+    assert (now["decision"]["target_id"], then["decision"]["target_id"]) == (model_id, None)
+    assert then["limit_names"] == ["Personal data stays here"]
+
+    refused = client.post(f"{URL}/policy/draft/activate", json={"revision": 7, "reason": "No"})
+    assert (refused.status_code, refused.json()["code"]) == (409, "router.policy_changed")
+    body = {"revision": 1, "reason": "Personal data must not leave"}
+    active = client.post(f"{URL}/policy/draft/activate", json=body).json()
+    assert (active["active"]["version"]["number"], active["draft"]) == (2, None)
+    previous = active["previous"]["version"]
+    assert previous["number"] == 1
+    compared = client.get(
+        f"{URL}/policy/compare",
+        params={"before": previous["id"], "after": active["active"]["version"]["id"]},
+    ).json()
+    assert {c["part"] for c in compared["changes"]} == {"task", "value", "limit", "rule"}
+
+    back = client.post(f"{URL}/policy/return", json={"version_id": previous["id"]}).json()
+    assert back["active"]["version"]["number"] == 1
+    assert back["active"]["version"]["activation_reason"] == "Return to version 1."
+    listed = client.get(f"{URL}/policy/versions").json()
+    assert [(v["version"]["number"], v["version"]["is_active"]) for v in listed] == [
+        (2, False),
+        (1, True),
+    ]
+
+
+def test_a_draft_that_cannot_be_read_is_refused(client: TestClient) -> None:
+    wrong: tuple[dict[str, Any], ...] = (
+        {"rules": [{"id": "r", "name": "No model", "models": []}]},
+        {"rule": []},
+    )
+    for policy in wrong:
+        body = {"policy": policy, "revision": None}
+        assert client.put(f"{URL}/policy/draft", json=body).status_code == 422
+    body = {"policy": {}, "revision": None}
+    assert client.put(f"{URL}/policy/draft", json=body).status_code == 200
+    assert client.delete(f"{URL}/policy/draft").status_code == 204
+    assert client.get(f"{URL}/policy").json()["draft"] is None

@@ -1,0 +1,164 @@
+"""The routing policy as one document: which model gets which request.
+
+A policy is changed, checked and switched on only as a whole. The gateway gets it in its
+own form, with the model behind each name, see ``for_gateway``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable, Mapping
+from enum import StrEnum
+from typing import Annotated, Any, Literal
+
+from nx_gateway import settings as gateway
+from pydantic import ConfigDict, Field, StringConstraints
+
+from nx_engine.contracts.router import ModelKind
+from nx_engine.core.types import ContractModel
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Word = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+PartId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,100}$")]
+ModelName = Annotated[str, StringConstraints(min_length=1, max_length=100)]
+"""The ID of a model, or ``line:`` and the ID of a model line. A model line stands for the
+version that is live, so a switch in `serving` needs no new policy."""
+
+
+class _Part(ContractModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+
+class RoutingTask(_Part):
+    name: Word
+    """What the agent sends as the model name or in ``x-nx-task``."""
+    line_id: str | None = Field(
+        default=None,
+        description="The model line whose tests count for this task. Without one, no model "
+        "can pass, and the task stays with the usual model of the agent.",
+    )
+
+
+class RoutingMatch(_Part):
+    """Which requests something is for. An empty list means every value."""
+
+    agents: tuple[str, ...] = ()
+    tasks: tuple[Word, ...] = ()
+    data_classes: tuple[Word, ...] = ()
+    regions: tuple[Word, ...] = ()
+    user_groups: tuple[Word, ...] = ()
+
+
+class RoutingLimit(_Part):
+    """A limit that no price and no rule can lift."""
+
+    id: PartId
+    name: Name
+    when: RoutingMatch = RoutingMatch()
+    regions: tuple[Word, ...] | None = Field(
+        default=None, description="Where the data may be processed. None means everywhere."
+    )
+    kinds: tuple[ModelKind, ...] | None = Field(
+        default=None, description="Which kinds of model may answer. None means every kind."
+    )
+
+
+class RoutingTaskRule(_Part):
+    """How to recognise a task that the agent does not name."""
+
+    id: PartId
+    task: Word
+    agents: tuple[str, ...] = ()
+    names: tuple[Word, ...] = Field(default=(), description="What the agent sends as the model.")
+    has_tools: bool | None = None
+
+
+class RoutingChoice(StrEnum):
+    CHEAPEST = "cheapest"
+    IN_ORDER = "in_order"
+
+
+class RoutingRule(_Part):
+    id: PartId
+    name: Name
+    when: RoutingMatch = RoutingMatch()
+    models: Annotated[tuple[ModelName, ...], Field(min_length=1)]
+    choose: RoutingChoice = RoutingChoice.CHEAPEST
+
+
+class RoutingPolicy(_Part):
+    schema_name: Annotated[Literal["nx.policy/v1"], Field(alias="schema")] = "nx.policy/v1"
+    tasks: tuple[RoutingTask, ...] = ()
+    data_classes: tuple[Word, ...] = ()
+    regions: tuple[Word, ...] = ()
+    user_groups: tuple[Word, ...] = ()
+    """The values that a request can have. Any other value counts as missing, so a hard
+    limit reads it in the strictest way."""
+    limits: tuple[RoutingLimit, ...] = ()
+    task_rules: tuple[RoutingTaskRule, ...] = ()
+    rules: tuple[RoutingRule, ...] = ()
+    """In the written order. The first one that fits decides."""
+
+    def model_names(self) -> set[str]:
+        return {model for rule in self.rules for model in rule.models}
+
+    def agent_ids(self) -> set[str]:
+        parts: Iterable[Iterable[str]] = (
+            *(rule.when.agents for rule in self.rules),
+            *(limit.when.agents for limit in self.limits),
+            *(rule.agents for rule in self.task_rules),
+        )
+        return {agent for part in parts for agent in part}
+
+    def text(self) -> str:
+        """Always the same text for the same policy."""
+        values = self.model_dump(mode="json", by_alias=True)
+        return json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def digest_of(text: str, number: int, author: str, reason: str) -> str:
+    """Finds a change by hand. It covers what a person reads beside the policy too."""
+    whole = json.dumps([number, author, reason, text], ensure_ascii=False)
+    return hashlib.sha256(whole.encode()).hexdigest()
+
+
+def for_gateway(
+    policy: RoutingPolicy, version_id: str, number: int, target_ids: Mapping[str, str]
+) -> gateway.Policy:
+    """``target_ids`` says which model is behind each name now."""
+
+    def match(when: RoutingMatch) -> dict[str, Any]:
+        return when.model_dump()
+
+    return gateway.Policy(
+        version_id=version_id,
+        number=number,
+        tasks=tuple(task.name for task in policy.tasks),
+        data_classes=policy.data_classes,
+        regions=policy.regions,
+        user_groups=policy.user_groups,
+        limits=tuple(
+            gateway.HardLimit(
+                id=limit.id,
+                name=limit.name,
+                when=gateway.Match(**match(limit.when)),
+                regions=limit.regions,
+                kinds=None
+                if limit.kinds is None
+                else tuple(gateway.ModelKind(kind) for kind in limit.kinds),
+            )
+            for limit in policy.limits
+        ),
+        task_rules=tuple(gateway.TaskRule(**rule.model_dump()) for rule in policy.task_rules),
+        rules=tuple(
+            gateway.Rule(
+                id=rule.id,
+                name=rule.name,
+                when=gateway.Match(**match(rule.when)),
+                candidates=tuple(dict.fromkeys(target_ids[model] for model in rule.models)),
+                choose=gateway.Choose(rule.choose),
+            )
+            for rule in policy.rules
+        ),
+    )
