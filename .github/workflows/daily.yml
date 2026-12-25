@@ -48,17 +48,16 @@ jobs:
         run: sudo apt-get install --yes --no-install-recommends rpm
       - run: uv run nx setup --ci
       - run: uv run python apps/desktop/build/package.py
-      - name: Install, use and remove it (Windows and macOS)
-        if: runner.os != 'Linux'
-        run: uv run python apps/desktop/build/check_here.py
-      - name: Install, use and remove each package in a clean container
-        if: runner.os == 'Linux'
-        run: |
-          failed=0
-          for package in apps/desktop/dist/installers/*/*.{deb,rpm,AppImage}; do
-            sudo .venv/bin/python apps/desktop/build/check_linux.py "$package" || failed=1
-          done
-          exit $failed
+      - name: Install, use and remove it (scenario 12)
+        run: uv run python tests/acceptance/scenario_12/on_this_computer.py
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ runner.os }}-installer
+          path: .nx/acceptance/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
       - name: Keep the installers, so that people can try the app
         if: always()
         uses: actions/upload-artifact@v7
@@ -105,11 +104,26 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: scenarios-${{ runner.os }}
+          name: result-${{ runner.os }}-scenarios
           path: .nx/acceptance
           include-hidden-files: true
           retention-days: 30
           if-no-files-found: ignore
+
+  side-by-side:
+    name: The three systems side by side
+    needs: [installers, scenarios]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - { uses: actions/download-artifact@v8, with: { pattern: result-Linux-*, merge-multiple: true, path: results/Linux } }
+      - { uses: actions/download-artifact@v8, with: { pattern: result-Windows-*, merge-multiple: true, path: results/Windows } }
+      - { uses: actions/download-artifact@v8, with: { pattern: result-macOS-*, merge-multiple: true, path: results/macOS } }
+      - run: |
+          python3 tests/acceptance/scenario_12/side_by_side.py results/Linux results/Windows results/macOS \
+            >> "$GITHUB_STEP_SUMMARY"
 
   packages:
     name: Known holes and licences of all packages
