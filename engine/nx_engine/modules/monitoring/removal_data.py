@@ -51,7 +51,7 @@ from nx_engine.contracts.sources import (
 )
 from nx_engine.contracts.training import Run, Training
 from nx_engine.modules.monitoring.names import NameSearch, SpellingBook, pattern
-from nx_engine.modules.monitoring.ports import amount, texts_in
+from nx_engine.modules.monitoring.ports import LiveTraces, amount, texts_in
 from nx_engine.modules.monitoring.refresh_data import DataParts, documents_now
 
 IN_SERVICE = (
@@ -205,12 +205,14 @@ class RemovalData:
         training: Training,
         audit: Audit,
         security: Security,
+        traces: LiveTraces,
     ) -> None:
         self._parts = parts
         self._projects = projects
         self._training = training
         self._audit = audit
         self._security = security
+        self._traces = traces
 
     # A person, before anything is confirmed
 
@@ -575,6 +577,14 @@ class RemovalData:
                 what="Test results",
                 why="What models answered to other test cases was not searched.",
             )
+        if stored := self._traces.count(subject.project_id):
+            yield RemovalNote(
+                what="Captured requests",
+                why=f"{amount(stored, 'request')} of daily use and the answers were not searched. "
+                "They can quote a document. The app removes personal data before it stores them, "
+                "but no tool finds all of it. Each one goes by itself when the time that is set "
+                "for its agent is over. In “Agent traces” you can delete them before.",
+            )
         if not subject.spellings:
             return
         if any(it.blind_cases for it in test_sets):
@@ -593,11 +603,6 @@ class RemovalData:
             what="Deleted datasets",
             why="Dataset versions that were deleted before cannot be searched for the name, so a "
             "model that was trained on one of them is not in this list.",
-        )
-        yield RemovalNote(
-            what="Captured requests",
-            why="The requests and answers of daily use were not searched for the name. The app "
-            "removes personal data from them before it stores them.",
         )
 
     # Reading

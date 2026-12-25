@@ -31,7 +31,7 @@ from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.errors import detail_of
 from nx_engine.modules.monitoring.models import RemovalItemRow, RemovalRow
 from nx_engine.modules.monitoring.names import MAX_NAMES, SpellingKind
-from nx_engine.modules.monitoring.ports import one_line
+from nx_engine.modules.monitoring.ports import LiveTraces, one_line
 from nx_engine.modules.monitoring.refresh_data import documents_now
 from nx_engine.modules.monitoring.removal_data import (
     IN_SERVICE,
@@ -97,6 +97,7 @@ class RemovalParts(WorkParts):
     training: Training
     security: Security
     audit: Audit
+    traces: LiveTraces
     as_the_app: Callable[[], AbstractContextManager[object]]
 
 
@@ -108,7 +109,7 @@ class Removals:
         self._now = parts.clock
         self._alerts = alerts
         self._data = RemovalData(
-            parts.data, parts.projects, parts.training, parts.audit, parts.security
+            parts.data, parts.projects, parts.training, parts.audit, parts.security, parts.traces
         )
         self._eraser = Eraser(parts.security, parts.data.sources)
         self._work = RemovalWork(parts, self._data, self._eraser)

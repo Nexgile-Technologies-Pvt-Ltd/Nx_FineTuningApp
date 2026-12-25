@@ -147,6 +147,7 @@ class Office:
                 training=estate.training,
                 security=estate.security,
                 audit=estate.security.audit,
+                traces=estate.traces,
                 publish=lambda topic, data: self.events.append(topic),
                 clock=self.clock,
                 as_the_app=nullcontext,

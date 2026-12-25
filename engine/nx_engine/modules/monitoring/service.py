@@ -301,6 +301,7 @@ class MonitoringService:
                 training=parts.training,
                 security=parts.security,
                 audit=parts.audit,
+                traces=parts.traces,
                 publish=parts.publish,
                 clock=parts.clock,
                 as_the_app=parts.as_the_app,
