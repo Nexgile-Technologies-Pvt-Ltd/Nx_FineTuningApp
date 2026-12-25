@@ -104,9 +104,10 @@ def test_an_alert_of_a_budget_reaches_the_other_modules(line: dict[str, Any]) ->
     cost.record(used(line["id"]))  # 4 of 5 USD
     soon(lambda: len(heard) == 2)
     stop()
+    owner = {"project_id": line["project_id"], "line_id": line["id"]}
     assert [one.data for one in heard] == [
-        {"budget_id": saved.id, "percent": 50},
-        {"budget_id": saved.id, "percent": 80},
+        {"budget_id": saved.id, "percent": 50, **owner},
+        {"budget_id": saved.id, "percent": 80, **owner},
     ]
 
 

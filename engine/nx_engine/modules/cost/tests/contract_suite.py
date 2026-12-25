@@ -277,6 +277,13 @@ class CostContractSuite:
         with pytest.raises(BudgetRefusedError):
             decision.require()
 
+    def test_a_budget_is_found_by_its_id(self, ledger: Cost) -> None:
+        saved = ledger.set_budget(budget("10"))
+        ledger.record(request("r1"))
+        assert saved.id is not None
+        assert ledger.budget(saved.id) == ledger.budgets(BudgetScope.PROJECT, "p1")[0]
+        assert ledger.budget("no-such-budget") is None
+
     def test_money_on_hold_counts_until_it_is_settled(self, ledger: Cost) -> None:
         ledger.set_budget(budget("10"))
         held = ledger.reserve(SERVING, usd("8"), key="r1")

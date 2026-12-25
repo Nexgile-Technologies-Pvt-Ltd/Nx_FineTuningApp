@@ -331,6 +331,11 @@ class CostService:
         with db.read_session() as session:
             return tuple(self._standing(session, row) for row in session.scalars(query).all())
 
+    def budget(self, budget_id: str) -> tuple[Budget, BudgetState] | None:
+        with db.read_session() as session:
+            row = session.get(BudgetRow, budget_id)
+            return self._standing(session, row) if row else None
+
     def all_budgets(self) -> tuple[tuple[Budget, BudgetState], ...]:
         """Every budget and where it stands, for the screen."""
         with db.read_session() as session:
@@ -377,7 +382,20 @@ class CostService:
         for entry_id in change.recorded:
             self._publish(ENTRY_RECORDED, {"entry_id": entry_id})
         for alert in change.alerts:
-            self._publish(BUDGET_ALERT, {"budget_id": alert.budget_id, "percent": alert.percent})
+            about = {"budget_id": alert.budget_id, "percent": alert.percent}
+            self._publish(BUDGET_ALERT, about | self._owner_of(alert.budget_id))
+
+    def _owner_of(self, budget_id: str) -> dict[str, str]:
+        """The project and the model line of a budget, as far as they are known. The team server
+        shows an alert to the people of its project, so an unknown one must not be there as None."""
+        with db.read_session() as session:
+            row = session.get(BudgetRow, budget_id)
+            if row is None:
+                return {}  # removed since
+            scope = budgets.owner(session, row)
+        scope = ledger.with_owner(scope, self._projects)
+        known = {"project_id": scope.project_id, "line_id": scope.line_id}
+        return {name: owner for name, owner in known.items() if owner is not None}
 
     def _record(self, change: _Change, entry: CostEntry) -> Receipt:
         rules.check_entry(entry)

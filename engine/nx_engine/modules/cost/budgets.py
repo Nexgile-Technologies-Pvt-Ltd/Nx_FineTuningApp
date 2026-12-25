@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
@@ -191,6 +191,26 @@ def count_entry(
             spent.micros, spent.picos = total.micros, total.picos
         alerts += _new_alerts(row, spent)
     return alerts
+
+
+def owner(session: Session, row: BudgetRow) -> CostScope:
+    """Whom a budget belongs to. A job belongs to the project and line of its costs. An agent can
+    work for more than one project, so nothing is said about it."""
+    scope = CostScope(activity=Activity.SERVING)
+    match BudgetScope(row.scope):
+        case BudgetScope.PROJECT:
+            return replace(scope, project_id=row.scope_id)
+        case BudgetScope.LINE:
+            return replace(scope, line_id=row.scope_id)
+        case BudgetScope.JOB:
+            of_the_job = EntryRow.job_id == row.scope_id, EntryRow.project_id.is_not(None)
+            query = select(EntryRow).where(*of_the_job).order_by(EntryRow.id.desc())
+            entry = session.scalar(query.limit(1))
+            if entry is None:
+                return scope
+            return replace(scope, project_id=entry.project_id, line_id=entry.line_id)
+        case BudgetScope.AGENT:
+            return scope
 
 
 def _spent_row(session: Session, budget: Budget, at: datetime) -> SpentRow:

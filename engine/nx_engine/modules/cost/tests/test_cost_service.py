@@ -332,6 +332,27 @@ def test_each_alert_is_sent_once(world: World) -> None:
     assert alerts(world) == [50, 80, 100]
 
 
+@pytest.mark.parametrize(
+    ("scope", "owner", "known"),
+    [
+        (BudgetScope.PROJECT, "p1", {"project_id": "p1"}),
+        (BudgetScope.LINE, "l1", {"line_id": "l1"}),
+        (BudgetScope.JOB, "j1", {"project_id": "p1", "line_id": "l1"}),
+        (BudgetScope.AGENT, "a1", {}),  # an agent can work for more than one project
+    ],
+)
+def test_an_alert_names_the_project_of_its_budget_when_it_is_known(
+    world: World, scope: BudgetScope, owner: str, known: dict[str, str]
+) -> None:
+    whose = CostScope(
+        activity=Activity.SERVING, project_id="p1", line_id="l1", job_id="j1", agent_id="a1"
+    )
+    world.cost.set_budget(replace(budget("7"), scope=scope, scope_id=owner))
+    world.cost.record(replace(request("r1"), scope=whose))
+    [data] = [data for topic, data in world.events if topic == BUDGET_ALERT]
+    assert {name: data[name] for name in data if name not in ("budget_id", "percent")} == known
+
+
 def test_a_new_limit_can_send_the_alerts_again(world: World) -> None:
     world.cost.set_budget(budget("4"))
     world.cost.record(request("r1"))

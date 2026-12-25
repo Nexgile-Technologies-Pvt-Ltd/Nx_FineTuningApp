@@ -39,7 +39,9 @@ THIS_COMPUTER = "own_gpu:local"
 
 #: Topics on ``core.events``.
 ENTRY_RECORDED = "cost.entry_recorded"  # data: entry_id
-BUDGET_ALERT = "cost.budget_alert"  # data: budget_id, percent
+BUDGET_ALERT = "cost.budget_alert"
+"""Data: ``budget_id`` and ``percent``. Also ``project_id`` and ``line_id``, but only where they are known:
+an agent can work for more than one project."""
 
 
 class CostError(AppError):
@@ -572,4 +574,8 @@ class Cost(Protocol):
 
     def budgets(self, scope: BudgetScope, scope_id: str) -> tuple[tuple[Budget, BudgetState], ...]:
         """The budgets of one project, line, job or agent, and where each stands now."""
+        ...
+
+    def budget(self, budget_id: str) -> tuple[Budget, BudgetState] | None:
+        """One budget, and where it stands now. None when it was removed."""
         ...

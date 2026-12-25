@@ -242,6 +242,10 @@ class FakeCost:
             if budget.scope is scope and budget.scope_id == scope_id
         )
 
+    def budget(self, budget_id: str) -> tuple[Budget, BudgetState] | None:
+        found = self._budgets.get(budget_id)
+        return (found, self._state(found)) if found else None
+
     # inside
 
     def _new_id(self) -> str:
