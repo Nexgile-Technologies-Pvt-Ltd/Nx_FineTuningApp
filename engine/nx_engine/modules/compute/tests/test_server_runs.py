@@ -25,12 +25,15 @@ from nx_engine.contracts.compute import (
 )
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
+    BaseModelRef,
+    Method,
     RowsFile,
     RunFolder,
     RunInputs,
     StageInputs,
     Target,
     TargetKind,
+    Teacher,
     dump_run_file,
     file_digest,
 )
@@ -115,6 +118,7 @@ class Bench:
         self.model.mkdir()
         (self.model / "config.json").write_text("{}")
         (self.model / "model.safetensors").write_bytes(b"made up" * 1000)
+        self.teachers: dict[BaseModelRef, Path] = {}
 
     def start(self) -> Runs:
         """The app. A second call is what happens after it was closed and opened again."""
@@ -148,6 +152,14 @@ class Bench:
         run_dir = self.folder / "Läufe" / run_id
         (run_dir / "data").mkdir(parents=True)
         spec = sample_spec().model_copy(update={"target": Target(kind=TargetKind.SSH, id=SERVER)})
+        if self.teachers:
+            stages = tuple(
+                spec.stages[0].model_copy(
+                    update={"method": Method.DISTIL_ON_POLICY, "teacher": Teacher(model=model)}
+                )
+                for model in self.teachers
+            )
+            spec = spec.model_copy(update={"stages": stages})
         (run_dir / "run.yaml").write_text(dump_run_file(spec), encoding="utf-8")
         rows = run_dir / "data" / "train.jsonl"
         rows.write_bytes(ROWS * 500)
@@ -158,7 +170,8 @@ class Bench:
                 StageInputs(
                     train=RowsFile(path="data/train.jsonl", sha256=file_digest(rows), rows=500)
                 ),
-            ),
+            )
+            * len(spec.stages),
         )
         (run_dir / "inputs.json").write_text(inputs.model_dump_json(by_alias=True))
         runs.submit(
@@ -167,6 +180,7 @@ class Bench:
             target_id=SERVER,
             run_dir=run_dir,
             model_dir=self.model,
+            teacher_dirs=list(self.teachers.values()),
             pack=PACK,
         )
         return run_dir
@@ -265,6 +279,37 @@ def test_the_model_is_sent_once(bench: Bench) -> None:
     assert runs.join("run-2").state is RunState.SUCCEEDED
     assert bench.files_there() == first
     assert model.stat().st_mtime_ns == before
+
+
+def test_a_teacher_goes_there_too_and_a_model_that_is_both_goes_once(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[str] = []
+
+    def words(self: Any, python: str, root: str, run: str) -> list[str]:
+        self._command = None
+        given.extend(real(self, python, root, run))
+        return bench._command(python, self._job, run)
+
+    real = places.RemoteWorker._words
+    monkeypatch.setattr(places.RemoteWorker, "_words", words)
+    teacher = bench.folder / "Lehrer"
+    teacher.mkdir()
+    (teacher / "config.json").write_text('{"made up": true}')
+    base = sample_spec().base_model
+    bench.teachers = {
+        base: bench.model,
+        base.model_copy(update={"id": "sample/teacher"}): teacher,
+    }
+    runs = bench.start()
+    bench.submit(runs)
+    assert runs.join("run-1").state is RunState.SUCCEEDED
+    folders = sorted(folder.name for folder in (bench.server.home / "models").iterdir())
+    assert len(folders) == 2
+    teachers = [given[place + 1] for place, word in enumerate(given) if word == "--teacher-dir"]
+    assert teachers[0] == given[given.index("--model-dir") + 1]
+    assert "sample-teacher" in teachers[1]
+    assert sorted(Path(folder).name for folder in teachers) == folders
 
 
 def test_the_cable_is_pulled_while_the_run_works(bench: Bench) -> None:

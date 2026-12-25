@@ -74,6 +74,30 @@ def _smaller_batch(question: Question) -> Iterator[_Change]:
         size //= 2
 
 
+def _smaller_teacher(question: Question) -> Iterator[_Change]:
+    """Its weights only read, so fewer bits change the scores a little and not what is trained."""
+    if question.kind is TargetKind.LOCAL_CPU:
+        return
+    now = max(
+        (stage.work.teacher_bits for stage in question.stages if stage.work.teacher), default=0
+    )
+    for bits in (8, 4):
+        if bits < now:
+
+            def smaller(work: Workload, bits: int = bits) -> Workload:
+                return replace(work, teacher_bits=min(work.teacher_bits, bits))
+
+            yield _Change(
+                f"Load the teacher in {bits} bits. Its scores become a little less exact.",
+                {
+                    f"stages.{number}.teacher.weights_bits": bits
+                    for number, stage in enumerate(question.stages)
+                    if stage.work.teacher and stage.work.teacher_bits > bits
+                },
+                smaller,
+            )
+
+
 def _fewer_bits(question: Question) -> Iterator[_Change]:
     # On a processor, bitsandbytes makes a run far slower, and only tests run there.
     if question.kind is TargetKind.LOCAL_CPU:
@@ -91,7 +115,9 @@ def _fewer_bits(question: Question) -> Iterator[_Change]:
 def _shorter_rows(question: Question) -> Iterator[_Change]:
     longest = max(stage.work.longest_tokens for stage in question.stages)
     limit = 2 ** (longest - 1).bit_length() // 2
-    while limit >= SHORTEST:
+    # The question needs room beside the answer that the model writes.
+    answer = max(stage.longest_answer for stage in question.stages)
+    while limit >= max(SHORTEST, 2 * answer):
 
         def shorter(work: Workload, limit: int = limit) -> Workload:
             return replace(work, longest_tokens=min(work.longest_tokens, limit))
@@ -121,6 +147,7 @@ _Kind = Callable[[Question], Iterator[_Change]]
 _KINDS: tuple[_Kind, ...] = (
     _checkpointing,
     _smaller_batch,
+    _smaller_teacher,
     _fewer_bits,
     _shorter_rows,
     _lower_rank,

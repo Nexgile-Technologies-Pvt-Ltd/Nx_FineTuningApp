@@ -8,6 +8,7 @@ longer answers, and writes the state into the workspace.
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import threading
@@ -266,6 +267,7 @@ class Runs:
         target_id: str,
         run_dir: Path,
         model_dir: Path,
+        teacher_dirs: Sequence[Path] = (),
         pack: InstalledPack,
         override: Override | None = None,
         unit: str | None = None,
@@ -284,6 +286,7 @@ class Runs:
                     pack_version=pack.version,
                     run_dir=str(run_dir),
                     model_dir=str(model_dir),
+                    teacher_dirs=json.dumps([str(folder) for folder in teacher_dirs]),
                     override_reason=override.reason if override else None,
                     override_actor=override.actor if override else None,
                     unit=unit,
@@ -750,6 +753,7 @@ def _job(row: RunRow) -> Job:
         run_id=row.id,
         run_dir=Path(row.run_dir),
         model_dir=Path(row.model_dir),
+        teacher_dirs=tuple(Path(folder) for folder in json.loads(row.teacher_dirs)),
         pack_kind=PackKind(row.pack_kind),
         pack_version=row.pack_version,
         process=row.process,

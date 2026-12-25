@@ -131,8 +131,9 @@ class Calculator:
         speed = self._speed(question, device)
         if speed is None:
             place = room.name if room.on_processor else f"the {device}"
+            what = "run with a teacher" if question.has_teacher else "run"
             return TimeEstimate(
-                basis=f"Unknown. No run was measured on {place} yet. After the first run, "
+                basis=f"Unknown. No {what} was measured on {place} yet. After the first run, "
                 "also a short one, the app knows its speed."
             )
         low, high = (sum(count[side] for count in known) for side in (0, 1))
@@ -276,8 +277,17 @@ def _disk(question: Question) -> list[EstimatePart]:
         )
     # The newest ones, the best one, and the one that is being written.
     count = (question.checkpoints_kept + 2) * len(question.stages)
+    teachers = [
+        EstimatePart(
+            name="teacher",
+            label="Teacher",
+            bytes=question.teacher_download_bytes,
+            formula="the size of its files, which are not on this computer yet",
+        )
+    ]
     return [
         EstimatePart(name="model", label="Base model", bytes=model, formula=how),
+        *(teachers if question.teacher_download_bytes else ()),
         EstimatePart(
             name="checkpoints",
             label="Checkpoints",

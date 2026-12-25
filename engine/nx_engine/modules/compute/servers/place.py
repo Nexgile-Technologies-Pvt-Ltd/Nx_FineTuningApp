@@ -2,7 +2,7 @@
 
     <folder of the app on the server>/
       packs/trainer/2026.12.1/     the training software
-      models/<name>/               base models, kept for the next run
+      models/<name>/               base models and teachers, kept for the next run
       runs/<run id>/               one run, the same files as in its folder here
 
 Every step looks at what is there already. So it does not matter where the connection was
@@ -34,6 +34,7 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.security import SecurityError
 from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
+    BaseModelRef,
     ControlCommand,
     ExitCode,
     RunFolder,
@@ -45,7 +46,7 @@ from nx_engine.modules.compute.memory import text
 from nx_engine.modules.compute.packs.archives import safe_relative
 from nx_engine.modules.compute.packs.files import is_disk_full
 from nx_engine.modules.compute.runs.code import worker_code
-from nx_engine.modules.compute.runs.places import CACHE, CODE, LOG, Ending, Job
+from nx_engine.modules.compute.runs.places import CACHE, CODE, LOG, Ending, Job, command_line
 from nx_engine.modules.compute.servers.link import (
     Copy,
     Download,
@@ -213,6 +214,7 @@ class RemoteWorker:
         self._here = RunFolder(job.run_dir)
         self._there = f"runs/{job.run_id}"
         self._model = ""
+        self._teachers: list[str] = []
         self._gpu: Gpu | None = None
         self._link: Link | None = None
         self._has_begun = job.is_there
@@ -406,7 +408,7 @@ class RemoteWorker:
             self._begin_to_send(link)
 
     def _begin_to_send(self, link: Link) -> None:
-        files = self._missing_model(link)
+        files = self._missing_models(link)
         there = link.files(self._there)
         if SENT not in there:
             files += self._run_files(there)
@@ -421,16 +423,29 @@ class RemoteWorker:
         self._access.begun(self._job.run_id)
         self._copy, self._phase = Upload(files), _Phase.SENDING
 
-    def _missing_model(self, link: Link) -> list[Copy]:
+    def _missing_models(self, link: Link) -> list[Copy]:
+        """The base model and the teachers. One that is both is sent once."""
         spec = load_run_file(self._here.run_file)
-        name = f"{spec.base_model.id}@{spec.base_model.commit}"
-        files = files_below(self._job.model_dir, "")
+        self._model, missing = self._missing_model(link, spec.base_model, self._job.model_dir)
+        sent = {self._model: missing}
+        self._teachers = []
+        for model, folder in zip(spec.teachers, self._job.teacher_dirs, strict=True):
+            place, missing = self._missing_model(link, model, folder)
+            self._teachers.append(place)
+            sent.setdefault(place, missing)
+        return [file for files in sent.values() for file in files]
+
+    @staticmethod
+    def _missing_model(link: Link, model: BaseModelRef, folder: Path) -> tuple[str, list[Copy]]:
+        """Its folder on the server, and what is not in it yet."""
+        name = f"{model.id}@{model.commit}"
+        files = files_below(folder, "")
         shape = json.dumps([name, [(file.there, file.size) for file in files]])
         digest = hashlib.sha256(shape.encode()).hexdigest()[:12]
-        self._model = f"models/{re.sub(r'[^A-Za-z0-9._-]+', '-', spec.base_model.id)}-{digest}"
-        there = link.files(self._model)
-        return [
-            Copy(here=file.here, there=f"{self._model}/{file.there}", size=file.size)
+        place = f"models/{re.sub(r'[^A-Za-z0-9._-]+', '-', model.id)}-{digest}"
+        there = link.files(place)
+        return place, [
+            Copy(here=file.here, there=f"{place}/{file.there}", size=file.size)
             for file in files
             if there.get(file.there) != file.size
         ]
@@ -480,7 +495,7 @@ class RemoteWorker:
                 "start",
                 folder=self._there,
                 key=self._key,
-                command=list(self._words(python, run, f"{root}/{self._model}")),
+                command=list(self._words(python, root, run)),
                 environment=environment,
                 log=LOG,
             )
@@ -492,13 +507,11 @@ class RemoteWorker:
             return
         self._phase = _Phase.FOLLOWING
 
-    def _words(self, python: str, run: str, model: str) -> Sequence[str]:
+    def _words(self, python: str, root: str, run: str) -> Sequence[str]:
         if self._command is not None:
             return self._command(python, self._job, run)
-        return [
-            *(python, "-I", "-X", "utf8", "-u", f"{run}/{CODE}"),
-            *("--run-dir", run, "--model-dir", model),
-        ]
+        model, teachers = f"{root}/{self._model}", [f"{root}/{one}" for one in self._teachers]
+        return command_line(python, f"{run}/{CODE}", run, model, teachers)
 
     def _stopped_before(self) -> bool:
         """The user can change their mind while files are sent."""
