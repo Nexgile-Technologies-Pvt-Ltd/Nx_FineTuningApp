@@ -198,7 +198,7 @@ def test_a_document_that_only_an_earlier_version_names(world: World) -> None:
 # --- Deleting ---------------------------------------------------------------
 
 
-def tested(world: World) -> tuple[TestSet, EvaluationRun]:
+def finished_run(world: World) -> tuple[TestSet, EvaluationRun]:
     test_set = mixed(world)
     run = world.run(test_set, include_blind=True)
     [case] = [
@@ -211,7 +211,7 @@ def tested(world: World) -> tuple[TestSet, EvaluationRun]:
 
 
 def test_nothing_about_the_person_stays_and_every_number_does(world: World) -> None:
-    test_set, run = tested(world)
+    test_set, run = finished_run(world)
     before = world.service.reports.cases(run.id, page=PageRequest(limit=100))
     assert NAME in everything(world)
     made = world.service.delete_cases(test_set.id, keys(world), reason="Request 7")
@@ -258,7 +258,7 @@ def _files(folder: Path) -> bytes:
 
 
 def test_the_earlier_version_says_that_cases_are_gone(world: World) -> None:
-    test_set, run = tested(world)
+    test_set, run = finished_run(world)
     found = world.service.cases_with(LINE, [NAME], reason="Sample")
     world.service.delete_cases(test_set.id, [it.key for it in found], reason="Sample")
     page = world.service.test_sets.cases(test_set.id, version=1)
@@ -281,7 +281,7 @@ def test_the_earlier_version_says_that_cases_are_gone(world: World) -> None:
 
 
 def test_an_export_says_that_cases_are_missing(world: World) -> None:
-    test_set, run = tested(world)
+    test_set, run = finished_run(world)
     world.service.delete_cases(test_set.id, keys(world), reason="Sample")
     with zipfile.ZipFile(io.BytesIO(world.service.export_run(run.id))) as archive:
         files = {name: archive.read(name).decode("utf-8") for name in archive.namelist()}
@@ -293,7 +293,7 @@ def test_an_export_says_that_cases_are_missing(world: World) -> None:
 
 
 def test_the_search_finds_nothing_afterwards(world: World) -> None:
-    test_set, _ = tested(world)
+    test_set, _ = finished_run(world)
     world.service.delete_cases(test_set.id, keys(world), reason="Sample")
     assert keys(world) == []
     world.run(world.service.get_test_set(test_set.id), include_blind=True)
@@ -301,7 +301,7 @@ def test_the_search_finds_nothing_afterwards(world: World) -> None:
 
 
 def test_a_case_that_only_earlier_versions_have_needs_no_new_version(world: World) -> None:
-    test_set, _ = tested(world)
+    test_set, _ = finished_run(world)
     [case] = [
         it for it in world.service.cases_with(LINE, [NAME], reason="Sample") if not it.is_blind
     ]
