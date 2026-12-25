@@ -131,6 +131,7 @@ def list_tool_sets(line_id: Id) -> ToolSetList:
 
 @router.get("/tool-sets/{tool_set_id}", openapi_extra={"x-right": "read_content"})
 def get_tool_set(tool_set_id: Id) -> ToolSetView:
+    """One set of simulated tools: each tool, its answers, and what was replaced or left out."""
     return _view(service().tools.get(tool_set_id))
 
 

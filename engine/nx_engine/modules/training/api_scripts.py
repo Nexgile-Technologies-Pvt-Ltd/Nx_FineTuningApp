@@ -191,6 +191,7 @@ def list_scripts(project_id: Id) -> ScriptList:
 
 @router.get("/scripts/{script_id}", openapi_extra={"x-right": "look"})
 def get_script(script_id: Id) -> ScriptView:
+    """One custom training script: its packages, their known holes, and what keeps it from running."""
     return _view(service().scripts.get(script_id))
 
 
@@ -215,6 +216,7 @@ def remove_script(script_id: Id) -> None:
 
 @router.get("/script-rule", openapi_extra={"x-right": "look"})
 def get_script_rule() -> ScriptRuleView:
+    """The admin's rule for custom training scripts: whether they may run, on how many GPUs, and which holes block them."""
     return _rule_view(service().scripts.rule())
 
 

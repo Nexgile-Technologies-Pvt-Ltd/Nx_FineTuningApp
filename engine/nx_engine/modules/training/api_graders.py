@@ -117,6 +117,7 @@ def list_grader_tests(line_id: Id) -> GraderTestList:
 
 @router.get("/graders/tests/{test_id}", openapi_extra={"x-right": "read_content"})
 def get_grader_test(test_id: Id) -> GraderTestView:
+    """One test of the graders, with every answer, what the graders said, and why."""
     return view(service().graders.get(test_id))
 
 
