@@ -33,6 +33,7 @@ from nx_engine.contracts.datasets import (
     DatasetsError,
     Message,
     ReviewState,
+    RowPurpose,
     VersionFrozenError,
     VersionNotFoundError,
     VersionState,
@@ -296,6 +297,8 @@ class SharedReviews:
                 m.version_key == version_key,
                 m.left_out.is_(None),
                 r.category.is_not_distinct_from(category),
+                # There is no answer to judge in a row that is only a question.
+                r.purpose != RowPurpose.QUESTION.value,
                 # A row that was edited has another text now than the one that they judged.
                 func.coalesce(d.rev, m.rev).not_in(judged),
             )
@@ -863,13 +866,17 @@ def current_plan(session: Session, scope: str) -> SharedPlanRecord | None:
 
 
 def rows_by_category(session: Session, version_key: int) -> dict[str | None, int]:
-    """How many rows each category has now."""
+    """How many rows with an answer each category has now."""
     m, r = MemberRecord, RowRecord
     found = session.execute(
         select(r.category, func.count())
         .select_from(m)
         .join(r, r.rev == m.rev)
-        .where(m.version_key == version_key, m.left_out.is_(None))
+        .where(
+            m.version_key == version_key,
+            m.left_out.is_(None),
+            r.purpose != RowPurpose.QUESTION.value,
+        )
         .group_by(r.category)
     )
     return {category: count for category, count in found}

@@ -107,6 +107,8 @@ def full_rows(draw: st.DrawFn) -> NewRow:
     answer = (Message(role="assistant", content=draw(TEXT), name=draw(st.none() | TEXT)),)
     called = (CALL, Message(role="tool", content=draw(TEXT), tool_call_id="call_7"))
     messages = (*turns, *(called if draw(st.booleans()) else ()))
+    # A row that is only a question has no answer at the end.
+    purposes = [p for p in RowPurpose if p is not RowPurpose.QUESTION]
     return NewRow(
         kind=RowKind.PREFERENCE if preference else RowKind.CHAT,
         messages=messages if preference else (*messages, *answer),
@@ -116,7 +118,7 @@ def full_rows(draw: st.DrawFn) -> NewRow:
         category=draw(st.none() | TEXT),
         split=draw(st.sampled_from(Split)),
         origin=draw(st.sampled_from([RowOrigin.PERSON, RowOrigin.IMPORT, RowOrigin.TEACHER])),
-        purpose=draw(st.sampled_from(RowPurpose)),
+        purpose=draw(st.sampled_from(purposes)),
         synthetic=draw(st.booleans()),
         citations=tuple(
             passage(f"d{i}", "p") for i in range(draw(st.integers(min_value=0, max_value=2)))
@@ -133,6 +135,24 @@ def test_our_own_formats_keep_everything(row: NewRow, format: ExportFormat) -> N
     assert replace(back, tools=None) == replace(row, tools=None)
     # The digest is the same too, also when the tools are written with other spaces.
     assert content_digest(back) == content_digest(row)
+
+
+@pytest.mark.parametrize("format", list(ExportFormat))
+def test_a_row_that_is_only_a_question_stays_one_or_the_format_says_no(
+    format: ExportFormat,
+) -> None:
+    ask = NewRow(
+        kind=RowKind.CHAT,
+        messages=(Message(role="user", content="How long is the cover?"),),
+        origin=RowOrigin.PERSON,
+        purpose=RowPurpose.QUESTION,
+    )
+    if format in (ExportFormat.ROWS, ExportFormat.PARQUET):
+        assert there_and_back(ask, format, IN_FILE) == ask
+        return
+    with pytest.raises(FormatNotPossibleError, match="only a question") as told:
+        there_and_back(ask, format)
+    assert "as rows" in str(told.value.next_step)
 
 
 @settings(max_examples=80, deadline=None)

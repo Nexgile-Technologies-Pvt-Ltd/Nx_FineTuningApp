@@ -12,7 +12,15 @@ from datetime import timedelta
 
 import pytest
 import sqlalchemy as sa
-from nx_engine.contracts.datasets import ReviewState, VersionNotReadyError
+from nx_engine.contracts.datasets import (
+    Message,
+    NewRow,
+    ReviewState,
+    RowKind,
+    RowOrigin,
+    RowPurpose,
+    VersionNotReadyError,
+)
 from nx_engine.contracts.security import (
     LOCAL_USER,
     Actor,
@@ -917,6 +925,24 @@ def test_a_line_has_a_plan_of_its_own(office: Office) -> None:
 
 def replace_minimum(plan: SharedPlan, minimum: float) -> SharedPlan:
     return plan.model_copy(update={"minimum": minimum})
+
+
+def test_a_row_that_is_only_a_question_has_no_answer_to_judge(office: Office) -> None:
+    office.plan("Ada Ben")
+    version = office.draft(3)
+    asks = [
+        NewRow(
+            kind=RowKind.CHAT,
+            messages=(Message(role="user", content=f"Only question {i}?"),),
+            category="Visa",
+            origin=RowOrigin.PERSON,
+            purpose=RowPurpose.QUESTION,
+        )
+        for i in range(5)
+    ]
+    office.world.service.add_rows(version, asks)
+    assert office.shared.start(version).rows == 3
+    assert office.category(version).rows == 3
 
 
 class ByThread(FakeIdentity):
