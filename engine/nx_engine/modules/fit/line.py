@@ -32,6 +32,7 @@ from .models import (
     PromptRow,
     ReviewRow,
     UsageImportRow,
+    UsageMappingRow,
     UsageModelRow,
     UsageRow,
     VerdictRow,
@@ -59,6 +60,7 @@ _OF_A_PROJECT: tuple[Kept, ...] = (
     (UsageImportRow, "imports of token use"),
     (UsageRow, ""),
     (UsageModelRow, ""),
+    (UsageMappingRow, ""),
     (LimitsRow, ""),
     (WatchRow, ""),
 )

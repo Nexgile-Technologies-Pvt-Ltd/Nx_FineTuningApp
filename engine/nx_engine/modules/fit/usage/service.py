@@ -356,7 +356,7 @@ class UsageService:
                 session=session,
             )
             if save_as:
-                self._save_mapping(session, save_as, chosen)
+                self._save_mapping(session, project_id, save_as, chosen)
         with self._lock:
             # From here on the import owns the file.
             self._files.pop(file_id, None)
@@ -582,27 +582,44 @@ class UsageService:
     # saved mappings
 
     def mappings(self) -> Sequence[UsageMappingRow]:
-        """The one used last comes first."""
+        """Those of all projects of this person, because two teams often get the same kind of file. The
+        one used last comes first."""
         with db.read_session() as session:
             return session.scalars(
                 select(UsageMappingRow).order_by(UsageMappingRow.used_at.desc())
             ).all()
 
-    def _save_mapping(self, session: Session, name: str, chosen: UsageMapping) -> None:
-        saved = session.scalar(select(UsageMappingRow).where(UsageMappingRow.name == name))
+    def _save_mapping(
+        self, session: Session, project_id: str, name: str, chosen: UsageMapping
+    ) -> None:
+        saved = session.scalar(
+            select(UsageMappingRow).where(
+                UsageMappingRow.project_id == project_id, UsageMappingRow.name == name
+            )
+        )
         # The day belongs to one file, not to the next one.
         content = chosen.model_dump(mode="json", exclude_none=True, exclude={"day_for_all"})
         now = self._now()
         if saved is None:
             saved = UsageMappingRow(
-                id=self._new_id(), name=name, mapping=content, created_at=now, used_at=now
+                id=self._new_id(),
+                project_id=project_id,
+                name=name,
+                mapping=content,
+                created_at=now,
+                used_at=now,
             )
             session.add(saved)
         else:
             saved.mapping = content
             saved.used_at = now
         self._audit.record(
-            "fit.usage_mapping_saved", "usage_mapping", saved.id, {"name": name}, session=session
+            "fit.usage_mapping_saved",
+            "usage_mapping",
+            saved.id,
+            {"name": name},
+            project_id=project_id,
+            session=session,
         )
 
     def delete_mapping(self, mapping_id: str) -> None:
@@ -621,6 +638,7 @@ class UsageService:
                 "usage_mapping",
                 mapping_id,
                 {"name": row.name},
+                project_id=row.project_id,
                 session=session,
             )
 

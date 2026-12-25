@@ -93,15 +93,23 @@ class UsageRow(Base):
 
 
 class UsageMappingRow(Base):
-    """A saved answer to "which column means what"."""
+    """A saved answer to "which column means what". It belongs to a project, because the names of columns
+    can tell something about it."""
 
     __tablename__ = "fit_usage_mappings"
 
     id: Mapped[str] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(unique=True)
+    project_id: Mapped[str | None]
+    """Empty for those that were saved before each project had its own."""
+    name: Mapped[str]
     mapping: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime]
     used_at: Mapped[datetime]
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "name"),
+        {"info": {"projects": "project_id"}},
+    )
 
 
 class UsageModelRow(Base):

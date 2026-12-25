@@ -11,11 +11,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from nx_engine.contracts.security import AuditFilter, Security
-from nx_engine.core import db, registry
+from nx_engine.core import db, host, registry
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
-from nx_engine.modules.fit.models import UsageImportRow
+from nx_engine.modules.fit.models import Base, UsageImportRow, UsageMappingRow
 from nx_engine.modules.fit.service import FitService
 from nx_engine.modules.fit.usage import interpret, reading
 
@@ -459,8 +460,18 @@ def test_prompts_are_never_kept(usage: Usage, workspace: db.Database) -> None:
         "2100",
     )
     assert [(each["code"], each["lines"]) for each in report["skipped"]] == [("not_json", [4])]
-    everything = b"".join(p.read_bytes() for p in workspace.path.parent.rglob("*") if p.is_file())
+    folder = host.workspace().folder
+    everything = b"".join(p.read_bytes() for p in folder.rglob("*") if p.is_file())
     assert b"must not keep" not in everything
+    # the database itself can be encrypted, or on a server
+    with workspace.read_session() as session:
+        rows = [
+            str(row)
+            for table in Base.metadata.sorted_tables
+            for row in session.execute(select(table))
+        ]
+    assert any("sample-requests" in row for row in rows)
+    assert not [row for row in rows if "must not keep" in row]
     assert "must not keep" not in json.dumps(
         [e.details for e in registry.get(Security).audit.search(AuditFilter()).entries], default=str
     )
@@ -532,6 +543,8 @@ def test_saved_columns_fit_the_next_file(usage: Usage, tmp_path: Path) -> None:
     assert following["mapping"]["columns"] == GERMAN_COLUMNS
     assert usage.run(following)["report"]["spend"] == {"EUR": "1276.4"}
     (saved,) = usage.client.get(f"{URL}/mappings").json()
+    with db.read_session() as session:
+        assert session.scalars(select(UsageMappingRow.project_id)).all() == [CLAIMS_PROJECT_ID]
     assert usage.client.delete(f"{URL}/mappings/{saved['id']}").status_code == 204
     assert usage.client.get(f"{URL}/mappings").json() == []
 
@@ -603,8 +616,8 @@ def test_a_column_that_numbers_the_requests_is_refused(usage: Usage, tmp_path: P
     assert usage.ranking()["items"] == []
 
 
-def test_a_browser_sends_the_file_itself(usage: Usage, workspace: db.Database) -> None:
-    copies = workspace.path.parent / "fit-usage-copies"
+def test_a_browser_sends_the_file_itself(usage: Usage) -> None:
+    copies = host.workspace().folder / "fit-usage-copies"
     answer = usage.client.put(
         f"{URL}/files/content", params={"name": "days.csv"}, content=DAYS.read_bytes()
     )

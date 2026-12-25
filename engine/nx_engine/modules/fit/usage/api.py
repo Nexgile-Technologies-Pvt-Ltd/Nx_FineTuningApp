@@ -383,7 +383,7 @@ def remove_usage_import(import_id: Id, body: UsageRemoval) -> UsageImportView:
     return _import(_service().remove(import_id, body.reason))
 
 
-@router.get("/mappings")
+@router.get("/mappings", openapi_extra={"x-right": "build"})
 def list_usage_mappings() -> list[UsageMappingView]:
     """Saved choices of columns, the one used last first."""
     return [
@@ -400,7 +400,7 @@ def list_usage_mappings() -> list[UsageMappingView]:
 @router.delete(
     "/mappings/{mapping_id}",
     status_code=204,
-    openapi_extra={"x-audit": ["fit.usage_mapping_deleted"]},
+    openapi_extra={"x-right": "build", "x-audit": ["fit.usage_mapping_deleted"]},
 )
 def delete_usage_mapping(mapping_id: Id) -> None:
     """Delete a saved choice of columns. Earlier imports stay as they are."""
