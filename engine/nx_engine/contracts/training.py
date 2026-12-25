@@ -1,0 +1,1243 @@
+"""What the `training` module offers the other modules.
+
+Four things live here, and each has its own section below:
+
+1. The run file, `nx.run/v1`. It holds the choices for one run and nothing else, so
+   the same choices always give the same bytes. It never holds a run ID, a time, a
+   path on somebody's computer or a secret.
+2. The run folder: which file a worker reads and which it writes.
+3. The events a worker writes, one JSON object per line, and how to read them safely.
+4. The run record: what really happened, for TRN-9.
+
+A worker is a separate process. It gets a run folder, writes `events.jsonl` and
+`record.json` into it, and never opens the database:
+
+    python -I -m nx_trainer --run-dir <run folder> --model-dir <base model folder>
+
+Pause and cancel go through `control.json` in the same folder. Signals would be shorter,
+but Windows has no polite one, and a file also works over SSH.
+
+This file needs only Python, pydantic and PyYAML, because the workers import it too.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import math
+import os
+import re
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import IntEnum, StrEnum
+from pathlib import Path, PurePosixPath
+from types import TracebackType
+from typing import Annotated, Any, Literal, Protocol, Self, runtime_checkable
+
+import yaml
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    computed_field,
+    model_validator,
+)
+
+RUN_SCHEMA = "nx.run/v1"
+INPUTS_SCHEMA = "nx.run-inputs/v1"
+EVENTS_SCHEMA = "nx.run-events/v1"
+RECORD_SCHEMA = "nx.run-record/v1"
+CONTROL_SCHEMA = "nx.run-control/v1"
+
+MAX_RUN_FILE_BYTES = 256 * 1024
+"""A run file is about 2 KB. Anything much larger is not a run file."""
+
+
+# --------------------------------------------------------------------------------------
+# Errors
+# --------------------------------------------------------------------------------------
+
+
+class TrainingError(Exception):
+    """Every error names a stable code, a plain sentence and a next step."""
+
+    code = "training.error"
+    next_step = "Try again. If it happens again, look at the run log."
+
+    def __init__(
+        self, detail: str, *, code: str | None = None, next_step: str | None = None
+    ) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        if code is not None:
+            self.code = code
+        if next_step is not None:
+            self.next_step = next_step
+
+
+@dataclass(frozen=True, slots=True)
+class FieldProblem:
+    """One wrong value. `field` is written as in the file, such as `stages[0].settings.epochs`."""
+
+    field: str
+    problem: str
+
+    def __str__(self) -> str:
+        return f"{self.field}: {self.problem}" if self.field else self.problem
+
+
+class RunFileError(TrainingError):
+    """The run file cannot be used. `problems` names every field that is wrong."""
+
+    code = "training.run_file_invalid"
+    next_step = "Correct the fields that are named here, then try again."
+
+    def __init__(
+        self,
+        problems: Sequence[FieldProblem],
+        *,
+        code: str | None = None,
+        next_step: str | None = None,
+    ) -> None:
+        self.problems = tuple(problems)
+        super().__init__(
+            "The run file cannot be used. " + " ".join(f"{p}." for p in self.problems),
+            code=code,
+            next_step=next_step,
+        )
+
+
+class RunNotFoundError(TrainingError):
+    code = "training.run_not_found"
+    next_step = "Go back to the list of runs and choose one that is there."
+
+
+class RunStateError(TrainingError):
+    """The run is in a state that does not allow this, such as pausing a finished run."""
+
+    code = "training.wrong_state"
+    next_step = "Reload the run to see its present state."
+
+
+class DatasetChangedError(TrainingError):
+    code = "training.dataset_digest_mismatch"
+    next_step = "Choose the dataset version again, and start a new run from it."
+
+
+# --------------------------------------------------------------------------------------
+# Small types
+# --------------------------------------------------------------------------------------
+
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][\w.-]*(/[A-Za-z0-9][\w.-]*)?", re.ASCII)
+_ABSOLUTE = re.compile(r"(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|~$|file:)", re.ASCII)
+
+# Shapes of well-known keys. This list cannot be complete. The real protection is that
+# the file has no field for a secret, and that unknown fields are refused.
+_SECRETS = re.compile(
+    r"""
+      \bhf_[A-Za-z0-9]{20,}
+    | \bsk-[A-Za-z0-9_-]{20,}
+    | \bxai-[A-Za-z0-9]{20,}
+    | \b(?:AKIA|ASIA)[0-9A-Z]{16}\b
+    | \bAIza[0-9A-Za-z_-]{35}
+    | \bgh[pousr]_[A-Za-z0-9]{20,}
+    | \bgithub_pat_[A-Za-z0-9_]{20,}
+    | \bglpat-[A-Za-z0-9_-]{20,}
+    | \bxox[abeoprs]-[A-Za-z0-9-]{10,}
+    | \beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}
+    | -----BEGIN[ A-Z]*PRIVATE[ ]KEY-----
+    | [a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@
+    """,
+    re.VERBOSE,
+)
+
+
+def _match(pattern: re.Pattern[str], text: str, message: str) -> str:
+    if not pattern.fullmatch(text):
+        raise ValueError(message)
+    return text
+
+
+def _relative(text: str) -> str:
+    if _ABSOLUTE.match(text) or "\\" in text or ".." in text.split("/") or not text.strip():
+        raise ValueError("must be a relative path with forward slashes and without '..'")
+    return PurePosixPath(text).as_posix()
+
+
+def _not_bool(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("must be a number")
+    return value
+
+
+Digest = Annotated[
+    str,
+    AfterValidator(lambda t: _match(_DIGEST, t, "must be 'sha256:' and 64 lowercase hex digits")),
+]
+Commit = Annotated[
+    str,
+    AfterValidator(
+        lambda t: _match(
+            _COMMIT, t, "must be a full commit of 40 hex digits, not a branch or a tag"
+        )
+    ),
+]
+ModelId = Annotated[
+    str,
+    AfterValidator(
+        lambda t: _match(_MODEL_ID, t, "must be a catalogue ID such as 'publisher/model'")
+    ),
+]
+RelativePath = Annotated[str, AfterValidator(_relative)]
+Number = Annotated[float, BeforeValidator(_not_bool), Field(allow_inf_nan=False)]
+"""A finite number. Text such as `1e-5` is accepted: YAML 1.1 reads it as text, not as a number."""
+
+Text = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class _Choices(BaseModel):
+    """Part of the run file. Unknown fields are refused, so a typing mistake cannot pass."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
+
+
+class _Report(BaseModel):
+    """Written by a worker. Unknown fields are ignored, so that an older app can still
+    read what a newer worker wrote."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
+# --------------------------------------------------------------------------------------
+# 1. The run file
+# --------------------------------------------------------------------------------------
+
+
+class Method(StrEnum):
+    SFT = "sft"
+    """Supervised tuning: learn to give the answers in the dataset."""
+    DPO = "dpo"
+    """Preference tuning: learn which of two answers is better."""
+
+
+class AdapterType(StrEnum):
+    LORA = "lora"
+
+
+class ComputeFormat(StrEnum):
+    """The number format for the calculations. The adapter trains in it."""
+
+    AUTO = "auto"
+    """The worker picks the best one that the device supports, and reports which."""
+    BF16 = "bf16"
+    FP16 = "fp16"
+    FP32 = "fp32"
+
+
+class Scheduler(StrEnum):
+    LINEAR = "linear"
+    COSINE = "cosine"
+    CONSTANT = "constant"
+
+
+class TargetKind(StrEnum):
+    LOCAL_NVIDIA = "local_nvidia"
+    LOCAL_APPLE = "local_apple"
+    LOCAL_CPU = "local_cpu"
+    """For tests with the tiny model. Far too slow for real models."""
+    SSH = "ssh"
+    """A Linux GPU server. `Target.id` is the saved connection, never an address."""
+
+
+class BaseModelRef(_Choices):
+    id: ModelId
+    commit: Commit
+
+
+class DatasetRef(_Choices):
+    version_id: Text
+    digest: Digest
+
+
+class Adapter(_Choices):
+    type: AdapterType = AdapterType.LORA
+    rank: Annotated[StrictInt, Field(ge=1, le=1024)] = 16
+    alpha: Annotated[StrictInt, Field(ge=1, le=4096)] = 32
+    dropout: Annotated[Number, Field(ge=0, lt=1)] = 0.0
+    target_modules: Literal["all-linear"] | tuple[Text, ...] = "all-linear"
+    """`all-linear` means every linear layer except the output layer."""
+
+
+class Settings(_Choices):
+    """The settings of one stage. docs/decisions/E14.6.md gives the source of each default."""
+
+    epochs: Annotated[Number, Field(gt=0, le=1000)] = 3.0
+    max_steps: Annotated[StrictInt, Field(ge=1)] | None = None
+    """Stops after this many steps, whatever `epochs` says."""
+    learning_rate: Annotated[Number, Field(gt=0, le=1)] = 2e-4
+    scheduler: Scheduler = Scheduler.LINEAR
+    warmup_ratio: Annotated[Number, Field(ge=0, lt=1)] = 0.03
+    batch_size: Annotated[StrictInt, Field(ge=1, le=4096)] = 2
+    """Rows that are on the GPU at the same moment."""
+    gradient_accumulation: Annotated[StrictInt, Field(ge=1, le=4096)] = 8
+    """Batches that are added up before one step. Batch size x this = rows per step."""
+    max_length: Annotated[StrictInt, Field(ge=8, le=1_048_576)] = 2048
+    """Tokens. Longer rows are cut at the end, and the worker reports how many."""
+    weight_decay: Annotated[Number, Field(ge=0, le=1)] = 0.0
+    max_grad_norm: Annotated[Number, Field(gt=0)] = 1.0
+    gradient_checkpointing: StrictBool = True
+    """Saves memory by calculating some values twice."""
+    beta: Annotated[Number, Field(gt=0, le=10)] | None = None
+    """Only for preference tuning: how close the model stays to where it started."""
+
+
+class Stage(_Choices):
+    method: Method
+    dataset: DatasetRef
+    settings: Settings = Settings()
+
+    @model_validator(mode="after")
+    def _beta_belongs_to_dpo(self) -> Self:
+        if self.method is Method.DPO and self.settings.beta is None:
+            raise ValueError("settings.beta is needed for the method 'dpo'")
+        if self.method is Method.SFT and self.settings.beta is not None:
+            raise ValueError("settings.beta has no meaning for the method 'sft'. Leave it out")
+        return self
+
+
+class StartFrom(_Choices):
+    """An adapter from an earlier run. Training continues from it."""
+
+    run_id: Text
+    adapter_digest: Digest
+
+
+class Precision(_Choices):
+    weights_bits: Literal[16, 8, 4] = 16
+    """8 and 4 need bitsandbytes on NVIDIA, or a quantised MLX model on a Mac."""
+    compute: ComputeFormat = ComputeFormat.AUTO
+
+    @property
+    def method_name(self) -> str:
+        """The name people use: LoRA in 16 bits, QLoRA in 8 or 4 bits."""
+        return "LoRA" if self.weights_bits == 16 else "QLoRA"
+
+
+class Validation(_Choices):
+    every_steps: Annotated[StrictInt, Field(ge=1)] | None = None
+    """None means ten times per stage, evenly spread."""
+    early_stopping: StrictBool = True
+    patience: Annotated[StrictInt, Field(ge=1, le=1000)] = 3
+    """Stop after this many checks in a row without an improvement."""
+    min_change: Annotated[Number, Field(ge=0)] = 0.0
+    """A smaller improvement than this does not count."""
+
+
+class Checkpoints(_Choices):
+    every_steps: Annotated[StrictInt, Field(ge=1)] | None = None
+    """None means at each validation check."""
+    every_minutes: Annotated[Number, Field(gt=0)] | None = None
+    keep: Annotated[StrictInt, Field(ge=1, le=100)] = 2
+    """The newest ones to keep. The best one is always kept too."""
+
+
+class Target(_Choices):
+    kind: TargetKind
+    id: Text | None = None
+    """The ID of a saved compute target. None means this computer."""
+
+    @model_validator(mode="after")
+    def _ssh_needs_an_id(self) -> Self:
+        if self.kind is TargetKind.SSH and self.id is None:
+            raise ValueError("id is needed for the kind 'ssh'")
+        return self
+
+
+class RunSpec(_Choices):
+    """Everything somebody chose for one run. `dump_run_file` turns it into the file."""
+
+    schema_: Literal["nx.run/v1"] = Field(default="nx.run/v1", alias="schema")
+    name: Text
+    base_model: BaseModelRef
+    start_from: StartFrom | None = None
+    adapter: Adapter = Adapter()
+    precision: Precision = Precision()
+    stages: Annotated[tuple[Stage, ...], Field(min_length=1, max_length=4)]
+    """One after the other, each from the adapter of the one before. Usually one stage, or
+    `sft` and then `dpo`."""
+    validation: Validation = Validation()
+    checkpoints: Checkpoints = Checkpoints()
+    seed: Annotated[StrictInt, Field(ge=0, le=2**32 - 1)] = 42
+    target: Target
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, validate_default=True, populate_by_name=True
+    )
+
+    @model_validator(mode="after")
+    def _no_paths_and_no_secrets(self) -> Self:
+        for field, text in _texts(self.model_dump(mode="json", by_alias=True)):
+            if _SECRETS.search(text):
+                raise ValueError(f"{field} looks like a password or a key. A run file holds none")
+            if _ABSOLUTE.match(text) or ".." in re.split(r"[\\/]", text):
+                raise ValueError(
+                    f"{field} is a path on one computer. A run file must work on every computer"
+                )
+        return self
+
+    @property
+    def digest(self) -> str:
+        """The same for two files that make the same choices, whatever their layout."""
+        return "sha256:" + hashlib.sha256(dump_run_file(self).encode()).hexdigest()
+
+
+def _texts(value: object, field: str = "") -> Iterator[tuple[str, str]]:
+    if isinstance(value, str):
+        yield field, value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from _texts(item, f"{field}.{key}" if field else str(key))
+    elif isinstance(value, Sequence):
+        for number, item in enumerate(value):
+            yield from _texts(item, f"{field}[{number}]")
+
+
+class _RunFileLoader(yaml.SafeLoader):
+    """YAML without its traps: no repeated key, and no anchors that can blow up in memory."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        event = self.peek_event()  # type: ignore[no-untyped-call]
+        if isinstance(event, yaml.AliasEvent):
+            raise yaml.constructor.ConstructorError(
+                None,
+                None,
+                "YAML aliases are not allowed",
+                event.start_mark,  # type: ignore[arg-type]
+            )
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        seen: set[object] = set()
+        for key_node, _ in node.value:
+            key = key_node.value
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"the field {key!r} is there twice", key_node.start_mark
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+# An older format goes here with the function that turns it into the next one.
+_UPGRADES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
+
+def _upgrade(data: dict[str, Any]) -> dict[str, Any]:
+    schema = data.get("schema")
+    while schema != RUN_SCHEMA:
+        if schema is None:
+            raise RunFileError([FieldProblem("schema", f"is missing. It should be {RUN_SCHEMA}")])
+        upgrade = _UPGRADES.get(schema) if isinstance(schema, str) else None
+        if upgrade is None:
+            raise RunFileError(
+                [
+                    FieldProblem(
+                        "schema", f"{str(schema)[:60]!r} is not known here, only {RUN_SCHEMA}"
+                    )
+                ],
+                code="training.run_file_version",
+                next_step=(
+                    "If the file comes from a newer version of the app, update this one. "
+                    "Otherwise make the same choices on the launch screen."
+                ),
+            )
+        data = upgrade(data)
+        schema = data.get("schema")
+    return data
+
+
+def parse_run_spec(data: object) -> RunSpec:
+    """Check the choices, from a file, the screen or the API. Raises `RunFileError`."""
+    if not isinstance(data, dict):
+        raise RunFileError([FieldProblem("", "It must be a list of fields with values")])
+    try:
+        return RunSpec.model_validate(_upgrade(data))
+    except ValidationError as error:
+        raise RunFileError(field_problems(error)) from None
+
+
+def field_problems(error: ValidationError) -> list[FieldProblem]:
+    """Plain words for each error. The wrong value is left out: it could be a secret."""
+    problems = []
+    errors = error.errors(include_input=False, include_url=False)
+    places = [item["loc"] for item in errors]
+    for item in errors:
+        here = item["loc"]
+        if any(len(p) > len(here) and p[: len(here)] == here for p in places):
+            continue  # The exact place is named too, so the outer message only confuses.
+        field = ""
+        for part in item["loc"]:
+            if isinstance(part, int):
+                field += f"[{part}]"
+            elif part not in ("literal['all-linear']", "tuple[Text, ...]"):
+                field += f".{part}" if field else part
+        kind = item["type"]
+        if kind == "extra_forbidden":
+            text = "is not a known field"
+        elif kind == "missing":
+            text = "is missing"
+        else:
+            text = item["msg"].removeprefix("Value error, ")
+            text = text[0].lower() + text[1:] if text else "is wrong"
+        problems.append(FieldProblem(field, text))
+    return problems
+
+
+def load_run_file(source: str | bytes | Path) -> RunSpec:
+    """Read a run file. Raises `RunFileError` with the name of each wrong field."""
+    raw = source.read_bytes() if isinstance(source, Path) else source
+    if isinstance(raw, bytes):
+        if len(raw) > MAX_RUN_FILE_BYTES:
+            raise RunFileError([FieldProblem("", "The file is far too large for a run file")])
+        try:
+            raw = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise RunFileError([FieldProblem("", "The file is not UTF-8 text")]) from None
+    # Comments never reach the model, so look for secrets in the text itself first.
+    for number, line in enumerate(raw.splitlines(), start=1):
+        if _SECRETS.search(line):
+            raise RunFileError(
+                [FieldProblem(f"line {number}", "looks like a password or a key")],
+                code="training.run_file_secret",
+                next_step=(
+                    "Remove it from the file. If it is a real key, replace it at its provider, "
+                    "because this file may have been copied."
+                ),
+            )
+    try:
+        data = yaml.load(raw, Loader=_RunFileLoader)  # noqa: S506  (a safe loader)
+    except (yaml.YAMLError, ValueError, RecursionError) as error:
+        mark = getattr(error, "problem_mark", None)
+        where = f"line {mark.line + 1}" if mark is not None else ""
+        what = getattr(error, "problem", None) or "The file is not valid YAML"
+        raise RunFileError([FieldProblem(where, str(what))]) from None
+    return parse_run_spec(data)
+
+
+def dump_run_file(spec: RunSpec) -> str:
+    """The one way to write a run file. Every field is written, with its value of today, so
+    that a later change of a default does not change an old run."""
+    return yaml.safe_dump(
+        spec.model_dump(mode="json", by_alias=True),
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+        width=1000,
+    )
+
+
+def run_file_schema() -> dict[str, Any]:
+    """JSON Schema for editors and for the TypeScript client."""
+    schema = RunSpec.model_json_schema(by_alias=True)
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": RUN_SCHEMA, **schema}
+
+
+# --------------------------------------------------------------------------------------
+# 2. The run folder
+# --------------------------------------------------------------------------------------
+
+
+class RunFolder:
+    """The files of one run. The same layout is used here and on a GPU server.
+
+    run.yaml        the choices                                    written by the engine
+    inputs.json     which rows to read, with their digests          written by the engine
+    data/           the rows, as JSON lines                         written by the engine
+    control.json    pause or cancel                                 written by the engine
+    events.jsonl    what happens, one line each                     written by the worker
+    record.json     what happened, for TRN-9                        written by the worker
+    checkpoints/    to resume from                                  written by the worker
+    adapter/        the result                                      written by the worker
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    @property
+    def run_file(self) -> Path:
+        return self.path / "run.yaml"
+
+    @property
+    def inputs(self) -> Path:
+        return self.path / "inputs.json"
+
+    @property
+    def data(self) -> Path:
+        return self.path / "data"
+
+    @property
+    def control(self) -> Path:
+        return self.path / "control.json"
+
+    @property
+    def events(self) -> Path:
+        return self.path / "events.jsonl"
+
+    @property
+    def record(self) -> Path:
+        return self.path / "record.json"
+
+    @property
+    def checkpoints(self) -> Path:
+        return self.path / "checkpoints"
+
+    @property
+    def adapter(self) -> Path:
+        return self.path / "adapter"
+
+    def resolve(self, relative: str) -> Path:
+        """A path from an event or a record, inside this folder."""
+        return self.path / _relative(relative)
+
+
+class RowsFile(_Report):
+    path: RelativePath
+    sha256: Digest
+    """Of the file as it is on disk. The worker checks it before it reads a row."""
+    rows: Annotated[int, Field(ge=0)]
+
+
+class StageInputs(_Report):
+    train: RowsFile
+    validation: RowsFile | None = None
+
+
+class Parent(_Report):
+    """Where a forked run comes from."""
+
+    run_id: str
+    checkpoint_step: int
+    changes: Mapping[str, tuple[Any, Any]] = Field(default_factory=dict)
+    """Field name to its old and its new value, such as `stages[0].settings.epochs`."""
+
+
+class RunInputs(_Report):
+    """What the engine prepared for the worker. It holds nothing that somebody chose."""
+
+    schema_: Literal["nx.run-inputs/v1"] = Field(default="nx.run-inputs/v1", alias="schema")
+    run_id: str
+    run_file_digest: Digest
+    stages: tuple[StageInputs, ...]
+    start_adapter: RelativePath | None = None
+    """The folder with the adapter that `start_from` names."""
+    start_checkpoint: RelativePath | None = None
+    """For a fork: the checkpoint folder to begin with."""
+    parent: Parent | None = None
+    code_version: str = "unknown"
+    """The version of the app, with its git commit where that is known."""
+    container_digest: Digest | None = None
+    sample: bool = False
+    """True when the rows are made up."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
+
+
+class ControlCommand(StrEnum):
+    PAUSE = "pause"
+    CANCEL = "cancel"
+
+
+def write_control(folder: RunFolder, command: ControlCommand) -> None:
+    write_atomic(folder.control, json.dumps({"schema": CONTROL_SCHEMA, "command": command.value}))
+
+
+def read_control(folder: RunFolder) -> ControlCommand | None:
+    """What the worker should do now. A damaged or unknown command counts as none."""
+    try:
+        return ControlCommand(json.loads(folder.control.read_bytes())["command"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def clear_control(folder: RunFolder) -> None:
+    """The engine calls this before it starts the worker again."""
+    folder.control.unlink(missing_ok=True)
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write a whole file or nothing, so that a reader never sees half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def file_digest(path: Path) -> str:
+    with path.open("rb") as file:
+        return "sha256:" + hashlib.file_digest(file, "sha256").hexdigest()
+
+
+# --------------------------------------------------------------------------------------
+# 3. Events
+# --------------------------------------------------------------------------------------
+
+
+class ExitCode(IntEnum):
+    """How a worker ends. Anything else is a crash, and then there is no `end` event."""
+
+    SUCCEEDED = 0
+    PAUSED = 10
+    CANCELLED = 11
+    FAILED = 20
+
+
+class EndState(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+
+
+class PhaseName(StrEnum):
+    CHECKING = "checking"
+    LOADING_MODEL = "loading_model"
+    READING_ROWS = "reading_rows"
+    TRAINING = "training"
+    SAVING = "saving"
+
+
+class CheckpointReason(StrEnum):
+    SCHEDULE = "schedule"
+    BEST = "best"
+    PAUSE = "pause"
+    CANCEL = "cancel"
+    END = "end"
+
+
+class _Event(_Report):
+    seq: Annotated[int, Field(ge=1)]
+    """Goes up by one with each event of a run, also after a resume."""
+    at: datetime
+    """UTC, from the computer that trains. Its clock can be wrong, so never use it for a
+    duration. `elapsed_s` is there for that."""
+    elapsed_s: Annotated[float, Field(ge=0)]
+    """Working time so far. Time while paused does not count."""
+    sample: bool = False
+    """True when the values are made up. A screen must say so."""
+
+
+class DeviceInfo(_Report):
+    kind: Literal["nvidia", "apple", "cpu"]
+    name: str
+    memory_bytes: int | None = None
+    driver: str | None = None
+
+
+class StartEvent(_Event):
+    """The first event of each worker process, so there is one more after each resume."""
+
+    type: Literal["start"] = "start"
+    schema_: Literal["nx.run-events/v1"] = Field(default="nx.run-events/v1", alias="schema")
+    run_id: str
+    worker: str
+    """Name and version, such as `nx_trainer 0.1.0`."""
+    devices: tuple[DeviceInfo, ...]
+    weights_bits: int
+    compute: ComputeFormat
+    """The format really used. Never `auto`."""
+    resumed_from_step: int | None = None
+
+    model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
+
+
+class PhaseEvent(_Event):
+    type: Literal["phase"] = "phase"
+    phase: PhaseName
+    stage: int | None = None
+    """Counted from 0, as in `stages` of the run file."""
+
+
+class DroppedRow(_Report):
+    row_id: str
+    reason: str
+
+
+class RowsEvent(_Event):
+    """What this tokenizer makes of the rows. It comes before the first step."""
+
+    type: Literal["rows"] = "rows"
+    stage: int
+    train_rows: int
+    validation_rows: int
+    cut_rows: int
+    """Rows longer than `max_length`. They train without their last tokens."""
+    dropped_rows: int
+    """Rows with nothing left to learn from, for example because the answer was cut off."""
+    dropped: tuple[DroppedRow, ...] = ()
+    """The first 50 of them."""
+    longest_tokens: int
+    total_tokens: int
+    answer_tokens: int
+    """Only these count in the loss."""
+    total_steps: int
+
+
+class GpuUse(_Report):
+    index: int
+    use_percent: float | None = None
+    """None when the system does not report it."""
+    memory_used_bytes: int | None = None
+
+
+class StepEvent(_Event):
+    type: Literal["step"] = "step"
+    stage: int
+    step: Annotated[int, Field(ge=1)]
+    """Counted from 1 in each stage. After a crash some steps come twice. The later one
+    counts."""
+    total_steps: int
+    epoch: float
+    loss: float | None
+    """None when it is not a number. Then `not_finite` names it."""
+    learning_rate: float
+    grad_norm: float | None = None
+    margin: float | None = None
+    """Preference tuning only: reward of the chosen answer minus that of the rejected one."""
+    reward_chosen: float | None = None
+    reward_rejected: float | None = None
+    not_finite: tuple[str, ...] = ()
+    """Names of values that were infinite or not a number. JSON cannot hold those."""
+    tokens: int
+    """All tokens so far in this run, with padding left out."""
+    tokens_per_second: float | None = None
+    gpus: tuple[GpuUse, ...] = ()
+    time_left_s: float | None = None
+    """For the whole run. None until there are enough steps to say."""
+
+
+class ValidationEvent(_Event):
+    type: Literal["validation"] = "validation"
+    stage: int
+    step: int
+    loss: float | None
+    margin: float | None = None
+    not_finite: tuple[str, ...] = ()
+    best: bool
+    """True when this is the lowest loss of the stage so far."""
+    checks_without_improvement: int = 0
+
+
+class MemoryEvent(_Event):
+    """Measured memory of one device. The seven parts add up to `total_bytes`."""
+
+    type: Literal["memory"] = "memory"
+    stage: int
+    step: int
+    device: int
+    weights_bytes: int
+    adapter_bytes: int
+    gradients_bytes: int
+    optimizer_bytes: int
+    activations_bytes: int
+    """The highest use in a step, minus the other parts."""
+    cache_bytes: int
+    """Reserved by the training software and free for the next step."""
+    other_bytes: int = 0
+    """Used by the driver or by other programs on the same device."""
+    total_bytes: int
+    limit_bytes: int | None
+    """What the device has. None when the system does not report it."""
+
+    @model_validator(mode="after")
+    def _parts_add_up(self) -> Self:
+        parts = (
+            self.weights_bytes
+            + self.adapter_bytes
+            + self.gradients_bytes
+            + self.optimizer_bytes
+            + self.activations_bytes
+            + self.cache_bytes
+            + self.other_bytes
+        )
+        if parts != self.total_bytes:
+            raise ValueError(f"the parts add up to {parts}, but total_bytes is {self.total_bytes}")
+        return self
+
+
+class CheckpointEvent(_Event):
+    type: Literal["checkpoint"] = "checkpoint"
+    stage: int
+    step: int
+    path: RelativePath
+    bytes: int
+    reason: CheckpointReason
+    best: bool = False
+
+
+class WarningEvent(_Event):
+    """Something the user should know. The run goes on."""
+
+    type: Literal["warning"] = "warning"
+    code: str
+    message: str
+    next_step: str | None = None
+    stage: int | None = None
+    step: int | None = None
+
+
+class EndEvent(_Event):
+    """The last event of each worker process. If it is missing, the worker crashed."""
+
+    type: Literal["end"] = "end"
+    state: EndState
+    code: str
+    """A stable name for the reason, such as `finished`, `stopped_early` or `out_of_memory`."""
+    message: str
+    next_step: str | None = None
+    stage: int | None = None
+    step: int | None = None
+    best_step: int | None = None
+    adapter: RelativePath | None = None
+    """The folder with the result, when there is one that can be used."""
+
+
+Event = (
+    StartEvent
+    | PhaseEvent
+    | RowsEvent
+    | StepEvent
+    | ValidationEvent
+    | MemoryEvent
+    | CheckpointEvent
+    | WarningEvent
+    | EndEvent
+)
+
+_EVENT: TypeAdapter[Event] = TypeAdapter(Annotated[Event, Field(discriminator="type")])
+
+
+def parse_event(line: str | bytes) -> Event | None:
+    """One line of `events.jsonl`. None when it is damaged, or of a type not known here."""
+    try:
+        return _EVENT.validate_json(line)
+    except ValidationError:
+        return None
+
+
+class EventReader:
+    """Reads `events.jsonl` while a worker is still writing it.
+
+    Call `read()` again and again: each call gives only the new events. A last line without
+    an end is left alone until the rest of it arrives. A line that stays broken, because the
+    worker crashed in the middle of it, is skipped and counted in `skipped`.
+    """
+
+    def __init__(self, path: Path, *, offset: int = 0) -> None:
+        self.path = path
+        self.offset = offset
+        """Bytes read so far. Keep it to go on after a restart."""
+        self.skipped = 0
+
+    def read(self) -> list[Event]:
+        try:
+            with self.path.open("rb") as file:
+                file.seek(self.offset)
+                data = file.read()
+        except FileNotFoundError:
+            return []
+        complete = data[: data.rfind(b"\n") + 1]
+        self.offset += len(complete)
+        events = []
+        for line in complete.splitlines():
+            if not line.strip():
+                continue
+            event = parse_event(line)
+            if event is None:
+                self.skipped += 1
+            else:
+                events.append(event)
+        return events
+
+
+class EventWriter:
+    """Used by the workers. Adds events to `events.jsonl`, also after a crash or a resume."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        clock: Callable[[], float],
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        elapsed_before: float = 0.0,
+        sample: bool = False,
+    ) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._clock = clock
+        self._now = now
+        self._sample = sample
+        self._elapsed_before = elapsed_before
+        self._waiting: list[str] = []
+        self._file = path.open("ab", buffering=0)
+        data = path.read_bytes()
+        if data and not data.endswith(b"\n"):
+            # End the half line of a crashed worker, so that it spoils only itself.
+            self._file.write(b"\n")
+        self._seq = max((event.seq for event in EventReader(path).read()), default=0)
+        self._started = clock()
+
+    @property
+    def elapsed_s(self) -> float:
+        return self._elapsed_before + self._clock() - self._started
+
+    def write(self, event_class: type[_Event], **values: Any) -> _Event:
+        self._seq += 1
+        event = event_class(
+            seq=self._seq,
+            at=self._now(),
+            elapsed_s=round(self.elapsed_s, 3),
+            sample=self._sample,
+            **values,
+        )
+        self._waiting.append(event.model_dump_json(by_alias=True) + "\n")
+        self._flush()
+        return event
+
+    def _flush(self) -> None:
+        """A full disk must not end a run that could still save itself. The lines wait."""
+        while self._waiting:
+            line = self._waiting[0].encode()
+            try:
+                written = self._file.write(line)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                return
+            if written < len(line):
+                # Half a line is on disk. End it later and write the whole line again.
+                self._waiting[0] = "\n" + self._waiting[0].lstrip("\n")
+                return
+            self._waiting.pop(0)
+
+    def close(self) -> None:
+        self._flush()
+        self._file.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+def finite(**values: float | None) -> tuple[dict[str, float | None], tuple[str, ...]]:
+    """Split measured values into those that JSON can hold and the names of those it cannot."""
+    clean = {k: v if v is None or math.isfinite(v) else None for k, v in values.items()}
+    return clean, tuple(k for k, v in values.items() if v is not None and not math.isfinite(v))
+
+
+# --------------------------------------------------------------------------------------
+# 4. The run record
+# --------------------------------------------------------------------------------------
+
+
+class Environment(_Report):
+    """What a run needs to be repeated, beside the run file."""
+
+    code_version: str
+    python: str
+    system: str
+    packages: Mapping[str, str]
+    container_digest: Digest | None = None
+    devices: tuple[DeviceInfo, ...]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def packages_digest(self) -> str:
+        """One value for all package versions. It stands in for the container digest when a
+        run has no container, as on a desktop."""
+        lines = "".join(f"{name}=={self.packages[name]}\n" for name in sorted(self.packages))
+        return "sha256:" + hashlib.sha256(lines.encode()).hexdigest()
+
+
+class Difference(_Report):
+    name: str
+    then: str
+    now: str
+
+
+def compare_environments(then: Environment, now: Environment) -> tuple[Difference, ...]:
+    """Everything that could make a repeated run give other numbers. Empty means none known."""
+
+    def flat(environment: Environment) -> dict[str, str]:
+        values = {
+            "app version": environment.code_version,
+            "Python": environment.python,
+            "operating system": environment.system,
+            "container": environment.container_digest or "none",
+        }
+        for name, version in environment.packages.items():
+            values[f"package {name}"] = version
+        for number, device in enumerate(environment.devices):
+            driver = f", driver {device.driver}" if device.driver else ""
+            values[f"device {number}"] = f"{device.name}{driver}"
+        return values
+
+    old, new = flat(then), flat(now)
+    names = [*old, *(name for name in new if name not in old)]
+    return tuple(
+        Difference(name=name, then=old.get(name, "none"), now=new.get(name, "none"))
+        for name in names
+        if old.get(name) != new.get(name)
+    )
+
+
+class AdapterFormat(StrEnum):
+    PEFT = "peft"
+    MLX = "mlx"
+    """Works only with MLX on Apple Silicon. Other servers need a conversion first."""
+
+
+class AdapterResult(_Report):
+    path: RelativePath
+    digest: Digest
+    """Of the safetensors file."""
+    format: AdapterFormat
+    base_model: BaseModelRef
+    weights_bits: int
+    stage: int
+    step: int
+    """The step whose values these are. With early stopping that is the best one."""
+
+
+class ComputeEstimate(_Report):
+    """An estimate, not a measurement."""
+
+    flops: int
+    method: str
+    """The formula in words, with its inputs."""
+
+
+class RunRecord(_Report):
+    """What happened. The worker writes it at each end, also after a failure."""
+
+    schema_: Literal["nx.run-record/v1"] = Field(default="nx.run-record/v1", alias="schema")
+    run_id: str
+    run_file_digest: Digest
+    parent: Parent | None = None
+    seed: int
+    base_model: BaseModelRef
+    datasets: tuple[DatasetRef, ...]
+    weights_bits: int
+    compute: ComputeFormat
+    environment: Environment
+    """Of the last worker process. If it changed during the run, `environment_changes` says
+    how."""
+    environment_changes: tuple[Difference, ...] = ()
+    started_at: datetime
+    ended_at: datetime
+    working_seconds: float
+    gpu_hours: float
+    """Working time multiplied by the number of GPUs. Zero for a run on the processor."""
+    tokens: int
+    compute_estimate: ComputeEstimate | None
+    state: EndState
+    code: str
+    message: str
+    steps: int
+    best_step: int | None = None
+    adapter: AdapterResult | None = None
+    sample: bool = False
+
+    model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
+
+
+def read_record(folder: RunFolder) -> RunRecord | None:
+    try:
+        return RunRecord.model_validate_json(folder.record.read_bytes())
+    except (OSError, ValidationError):
+        return None
+
+
+# --------------------------------------------------------------------------------------
+# What the module does for others
+# --------------------------------------------------------------------------------------
+
+
+class RunState(StrEnum):
+    """The job states of docs/architecture.md."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    PAUSED = "paused"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class Run(_Report):
+    id: str
+    project_id: str
+    line_id: str
+    spec: RunSpec
+    state: RunState
+    reason: str | None = None
+    """Always there for a failed run, in words that a user can act on."""
+    next_step: str | None = None
+    parent_run_id: str | None = None
+    created_at: datetime
+    ended_at: datetime | None = None
+    sample: bool = False
+
+
+@runtime_checkable
+class Training(Protocol):
+    """The calls other modules make."""
+
+    def launch(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> Run:
+        """Start a run, or put it in the queue. Raises `TrainingError` when it may not start."""
+        ...
+
+    def get_run(self, run_id: str) -> Run:
+        """Raises `RunNotFoundError`."""
+        ...
+
+    def list_runs(self, line_id: str) -> Sequence[Run]:
+        """The newest first."""
+        ...
+
+    def events(self, run_id: str, *, after_seq: int = 0) -> Sequence[Event]:
+        """The events after the one you saw last."""
+        ...
+
+    def record(self, run_id: str) -> RunRecord | None:
+        """None until the worker has ended for the first time."""
+        ...
+
+    def pause(self, run_id: str) -> Run: ...
+
+    def resume(self, run_id: str) -> Run: ...
+
+    def cancel(self, run_id: str) -> Run: ...

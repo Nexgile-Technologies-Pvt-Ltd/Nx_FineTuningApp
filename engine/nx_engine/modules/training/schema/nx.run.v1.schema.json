@@ -1,0 +1,513 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nx.run/v1",
+  "$defs": {
+    "Adapter": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/AdapterType",
+          "default": "lora"
+        },
+        "rank": {
+          "default": 16,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "alpha": {
+          "default": 32,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Alpha",
+          "type": "integer"
+        },
+        "dropout": {
+          "default": 0.0,
+          "ge": 0,
+          "lt": 1,
+          "title": "Dropout",
+          "type": "number"
+        },
+        "target_modules": {
+          "anyOf": [
+            {
+              "const": "all-linear",
+              "type": "string"
+            },
+            {
+              "items": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "default": "all-linear",
+          "title": "Target Modules"
+        }
+      },
+      "title": "Adapter",
+      "type": "object"
+    },
+    "AdapterType": {
+      "enum": [
+        "lora"
+      ],
+      "title": "AdapterType",
+      "type": "string"
+    },
+    "BaseModelRef": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "commit"
+      ],
+      "title": "BaseModelRef",
+      "type": "object"
+    },
+    "Checkpoints": {
+      "additionalProperties": false,
+      "properties": {
+        "every_steps": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Every Steps"
+        },
+        "every_minutes": {
+          "anyOf": [
+            {
+              "gt": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Every Minutes"
+        },
+        "keep": {
+          "default": 2,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Keep",
+          "type": "integer"
+        }
+      },
+      "title": "Checkpoints",
+      "type": "object"
+    },
+    "ComputeFormat": {
+      "description": "The number format for the calculations. The adapter trains in it.",
+      "enum": [
+        "auto",
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "title": "ComputeFormat",
+      "type": "string"
+    },
+    "DatasetRef": {
+      "additionalProperties": false,
+      "properties": {
+        "version_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Version Id",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version_id",
+        "digest"
+      ],
+      "title": "DatasetRef",
+      "type": "object"
+    },
+    "Method": {
+      "enum": [
+        "sft",
+        "dpo"
+      ],
+      "title": "Method",
+      "type": "string"
+    },
+    "Precision": {
+      "additionalProperties": false,
+      "properties": {
+        "weights_bits": {
+          "default": 16,
+          "enum": [
+            16,
+            8,
+            4
+          ],
+          "title": "Weights Bits",
+          "type": "integer"
+        },
+        "compute": {
+          "$ref": "#/$defs/ComputeFormat",
+          "default": "auto"
+        }
+      },
+      "title": "Precision",
+      "type": "object"
+    },
+    "Scheduler": {
+      "enum": [
+        "linear",
+        "cosine",
+        "constant"
+      ],
+      "title": "Scheduler",
+      "type": "string"
+    },
+    "Settings": {
+      "additionalProperties": false,
+      "description": "The settings of one stage. docs/decisions/E14.6.md gives the source of each default.",
+      "properties": {
+        "epochs": {
+          "default": 3.0,
+          "gt": 0,
+          "le": 1000,
+          "title": "Epochs",
+          "type": "number"
+        },
+        "max_steps": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Steps"
+        },
+        "learning_rate": {
+          "default": 0.0002,
+          "gt": 0,
+          "le": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "scheduler": {
+          "$ref": "#/$defs/Scheduler",
+          "default": "linear"
+        },
+        "warmup_ratio": {
+          "default": 0.03,
+          "ge": 0,
+          "lt": 1,
+          "title": "Warmup Ratio",
+          "type": "number"
+        },
+        "batch_size": {
+          "default": 2,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "gradient_accumulation": {
+          "default": 8,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Gradient Accumulation",
+          "type": "integer"
+        },
+        "max_length": {
+          "default": 2048,
+          "maximum": 1048576,
+          "minimum": 8,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "weight_decay": {
+          "default": 0.0,
+          "ge": 0,
+          "le": 1,
+          "title": "Weight Decay",
+          "type": "number"
+        },
+        "max_grad_norm": {
+          "default": 1.0,
+          "gt": 0,
+          "title": "Max Grad Norm",
+          "type": "number"
+        },
+        "gradient_checkpointing": {
+          "default": true,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "beta": {
+          "anyOf": [
+            {
+              "gt": 0,
+              "le": 10,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Beta"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "Stage": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "dataset": {
+          "$ref": "#/$defs/DatasetRef"
+        },
+        "settings": {
+          "$ref": "#/$defs/Settings",
+          "default": {
+            "epochs": 3.0,
+            "max_steps": null,
+            "learning_rate": 0.0002,
+            "scheduler": "linear",
+            "warmup_ratio": 0.03,
+            "batch_size": 2,
+            "gradient_accumulation": 8,
+            "max_length": 2048,
+            "weight_decay": 0.0,
+            "max_grad_norm": 1.0,
+            "gradient_checkpointing": true,
+            "beta": null
+          }
+        }
+      },
+      "required": [
+        "method",
+        "dataset"
+      ],
+      "title": "Stage",
+      "type": "object"
+    },
+    "StartFrom": {
+      "additionalProperties": false,
+      "description": "An adapter from an earlier run. Training continues from it.",
+      "properties": {
+        "run_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "adapter_digest": {
+          "title": "Adapter Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "adapter_digest"
+      ],
+      "title": "StartFrom",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TargetKind"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "TargetKind": {
+      "enum": [
+        "local_nvidia",
+        "local_apple",
+        "local_cpu",
+        "ssh"
+      ],
+      "title": "TargetKind",
+      "type": "string"
+    },
+    "Validation": {
+      "additionalProperties": false,
+      "properties": {
+        "every_steps": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Every Steps"
+        },
+        "early_stopping": {
+          "default": true,
+          "title": "Early Stopping",
+          "type": "boolean"
+        },
+        "patience": {
+          "default": 3,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Patience",
+          "type": "integer"
+        },
+        "min_change": {
+          "default": 0.0,
+          "ge": 0,
+          "title": "Min Change",
+          "type": "number"
+        }
+      },
+      "title": "Validation",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Everything somebody chose for one run. `dump_run_file` turns it into the file.",
+  "properties": {
+    "schema": {
+      "const": "nx.run/v1",
+      "default": "nx.run/v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "base_model": {
+      "$ref": "#/$defs/BaseModelRef"
+    },
+    "start_from": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StartFrom"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "adapter": {
+      "$ref": "#/$defs/Adapter",
+      "default": {
+        "type": "lora",
+        "rank": 16,
+        "alpha": 32,
+        "dropout": 0.0,
+        "target_modules": "all-linear"
+      }
+    },
+    "precision": {
+      "$ref": "#/$defs/Precision",
+      "default": {
+        "weights_bits": 16,
+        "compute": "auto"
+      }
+    },
+    "stages": {
+      "items": {
+        "$ref": "#/$defs/Stage"
+      },
+      "maxItems": 4,
+      "minItems": 1,
+      "title": "Stages",
+      "type": "array"
+    },
+    "validation": {
+      "$ref": "#/$defs/Validation",
+      "default": {
+        "every_steps": null,
+        "early_stopping": true,
+        "patience": 3,
+        "min_change": 0.0
+      }
+    },
+    "checkpoints": {
+      "$ref": "#/$defs/Checkpoints",
+      "default": {
+        "every_steps": null,
+        "every_minutes": null,
+        "keep": 2
+      }
+    },
+    "seed": {
+      "default": 42,
+      "maximum": 4294967295,
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    }
+  },
+  "required": [
+    "name",
+    "base_model",
+    "stages",
+    "target"
+  ],
+  "title": "RunSpec",
+  "type": "object"
+}

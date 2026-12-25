@@ -1,0 +1,237 @@
+"""The run file `nx.run/v1` (TRN-8)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from nx_engine.contracts import training as contract
+from nx_engine.contracts.training import (
+    Method,
+    RunFileError,
+    RunSpec,
+    dump_run_file,
+    load_run_file,
+    parse_run_spec,
+    run_file_schema,
+)
+from nx_engine.fakes.training import sample_spec
+
+SCHEMA_FILE = Path(__file__).parents[1] / "schema" / "nx.run.v1.schema.json"
+
+
+def choices() -> dict[str, object]:
+    """What a screen sends: only the fields that somebody chose."""
+    return {
+        "schema": "nx.run/v1",
+        "name": "Schäden 2026, first try",
+        "base_model": {"id": "sample/model", "commit": "a" * 40},
+        "stages": [
+            {
+                "method": "sft",
+                "dataset": {"version_id": "v1", "digest": "sha256:" + "0" * 64},
+                "settings": {"epochs": 3, "learning_rate": 0.0002},
+            }
+        ],
+        "target": {"kind": "local_nvidia"},
+    }
+
+
+def problems(data: object) -> dict[str, str]:
+    with pytest.raises(RunFileError) as caught:
+        parse_run_spec(data)
+    return {problem.field: problem.problem for problem in caught.value.problems}
+
+
+def test_the_screen_and_the_api_give_identical_files() -> None:
+    # JavaScript sends 3 where Python sends 3.0, and the fields come in any order.
+    from_screen = json.loads(json.dumps(choices()))
+    from_api = dict(reversed(choices().items()))
+    from_api["stages"][0]["settings"] = {"learning_rate": 2e-4, "epochs": 3.0}  # type: ignore[index]
+
+    first, second = parse_run_spec(from_screen), parse_run_spec(from_api)
+
+    assert dump_run_file(first).encode() == dump_run_file(second).encode()
+    assert first.digest == second.digest
+
+
+def test_a_file_survives_the_round_trip_byte_for_byte() -> None:
+    for spec in (parse_run_spec(choices()), sample_spec(preferences=True)):
+        text = dump_run_file(spec)
+        assert load_run_file(text) == spec
+        assert dump_run_file(load_run_file(text)) == text
+
+
+def test_the_file_holds_every_setting_and_not_only_the_chosen_ones() -> None:
+    # Otherwise a later change of a default would change an old run.
+    written = yaml.safe_load(dump_run_file(parse_run_spec(choices())))
+    assert set(written) == {"schema", *(set(RunSpec.model_fields) - {"schema_"})}
+    assert set(written["stages"][0]["settings"]) == set(contract.Settings.model_fields)
+
+
+def test_layout_and_comments_do_not_change_the_digest() -> None:
+    spec = sample_spec()
+    text = dump_run_file(spec)
+    edited = "\ufeff# my notes\n" + text.replace("\n", "\r\n")
+    assert load_run_file(edited.encode()).digest == spec.digest
+
+
+def test_numbers_written_without_a_point_are_read_as_numbers() -> None:
+    # YAML 1.1 reads `1e-5` as text.
+    text = dump_run_file(sample_spec()).replace("learning_rate: 0.0002", "learning_rate: 1e-5")
+    assert load_run_file(text).stages[0].settings.learning_rate == 1e-5
+
+
+def test_an_unknown_field_is_refused_with_its_name() -> None:
+    data = choices()
+    data["stages"][0]["settings"]["epoch"] = 3  # type: ignore[index]
+    assert problems(data) == {"stages[0].settings.epoch": "is not a known field"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("epochs", 0),
+        ("epochs", True),
+        ("epochs", float("nan")),
+        ("learning_rate", -1),
+        ("learning_rate", "fast"),
+        ("batch_size", 2.5),
+        ("batch_size", "2"),
+        ("scheduler", "zigzag"),
+        ("gradient_checkpointing", "yes"),
+    ],
+)
+def test_a_wrong_value_is_refused_with_the_name_of_the_field(field: str, value: object) -> None:
+    data = choices()
+    data["stages"][0]["settings"] = {field: value}  # type: ignore[index]
+    assert list(problems(data)) == [f"stages[0].settings.{field}"]
+
+
+def test_all_wrong_fields_are_named_at_once() -> None:
+    data = choices()
+    data["seed"] = -1
+    data["precision"] = {"weights_bits": 2}
+    del data["target"]
+    assert set(problems(data)) == {"seed", "precision.weights_bits", "target"}
+
+
+def test_a_branch_name_is_not_a_commit() -> None:
+    data = choices()
+    data["base_model"] = {"id": "sample/model", "commit": "main"}
+    assert "not a branch" in problems(data)["base_model.commit"]
+
+
+def test_beta_belongs_to_preference_tuning_only() -> None:
+    data = choices()
+    data["stages"][0]["settings"] = {"beta": 0.1}  # type: ignore[index]
+    assert "no meaning" in problems(data)["stages[0]"]
+    data["stages"][0] = {**data["stages"][0], "method": Method.DPO.value, "settings": {}}  # type: ignore[index]
+    assert "is needed" in problems(data)["stages[0]"]
+
+
+# Corner case: the file comes from an older version
+
+
+def test_an_older_file_is_upgraded(monkeypatch: pytest.MonkeyPatch) -> None:
+    # There is no older version yet, so the test brings its own.
+    def from_v0(data: dict[str, object]) -> dict[str, object]:
+        return {**data, "schema": "nx.run/v1", "name": data["name"]}
+
+    monkeypatch.setitem(contract._UPGRADES, "nx.run/v0", from_v0)
+    old = choices() | {"schema": "nx.run/v0"}
+    assert parse_run_spec(old) == parse_run_spec(choices())
+
+
+@pytest.mark.parametrize("schema", ["nx.run/v2", "nx.run/v0", None, 1])
+def test_an_unknown_version_is_refused_with_a_reason(schema: object) -> None:
+    data = choices()
+    if schema is None:
+        del data["schema"]
+    else:
+        data["schema"] = schema
+    with pytest.raises(RunFileError) as caught:
+        parse_run_spec(data)
+    assert caught.value.problems[0].field == "schema"
+    assert "nx.run/v1" in caught.value.detail
+
+
+# Corner case: the file contains a path or a secret
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/home/anna/model", "C:\\models\\a", "D:/models", "\\\\server\\share", "~/model", "../model"],
+)
+def test_a_path_on_one_computer_is_refused(path: str) -> None:
+    data = choices()
+    data["name"] = path
+    assert "path on one computer" in problems(data)[""]
+    data = choices()
+    data["base_model"] = {"id": path, "commit": "a" * 40}
+    assert "base_model.id" in problems(data)
+
+
+SECRETS = [  # Made up. None of them ever worked.
+    "hf_" + "a1B2" * 8,
+    "sk-" + "a1B2" * 8,
+    "AKIA" + "A1B2" * 4,
+    "ghp_" + "a1B2" * 9,
+    "https://anna:" + "pass@example.com/model",
+    "-----BEGIN RSA PRIVATE KEY-----",
+]
+
+
+@pytest.mark.parametrize("secret", SECRETS)
+def test_a_secret_is_refused_and_not_repeated(secret: str) -> None:
+    data = choices()
+    data["name"] = f"run {secret}"
+    with pytest.raises(RunFileError) as in_field:
+        parse_run_spec(data)
+    # A comment is part of the file too, although YAML drops it.
+    with pytest.raises(RunFileError) as in_comment:
+        load_run_file(f"# {secret}\n" + dump_run_file(sample_spec()))
+    assert in_comment.value.code == "training.run_file_secret"
+    for error in (in_field.value, in_comment.value):
+        assert "password or a key" in error.detail
+        assert secret not in str(error)
+
+
+# Files that are not run files at all
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "just text",
+        "- a\n- b\n",
+        "name: [unclosed",
+        "name: a\nname: b\n",
+        "a: &x [1]\nb: *x\n",
+        "!!python/object/apply:os.system ['true']",
+        "a: " + "[" * 5000,
+        "x: 2026-99-99",
+    ],
+)
+def test_anything_else_is_refused_without_a_crash(text: str) -> None:
+    with pytest.raises(RunFileError):
+        load_run_file(text)
+
+
+def test_bytes_that_are_not_text_and_huge_files_are_refused(tmp_path: Path) -> None:
+    file = tmp_path / "run.yaml"
+    file.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(RunFileError, match="UTF-8"):
+        load_run_file(file)
+    file.write_bytes(b"#" * (contract.MAX_RUN_FILE_BYTES + 1))
+    with pytest.raises(RunFileError, match="too large"):
+        load_run_file(file)
+
+
+def test_the_published_schema_is_up_to_date() -> None:
+    """After a change: python -m nx_engine.modules.training.schema"""
+    assert json.loads(SCHEMA_FILE.read_text(encoding="utf-8")) == run_file_schema()

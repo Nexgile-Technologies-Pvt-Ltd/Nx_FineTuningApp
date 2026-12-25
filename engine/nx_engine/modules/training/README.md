@@ -1,0 +1,87 @@
+# Training
+
+This module starts training runs and follows them. The training itself happens in a worker, a separate process that never opens the database.
+
+## Use it from another module
+
+```python
+from nx_engine.contracts.training import load_run_file, EventReader, RunFolder
+from nx_engine.fakes.training import FakeTraining, sample_spec, sample_events
+```
+
+`sample_events(Scenario.HEALTHY)` gives all events of a made-up run at once. `FakeTraining` shows them one after the other, like a real run. All of them carry `"sample": true`, and a screen has to show that.
+
+## Follow a live run without a GPU
+
+```
+cd engine
+python -m nx_engine.fakes.training --run-dir /tmp/run-1 --scenario healthy --speed 60
+```
+
+The fake worker writes `/tmp/run-1/events.jsonl` as the real one does. Scenarios: `healthy`, `with_preferences`, `stopped_early`, `not_a_number`, `out_of_memory`, `crashed`. Write `{"command": "pause"}` or `{"command": "cancel"}` into `/tmp/run-1/control.json` to stop it. Start it again to go on after the last checkpoint.
+
+## The run folder
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `run.yaml` | engine | The choices, in the format `nx.run/v1` |
+| `inputs.json` | engine | Which files with rows to read, with their digests, and the app version |
+| `data/` | engine | The rows, as JSON lines |
+| `control.json` | engine | `pause` or `cancel`. Removed before the worker starts again |
+| `events.jsonl` | worker | One event a line |
+| `record.json` | worker | What happened: seed, versions, datasets, GPU hours, estimated compute (TRN-9) |
+| `checkpoints/` | worker | To resume from |
+| `adapter/` | worker | The result, as safetensors |
+
+The base model is not in the folder. The worker gets it with `--model-dir`.
+
+## The run file
+
+```yaml
+schema: nx.run/v1
+name: Claims triage, first try
+base_model:
+  id: publisher/model
+  commit: 0000000000000000000000000000000000000000
+start_from: null            # or an adapter of an earlier run
+adapter: {type: lora, rank: 16, alpha: 32, dropout: 0.0, target_modules: all-linear}
+precision: {weights_bits: 4, compute: auto}
+stages:
+- method: sft               # then, if you want: a second stage with method dpo
+  dataset: {version_id: ..., digest: "sha256:..."}
+  settings: {epochs: 3.0, learning_rate: 0.0002, batch_size: 2, ...}
+validation: {every_steps: null, early_stopping: true, patience: 3, min_change: 0.0}
+checkpoints: {every_steps: null, every_minutes: null, keep: 2}
+seed: 42
+target: {kind: local_nvidia, id: null}
+```
+
+The full description is in [schema/nx.run.v1.schema.json](schema/nx.run.v1.schema.json). Unknown fields, paths on one computer and secrets are refused, with the name of the field.
+
+## The events
+
+Each line has `seq`, `at`, `elapsed_s`, `sample` and `type`. The other fields depend on the type:
+
+| Type | When | Main fields |
+| --- | --- | --- |
+| `start` | Each time a worker process begins | devices, weights in bits, number format really used, step it resumed from |
+| `phase` | A new part begins | checking, loading the model, reading rows, training, saving |
+| `rows` | Before the first step of a stage | rows, cut rows, dropped rows with reasons, tokens that count in the loss |
+| `step` | Each step | loss, learning rate, gradient norm, preference margin, tokens per second, GPU use, time left |
+| `validation` | Each check | validation loss, whether it is the best so far |
+| `memory` | First step, then at each check | measured memory by part. The parts add up to the total |
+| `checkpoint` | A checkpoint was saved | folder, size, reason, whether it is the best so far |
+| `warning` | Something to know | code, message, next step |
+| `end` | The process ends | succeeded, failed, cancelled or paused, with the reason and the best step |
+
+Rules for a reader:
+
+- Use `EventReader`. It waits for a half-written line, and skips a line that a crash left broken.
+- No `end` event and no process means that the worker crashed.
+- After a crash some steps come twice. The later one counts.
+- A loss that is not a number is `null`, and `not_finite` names it.
+- Use `elapsed_s` for durations. `at` comes from the clock of the computer that trains.
+
+## Repeating a run
+
+The same file gives the same settings. It does not promise the same digits: another GPU, driver or package version changes the numbers a little, even with the same seed. `compare_environments` lists what is different. See [E14.1](../../../../docs/decisions/E14.1.md).
