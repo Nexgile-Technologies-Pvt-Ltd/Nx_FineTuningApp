@@ -92,6 +92,11 @@ class Host:
         return self._opened.info if self._opened else None
 
     @property
+    def modules(self) -> tuple[ModuleInfo, ...]:
+        """The modules that are switched on."""
+        return self._modules
+
+    @property
     def is_server(self) -> bool:
         """Whether this is a team server, and not the desktop app."""
         return self._settings.server is not None
@@ -196,7 +201,10 @@ class Host:
             raise self.problem from error
         self._stop_upkeep = threading.Event()
         self._upkeep = threading.Thread(
-            target=_look_after, args=(opened, self._stop_upkeep), name="upkeep", daemon=True
+            target=_look_after,
+            args=(opened, self._modules, self._stop_upkeep),
+            name="upkeep",
+            daemon=True,
         )
         self._upkeep.start()
         if self.is_server:
@@ -415,12 +423,15 @@ class Host:
         disks.write_safely(self._list, text.encode())
 
 
-def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
-    """Make the daily copy, remove unused files, and note which files are gone. Now, and then every hour."""
+def _look_after(
+    opened: OpenWorkspace, modules: tuple[ModuleInfo, ...], stop: threading.Event
+) -> None:
+    """Make the daily copy, remove unused files, and note what is gone. Now, and then every hour."""
     tasks: list[Callable[[], object]] = [
         artifacts.look_for_missing,
         artifacts.clean_up,
         events.forget_old,
+        lambda: _name_missing_indexes(opened, modules),
     ]
     if opened.database.file:
         tasks.insert(0, lambda: files.back_up_if_due(opened.info, opened.sqlite))
@@ -436,6 +447,16 @@ def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
                 )
         if stop.wait(UPKEEP_EVERY):
             return
+
+
+def _name_missing_indexes(opened: OpenWorkspace, modules: tuple[ModuleInfo, ...]) -> None:
+    for index in opened.database.missing_indexes(modules):
+        log.warning(
+            "The database has no index %s on %s (%s), so parts of the app can be slow.",
+            index.name,
+            index.table,
+            ", ".join(index.columns),
+        )
 
 
 class NoWorkspaceYetError(NotAvailableError):
