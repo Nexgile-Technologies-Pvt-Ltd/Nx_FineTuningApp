@@ -1,0 +1,71 @@
+{
+  "about": "Made up. The tasks, the models, their mistakes and the prices do not exist. For each task: how many cases each option gets wrong, and what makes the answer of the fit check what it is.",
+  "models": {
+    "today": {
+      "id": "sample-open-teacher",
+      "input": "10",
+      "output": "30"
+    },
+    "smaller": {
+      "id": "sample-open-student",
+      "input": "0.1",
+      "output": "0.4"
+    }
+  },
+  "tasks": {
+    "SAMPLE Smaller model": {
+      "verdict": "use_smaller_model",
+      "wrong": {
+        "today": 1,
+        "smaller": 2
+      }
+    },
+    "SAMPLE Better prompt": {
+      "verdict": "improve_prompt",
+      "wrong": {
+        "today": 60,
+        "improved": 1,
+        "smaller": 70
+      }
+    },
+    "SAMPLE Own documents": {
+      "verdict": "use_retrieval",
+      "wrong": {
+        "today": 60,
+        "smaller": 70,
+        "documents": 1
+      }
+    },
+    "SAMPLE Small volume": {
+      "verdict": "no_payback",
+      "wrong": {
+        "today": 1,
+        "smaller": 70
+      },
+      "tokens_a_month": 2000000
+    },
+    "SAMPLE Few cases": {
+      "verdict": "not_yet",
+      "wrong": {
+        "today": 1,
+        "smaller": 20
+      },
+      "cases": 20
+    },
+    "SAMPLE Few examples": {
+      "verdict": "distil",
+      "wrong": {
+        "today": 1,
+        "smaller": 70
+      },
+      "examples": 20
+    },
+    "SAMPLE Good task": {
+      "verdict": "fine_tune",
+      "wrong": {
+        "today": 1,
+        "smaller": 70
+      }
+    }
+  }
+}

@@ -269,7 +269,7 @@ class Gates:
                 row, policy, "This run was about safety. It says nothing about right answers."
             )
         results = rules.check(policy.policy, self._facts(row))
-        status, summary, _ = _verdict(results, False)
+        status, summary, _ = _verdict(results, False, who="It")  # often a model that nobody tuned
         deciding, _ = self.deciding(row.line_id, policy)
         return Assessment(
             run_id=row.id,
@@ -444,12 +444,14 @@ class Gates:
         )
 
 
-def _verdict(results: Sequence[RuleResult], passed_once: bool) -> tuple[GateStatus, str, str]:
+def _verdict(
+    results: Sequence[RuleResult], passed_once: bool, *, who: str = "This version"
+) -> tuple[GateStatus, str, str]:
     bad = rules.worst_first(results)
     if not bad:
         applied = sum(result.status is RuleStatus.PASSED for result in results)
         left_out = len(results) - applied
-        summary = f"This version passed all {applied} rules that apply."
+        summary = f"{who} passed all {applied} rules that apply."
         if left_out:
             summary += f" {left_out} more {'does' if left_out == 1 else 'do'} not apply."
         return GateStatus.PASSED, summary, "Release it, with a reason."
