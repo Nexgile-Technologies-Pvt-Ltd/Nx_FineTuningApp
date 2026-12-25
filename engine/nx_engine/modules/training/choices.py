@@ -19,8 +19,10 @@ from nx_engine.contracts.training import (
     BaseModelRef,
     Checkpoints,
     DatasetRef,
+    GraderRef,
     Method,
     Precision,
+    Reinforcement,
     RunFileError,
     RunSpec,
     Settings,
@@ -49,6 +51,10 @@ class StageChoice(Choices):
     dataset_version_id: str
     settings: Settings | None = None
     """What is left out comes from the recommendation for this data, also a single setting."""
+    grader: GraderRef | None = None
+    """Reinforcement tuning: the graders, from a test that they passed (`POST /graders/tests`)."""
+    reinforcement: Reinforcement | None = None
+    """Reinforcement tuning: left out, the defaults."""
 
 
 class CandidateChoice(Choices):
@@ -199,6 +205,12 @@ def build_spec(
                 code="training.dataset_not_frozen",
                 next_step="Freeze the dataset version, then start the run.",
             )
+        if stage.method is Method.GRPO and stage.grader is None:
+            raise TrainingError(
+                "Reinforcement tuning learns from graders, and none are chosen.",
+                code="training.no_graders",
+                next_step="Test the graders of a test set, then choose the test that they passed.",
+            )
         own = candidate.settings[number] if candidate.settings else None
         settings = own or stage.settings or Settings()
         stages.append(
@@ -208,6 +220,9 @@ def build_spec(
                 method=stage.method,
                 dataset=DatasetRef(version_id=version.id, digest=version.digest),
                 settings=settings,
+                grader=stage.grader,
+                reinforcement=stage.reinforcement
+                or (Reinforcement() if stage.method is Method.GRPO else None),
             )
         )
     return _checked(

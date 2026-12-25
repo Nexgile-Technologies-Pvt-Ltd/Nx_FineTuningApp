@@ -266,7 +266,10 @@ class Planner:
         datasets: Datasets,
         fit: Fit,
         find_start: FindStart,
+        graders_passed: Callable[[RunSpec, str, str], None] | None = None,
     ) -> None:
+        self._graders_passed = graders_passed
+        """Raises when graders of reinforcement tuning have not passed their test."""
         self._catalogue = catalogue
         self._compute = compute
         self._cost = cost
@@ -577,6 +580,8 @@ class Planner:
                     )
                 )
             spec, _ = self.spec(choices, candidate, versions, target, start)
+            if self._graders_passed is not None:
+                self._graders_passed(spec, choices.project_id, choices.line_id)
             check_target(spec, model, folder)
             check_length(spec, model)
             estimate = self.estimate(spec, choices.target_id)

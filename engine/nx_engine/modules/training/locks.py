@@ -44,7 +44,15 @@ def parts_of(folder: RunFolder) -> tuple[Path, ...]:
     """What a worker leaves that holds the customer's documents or was trained on them."""
     # What a custom script wrote: its checkpoints and its output.
     work = folder.path / SCRIPT_WORK
-    return folder.data, folder.checkpoints, folder.adapter, folder.path / START, work
+    # Reinforcement tuning: the answers of the model and the questions they answer.
+    return (
+        folder.data,
+        folder.checkpoints,
+        folder.adapter,
+        folder.path / START,
+        work,
+        folder.rewards,
+    )
 
 
 def lock_run(files: WorkspaceFiles, folder: RunFolder) -> None:

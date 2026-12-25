@@ -61,6 +61,7 @@ from nx_trainer.rows import (
     Rows,
     encode_chat_rows,
     encode_preference_rows,
+    encode_question_rows,
     encode_rated_rows,
     encode_text_rows,
     padding_token,
@@ -141,6 +142,9 @@ def prepare_stage(
         rows, longest = read_rows(session.folder.path, file), settings.max_length
         if encoder is None:
             return encode_text_rows(rows, tokenizer, longest, report)
+        if stage.reinforcement_settings is not None:
+            answer = stage.reinforcement_settings.max_answer_tokens
+            return encode_question_rows(rows, encoder, longest, answer, report)
         if stage.method is Method.KTO:
             return encode_rated_rows(rows, encoder, longest, report)
         if stage.method.compares:
@@ -149,9 +153,16 @@ def prepare_stage(
 
     train = encode(files.train)
     train_tokens = math.ceil(report.total_tokens * (1 + READ_ONLY.get(stage.method, 0) / 4))
+    if (reinforcement := stage.reinforcement_settings) is not None:
+        # Each question is answered several times, and each answer can be as long as allowed.
+        longest_answers = len(train) * reinforcement.max_answer_tokens
+        train_tokens = reinforcement.answers_per_question * (train_tokens + longest_answers)
     validation = encode(files.validation) if files.validation else []
     batches = math.ceil(len(train) / settings.batch_size)
     steps_per_epoch = max(1, math.ceil(batches / settings.gradient_accumulation))
+    if stage.reinforcement_settings is not None:
+        # TRL asks the questions of a step in one group and leaves out the last incomplete one.
+        steps_per_epoch = max(1, len(train) // questions_per_step(stage))
     total = math.ceil(settings.epochs * steps_per_epoch)
     if settings.max_steps is not None:
         total = min(total, settings.max_steps)
@@ -189,12 +200,33 @@ def prepare_stage(
         train=train,
         validation=validation,
         total_steps=total,
-        check_every=_check_every(session, number, total, len(validation)),
+        check_every=_check_every(session, number, total, len(validation), stage.method),
         work=train_tokens * total / steps_per_epoch,
     )
 
 
-def _check_every(session: Session, number: int, total: int, validation_rows: int) -> int | None:
+def questions_per_step(stage: Stage) -> int:
+    """Reinforcement tuning: each question of a step is answered `answers_per_question` times."""
+    settings, reinforcement = stage.settings, stage.reinforcement_settings
+    assert reinforcement is not None
+    return (
+        settings.batch_size * settings.gradient_accumulation // reinforcement.answers_per_question
+    )
+
+
+def _check_every(
+    session: Session, number: int, total: int, validation_rows: int, method: Method = Method.SFT
+) -> int | None:
+    if validation_rows == 0 and method is Method.GRPO:
+        session.warn(
+            "no_validation_rows",
+            "This dataset has no validation rows, so there is no test score. Nobody can see "
+            "whether the model learns a trick of the graders instead of the task. The last step "
+            "is the result.",
+            "Choose a dataset version with a validation part.",
+            stage=number,
+        )
+        return None
     if validation_rows == 0:
         session.warn(
             "no_validation_rows",
@@ -227,6 +259,16 @@ def _check_row_count(
             f"No row of stage {number + 1} can be used. The first reason: {reason}",
             f"Set the longest row above {settings.max_length} tokens, or check the dataset.",
         )
+    if stage.reinforcement_settings is not None:
+        asked = questions_per_step(stage)
+        if rows < asked:
+            raise WorkerFailure(
+                "fewer_questions_than_a_step",
+                f"Stage {number + 1} has {rows} questions to train on. One step asks {asked} "
+                f"questions, each {stage.reinforcement_settings.answers_per_question} times.",
+                "Add questions, or lower the batch size or the gradient accumulation.",
+            )
+        return
     if rows < settings.batch_size:
         raise WorkerFailure(
             "fewer_rows_than_a_batch",
@@ -566,6 +608,41 @@ class StageRun:
             if not self._saves_anyway:
                 self.save_reason = CheckpointReason.BEST
         if check.stop and step < self.rows.total_steps and not self.paused and not self.cancelled:
+            self.stopped_early = after.save = after.stop = True
+            self.save_reason = CheckpointReason.END
+        return after
+
+    def report_test_score(self, step: int, score: float | None, *, tricked: bool) -> Next:
+        """Reinforcement tuning: the best checkpoint has the highest test score. `tricked` says
+        that the reward rose while the test score fell, check after check."""
+        session = self.session
+        check = self.tracker.add(step, 1.0 - score if score is not None else math.nan)
+        session.best_step = self.tracker.best_step
+        after = Next()
+        if check.best:
+            after.save = True
+            if not self._saves_anyway:
+                self.save_reason = CheckpointReason.BEST
+        if tricked:
+            best = self.tracker.best_step
+            session.warn(
+                "reward_without_quality",
+                "The reward rose and the test score fell several checks in a row. The model learns "
+                "a trick of the graders instead of the task"
+                + (
+                    f", so the run stopped at step {step}." if step < self.rows.total_steps else "."
+                ),
+                (
+                    f"The result is the checkpoint of step {best}, which has the best test score. "
+                    if best
+                    else ""
+                )
+                + "Look at the sample answers, make the graders stricter, and test them again.",
+                stage=self.number,
+                step=step,
+            )
+        stop = check.stop or tricked
+        if stop and step < self.rows.total_steps and not self.paused and not self.cancelled:
             self.stopped_early = after.save = after.stop = True
             self.save_reason = CheckpointReason.END
         return after

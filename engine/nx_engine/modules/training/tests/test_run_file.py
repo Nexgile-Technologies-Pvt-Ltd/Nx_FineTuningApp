@@ -375,10 +375,13 @@ def test_reinforcement_names_its_graders_and_keeps_them_in_the_digest() -> None:
     assert "grader" not in dump_run_file(parse_run_spec(choices())), "old files keep their digest"
 
 
-def test_reinforcement_needs_graders_and_only_it_may_have_them() -> None:
+def test_only_reinforcement_may_have_graders() -> None:
     no_grader = with_stage("grpo", {})
     del no_grader["stages"][0]["grader"]  # type: ignore[index]
-    assert "grader is needed" in problems(no_grader)["stages[0]"]
+    del no_grader["stages"][0]["reinforcement"]  # type: ignore[index]
+    # It can be written before the graders are tested. The engine refuses to start it.
+    (stage,) = parse_run_spec(no_grader).stages
+    assert stage.grader is None and stage.reinforcement_settings is not None
     sft = with_stage("sft", {})
     sft["stages"][0]["grader"] = GRADER  # type: ignore[index]
     assert "only for the method 'grpo'" in problems(sft)["stages[0]"]

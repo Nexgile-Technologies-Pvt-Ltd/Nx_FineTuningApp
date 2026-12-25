@@ -9,8 +9,9 @@ from enum import StrEnum
 from nx_engine.contracts.training import EXPERIMENTAL, AdapterType, Method
 
 from .apple import DPO as NOT_ON_A_MAC
+from .apple import REINFORCEMENT
 from .facts import Begin, DataShape, Fixed, Guide, ModelShape, Part, listed, missing_in, size_text
-from .guides import AXOLOTL, KTO, ORPO, PEFT_DORA, PRETRAINING, TOGETHER
+from .guides import AXOLOTL, GRPO, KTO, ORPO, PEFT_DORA, PRETRAINING, TOGETHER
 
 FULL_BYTES = 16
 """For each parameter: the weight, its gradient and two numbers of the optimiser, in 32 bits."""
@@ -86,6 +87,15 @@ METHODS: dict[Method, _Words] = {
         "it.",
         source=ORPO,
     ),
+    Method.GRPO: _Words(
+        name="Learn from a grader (reinforcement, GRPO)",
+        when="A rule or a judge can tell whether an answer is right, such as a number, a format "
+        "or a fact of the reference. The model writes several answers and learns from those that "
+        "pass.",
+        when_not="Nobody can say exactly when an answer is right, or the graders have not passed "
+        "their test. Learn from answers (SFT) first: it teaches the form.",
+        source=GRPO,
+    ),
 }
 
 TUNING: dict[AdapterType, _Words] = {
@@ -126,11 +136,12 @@ def offers_for(
     pairs = next((part for part in parts if part.method.compares), None)
     found = []
     if first and first.data:
-        for method in (Method.SFT, Method.CONTINUED_PRETRAINING):
+        for method in (Method.SFT, Method.CONTINUED_PRETRAINING, Method.GRPO):
             missing = missing_in(Part(method, first.data))
-            found.append(
-                _offer(method, first.method is method, missing.detail if missing else None)
-            )
+            reason = missing.detail if missing else None
+            if method is Method.GRPO and on_a_mac:
+                reason = REINFORCEMENT.reason
+            found.append(_offer(method, first.method is method, reason))
     if pairs and pairs.data:
         for method in (Method.DPO, Method.KTO, Method.ORPO):
             reason = _why_no_pairs(method, pairs.data, first, tuning, begin, on_a_mac)

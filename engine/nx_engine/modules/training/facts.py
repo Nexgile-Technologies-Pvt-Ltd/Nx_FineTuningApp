@@ -103,7 +103,8 @@ def missing_in(part: Part) -> MissingData | None:
             + ("preference pairs." if part.method.compares else "conversations."),
         )
     match part.method:
-        case Method.SFT:
+        case Method.SFT | Method.GRPO:
+            # Reinforcement tuning asks the questions, and the graders compare with the answers.
             return _no_answers(part.data)
         case Method.CONTINUED_PRETRAINING:
             return _no_texts(part.data)

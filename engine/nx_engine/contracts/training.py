@@ -405,21 +405,28 @@ class Stage(_Choices):
     dataset: DatasetRef
     settings: Settings = Settings()
     grader: GraderRef | None = None
-    """Only for reinforcement tuning, which needs it."""
+    """Only for reinforcement tuning. A run starts only with graders that passed their test, so
+    the engine refuses one without them (`training.no_graders`). The run file itself may leave
+    them out, so that it can be written before the graders are tested."""
     reinforcement: Reinforcement | None = None
-    """Only for reinforcement tuning, which needs it."""
+    """Only for reinforcement tuning. Left out: the defaults."""
+
+    @property
+    def reinforcement_settings(self) -> Reinforcement | None:
+        """The settings of reinforcement tuning. None for every other method."""
+        if self.method is not Method.GRPO:
+            return None
+        return self.reinforcement or Reinforcement()
 
     @model_validator(mode="after")
     def _graders_belong_to_reinforcement(self) -> Self:
-        grpo = self.method is Method.GRPO
-        for name, value in (("grader", self.grader), ("reinforcement", self.reinforcement)):
-            if grpo and value is None:
-                raise ValueError(f"{name} is needed for the method 'grpo'")
-            if not grpo and value is not None:
-                raise ValueError(f"{name} is only for the method 'grpo'. Leave it out")
-        if self.reinforcement is not None:
+        if self.method is not Method.GRPO:
+            for name, value in (("grader", self.grader), ("reinforcement", self.reinforcement)):
+                if value is not None:
+                    raise ValueError(f"{name} is only for the method 'grpo'. Leave it out")
+        if (reinforcement := self.reinforcement_settings) is not None:
             rows = self.settings.batch_size * self.settings.gradient_accumulation
-            answers = self.reinforcement.answers_per_question
+            answers = reinforcement.answers_per_question
             if rows % answers:
                 raise ValueError(
                     f"settings.batch_size x settings.gradient_accumulation ({rows}) must be a "
@@ -818,8 +825,9 @@ class RunFolder:
 
     @property
     def samples(self) -> Path:
-        """Reinforcement tuning: some answers of each step, with their grades."""
-        return self.path / SAMPLES_FILE
+        """Reinforcement tuning: some answers of each step, with their grades. In the folder of
+        the rewards, because they hold text of the customer's rows and are locked with it."""
+        return self.rewards / SAMPLES_FILE
 
     def resolve(self, relative: str) -> Path:
         """A path from an event or a record, inside this folder."""
@@ -1949,7 +1957,7 @@ def write_atomically(path: Path, text: str) -> None:
     os.replace(part, path)
 
 
-class SampleAnswer(_Report):
+class RewardSample(_Report):
     """One line of `samples.jsonl`."""
 
     stage: int

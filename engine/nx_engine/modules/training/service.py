@@ -65,8 +65,10 @@ from nx_engine.contracts.training import (
     EndState,
     Event,
     EventReader,
+    Method,
     Parent,
     ResultFile,
+    RewardSample,
     Run,
     RunFolder,
     RunNotFoundError,
@@ -105,7 +107,7 @@ from .forks import (
 from .graders import GraderTests
 from .keeper import CheckpointKeeper
 from .line import RUN_FILES, TrainingOfALine
-from .locks import checkpoint_state, find_all, find_file, lock_run, unlock_run
+from .locks import checkpoint_state, find_all, find_file, lock_run, read_file, unlock_run
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
 from .plan import (
     Planner,
@@ -138,6 +140,8 @@ OUT_OF_MONEY = "budget"
 """The code of a run that was paused because its budget has no more room."""
 LOOK_EVERY_S = 10.0
 OPEN_LOGS = 8
+SAMPLES_AT_ONCE = 200
+"""Answers that the run screen shows at most (proposed)."""
 GPUS_KEPT_S = 60.0
 """How long the GPU of a target is known without asking `compute` again."""
 """Event files that are kept read in memory, for the screens that follow a run."""
@@ -244,6 +248,7 @@ class TrainingService:
             datasets=self._datasets,
             fit=registry.get(Fit),
             find_start=self.start_adapter,
+            graders_passed=self.graders_passed,
         )
 
     def start_adapter(self, start_from: StartFrom) -> StartAdapter:
@@ -352,7 +357,14 @@ class TrainingService:
 
     def graders_passed(self, spec: RunSpec, project_id: str, line_id: str) -> None:
         """Reinforcement tuning starts only after its graders passed their own test (TRN-13)."""
-        for stage in spec.stages:
+        for number, stage in enumerate(spec.stages):
+            if stage.method is Method.GRPO and stage.grader is None:
+                raise TrainingError(
+                    f"Part {number + 1} learns from graders, and none are chosen.",
+                    code="training.no_graders",
+                    next_step="Test the graders of a test set, then choose the test that they "
+                    "passed.",
+                )
             if stage.grader is not None:
                 self.graders.require_passed(
                     stage.grader,
@@ -1149,6 +1161,20 @@ class TrainingService:
 
     def run_file(self, run_id: str) -> str:
         return self.row(run_id).run_file
+
+    def samples(self, run_id: str, *, newest: int = SAMPLES_AT_ONCE) -> list[RewardSample]:
+        """Reinforcement tuning: the newest answers that the worker kept, with their grades.
+        They hold text of the customer's rows, so they are locked with the run."""
+        row = self.row(run_id)
+        try:
+            data = read_file(self.files_of_project(row.project_id), self.folder(run_id).samples)
+        except FileNotFoundError:
+            return []
+        found = []
+        for line in data.decode("utf-8", errors="replace").splitlines()[-newest:]:
+            with contextlib.suppress(ValueError):  # a worker that was stopped in a line
+                found.append(RewardSample.model_validate_json(line))
+        return found
 
     def record(self, run_id: str) -> RunRecord | None:
         self.row(run_id)

@@ -241,6 +241,32 @@ def test_reinforcement_waits_for_graders_that_passed_their_test(lab: Lab) -> Non
         assert gate_codes(grpo_spec(passed["id"], version - 1)) == ["training.grader_not_tested"]
 
 
+def test_a_launch_names_its_graders_in_the_run_file(lab: Lab, choices: Any) -> None:
+    from nx_engine.contracts.training import load_run_file
+
+    from .test_launch import digests
+    from .worker_compute import TINY_ID
+
+    use(Graders("exact"))
+    passed = lab.post("/graders/tests", body_of(), status=201)
+    stage = {"method": "grpo", "dataset_version_id": CHAT_VERSION_ID}
+    (refused,) = lab.post("/plan", choices(TINY_ID, stages=[stage]))["candidates"]
+    assert [one["code"] for one in refused["problems"]] == ["training.no_graders"]
+    untested = stage | {"grader": passed["grader"] | {"test_id": "no-such-test"}}
+    (refused,) = lab.post("/plan", choices(TINY_ID, stages=[untested]))["candidates"]
+    assert [one["code"] for one in refused["problems"]] == ["training.grader_not_tested"]
+    body = choices(TINY_ID, stages=[stage | {"grader": passed["grader"]}])
+    plan = lab.post("/plan", body)
+    launch = lab.post("/launches", {"choices": body, "confirmed": digests(plan)}, status=201)
+    run_id = launch["runs"][0]["id"]
+    spec = load_run_file(lab.client.get(f"{lab.api}/runs/{run_id}/file").text)
+    (made,) = spec.stages
+    assert made.grader is not None and made.grader.test_id == passed["id"]
+    assert made.reinforcement == Reinforcement(), "the defaults when nothing is chosen"
+    settings = made.settings
+    assert (settings.batch_size * settings.gradient_accumulation) % 8 == 0
+
+
 def test_a_dataset_with_too_few_answers_cannot_test_graders(lab: Lab) -> None:
     use(Graders("exact"))
     draft = lab.datasets.create_draft(project_id=CLAIMS_PROJECT_ID, name="Sample: empty")

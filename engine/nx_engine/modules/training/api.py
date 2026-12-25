@@ -21,6 +21,7 @@ from nx_engine.contracts.training import (
     Method,
     Precision,
     ResultFile,
+    RewardSample,
     Run,
     RunRecord,
     RunState,
@@ -455,6 +456,12 @@ def list_events(
     return EventList(
         state=state, events=list(events[:EVENTS_AT_ONCE]), more=len(events) > EVENTS_AT_ONCE
     )
+
+
+@router.get("/runs/{run_id}/samples", openapi_extra={"x-right": "read_content"})
+def list_samples(run_id: Id) -> list[RewardSample]:
+    """Reinforcement tuning: the newest answers of the model, with what the graders said."""
+    return service().samples(run_id)
 
 
 @router.get("/runs/{run_id}/file", response_class=PlainTextResponse)

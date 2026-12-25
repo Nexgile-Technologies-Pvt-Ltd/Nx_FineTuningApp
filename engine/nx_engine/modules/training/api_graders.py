@@ -109,13 +109,13 @@ def test_graders(body: GraderTestBody) -> GraderTestView:
     return view(test)
 
 
-@router.get("/graders/tests", openapi_extra={"x-right": "look"})
+@router.get("/graders/tests", openapi_extra={"x-right": "read_content"})
 def list_grader_tests(line_id: Id) -> GraderTestList:
     """The tests of the graders of a model line, the newest first."""
     return GraderTestList(items=[view(test) for test in service().graders.of_line(line_id)])
 
 
-@router.get("/graders/tests/{test_id}", openapi_extra={"x-right": "look"})
+@router.get("/graders/tests/{test_id}", openapi_extra={"x-right": "read_content"})
 def get_grader_test(test_id: Id) -> GraderTestView:
     return view(service().graders.get(test_id))
 
