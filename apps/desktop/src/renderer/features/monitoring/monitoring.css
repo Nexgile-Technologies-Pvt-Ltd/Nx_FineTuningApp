@@ -1,0 +1,23 @@
+/* Only what the shared components do not cover. */
+.monitoring-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nx-3);
+}
+
+.monitoring-quiet {
+  color: var(--nx-quiet);
+}
+
+.monitoring-bell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nx-1);
+  color: var(--nx-text);
+  white-space: nowrap;
+}
+
+.monitoring-bell .nx-icon {
+  color: var(--nx-bad);
+}

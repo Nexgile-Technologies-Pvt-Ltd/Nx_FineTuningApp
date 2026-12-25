@@ -71,6 +71,7 @@ def test_a_check_by_hand_goes_to_its_end(client: TestClient) -> None:
     [check] = client.get(f"{LINE}/checks").json()
     assert check["is_start"]
     assert check["parts"][0]["cases"] == 200
+    assert client.get(f"{URL}/checks/{check['id']}").json() == check
     until(lambda: client.get(LINE).json()["state"] == "fine")
 
 
@@ -112,6 +113,7 @@ def test_what_does_not_exist(client: TestClient) -> None:
     for path in (f"{URL}/lines/{new_id()}", f"{URL}/lines/{new_id()}/checks"):
         answer = client.get(path)
         assert (answer.status_code, answer.json()["code"]) == (404, "monitoring.line_not_found")
+    assert client.get(f"{URL}/checks/{new_id()}").status_code == 404
     answer = client.post(f"{URL}/alerts/{new_id()}/close", json={"reason": "We know it."})
     assert answer.status_code == 404
     answer = client.post(f"{URL}/lines/{FRAUD_LINE_ID}/checks")

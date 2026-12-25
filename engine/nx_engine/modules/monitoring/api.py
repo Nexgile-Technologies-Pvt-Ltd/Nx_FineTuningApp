@@ -77,6 +77,12 @@ def check_line_now(line_id: Id) -> list[LiveCheck]:
     return list(the_service().check_now(line_id))
 
 
+@router.get("/checks/{check_id}")
+def get_check(check_id: Id) -> LiveCheck:
+    """Return one check with the result of each part of the test set."""
+    return the_service().get_check(check_id)
+
+
 class TestSetChoice(ContractModel):
     """A test set that the checks of a line can use."""
 

@@ -1,0 +1,399 @@
+import type { Schemas } from '@nexgile/api-client';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { AlertBell, tellTheComputer } from './AlertBell';
+import { CheckScreen } from './CheckScreen';
+import { LineScreen } from './LineScreen';
+import { MonitoringScreen } from './MonitoringScreen';
+import { comparable, trendChart } from './trendChart';
+import { alertPath, points, scheduleWords } from './words';
+
+const LINE = '01900000-0000-7000-8000-000000000011';
+const VERSION = '01900000-0000-7000-8000-000000001703';
+const CHECK = '01900000-0000-7000-8018-000000000001';
+const ALERT = '01900000-0000-7000-8018-000000000009';
+
+const part: Schemas['PartResult'] = {
+  name: null,
+  cases: 300,
+  passed: 256,
+  errors: 0,
+  rate: 0.853,
+  low: 0.808,
+  high: 0.891,
+  start_rate: 0.923,
+  change: -0.07,
+  change_low: -0.123,
+  change_high: -0.018,
+  trend: 'worse',
+};
+
+const check: Schemas['LiveCheck'] = {
+  id: CHECK,
+  line_id: LINE,
+  version_id: VERSION,
+  version_name: 'v3',
+  state: 'worse',
+  by_hand: false,
+  due_at: '2026-12-02T02:00:00Z',
+  is_late: true,
+  started_at: '2026-12-02T08:00:00Z',
+  ended_at: '2026-12-02T08:20:00Z',
+  run_id: '01900000-0000-7000-9000-000000000001',
+  test_set_id: 't1',
+  test_set_version: 2,
+  parts: [part, { ...part, name: 'Sample: Travel', trend: 'no_clear_change', change_high: 0.1 }],
+  findings: [
+    {
+      key: 'drop:',
+      title: 'Clearly worse than at the start: All cases',
+      detail: '85.3% of 300 cases are right now. At the start it was 92.3%.',
+      slice: null,
+    },
+  ],
+  reason: null,
+  next_step: null,
+  start_kind: 'release',
+  is_start: false,
+  notes: [],
+};
+
+const alert: Schemas['WatchAlert'] = {
+  id: ALERT,
+  kind: 'worse',
+  title: 'Sample: Claims triage, v3 got worse',
+  detail: '71 of 100 cases about travel are right.',
+  next_step: 'Open the check.',
+  findings: [],
+  line_id: LINE,
+  version_id: VERSION,
+  check_id: CHECK,
+  count: 3,
+  first_at: '2026-12-01T02:20:00Z',
+  last_at: '2026-12-03T02:20:00Z',
+  is_open: true,
+  closed_at: null,
+  closed_by: null,
+  close_reason: null,
+};
+
+const watch: Schemas['LineWatch'] = {
+  line_id: LINE,
+  line_name: 'Sample: Claims triage',
+  project_id: '01900000-0000-7000-8000-000000000001',
+  state: 'fine',
+  reason: 'The last check of each live version was fine.',
+  schedule: {
+    every: 'day',
+    at: '02:00',
+    weekday: 0,
+    test_set_id: null,
+    time_limit_minutes: 240,
+    is_on: true,
+    off_reason: null,
+  },
+  next_check_at: '2026-12-04T02:00:00Z',
+  live_versions: ['v3'],
+  running: null,
+  last: { ...check, state: 'fine' },
+  alerts: [],
+};
+
+type Bridge = NonNullable<Window['nx']>;
+type Answers = Record<string, [number, unknown]>;
+
+/** Plays the engine. A test changes `answers` to change what it says next. */
+function playEngine(answers: Answers, show = vi.fn(async () => true)) {
+  const request = vi.fn<Bridge['request']>(async ({ method, path }) => {
+    const [address = ''] = path.replace('/api/v1/monitoring', '').split('?');
+    const [status, body] = answers[`${method} ${address}`] ?? [404, {}];
+    return { status, contentType: 'application/json', body: JSON.stringify(body) };
+  });
+  window.nx = {
+    request,
+    events: { subscribe: () => () => undefined },
+    notifications: { show },
+  } as unknown as Bridge;
+  const sent = (method: string) =>
+    request.mock.calls
+      .map(([call]) => call)
+      .filter((call) => call.method === method)
+      .map((call) => [call.path.replace('/api/v1/monitoring', ''), JSON.parse(call.body || '{}')]);
+  return { sent, show };
+}
+
+const page = (parts: Answers = {}): Answers => ({
+  [`GET /lines/${LINE}`]: [200, watch],
+  [`GET /lines/${LINE}/checks`]: [200, [check]],
+  [`GET /lines/${LINE}/test-sets`]: [
+    200,
+    [{ id: 't1', name: 'Sample: Claims', version: 2, cases: 200 }],
+  ],
+  'GET /alerts': [200, []],
+  ...parts,
+});
+
+const showLine = () =>
+  render(
+    <MemoryRouter>
+      <LineScreen params={{ id: LINE }} query={new URLSearchParams()} />
+    </MemoryRouter>,
+  );
+
+/** The picture of a chart needs a real browser. Its table and its words do not. */
+class NoResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeAll(() => {
+  vi.stubGlobal('ResizeObserver', NoResizeObserver);
+  HTMLDialogElement.prototype.showModal = function showModal() {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function close() {
+    this.open = false;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  window.nx = undefined;
+});
+
+it('shows every model line with the time of its next check, and what needs help first', async () => {
+  const off = {
+    ...watch,
+    line_id: 'l2',
+    line_name: 'Sample: Fraud',
+    state: 'off',
+    next_check_at: null,
+    schedule: { ...watch.schedule, is_on: false, off_reason: 'The server moves.' },
+  };
+  playEngine({ 'GET /lines': [200, [watch, off]], 'GET /alerts': [200, []] });
+  render(
+    <MemoryRouter>
+      <MonitoringScreen />
+    </MemoryRouter>,
+  );
+  const [, first, second] = await screen.findAllByRole('row');
+  expect(first?.textContent).toContain('Sample: Fraud');
+  expect(first?.textContent).toContain('None, checks are off');
+  expect(second?.textContent).toMatch(/Dec 4, 2026/);
+});
+
+it('says why a line is not fine, also without an alert', async () => {
+  const reason = 'The app has stopped checking. Restart it.';
+  playEngine(page({ [`GET /lines/${LINE}`]: [200, { ...watch, state: 'overdue', reason }] }));
+  showLine();
+  await screen.findByText(reason);
+  expect(screen.getByText('Checks have stopped')).toBeTruthy();
+});
+
+it('closes an alert only with a reason', async () => {
+  const { sent } = playEngine(
+    page({
+      'GET /alerts': [200, [alert]],
+      [`POST /alerts/${ALERT}/close`]: [200, { ...alert, is_open: false }],
+    }),
+  );
+  showLine();
+  await screen.findByText(alert.title);
+  expect(screen.getByText(/It came up 3 times/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Close with a reason' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close the alert' }));
+  await screen.findByText('Write a reason.');
+  expect(sent('POST')).toEqual([]);
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: ' We know it. ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Close the alert' }));
+  await waitFor(() =>
+    expect(sent('POST')).toEqual([[`/alerts/${ALERT}/close`, { reason: 'We know it.' }]]),
+  );
+});
+
+it('turns the checks off only with a reason', async () => {
+  const { sent } = playEngine(page({ [`PUT /lines/${LINE}/schedule`]: [200, watch] }));
+  showLine();
+  fireEvent.click(await screen.findByRole('button', { name: 'Change the schedule' }));
+  fireEvent.click(screen.getByLabelText('Check the live versions on a schedule'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save the schedule' }));
+  await screen.findByText(/Write why/);
+  expect(sent('PUT')).toEqual([]);
+  fireEvent.change(screen.getByLabelText('Why are the checks turned off?'), {
+    target: { value: 'The server moves.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save the schedule' }));
+  await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+  expect(sent('PUT')[0]?.[1]).toMatchObject({ is_on: false, off_reason: 'The server moves.' });
+});
+
+it('saves a weekly schedule, and refuses a time limit that makes no sense', async () => {
+  const { sent } = playEngine(page({ [`PUT /lines/${LINE}/schedule`]: [200, watch] }));
+  showLine();
+  fireEvent.click(await screen.findByRole('button', { name: 'Change the schedule' }));
+  const fill = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill('How often', 'week');
+  fill('Day', '4');
+  fill('Time', '06:30');
+  fill('Longest time for one check', '2');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the schedule' }));
+  await screen.findByText(/from 5 to 2880/);
+  fill('Longest time for one check', '90');
+  fireEvent.click(screen.getByRole('button', { name: 'Save the schedule' }));
+  await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+  expect(sent('PUT')[0]?.[1]).toEqual({
+    every: 'week',
+    at: '06:30',
+    weekday: 4,
+    test_set_id: null,
+    time_limit_minutes: 90,
+    is_on: true,
+    off_reason: null,
+  });
+});
+
+it('starts a check by hand, but not a second one', async () => {
+  const answers = page({ [`POST /lines/${LINE}/checks`]: [200, [check]] });
+  const { sent } = playEngine(answers);
+  showLine();
+  const button = await screen.findByRole('button', { name: 'Check now' });
+  answers[`GET /lines/${LINE}`] = [200, { ...watch, running: { ...check, state: 'running' } }];
+  fireEvent.click(button);
+  await screen.findByText('A check of v3 runs now.');
+  fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+  expect(sent('POST')).toHaveLength(1);
+});
+
+it('says for each part what changed, and what a check was compared with', async () => {
+  playEngine({ [`GET /checks/${CHECK}`]: [200, check] });
+  render(
+    <MemoryRouter>
+      <CheckScreen params={{ id: CHECK }} query={new URLSearchParams()} />
+    </MemoryRouter>,
+  );
+  await screen.findByRole('heading', { name: 'Check of v3' });
+  expect(screen.getByText(/late because the app was closed or busy/)).toBeTruthy();
+  expect(screen.getByText('The test at release')).toBeTruthy();
+  const [, whole, travel] = screen.getAllByRole('row');
+  expect(whole?.textContent).toContain('−7.0 points (−12.3 to −1.8)');
+  expect(whole?.textContent).toContain('Clearly worse');
+  expect(travel?.textContent).toContain('No clear change');
+});
+
+it('never shows a check that did not run as a result', async () => {
+  const reason = 'The model server did not answer.';
+  playEngine({
+    [`GET /checks/${CHECK}`]: [
+      200,
+      { ...check, state: 'not_run', reason, parts: [], findings: [], start_kind: null },
+    ],
+  });
+  render(
+    <MemoryRouter>
+      <CheckScreen params={{ id: CHECK }} query={new URLSearchParams()} />
+    </MemoryRouter>,
+  );
+  await screen.findByText('This check says nothing about the model');
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.queryAllByRole('row')).toEqual([]);
+});
+
+const showBell = () =>
+  render(
+    <MemoryRouter>
+      <AlertBell />
+    </MemoryRouter>,
+  );
+
+it('shows open alerts on every screen, and lets the computer show each one once', async () => {
+  const { sent, show } = playEngine({
+    'GET /alerts': [200, [alert]],
+    'GET /lines': [200, [watch]],
+    'GET /alerts/not-shown': [200, [alert]],
+    'POST /alerts/shown': [204, null],
+  });
+  showBell();
+  await screen.findByRole('link', { name: '1 alert' });
+  await waitFor(() => expect(sent('POST')).toEqual([['/alerts/shown', { alert_ids: [ALERT] }]]));
+  expect(show).toHaveBeenCalledExactlyOnceWith({
+    title: alert.title,
+    body: alert.detail,
+    route: `/monitoring/checks/${CHECK}`,
+  });
+});
+
+it('puts many alerts into one note', async () => {
+  const many = [1, 2, 3, 4].map((n) => ({ ...alert, id: `a${n}` }));
+  const { sent, show } = playEngine({
+    'GET /alerts/not-shown': [200, many],
+    'POST /alerts/shown': [204, null],
+  });
+  await tellTheComputer();
+  expect(show).toHaveBeenCalledOnce();
+  expect(sent('POST')).toEqual([['/alerts/shown', { alert_ids: ['a1', 'a2', 'a3', 'a4'] }]]);
+});
+
+it('keeps an alert as not shown when the computer cannot show it', async () => {
+  const { sent } = playEngine(
+    { 'GET /alerts/not-shown': [200, [alert]] },
+    vi.fn(async () => false),
+  );
+  await tellTheComputer();
+  expect(sent('POST')).toEqual([]);
+});
+
+it('does not stay silent when the alerts cannot be read or the checks have stopped', async () => {
+  playEngine({});
+  showBell();
+  await screen.findByRole('link', { name: 'Live checks cannot be read' });
+  cleanup();
+  playEngine({
+    'GET /alerts': [200, []],
+    'GET /lines': [200, [{ ...watch, state: 'overdue' }]],
+  });
+  showBell();
+  await screen.findByRole('link', { name: 'Live checks have stopped' });
+});
+
+it('shows nothing in the top bar while all is well', async () => {
+  const { sent } = playEngine({ 'GET /alerts': [200, []], 'GET /lines': [200, [watch]] });
+  const { container } = showBell();
+  await waitFor(() => expect(sent('GET').length).toBeGreaterThan(1));
+  expect(container.textContent).toBe('');
+});
+
+it('puts only checks of the same version and test set into one picture', () => {
+  const older = { ...check, id: 'c0', test_set_version: 1 };
+  const failed = { ...check, id: 'c2', state: 'not_run' as const, parts: [], test_set_id: null };
+  const skipped = { ...check, id: 'c3', state: 'skipped' as const, parts: [] };
+  expect(comparable([skipped, failed, check, older]).map((it) => it.id)).toEqual([CHECK, 'c2']);
+  expect(comparable([])).toEqual([]);
+});
+
+it('says in the headline that the last check did not run', () => {
+  const failed = { ...check, id: 'c2', state: 'not_run' as const, parts: [] };
+  const data = { lineName: 'Sample', checks: [check, failed], part: null, madeUp: true };
+  expect(trendChart.headline(data).finding).toMatch(/^The last check did not run/);
+  expect(trendChart.headline(data).tone).toBe('bad');
+  const marks = trendChart.plot(data).series[0]?.marks;
+  expect(marks?.map((it) => it.y)).toEqual([0.853, null]);
+});
+
+it('has plain words for schedules, changes and the way to an alert', () => {
+  expect(scheduleWords({ ...watch.schedule, every: 'week', weekday: 6 })).toBe(
+    'Every Sunday at 02:00',
+  );
+  expect(scheduleWords({ ...watch.schedule, is_on: false })).toBe('Off');
+  expect([points(-0.07), points(0), points(0.0512)]).toEqual([
+    '−7.0 points',
+    '0.0 points',
+    '+5.1 points',
+  ]);
+  expect(alertPath({ ...alert, kind: 'may_not_serve' })).toBe(`/registry/versions/${VERSION}`);
+  expect(alertPath({ ...alert, kind: 'not_run', check_id: null })).toBe(
+    `/monitoring/lines/${LINE}`,
+  );
+});

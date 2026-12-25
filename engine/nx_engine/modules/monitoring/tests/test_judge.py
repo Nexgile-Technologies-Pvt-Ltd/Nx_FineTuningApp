@@ -32,15 +32,19 @@ def run_with(*parts: Part) -> tuple[Exam, EvaluationRun]:
     [(81, 263, 0.2553, 0.3662), (15, 148, 0.0624, 0.1605), (0, 20, 0.0, 0.1611)],
 )
 def test_wilson_s_interval(passed: int, cases: int, low: float, high: float) -> None:
-    """Newcombe's own examples for one share, https://doi.org/10.1002/(SICI)1097-0258(19980430)17:8<857::AID-SIM777>3.0.CO;2-E."""
+    """Examples of table I in Newcombe, "Two-sided confidence intervals for the single
+    proportion", https://scispace.com/pdf/two-sided-confidence-intervals-for-the-single-proportion-3bv9l3o9do.pdf"""
     assert limits(passed, cases) == pytest.approx((low, high), abs=0.0001)
 
 
 def test_the_interval_of_a_difference() -> None:
-    """Newcombe's own example for two shares, see ``judge.compare``."""
+    """Examples of Newcombe's paper (see ``judge.compare``), as the tests of another program quote
+    them: https://rdrr.io/github/m-Py/propint/src/tests/testthat/test_Two_Independent_Props_CI.R"""
     found = compare(part(56, 70), part(48, 80))
     assert (found.change_low, found.change_high) == pytest.approx((0.0524, 0.3339), abs=0.0001)
     assert found.trend is Trend.BETTER
+    found = compare(part(9, 10), part(3, 10))
+    assert (found.change_low, found.change_high) == pytest.approx((0.1705, 0.8090), abs=0.0001)
     assert compare(part(48, 80), part(56, 70)).trend is Trend.WORSE
 
 

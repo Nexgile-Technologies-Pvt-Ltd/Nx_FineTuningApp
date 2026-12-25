@@ -1,0 +1,17 @@
+import { defineFeature } from '../../app/feature';
+import { AlertBell } from './AlertBell';
+import { CheckScreen } from './CheckScreen';
+import { LineScreen } from './LineScreen';
+import { MonitoringScreen } from './MonitoringScreen';
+import './monitoring.css';
+
+export default defineFeature({
+  module: 'monitoring',
+  menu: [{ label: 'Live checks', icon: 'check', path: '/monitoring', group: 'live', order: 70 }],
+  routes: [
+    { path: '/monitoring', title: 'Live checks', screen: MonitoringScreen },
+    { path: '/monitoring/lines/:id', title: 'Checks of a model line', screen: LineScreen },
+    { path: '/monitoring/checks/:id', title: 'Check', screen: CheckScreen },
+  ],
+  topBar: AlertBell,
+});
