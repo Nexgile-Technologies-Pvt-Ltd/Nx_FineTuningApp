@@ -256,6 +256,8 @@ def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Cl
     for _ in range(8):
         batch = door.get("/control/entries", params={**position, "limit": 2, "wait": 0.1}).json()
         stored += [entry["id"] for entry in batch["entries"]]
+        # `router` would take every other number for entries that are lost.
+        assert [entry["number"] for entry in batch["entries"]] in ([], [1], [1, 2])
         if batch["entries"]:
             position = {"instance": batch["instance"], "after": batch["last"]}
     assert sorted(stored) == ["a1", "a2", "a3", "b1", "b2"]
@@ -265,6 +267,22 @@ def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Cl
     threading.Timer(0.3, new.answered, ["b3"]).start()
     batch = door.get("/control/entries", params={**position, "wait": 10}).json()
     assert [entry["id"] for entry in batch["entries"]] == ["b3"]
+    assert (batch["entries"][0]["number"], batch["last"]) == (1, 1)
+    # An engine that has just started knows only its last position, and the gateway has not lost anything.
+    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    batch = engine.entries({"instance": "", "after": "0"})
+    assert [(entry["id"], entry["number"]) for entry in batch["entries"]] == [("b3", 1)]
+
+
+def test_a_real_gap_in_the_entries_keeps_its_size(pods: Pods) -> None:
+    pod = pods.add(ONE)
+    pod.runtime.log._max_waiting = 2
+    pod.answered("a1", "a2")
+    pod.answered("a3", "a4")
+    eventually(lambda: pod.runtime.log.lost == 2)
+    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    batch = engine.entries({"instance": "", "after": "0"})
+    assert [(entry["id"], entry["number"]) for entry in batch["entries"]] == [("a3", 3), ("a4", 4)]
 
 
 def test_a_model_server_of_the_engine_is_reached_through_its_second_door(

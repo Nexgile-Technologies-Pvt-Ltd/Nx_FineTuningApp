@@ -108,6 +108,8 @@ class Gateways:
         self._ports: frozenset[int] = frozenset()
         self._last: str | None = None
         """The gateway whose entries were read last."""
+        self._stored: dict[str, int] = {}
+        """The number of the last entry that the engine has, for each start of a gateway."""
         self._stop = threading.Event()
         self._calls = ThreadPoolExecutor(8, "gateways")
         self._door = _Server(self)
@@ -172,7 +174,12 @@ class Gateways:
     def entries(self, query: Mapping[str, str]) -> dict[str, Any]:
         """The next entries of one gateway. All of them hear what the engine has stored."""
         end = time.monotonic() + float(query.get("wait", "0"))
+        instance, _, offset = query.get("instance", "").partition("@")
+        after = int(offset or 0) + int(query.get("after") or 0)
+        if instance:
+            self._stored[instance] = after
         asked = {key: value for key, value in query.items() if key != "wait"}
+        asked |= {"instance": instance, "after": str(after)}
         while True:
             pods = [pod for pod in self._look() if pod.status]
             found = [
@@ -189,13 +196,26 @@ class Gateways:
                 chosen["waiting"] += sum(
                     len(it["entries"]) + it["waiting"] for it in full if it is not chosen
                 )
-                return chosen
+                return self._from_one(chosen)
             left = end - time.monotonic()
             if left <= 0 or self._stop.wait(min(LOOK_SECONDS, left)):
                 break
         if not found:
             raise NoGatewayError
         return found[0]
+
+    def _from_one(self, batch: dict[str, Any]) -> dict[str, Any]:
+        """Number the entries from 1, and put the number before them into the name of the gateway.
+
+        `router` knows one gateway. When the name changes, it expects the number 1, and takes every other number for
+        entries that are lost. Here two gateways take turns during an upgrade. A real gap keeps its size.
+        """
+        instance, first = str(batch["instance"]), int(batch["entries"][0]["number"])
+        # When nobody remembers, the gateway says how many it has lost.
+        before = self._stored.get(instance, max(0, first - 1 - int(batch["lost"])))
+        entries = [{**it, "number": it["number"] - before} for it in batch["entries"]]
+        name = f"{instance}@{before}"
+        return {**batch, "instance": name, "entries": entries, "last": batch["last"] - before}
 
     def _entries_of(self, pod: _Pod, asked: Mapping[str, str]) -> dict[str, Any] | None:
         try:

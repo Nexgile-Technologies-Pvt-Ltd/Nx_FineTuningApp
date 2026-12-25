@@ -232,8 +232,8 @@ def test_a_restore_brings_everything_back(
         assert report
         assert report.is_complete
         after = digests(other)
-        # These are the ones that a restore changes, and the backup that was still running.
-        for name in ("core_server", "core_jobs", "core_events"):
+        # These are the ones that a restore changes, the backup that was still running, and what goes on meanwhile.
+        for name in ("core_server", "core_jobs", "core_events", "projects_message_heard"):
             del before[name], after[name]
         assert after == before
         assert report.rows_by_part["registry"] == sum(

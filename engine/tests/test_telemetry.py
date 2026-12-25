@@ -200,7 +200,8 @@ def test_the_server_tells_nothing_of_the_content(server_settings: Settings, coll
     names = {span.name: span for _, span in collector.spans}
     assert names["POST /api/v1/hello/greetings"].trace_id.hex() == CALLER[0]
     assert names["POST /broken/{name}"].status.code == 2
-    [error] = [it for it in map(json.loads, lines) if "broken" in it["message"]]
+    said = "Unexpected error in POST /broken/{name}"
+    [error] = [it for it in map(json.loads, lines) if it["message"] == said]
     assert error["trace_id"] == CALLER[0]
     assert error["error"][0]["kind"] == "ValueError"
     assert "test_telemetry.py" in error["error"][0]["at"][-1]
