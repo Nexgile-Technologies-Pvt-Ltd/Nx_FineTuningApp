@@ -16,7 +16,7 @@ import binascii
 import hashlib
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import batched
@@ -83,6 +83,16 @@ class Waiting(StrEnum):
     ORIGINAL_DELETED = "original_deleted"
 
 
+WAITING_TITLES: Mapping[Waiting, str] = {
+    Waiting.HELD: "On hold because of personal data",
+    Waiting.COPY: "Removed as a duplicate",
+    Waiting.ORIGINAL_DELETED: "Original deleted, so it cannot be cut again",
+    Waiting.NOT_SORTED: "Without a category",
+    Waiting.NOT_READABLE: "Text cannot be read now",
+    Waiting.NO_TEXT: "Without text",
+}
+
+
 class ChunkSettingsNotValidError(InvalidError):
     code = "curation.chunk_settings_not_valid"
 
@@ -96,12 +106,30 @@ class Standing:
     redaction_version: str
     category_id: str | None
     category_name: str | None
-    #: `None` when it may be cut.
-    waiting: Waiting | None = None
+    #: Why it may not be cut, the reason that counts first. Empty when it may be cut.
+    reasons: tuple[Waiting, ...] = ()
 
     @property
     def version(self) -> int:
         return self.document.version
+
+    @property
+    def waiting(self) -> Waiting | None:
+        return next(iter(self.reasons), None)
+
+
+@dataclass(frozen=True, slots=True)
+class Today:
+    """What became of every document."""
+
+    now: Mapping[str, Standing]
+    #: The documents in use, with their cut.
+    fresh: Mapping[str, CutRow]
+    #: The documents that give no chunks, and every reason.
+    waiting: Mapping[str, tuple[Waiting, ...]]
+    #: The documents that a run would cut.
+    to_cut: Set[str]
+    stale: Mapping[StaleReason, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,21 +319,18 @@ class Chunks:
                 if category is not None and category.only_version in (None, document.version):
                     category_id = category.category_id
                     category_name = names.get(category_id)
-                waiting = None
-                if document.id in held:
-                    waiting = Waiting.HELD
-                elif document.id in removed:
-                    waiting = Waiting.COPY
-                elif document.id in without_text:
-                    waiting = Waiting.ORIGINAL_DELETED
-                elif category_name is None:
-                    waiting = Waiting.NOT_SORTED
+                reasons = {
+                    Waiting.HELD: document.id in held,
+                    Waiting.COPY: document.id in removed,
+                    Waiting.ORIGINAL_DELETED: document.id in without_text,
+                    Waiting.NOT_SORTED: category_name is None,
+                }
                 found[document.id] = Standing(
                     replace(document, project_id=project_id),
                     redaction,
                     category_id,
                     category_name,
-                    waiting,
+                    tuple(reason for reason, holds in reasons.items() if holds),
                 )
         return found
 
@@ -332,7 +357,9 @@ class Chunks:
             up_to_date = document_id in known and known[document_id].id not in outdated
             if not up_to_date and standing.waiting is Waiting.ORIGINAL_DELETED:
                 up_to_date = self._take_over(chunk_set, standing)
-            if up_to_date:
+            if up_to_date and document_id in known and not known[document_id].chunk_count:
+                progress.counts[Waiting.NO_TEXT] += 1
+            elif up_to_date:
                 progress.counts["kept"] += 1
             elif standing.waiting is not None:
                 progress.counts[standing.waiting] += 1
@@ -413,8 +440,7 @@ class Chunks:
         except SourcesError:
             return Waiting.NOT_READABLE
         result = cut(to_cut(clean), chosen)
-        if not result.cuts:
-            return Waiting.NO_TEXT
+        # Also when it has no text: then the app knows that it has looked at this version.
         row, chunks = _rows(chunk_set.id, chosen.version, clean, standing, result)
         with db.session() as session:
             session.execute(
@@ -432,7 +458,7 @@ class Chunks:
             else:
                 session.add(row)
                 session.add_all(chunks)
-        return "cut"
+        return "cut" if chunks else Waiting.NO_TEXT
 
     def preview(
         self, project_id: str, chosen: ChunkSettings, document_id: str | None = None
@@ -559,28 +585,41 @@ class Chunks:
 
     def state(self, project_id: str) -> SetState:
         """Compare the set in use with what a run would make now."""
+        today = self.today(project_id)
+        fresh = today.fresh.values()
+        return SetState(
+            documents=len(fresh),
+            chunks=sum(row.chunk_count for row in fresh),
+            to_cut=len(today.to_cut),
+            stale=today.stale,
+            waiting=Counter(reasons[0] for reasons in today.waiting.values()),
+            no_headings=sum(row.no_headings for row in fresh),
+            no_original=sum(
+                Waiting.ORIGINAL_DELETED in today.now[key].reasons for key in today.fresh
+            ),
+        )
+
+    def today(self, project_id: str) -> Today:
+        """Every document, and what became of it."""
         chunk_set = self._set(project_id, None)
         now = self.standings(project_id)
         cuts = [] if chunk_set is None else self._current_cuts(chunk_set.id)
         stale: Counter[StaleReason] = Counter()
-        fresh = {}
+        fresh: dict[str, CutRow] = {}
+        waiting: dict[str, tuple[Waiting, ...]] = {}
         for row in cuts:
             reasons = _reasons(row, now.get(row.document_id))
             stale.update(reasons)
-            if not reasons:
+            if not reasons and row.chunk_count:
                 fresh[row.document_id] = row
-        waiting = Counter(
-            row.waiting for key, row in now.items() if row.waiting is not None and key not in fresh
-        )
-        return SetState(
-            documents=len(fresh),
-            chunks=sum(row.chunk_count for row in fresh.values()),
-            to_cut=sum(row.waiting is None and key not in fresh for key, row in now.items()),
-            stale=stale,
-            waiting=waiting,
-            no_headings=sum(row.no_headings for row in fresh.values()),
-            no_original=sum(now[key].waiting is Waiting.ORIGINAL_DELETED for key in fresh),
-        )
+            elif not reasons:
+                waiting[row.document_id] = (Waiting.NO_TEXT,)
+        waiting |= {
+            key: standing.reasons
+            for key, standing in now.items()
+            if standing.reasons and key not in fresh
+        }
+        return Today(now, fresh, waiting, now.keys() - fresh.keys() - waiting.keys(), stale)
 
     @staticmethod
     def _current_cuts(chunk_set_id: str, document_ids: Sequence[str] | None = None) -> list[CutRow]:
@@ -599,7 +638,7 @@ class Chunks:
         return {
             row.document_id
             for row in self._current_cuts(chunk_set.id, document_ids)
-            if not _reasons(row, now.get(row.document_id))
+            if row.chunk_count and not _reasons(row, now.get(row.document_id))
         }
 
     def context(self, chunk_id: str, around: int = 400) -> tuple[Chunk, str, str]:
@@ -742,7 +781,7 @@ def _reasons(row: CutRow, now: Standing | None) -> tuple[StaleReason, ...]:
     if now is None:
         return (StaleReason.DOCUMENT_WITHDRAWN,)
     found = []
-    if now.waiting in (Waiting.HELD, Waiting.COPY):
+    if Waiting.HELD in now.reasons or Waiting.COPY in now.reasons:
         found.append(StaleReason.DOCUMENT_WITHDRAWN)
     if now.version != row.document_version:
         found.append(StaleReason.DOCUMENT_CHANGED)

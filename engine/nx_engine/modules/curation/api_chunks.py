@@ -23,7 +23,7 @@ from nx_engine.core.web import PageQuery
 
 from .api_shared import CurationProject, CurationRun, logs, run_info, service
 from .chunking.cut import MAX_SIZE, MIN_SIZE, ChunkSettings, CutMethod
-from .chunks import SetState, Sizes, Waiting, measure, read_settings
+from .chunks import WAITING_TITLES, SetState, Sizes, measure, read_settings
 from .models import ChunkSetRow
 from .runs import RunKind
 from .screening import DocumentHeldError
@@ -36,14 +36,6 @@ FLAGS = {
     ChunkFlag.REDACTION_HARMS_TEXT: "A sentence says little after the redaction",
     ChunkFlag.PERSONAL_DATA_NOT_CHECKED: "Personal data cannot be found in this language",
     ChunkFlag.NO_HEADINGS: "No headings, so it was cut by size",
-}
-WAITING = {
-    Waiting.HELD: "On hold because of personal data",
-    Waiting.NOT_SORTED: "Without a category",
-    Waiting.COPY: "Removed as a duplicate",
-    Waiting.NOT_READABLE: "Text cannot be read now",
-    Waiting.NO_TEXT: "Without text",
-    Waiting.ORIGINAL_DELETED: "Original deleted, so it cannot be cut again",
 }
 STALE = {
     StaleReason.REDACTION_RULES_CHANGED: "Rules for personal data changed",
@@ -222,7 +214,7 @@ def get_chunk_overview(project_id: ProjectId) -> ChunkOverview:
         out_of_date=_stale(state),
         left_out=[
             ChunkReasonCount(reason=reason, title=title, count=state.waiting[reason])
-            for reason, title in WAITING.items()
+            for reason, title in WAITING_TITLES.items()
             if state.waiting.get(reason)
         ],
         no_headings=state.no_headings,

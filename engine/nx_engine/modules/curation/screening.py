@@ -56,6 +56,10 @@ RELEASE, HOLD = "release", "hold"
 _DETECTORS_KEPT = 4
 
 
+def stand_in_key_name(project_id: str) -> str:
+    return f"curation/{project_id}/stand_in_key"
+
+
 class PrivacyStatus(StrEnum):
     #: The rules found nothing. That does not prove that nothing is there.
     NOTHING_FOUND = "nothing_found"
@@ -358,7 +362,7 @@ class Screening:
         if PrivacyAction.STAND_IN not in {rules.action(type) for type in rules.types()}:
             return b""
         store = registry.get(Security).secrets
-        name = f"curation/{project_id}/stand_in_key"
+        name = stand_in_key_name(project_id)
         try:
             return store.get(name).reveal().encode()
         except (SecretNotFoundError, SecretNeedsEntryError):

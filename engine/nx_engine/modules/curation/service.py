@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import cast
 
 from nx_engine.contracts.curation import (
     Chunk,
     ChunkFilter,
     ChunkPage,
+    Curation,
     DatasetUse,
     StaleReason,
 )
+from nx_engine.contracts.projects import Projects
+from nx_engine.core import registry
 
 from .categories import Categories
 from .chunks import Chunks
@@ -18,6 +22,7 @@ from .classification import Classification
 from .duplicates import Duplicates
 from .models import AssignmentRow
 from .originals import Originals
+from .project import CurationOfAProject
 from .runs import RunKind, Runs
 from .samples import Samples
 from .screening import CleanDocument, DocumentHeldError, Screening
@@ -28,6 +33,12 @@ PREVIEW_LENGTH = 6000
 def create() -> CurationService:
     """Return the implementation of this module's contract. The registry calls this once."""
     return CurationService()
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    service = cast(CurationService, registry.get(Curation))
+    registry.get(Projects).register(CurationOfAProject(service.chunks))
 
 
 class CurationService:
