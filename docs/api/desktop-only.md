@@ -35,3 +35,16 @@ Everything that changes your data has a route in the API. The window of the app 
 | `updates.fromFile` | Installs a version from a file | Run the installer yourself |
 | `updates.goBack` | Goes back to the version before | Do it in the app |
 | `updates.seen` | Remembers that you have seen the news about a version | Not needed |
+| `backups.state` | Shows the last backup, and whether one is due | See it in the app |
+| `backups.onState` | Hears when that changes | Not needed |
+| `backups.make` | Saves a backup of the open workspace, encrypted with your password | Do it in the app. Your password then goes to no other program |
+| `backups.schedule` | Makes backups into a folder every day or every week | Set it in the app |
+| `backups.remindLater` | No reminder for a week | Not needed |
+| `backups.check` | Reads a whole backup and says what is in it | Do it in the app |
+| `backups.restore` | Restores that backup as a new workspace | Do it in the app |
+| `backups.cancel` | Stops a backup or a restore | Do it in the app |
+| `backups.forget` | Forgets the backup that was checked | Not needed |
+| `diagnostics.open` | Opens the window with the file for support | Do it in the app |
+| `diagnostics.collect` | Collects what goes into this file | Do it in the app. A person has to read it before it is saved |
+| `diagnostics.lines` | Shows a part of it | See it in the app |
+| `diagnostics.save` | Saves the parts that you chose | Do it in the app |
