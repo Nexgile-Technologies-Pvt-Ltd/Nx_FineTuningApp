@@ -87,7 +87,7 @@ def _kept_database(folder: Path) -> str:
         folder.mkdir(parents=True, exist_ok=True)
         made = f"nx_scale_{secrets.token_hex(6)}"
         engine = sa.create_engine(url, isolation_level="AUTOCOMMIT", poolclass=sa.NullPool)
-        with engine.connect() as connection:
+        with engine.connect() as connection:  # egress: the database of the test computer
             connection.exec_driver_sql(f'CREATE DATABASE "{made}"')
         name.write_text(made, encoding="utf-8")
     kept = url.set(database=name.read_text(encoding="utf-8"))
