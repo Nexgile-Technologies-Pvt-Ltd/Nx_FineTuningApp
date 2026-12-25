@@ -101,6 +101,7 @@ def test_blind_text_is_in_no_answer_of_any_route(
         "run_id": report["run"]["id"],
         "line_id": CLAIMS_LINE_ID,
         "grader_id": "person",
+        "label_id": drawn.json()["next"]["id"],
     }
     called = 0
     shown = drawn.text

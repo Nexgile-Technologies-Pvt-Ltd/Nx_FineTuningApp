@@ -41,7 +41,13 @@ from nx_engine.modules.evaluation.graders import (
 )
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, JudgeReport, Judges
-from nx_engine.modules.evaluation.labels import Labelling, LabelPage, Labels, LabelTask
+from nx_engine.modules.evaluation.labels import (
+    Labelling,
+    LabelNotFoundError,
+    LabelPage,
+    Labels,
+    LabelTask,
+)
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
 from nx_engine.modules.evaluation.reports import (
@@ -409,6 +415,13 @@ class EvaluationService:
         grader = self.grader(test_set_id, grader_id)
         found = self.labels.done(test_set_id, grader, cursor=cursor, limit=limit)
         self._read("test_set", test_set_id, len(found.items))
+        return found
+
+    def show_label(self, label_id: str) -> LabelTask:
+        found = self.labels.get([label_id]).get(label_id)
+        if found is None:
+            raise LabelNotFoundError(f"There is no answer to label with the ID {label_id}.")
+        self._read("test_case", found.case_id, 1)
         return found
 
     def label(self, label_id: str, passed: bool, reason: str) -> LabelTask:

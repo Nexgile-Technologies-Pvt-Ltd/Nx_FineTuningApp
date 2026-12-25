@@ -96,3 +96,13 @@
   gap: var(--nx-2);
   justify-items: start;
 }
+
+.ev-notes li + li {
+  padding-block-start: var(--nx-4);
+  border-block-start: 1px solid var(--nx-line);
+}
+
+/* The focus comes here after each label, and the ring would go around half the screen. */
+.ev-task:focus {
+  outline: none;
+}

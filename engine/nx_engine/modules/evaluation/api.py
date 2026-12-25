@@ -749,6 +749,12 @@ def list_labelled_answers(test_set_id: Id, grader_id: GraderId, page: PageQuery)
     return _service().labelled_answers(test_set_id, grader_id, cursor=page.cursor, limit=page.limit)
 
 
+@router.get("/labels/{label_id}")
+def get_label(label_id: Id) -> LabelTask:
+    """One answer that was drawn, with its label if it has one."""
+    return _service().show_label(label_id)
+
+
 @router.put(
     "/labels/{label_id}",
     openapi_extra={"x-audit": ["evaluation.answer_labelled", "evaluation.label_corrected"]},

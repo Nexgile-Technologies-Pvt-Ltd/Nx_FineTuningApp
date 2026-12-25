@@ -14,19 +14,21 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { BlindTab } from './BlindTab';
 import { CasesTab } from './CasesTab';
 import { blindWords, saveText, type VersionInfo } from './data';
+import { JudgesTab } from './JudgesTab';
 import { NewRunDialog } from './NewRunDialog';
 import { NotesTab } from './NotesTab';
 import { RunList } from './RunList';
 import { TestSetGraders } from './TestSetGraders';
 import { VersionsTab } from './VersionsTab';
 
-type TabId = 'cases' | 'runs' | 'notes' | 'graders' | 'versions' | 'blind';
+const TABS = ['cases', 'runs', 'notes', 'graders', 'judges', 'versions', 'blind'] as const;
+type TabId = (typeof TABS)[number];
 
 export function TestSetScreen({ params, query }: ScreenProps) {
   const id = params['id'] ?? '';
@@ -51,7 +53,8 @@ export function TestSetScreen({ params, query }: ScreenProps) {
 const NO = () => undefined;
 
 function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => void }) {
-  const [tab, setTab] = useState<TabId>('cases');
+  const [query, setQuery] = useSearchParams();
+  const tab = TABS.find((id) => id === query.get('tab')) ?? 'cases';
   const [problem, setProblem] = useState<Problem | null>(null);
   const [starting, setStarting] = useState(false);
   const navigate = useNavigate();
@@ -116,12 +119,21 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
       <Tabs<TabId>
         label="Parts of the test set"
         active={tab}
-        onChange={setTab}
+        onChange={(id) =>
+          setQuery(
+            (old) => {
+              old.set('tab', id);
+              return old;
+            },
+            { replace: true },
+          )
+        }
         tabs={[
           { id: 'cases', label: 'Cases', note: String(set.open_cases) },
           { id: 'runs', label: 'Runs' },
           { id: 'notes', label: 'Notes' },
           { id: 'graders', label: 'Graders', note: String(info.graders.length) },
+          { id: 'judges', label: 'Labels and judges' },
           { id: 'versions', label: 'Versions' },
           { id: 'blind', label: 'Blind part', note: String(set.blind_cases) },
         ]}
@@ -130,6 +142,7 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
         {tab === 'runs' && <RunList lineId={set.line_id} testSetId={set.id} />}
         {tab === 'notes' && <NotesTab testSetId={set.id} />}
         {tab === 'graders' && <TestSetGraders info={info} onChanged={onChanged} />}
+        {tab === 'judges' && <JudgesTab info={info} />}
         {tab === 'versions' && <VersionsTab info={info} onChanged={onChanged} />}
         {tab === 'blind' && <BlindTab info={info} onChanged={onChanged} />}
       </Tabs>
