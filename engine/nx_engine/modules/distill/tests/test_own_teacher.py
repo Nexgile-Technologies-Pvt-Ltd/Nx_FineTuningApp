@@ -73,9 +73,12 @@ def teachers_of(bench: Bench) -> list[dict[str, Any]]:
     return teachers
 
 
-def tuned(bench: Bench, name: str = "Claims v1", **changes: object) -> Version:
+def tuned(
+    bench: Bench, name: str = "Claims v1", dataset: str | None = None, **changes: object
+) -> Version:
     """The large open model, tuned on documents of this project."""
-    dataset = frozen(bench, [question_row("What is a claim?", "An answer.")], f"Rows of {name}")
+    if dataset is None:
+        dataset = frozen(bench, [question_row("What is a claim?", "An answer.")], f"Rows of {name}")
     teacher = bench.catalogue.get_model(OPEN_TEACHER_ID)
     base = BaseModelRef(id=teacher.id, commit=teacher.revision or "")
     spec = sample_spec(name=name).model_copy(update={"base_model": base})
