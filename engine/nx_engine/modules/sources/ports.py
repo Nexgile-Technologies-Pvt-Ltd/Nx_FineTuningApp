@@ -25,6 +25,11 @@ error, and only one can be open at a time. ``read_session()`` only reads."""
 
 
 class Artifacts(Protocol):
+    def working_for(self, project_id: str | None) -> AbstractContextManager[None]:
+        """Inside, a file belongs to this project. A team server keeps the files of each project
+        apart, with a key of their own (NFR-4)."""
+        ...
+
     def put(self, stream: BinaryIO, kind: str) -> str:
         """Stores the content once and returns its SHA-256 digest."""
         ...

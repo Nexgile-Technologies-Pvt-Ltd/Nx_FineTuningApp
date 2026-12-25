@@ -33,8 +33,7 @@ class SourcesOfAProject:
     """
 
     module = "sources"
-    stages: Sequence[Stage] = ()
-    """``Stage.CONNECT`` as soon as a test of `projects` allows it, see docs/decisions/E08.4.md."""
+    stages: Sequence[Stage] = (Stage.CONNECT,)
 
     def __init__(self, ports: Ports, previews: Previews, connections: Connections) -> None:
         self._ports = ports

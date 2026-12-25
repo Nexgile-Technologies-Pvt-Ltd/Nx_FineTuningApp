@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy import and_, delete, exists, or_, select, true
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.sources import DocumentState
@@ -30,6 +30,7 @@ from nx_engine.modules.sources.models import (
 )
 from nx_engine.modules.sources.ports import USE_READING, USE_VERSION, Ports
 from nx_engine.modules.sources.reading import from_json
+from nx_engine.modules.sources.versions import reading_in
 
 ORIGINAL_DROPPED = "original_dropped"
 SOURCE_REMOVED = "source_removed"
@@ -53,9 +54,15 @@ def drop_versions(ports: Ports, session: Session, document_ids: Sequence[str]) -
         version.ready_at = None
         ports.artifacts.release(USE_VERSION, f"{version.document_id}/{version.version}")
     session.flush()
-    for reading in _readings_of_nobody(session, {version.digest for version in versions}):
-        if reading.text_digest is not None:
-            digests |= _files_of(ports, reading.text_digest)
+    mine = {version.digest for version in versions}
+    projects = select(DocumentRow.project_id).where(DocumentRow.id.in_(document_ids)).distinct()
+    for project_id in session.scalars(projects).all():
+        for reading in _not_needed(session, mine, project_id):
+            if reading.text_digest is not None:
+                digests |= files_of_text(ports, reading.text_digest)
+            ports.artifacts.release(USE_READING, reading_in(project_id, reading))
+    for reading in _not_needed(session, mine):
+        # Workspaces from before 25 December 2026 have one use for all projects.
         ports.artifacts.release(USE_READING, f"{reading.digest}/{reading.settings_key}")
         session.delete(reading)
     return digests
@@ -95,8 +102,11 @@ def delete_project_data(ports: Ports, project_id: str) -> None:
         session.execute(delete(ProjectRow).where(ProjectRow.project_id == project_id))
 
 
-def _readings_of_nobody(session: Session, digests: set[str]) -> list[ReadingRow]:
-    """The readings of these files that no document with its original needs any more.
+def _not_needed(
+    session: Session, digests: set[str], project_id: str | None = None
+) -> list[ReadingRow]:
+    """The readings of these files that no document with its original needs any more, in this
+    project or in the whole workspace.
 
     The versions of the documents that are dropped now have no text, so they do not count.
     """
@@ -104,6 +114,7 @@ def _readings_of_nobody(session: Session, digests: set[str]) -> list[ReadingRow]
         and_(
             VersionRow.digest == ReadingRow.digest,
             DocumentRow.id == VersionRow.document_id,
+            true() if project_id is None else DocumentRow.project_id == project_id,
             or_(
                 VersionRow.text_digest.is_not(None),
                 # Stored and not read yet, or read again just now.
@@ -115,7 +126,8 @@ def _readings_of_nobody(session: Session, digests: set[str]) -> list[ReadingRow]
     return list(session.scalars(found))
 
 
-def _files_of(ports: Ports, text_digest: str) -> set[str]:
+def files_of_text(ports: Ports, text_digest: str) -> set[str]:
+    """A text and the pictures of its pages."""
     with ports.artifacts.open(text_digest) as file:
         reading = from_json(file.read())
     return {text_digest, *(page.image_digest for page in reading.pages if page.image_digest)}

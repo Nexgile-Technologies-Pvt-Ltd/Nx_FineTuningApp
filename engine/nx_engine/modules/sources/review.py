@@ -342,6 +342,13 @@ class Review:
             version = session.get(VersionRow, (row.id, row.version))
             _require(DecisionKind.CORRECT, row, version, text_id)
         new = correct(self._load(text_id), wanted)
+        with self._ports.artifacts.working_for(row.project_id):
+            change = self._replace(row.id, text_id, new, actor)
+        self._announce([change])
+
+    def _replace(
+        self, document_id: str, text_id: str, new: Reading, actor: Actor | None
+    ) -> DocumentChange:
         digest = self._ports.artifacts.put(BytesIO(to_json(new)), ARTIFACT_TEXT)
         if digest == text_id:
             raise DecisionError(
@@ -367,8 +374,7 @@ class Review:
             decision.new_version = version.version
             decision.old_text_digest, decision.new_text_digest = text_id, digest
             self._save(session, row, decision, actor)
-            change = _change(row, kind, now, previous)
-        self._announce([change])
+            return _change(row, kind, now, previous)
 
     def send_back(self, document_id: str, reason: str, *, actor: Actor | None = None) -> None:
         """Somebody saw a mistake in a text that is in use. It waits until a person checked it."""

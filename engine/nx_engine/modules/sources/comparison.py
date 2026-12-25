@@ -230,7 +230,12 @@ class Comparisons:
             )
         try:
             made = extractor.read_content(
-                about.id, about.digest, about.media_type, settings, about.name
+                document.project_id,
+                about.id,
+                about.digest,
+                about.media_type,
+                settings,
+                about.name,
             )
         except ReaderAwayError as error:
             return Side(reader.label, 0.0, problem=error.detail)

@@ -40,11 +40,21 @@ class MemoryArtifacts:
         self.files: dict[str, bytes] = {}
         self.uses: dict[tuple[str, str], set[str]] = {}
         self.puts = 0
+        self.project_id: str | None = None
+        self.projects: dict[str, set[str | None]] = {}
+        """For which projects each file was stored."""
+
+    @contextmanager
+    def working_for(self, project_id: str | None) -> Iterator[None]:
+        before, self.project_id = self.project_id, project_id
+        yield
+        self.project_id = before
 
     def put(self, stream: BinaryIO, kind: str) -> str:
         data = stream.read()
         digest = hashlib.sha256(data).hexdigest()
         self.files[digest] = data
+        self.projects.setdefault(digest, set()).add(self.project_id)
         self.puts += 1
         return digest
 

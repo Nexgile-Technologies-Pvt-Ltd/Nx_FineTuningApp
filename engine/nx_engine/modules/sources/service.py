@@ -803,13 +803,15 @@ class SourcesService:
             raise InvalidInputError("The file has no name.", "Give the file a name.")
         if not _is_id(batch_id):
             raise InvalidInputError("This batch does not exist.", "Start the upload again.")
-        if self.get_source(source_id).kind != UPLOADS:
+        source = self.get_source(source_id)
+        if source.kind != UPLOADS:
             raise NotAllowedHereError(
                 "Files can only be added to uploads. The app never writes to a source.",
                 "Add the file at its source, then sync.",
             )
         counted = _CountingReader(stream, self._limits.file_bytes)
-        digest = self._ports.artifacts.put(cast(BinaryIO, counted), ARTIFACT_DOCUMENT)
+        with self._ports.artifacts.working_for(source.project_id):
+            digest = self._ports.artifacts.put(cast(BinaryIO, counted), ARTIFACT_DOCUMENT)
         with self._ports.session() as session:
             clean = _free_name(session, batch_id, clean, digest)
             session.merge(

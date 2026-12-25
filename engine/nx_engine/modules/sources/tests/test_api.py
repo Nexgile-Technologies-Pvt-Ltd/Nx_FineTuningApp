@@ -8,8 +8,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
-from nx_engine.core import jobs
+from nx_engine.core import artifacts, db, jobs
+from nx_engine.core.models import FileRow
 from nx_engine.modules.sources.tests import samples
 
 BASE = "/api/v1/sources"
@@ -109,6 +111,32 @@ def test_upload_as_a_form(client: TestClient) -> None:
     }
     broken = client.post(f"{place}/files", content=b"no form")
     assert (broken.status_code, broken.json()["code"]) == (400, "sources.upload_not_readable")
+
+
+def test_a_team_server_keeps_every_file_with_its_project(client: TestClient, folder: Path) -> None:
+    """NFR-4. A request and a thread of this module have to say the project by themselves."""
+    store = artifacts._here()
+    artifacts.open_store(store.store, store.incoming, is_separate=True)
+    source_id = connect(client, folder)
+    client.post(f"{BASE}/connections/{source_id}/preview")
+    client.post(f"{BASE}/connections/{source_id}/syncs")
+    wait_for(client, source_id, "ready", 1)
+    batch = client.post(f"{BASE}/uploads", json={"project_id": PROJECT}).json()
+    where = f"{BASE}/uploads/{batch['source_id']}/{batch['batch_id']}/file"
+    client.put(where, params={"path": "up.txt"}, content=b"Uploaded, and made up.")
+    [note] = client.get(f"{BASE}/documents", params={"state": "ready"}).json()["items"]
+    one = f"{BASE}/documents/{note['id']}"
+    passage = client.get(f"{one}/text").json()["passages"][0]["id"]
+    text_id = client.get(f"{one}/review").json()["text_id"]
+    answer = client.post(
+        f"{one}/correct",
+        json={"text_id": text_id, "texts": [{"passage_id": passage, "text": "Better."}]},
+    )
+    assert answer.status_code < 300, answer.text
+    with db.read_session() as session:
+        rows = session.execute(select(FileRow.kind, FileRow.project_id)).all()
+    assert {place for _, place in rows} == {PROJECT}
+    assert {kind for kind, _ in rows} >= {"documents", "document_text"}
 
 
 def test_errors_say_what_to_do(client: TestClient, folder: Path) -> None:
