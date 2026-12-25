@@ -1,0 +1,437 @@
+"""What would happen, before anything starts.
+
+The plan shows for each candidate whether it can start, what it needs and how long it takes,
+and for all of them the order, the total time and whether the budget is enough (TRN-1).
+Nothing is saved here.
+"""
+
+from __future__ import annotations
+
+import heapq
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from nx_engine.contracts.catalogue import Catalogue, CatalogueError, ModelEntry, Purpose
+from nx_engine.contracts.compute import (
+    LOCAL_TARGET_ID,
+    Compute,
+    CostEstimate,
+    Estimate,
+    Gpu,
+    GpuVendor,
+)
+from nx_engine.contracts.compute import Target as ComputeTarget
+from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
+from nx_engine.contracts.cost import Activity, Cost, CostScope
+from nx_engine.contracts.datasets import Datasets, DatasetVersion, Split
+from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.training import (
+    Method,
+    RunSpec,
+    Target,
+    TargetKind,
+    TrainingError,
+    dump_run_file,
+)
+from nx_engine.core.types import BigInt
+
+from .choices import CandidateChoice, LaunchChoices, build_spec
+from .prepare import check_dataset
+
+SMALL_ENOUGH_FOR_THE_PROCESSOR = 200_000_000
+"""Parameters. Above this, training without a GPU would take days (proposed)."""
+
+
+class Answer(BaseModel):
+    """Part of an answer of the API."""
+
+    model_config = ConfigDict(frozen=True)
+
+
+class PlanProblem(Answer):
+    """Why something cannot start, and what to do."""
+
+    code: str
+    detail: str
+    next_step: str
+
+
+class MemoryPart(Answer):
+    name: str
+    label: str
+    bytes: BigInt
+    formula: str
+
+
+class SuggestedChange(Answer):
+    text: str
+    changes: Mapping[str, Any]
+    """Field of the run file to its new value, such as `precision.weights_bits`."""
+
+
+class WeightsChoice(Answer):
+    """One row of the choice between 16, 8 and 4 bits (TRN-17)."""
+
+    bits: int
+    method_name: str
+    weights_bytes: BigInt | None
+    """None when nobody knows how large the model is."""
+    saved_bytes: BigInt | None
+    """Compared with 16 bits."""
+    available: bool
+    reason: str | None = None
+    """Why it is not available here."""
+
+
+class CandidatePlan(Answer):
+    model_id: str
+    model_name: str
+    order: int | None
+    """Its place in the queue, counted from 1. None when it cannot start."""
+    can_start: bool
+    can_override: bool = False
+    """True when only the memory estimate stands in the way."""
+    problems: list[PlanProblem]
+    warnings: list[str]
+    run_file: str | None
+    digest: str | None
+    """Send it back to start exactly this."""
+    weights: list[WeightsChoice]
+    weights_bits: int
+    fit: str | None = None
+    headline: str | None = None
+    memory: list[MemoryPart] = []
+    memory_bytes: BigInt | None = None
+    memory_limit_bytes: BigInt | None = None
+    suggestion: SuggestedChange | None = None
+    low_seconds: int | None = None
+    high_seconds: int | None = None
+    time_basis: str = "unknown"
+    cost_low_micros: BigInt | None = None
+    cost_high_micros: BigInt | None = None
+    currency: str | None = None
+    cost_basis: str = "unknown"
+    download_bytes: BigInt | None = None
+    """What has to be downloaded first. None when the model is on this computer."""
+
+
+class BudgetAdvice(Answer):
+    enough_for: int
+    """How many of the candidates, in their order, the budget covers."""
+    of: int
+    detail: str
+    next_step: str
+
+
+class LaunchPlan(Answer):
+    candidates: list[CandidatePlan]
+    can_start: bool
+    target_name: str
+    at_the_same_time: int
+    """How many of them can train at the same moment on this target."""
+    low_seconds: int | None
+    high_seconds: int | None
+    """From the first start to the last end. None when one of them is unknown."""
+    budget: BudgetAdvice | None
+    """None when the budget is enough, or there is none."""
+    train_rows: int
+    validation_rows: int
+    warnings: list[str]
+    sample: bool
+
+
+def problem_of(error: Exception) -> PlanProblem | None:
+    """Every module raises errors with a code, a sentence and a next step. Others are bugs."""
+    code, detail = getattr(error, "code", None), getattr(error, "detail", None)
+    if not isinstance(code, str) or not isinstance(detail, str):
+        return None
+    return PlanProblem(
+        code=code, detail=detail, next_step=getattr(error, "next_step", None) or "Try again."
+    )
+
+
+class Planner:
+    def __init__(
+        self, *, catalogue: Catalogue, compute: Compute, cost: Cost, datasets: Datasets
+    ) -> None:
+        self._catalogue = catalogue
+        self._compute = compute
+        self._cost = cost
+        self._datasets = datasets
+
+    def plan(self, choices: LaunchChoices) -> LaunchPlan:
+        """Raises only for what stops every candidate, such as a dataset that is a draft."""
+        versions = [
+            self._datasets.require_trainable(stage.dataset_version_id) for stage in choices.stages
+        ]
+        target = self.target(choices.target_id)
+        plans = [
+            self._candidate(choices, candidate, versions, target)
+            for candidate in choices.candidates
+        ]
+        ready = [n for n, plan in enumerate(plans) if plan.can_start]
+        for place, number in enumerate(ready, start=1):
+            plans[number] = plans[number].model_copy(update={"order": place})
+        lanes = lanes_of(target)
+        started = [plans[n] for n in ready]
+        warnings = []
+        if not any(version.rows_by_split.get(Split.VALIDATION) for version in versions):
+            warnings.append(
+                "This dataset has no validation rows. The app cannot see when a model starts to "
+                "learn the rows by heart, cannot stop early, and keeps the last checkpoint."
+            )
+        if len({plan.model_id for plan in started}) > 1:
+            warnings.append(
+                "Each model cuts text into tokens in its own way, so their losses cannot be "
+                "compared with each other. Compare the models with a test set."
+            )
+        return LaunchPlan(
+            candidates=plans,
+            can_start=bool(ready),
+            target_name=target.name,
+            at_the_same_time=min(lanes, max(1, len(ready))),
+            low_seconds=total_time([plan.low_seconds for plan in started], lanes),
+            high_seconds=total_time([plan.high_seconds for plan in started], lanes),
+            budget=self._budget(choices, started, target),
+            train_rows=sum(v.rows_by_split.get(Split.TRAIN, 0) for v in versions),
+            validation_rows=sum(v.rows_by_split.get(Split.VALIDATION, 0) for v in versions),
+            warnings=warnings,
+            sample=any(version.sample_data for version in versions),
+        )
+
+    def target(self, target_id: str) -> ComputeTarget:
+        for target in self._compute.targets():
+            if target.id == target_id:
+                return target
+        raise TrainingError(
+            "The computer or server that was chosen is not in the list any more.",
+            code="training.target_not_found",
+            next_step="Choose another one.",
+        )
+
+    def spec(
+        self,
+        choices: LaunchChoices,
+        candidate: CandidateChoice,
+        versions: Sequence[DatasetVersion],
+        target: ComputeTarget,
+    ) -> tuple[RunSpec, ModelEntry]:
+        model = self._catalogue.get_model(candidate.model_id)
+        spec = build_spec(choices, candidate, model, versions, self._target_of(target, model))
+        for number, stage in enumerate(spec.stages):
+            check_dataset(stage, number, self._datasets)
+        return spec, model
+
+    def _target_of(self, target: ComputeTarget, model: ModelEntry) -> Target:
+        """What the run file says about the place. It has no names or addresses."""
+        if target.kind is not ComputeTargetKind.LOCAL:
+            return Target(kind=TargetKind.SSH, id=target.id)
+        gpu = _best(target.gpus)
+        if gpu is not None:
+            apple = gpu.vendor is GpuVendor.APPLE
+            return Target(kind=TargetKind.LOCAL_APPLE if apple else TargetKind.LOCAL_NVIDIA)
+        size = model.parameters.value
+        if size is not None and size <= SMALL_ENOUGH_FOR_THE_PROCESSOR:
+            return Target(kind=TargetKind.LOCAL_CPU)
+        problem = next((g for g in target.gpus if g.problem), None)
+        raise TrainingError(
+            problem.problem
+            if problem and problem.problem
+            else "This computer has no GPU that can train a model of this size.",
+            code="training.no_gpu",
+            next_step=(problem.next_step if problem else None)
+            or "Add a GPU server under Compute, and choose it here.",
+        )
+
+    def _candidate(
+        self,
+        choices: LaunchChoices,
+        candidate: CandidateChoice,
+        versions: Sequence[DatasetVersion],
+        target: ComputeTarget,
+    ) -> CandidatePlan:
+        bits = (candidate.precision or choices.precision).weights_bits
+        problems: list[PlanProblem] = []
+        warnings: list[str] = []
+        name, model, spec = candidate.model_id, None, None
+        estimate: Estimate | None = None
+        download: int | None = None
+        try:
+            model = self._catalogue.get_model(candidate.model_id)
+            name = model.name
+            decision = self._catalogue.licence_check(
+                model.id, Purpose.BASE, project_id=choices.project_id, line_id=choices.line_id
+            )
+            warnings += decision.warnings
+            if not decision.allowed:
+                problems.append(
+                    PlanProblem(
+                        code=f"catalogue.{decision.code.value}",
+                        detail=decision.reason,
+                        next_step=decision.next_step,
+                    )
+                )
+            spec, _ = self.spec(choices, candidate, versions, target)
+            check_target(spec)
+            estimate = self._compute.estimate(
+                spec.model_dump(mode="json", by_alias=True), choices.target_id
+            )
+        except Exception as error:
+            found = problem_of(error)
+            if found is None:
+                raise
+            problems.append(found)
+        if model is not None:
+            download, missing = self._download(model)
+            if missing is not None:
+                problems.append(missing)
+        blocked = estimate is not None and estimate.is_blocked and not candidate.override_reason
+        can_override = blocked and not problems
+        if blocked and estimate is not None:
+            step = estimate.suggestion.text if estimate.suggestion else "Choose a smaller model."
+            problems.append(
+                PlanProblem(code="compute.does_not_fit", detail=estimate.headline, next_step=step)
+            )
+        return CandidatePlan(
+            model_id=candidate.model_id,
+            model_name=name,
+            order=None,
+            can_start=not problems,
+            can_override=can_override,
+            problems=problems,
+            warnings=warnings,
+            run_file=dump_run_file(spec) if spec else None,
+            digest=spec.digest if spec else None,
+            weights=weights_choices(model, target),
+            weights_bits=bits,
+            download_bytes=download,
+            **(_numbers(estimate) if estimate else {}),
+        )
+
+    def _download(self, model: ModelEntry) -> tuple[int | None, PlanProblem | None]:
+        """What still has to be loaded, and why the run cannot start before that."""
+        try:
+            self._catalogue.local_files(model.id)
+        except CatalogueError as error:
+            return model.download_bytes.value, PlanProblem(
+                code=error.code, detail=error.detail, next_step=error.next_step
+            )
+        return None, None
+
+    def _budget(
+        self, choices: LaunchChoices, started: Sequence[CandidatePlan], target: ComputeTarget
+    ) -> BudgetAdvice | None:
+        """Looks how many candidates fit into the budget, one after the other. This only
+        warns. The money is held when a run really starts."""
+        scope = scope_of(choices.project_id, choices.line_id)
+        spent: Money | None = None
+        for number, plan in enumerate(started):
+            amount = upper_amount(plan.cost_high_micros, plan.currency, target)
+            if amount is not None and spent is not None and amount.currency == spent.currency:
+                amount = spent + amount
+            decision = self._cost.check_budget(scope, amount, model=plan.model_id)
+            if not decision.allowed:
+                return BudgetAdvice(
+                    enough_for=number,
+                    of=len(started),
+                    detail=decision.reason,
+                    next_step=decision.next_step,
+                )
+            spent = amount or spent
+        return None
+
+
+def check_target(spec: RunSpec) -> None:
+    """Raises when the method does not exist on this kind of computer (TRN-15)."""
+    if spec.target.kind is TargetKind.LOCAL_APPLE and any(
+        stage.method is Method.DPO for stage in spec.stages
+    ):
+        raise TrainingError(
+            "Preference tuning (DPO) does not work on Apple Silicon. It needs a server with an "
+            "NVIDIA GPU.",
+            code="training.dpo_needs_gpu_server",
+            next_step="Choose a GPU server as the target, or train only the supervised part here.",
+        )
+
+
+def scope_of(project_id: str, line_id: str, run_id: str | None = None) -> CostScope:
+    return CostScope(
+        activity=Activity.TRAINING, project_id=project_id, line_id=line_id, job_id=run_id
+    )
+
+
+def upper_amount(micros: int | None, currency: str | None, target: ComputeTarget) -> Money | None:
+    """The amount to hold. None means unknown, and then a budget refuses it. A GPU in this
+    computer without a price costs nothing."""
+    if micros is not None and currency is not None:
+        return Money(micros, currency)
+    return Money.zero("USD") if target.id == LOCAL_TARGET_ID else None
+
+
+def _best(gpus: Sequence[Gpu]) -> Gpu | None:
+    able = [gpu for gpu in gpus if gpu.can_train]
+    return max(able, key=lambda gpu: gpu.memory_total_bytes or 0, default=None)
+
+
+def lanes_of(target: ComputeTarget) -> int:
+    """One run uses one GPU."""
+    return max(1, sum(gpu.can_train for gpu in target.gpus))
+
+
+def total_time(seconds: Sequence[int | None], lanes: int) -> int | None:
+    """When each run takes the next free GPU, in this order."""
+    if not seconds or any(value is None for value in seconds):
+        return None
+    ends = [0] * lanes
+    for value in seconds:
+        heapq.heapreplace(ends, ends[0] + (value or 0))
+    return max(ends)
+
+
+def weights_choices(model: ModelEntry | None, target: ComputeTarget) -> list[WeightsChoice]:
+    gpu = _best(target.gpus)
+    size: Callable[[int], int | None] = model.weights_bytes if model else lambda _bits: None
+    full = size(16)
+    choices = []
+    for bits in (16, 8, 4):
+        here = size(bits)
+        choices.append(
+            WeightsChoice(
+                bits=bits,
+                method_name="LoRA" if bits == 16 else "QLoRA",
+                weights_bytes=here,
+                saved_bytes=None if here is None or full is None else full - here,
+                available=bits == 16 or gpu is not None,
+                reason=None
+                if bits == 16 or gpu is not None
+                else f"Loading weights in {bits} bits needs an NVIDIA GPU or Apple Silicon.",
+            )
+        )
+    return choices
+
+
+def _numbers(estimate: Estimate) -> dict[str, Any]:
+    cost: CostEstimate = estimate.cost
+    suggestion = estimate.suggestion
+    return {
+        "fit": estimate.fit.value,
+        "headline": estimate.headline,
+        "memory": [
+            MemoryPart(name=part.name, label=part.label, bytes=part.bytes, formula=part.formula)
+            for part in estimate.memory
+        ],
+        "memory_bytes": estimate.memory_bytes,
+        "memory_limit_bytes": estimate.memory_limit_bytes,
+        "suggestion": SuggestedChange(text=suggestion.text, changes=suggestion.changes)
+        if suggestion
+        else None,
+        "low_seconds": estimate.time.low_seconds,
+        "high_seconds": estimate.time.high_seconds,
+        "time_basis": estimate.time.basis,
+        "cost_low_micros": cost.low_micros,
+        "cost_high_micros": cost.high_micros,
+        "currency": cost.currency,
+        "cost_basis": cost.basis,
+    }

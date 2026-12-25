@@ -2,6 +2,330 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from collections.abc import Mapping
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Query
+from fastapi.responses import PlainTextResponse
+from pydantic import Field
+
+from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.security import LOCAL_USER
+from nx_engine.contracts.training import (
+    Difference,
+    Event,
+    Method,
+    Precision,
+    ResultFile,
+    Run,
+    RunRecord,
+    RunState,
+    Settings,
+    load_run_file,
+)
+from nx_engine.core import registry
+from nx_engine.core.types import ContractModel, Id, UtcDatetime
+
+from .choices import Choices, LaunchChoices
+from .compare import CandidateResult, common_cause, result_of
+from .defaults import DEFAULTS
+from .models import LaunchRow, RunRow
+from .plan import LaunchPlan, PlanProblem
+from .service import changes_of, service
 
 router = APIRouter()
+
+EVENTS_AT_ONCE = 5000
+
+
+class RunView(ContractModel):
+    """One run, for lists and for its page."""
+
+    id: Id
+    launch_id: Id | None
+    project_id: Id
+    line_id: Id
+    name: str
+    model_id: str
+    model_name: str
+    method_name: str
+    """LoRA or QLoRA, with DPO when the run has such a stage."""
+    weights_bits: int
+    dataset_version_ids: list[str]
+    state: RunState
+    code: str | None
+    reason: str | None
+    next_step: str | None
+    parent_run_id: Id | None
+    parent_step: int | None
+    changes: Mapping[str, Any]
+    """For a fork: field of the run file to its old and its new value."""
+    repeats_run_id: Id | None
+    has_result: bool
+    created_at: UtcDatetime
+    started_at: UtcDatetime | None
+    ended_at: UtcDatetime | None
+    sample: bool
+
+
+class LeftOut(ContractModel):
+    """A candidate that was not started."""
+
+    model_id: str
+    model_name: str
+    code: str
+    reason: str
+
+
+class LaunchView(ContractModel):
+    id: Id
+    project_id: Id
+    line_id: Id
+    name: str
+    created_at: UtcDatetime
+    left_out: list[LeftOut]
+    runs: list[RunView]
+
+
+class LaunchDetail(LaunchView):
+    """The page that compares the candidates."""
+
+    results: list[CandidateResult]
+    common_cause: PlanProblem | None
+
+
+class NewLaunch(Choices):
+    choices: LaunchChoices
+    confirmed: Annotated[list[str], Field(min_length=1, max_length=5)]
+    """The digests of the run files that the plan showed and the user confirmed."""
+
+
+class NewRunFromFile(Choices):
+    project_id: Id
+    line_id: Id
+    run_file: str
+    """The text of a run file, as YAML."""
+
+
+class EventList(ContractModel):
+    state: RunState
+    events: list[Event]
+    """In the order in which they were written."""
+    more: bool
+    """True when there are more after these. Ask again with the last `seq`."""
+
+
+class Differences(ContractModel):
+    """What is not the same as in the run that this one repeats."""
+
+    repeats_run_id: Id | None
+    known: bool
+    """False until both runs have started."""
+    differences: list[Difference]
+
+
+class TargetView(ContractModel):
+    id: str
+    name: str
+    gpus: list[str]
+
+
+class LaunchOptions(ContractModel):
+    """What the launch screen starts with."""
+
+    targets: list[TargetView]
+    default_settings: dict[Method, Settings]
+    default_precision: Precision
+
+
+@router.get("/options")
+def get_options() -> LaunchOptions:
+    """Return the places a run can go to, and the settings to begin with."""
+    return LaunchOptions(
+        targets=[
+            TargetView(id=target.id, name=target.name, gpus=[gpu.name for gpu in target.gpus])
+            for target in registry.get(Compute).targets()
+        ],
+        default_settings=dict(DEFAULTS),
+        default_precision=Precision(),
+    )
+
+
+@router.post("/plan")
+def make_plan(body: LaunchChoices) -> LaunchPlan:
+    """Say what would happen: estimate, order, time and budget. Nothing is started or saved."""
+    return service().planner.plan(body)
+
+
+@router.post("/launches", status_code=201)
+def create_launch(body: NewLaunch) -> LaunchDetail:
+    """Start the candidates that the user confirmed after the plan was shown."""
+    launch_id, _ = service().launch_candidates(body.choices, body.confirmed, actor=LOCAL_USER.name)
+    return get_launch(launch_id)
+
+
+@router.get("/launches")
+def list_launches(line_id: Id) -> list[LaunchView]:
+    """List what was started for a model line, newest first."""
+    training = service()
+    rows = training.rows(line_id=line_id)
+    return [
+        _launch_view(launch, [row for row in rows if row.launch_id == launch.id])
+        for launch in training.launches(line_id)
+    ]
+
+
+@router.get("/launches/{launch_id}")
+def get_launch(launch_id: Id) -> LaunchDetail:
+    """Return the candidates of one launch side by side."""
+    training = service()
+    launch = training.launch_row(launch_id)
+    rows = training.rows(launch_id=launch_id)
+    view = _launch_view(launch, rows)
+    runs = list(reversed(rows))
+    return LaunchDetail(
+        **view.model_dump(),
+        results=[
+            result_of(row.id, training.events(row.id), training.record(row.id)) for row in runs
+        ],
+        common_cause=common_cause(
+            [(RunState(row.state), row.code, row.reason, row.next_step) for row in runs]
+        ),
+    )
+
+
+@router.get("/runs")
+def list_runs(line_id: Id) -> list[RunView]:
+    """List the runs of a model line, newest first."""
+    return [_run_view(row) for row in service().rows(line_id=line_id)]
+
+
+@router.post("/runs/from-file", status_code=201)
+def create_run_from_file(body: NewRunFromFile) -> RunView:
+    """Start one run from the text of a run file."""
+    training = service()
+    run = training.launch_file(body.run_file, project_id=body.project_id, line_id=body.line_id)
+    return _view_of(run)
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: Id) -> RunView:
+    """Return one run in its present state."""
+    return _view_of(service().get_run(run_id))
+
+
+@router.get("/runs/{run_id}/events")
+def list_events(
+    run_id: Id, after: Annotated[int, Query(ge=0, description="The last `seq` you saw")] = 0
+) -> EventList:
+    """Return what the worker wrote after `after`."""
+    training = service()
+    state = training.get_run(run_id).state
+    events = training.events(run_id, after_seq=after)
+    return EventList(
+        state=state, events=list(events[:EVENTS_AT_ONCE]), more=len(events) > EVENTS_AT_ONCE
+    )
+
+
+@router.get("/runs/{run_id}/file", response_class=PlainTextResponse)
+def get_run_file(run_id: Id) -> str:
+    """Return the run file as YAML. Start a run from it to repeat this one."""
+    return service().run_file(run_id)
+
+
+@router.get("/runs/{run_id}/record")
+def get_record(run_id: Id) -> RunRecord | None:
+    """Return seed, versions, GPU hours and the rest of what is kept for a run. Empty until it
+    has ended for the first time."""
+    return service().record(run_id)
+
+
+@router.get("/runs/{run_id}/differences")
+def get_differences(run_id: Id) -> Differences:
+    """Compare the software and the hardware with the run that this one repeats."""
+    training = service()
+    run = training.get_run(run_id)
+    found = training.differences(run_id)
+    return Differences(
+        repeats_run_id=run.repeats_run_id,
+        known=found is not None,
+        differences=list(found[1]) if found else [],
+    )
+
+
+@router.get("/runs/{run_id}/files")
+def list_result_files(run_id: Id) -> list[ResultFile]:
+    """List the files of the result, with their digests."""
+    return list(service().result_files(run_id))
+
+
+@router.post("/runs/{run_id}/repeat", status_code=201)
+def repeat_run(run_id: Id) -> RunView:
+    """Start a run again from its own file."""
+    return _view_of(service().repeat(run_id))
+
+
+@router.post("/runs/{run_id}/pause")
+def pause_run(run_id: Id) -> RunView:
+    """Save a checkpoint and stop. The GPU is free after that."""
+    return _view_of(service().pause(run_id))
+
+
+@router.post("/runs/{run_id}/resume")
+def resume_run(run_id: Id) -> RunView:
+    """Go on from the last checkpoint."""
+    return _view_of(service().resume(run_id))
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: Id) -> RunView:
+    """Stop for good. The best checkpoint so far is kept."""
+    return _view_of(service().cancel(run_id))
+
+
+def _view_of(run: Run) -> RunView:
+    return _run_view(service().row(run.id))
+
+
+def _run_view(row: RunRow) -> RunView:
+    spec = load_run_file(row.run_file)
+    methods = [spec.precision.method_name]
+    if any(stage.method is Method.DPO for stage in spec.stages):
+        methods.append("DPO")
+    return RunView(
+        id=row.id,
+        launch_id=row.launch_id,
+        project_id=row.project_id,
+        line_id=row.line_id,
+        name=row.name,
+        model_id=row.model_id,
+        model_name=row.model_name,
+        method_name=" + ".join(methods),
+        weights_bits=spec.precision.weights_bits,
+        dataset_version_ids=[stage.dataset.version_id for stage in spec.stages],
+        state=RunState(row.state),
+        code=row.code,
+        reason=row.reason,
+        next_step=row.next_step,
+        parent_run_id=row.parent_run_id,
+        parent_step=row.parent_step,
+        changes=changes_of(row),
+        repeats_run_id=row.repeats_run_id,
+        has_result=bool(row.result_files),
+        created_at=row.created_at,
+        started_at=row.started_at,
+        ended_at=row.ended_at,
+        sample=row.sample,
+    )
+
+
+def _launch_view(launch: LaunchRow, rows: list[RunRow]) -> LaunchView:
+    return LaunchView(
+        id=launch.id,
+        project_id=launch.project_id,
+        line_id=launch.line_id,
+        name=launch.name,
+        created_at=launch.created_at,
+        left_out=[LeftOut(**item) for item in launch.left_out],
+        runs=[_run_view(row) for row in reversed(rows)],
+    )

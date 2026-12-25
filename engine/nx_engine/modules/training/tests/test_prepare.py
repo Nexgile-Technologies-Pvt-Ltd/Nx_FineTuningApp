@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nx_engine.contracts.datasets import Split
+from nx_engine.contracts.datasets import OverlapOpenError, Split, VersionNotReadyError
 from nx_engine.contracts.training import (
     DatasetChangedError,
     DatasetRef,
@@ -102,8 +102,17 @@ def test_a_draft_cannot_be_trained_on(tmp_path: Path) -> None:
     draft = datasets.create_draft(name="Sample draft", project_id="p")
     stage = Stage(method=Method.SFT, dataset=DatasetRef(version_id=draft.id, digest="0" * 64))
     spec = sample_spec().model_copy(update={"stages": (stage,)})
-    with pytest.raises(TrainingError, match="still a draft"):
+    with pytest.raises(VersionNotReadyError, match="still a draft"):
         prepare_run_folder(RunFolder(tmp_path / "run"), spec, datasets, code_version="x")
+
+
+def test_a_version_that_overlaps_with_the_test_data_waits_for_a_decision(tmp_path: Path) -> None:
+    datasets = FakeDatasets()
+    spec = spec_for(datasets)
+    datasets.overlapping.add(spec.stages[0].dataset.version_id)
+    with pytest.raises(OverlapOpenError):
+        prepare_run_folder(RunFolder(tmp_path / "run"), spec, datasets, code_version="x")
+    assert not (tmp_path / "run" / "inputs.json").exists()
 
 
 def test_rows_of_the_wrong_kind_are_refused(tmp_path: Path) -> None:

@@ -1,0 +1,320 @@
+"""From the choices on the screen to runs that ended."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.cost import Budget, BudgetScope, Spending
+from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.security import AuditFilter
+from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
+from nx_engine.core import db, registry
+from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID, OTHER_STUDENT_ID
+from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFERENCE_VERSION_ID
+from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+
+from .conftest import TINIEST_ID, TINY_ID, Lab
+
+Make = Callable[..., dict[str, Any]]
+
+
+def digests(plan: dict[str, Any]) -> list[str]:
+    return [c["digest"] for c in plan["candidates"] if c["can_start"]]
+
+
+def start(lab: Lab, choices: dict[str, Any]) -> dict[str, Any]:
+    plan = lab.post("/plan", choices)
+    launch: dict[str, Any] = lab.post(
+        "/launches", {"choices": choices, "confirmed": digests(plan)}, status=201
+    )
+    return launch
+
+
+def test_one_launch_starts_three_runs_on_the_same_data(lab: Lab, choices: Make) -> None:
+    body = choices()
+    plan = lab.post("/plan", body)
+    assert [c["order"] for c in plan["candidates"]] == [1, 2, 3]
+    assert plan["candidates"][0]["headline"], "the estimate comes first"
+    assert plan["at_the_same_time"] == 1
+    # One GPU: the times add up. The stand-in says 1,800 to 3,600 seconds for each.
+    assert (plan["low_seconds"], plan["high_seconds"]) == (5400, 10800)
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == [], "a plan starts nothing"
+
+    launch = lab.post("/launches", {"choices": body, "confirmed": digests(plan)}, status=201)
+    assert len(launch["runs"]) == 3
+    assert {tuple(run["dataset_version_ids"]) for run in launch["runs"]} == {(CHAT_VERSION_ID,)}
+    for run in launch["runs"]:
+        ended = lab.wait(run["id"])
+        assert ended["state"] == "succeeded", ended
+        assert ended["sample"], "the rows are made up, and the screen has to say so"
+
+    detail = lab.get(f"/launches/{launch['id']}")
+    assert [result["best_step"] for result in detail["results"]] == [42, 42, 42]
+    assert all(result["cut_rows"] == 3 for result in detail["results"])
+    assert detail["common_cause"] is None
+    assert [view["id"] for view in lab.get("/launches", line_id=CLAIMS_LINE_ID)] == [launch["id"]]
+
+
+def test_the_events_are_those_of_the_file(lab: Lab, choices: Make) -> None:
+    run = start(lab, choices(TINY_ID))["runs"][0]
+    seen: list[dict[str, Any]] = []
+    while True:
+        part = lab.get(f"/runs/{run['id']}/events", after=seen[-1]["seq"] if seen else 0)
+        seen += part["events"]
+        if part["state"] == "succeeded" and not part["events"]:
+            break
+    folder = RunFolder(db.current().path.parent / "runs" / run["id"])
+    written = [
+        event.model_dump(mode="json", by_alias=True) for event in EventReader(folder.events).read()
+    ]
+    assert seen == written
+    assert [event["seq"] for event in seen] == list(range(1, len(seen) + 1))
+
+
+def test_one_failed_candidate_does_not_stop_the_others(lab: Lab, choices: Make) -> None:
+    lab.compute.scenarios = {OPEN_STUDENT_ID: "out_of_memory", OTHER_STUDENT_ID: "crashed"}
+    launch = start(lab, choices())
+    ended = [lab.wait(run["id"]) for run in launch["runs"]]
+    assert [run["state"] for run in ended] == ["failed", "failed", "succeeded"]
+    assert ended[0]["code"] == "out_of_memory"
+    assert "batch size" in ended[0]["next_step"]
+    assert ended[1]["code"] == "crashed"
+    assert ended[1]["reason"] and ended[1]["next_step"]
+    assert lab.get(f"/launches/{launch['id']}")["common_cause"] is None
+
+
+def test_the_common_cause_is_named_when_all_fail(lab: Lab, choices: Make) -> None:
+    lab.compute.scenarios = dict.fromkeys(
+        (OPEN_STUDENT_ID, OTHER_STUDENT_ID, TINY_ID), "out_of_memory"
+    )
+    launch = start(lab, choices())
+    for run in launch["runs"]:
+        lab.wait(run["id"])
+    cause = lab.get(f"/launches/{launch['id']}")["common_cause"]
+    assert cause["code"] == "out_of_memory"
+    assert "All 3 candidates" in cause["detail"]
+
+
+def test_a_candidate_that_does_not_fit_is_blocked_and_the_others_go_on(
+    lab: Lab, choices: Make
+) -> None:
+    lab.compute.too_large = {OTHER_STUDENT_ID}
+    body = choices()
+    plan = lab.post("/plan", body)
+    blocked = plan["candidates"][1]
+    assert not blocked["can_start"]
+    assert blocked["can_override"]
+    assert blocked["problems"][0]["code"] == "compute.does_not_fit"
+    assert [c["order"] for c in plan["candidates"]] == [1, None, 2]
+    launch = start(lab, body)
+    assert [run["model_id"] for run in launch["runs"]] == [OPEN_STUDENT_ID, TINY_ID]
+    assert launch["left_out"][0]["model_id"] == OTHER_STUDENT_ID
+    assert launch["left_out"][0]["code"] == "compute.does_not_fit"
+
+    # With a reason it starts anyway, and `compute` gets the reason.
+    body["candidates"][1]["override_reason"] = "Sample: other programs will be closed."
+    launch = start(lab, body)
+    assert len(launch["runs"]) == 3
+    run = launch["runs"][1]
+    assert lab.compute.overrides[run["id"]].reason.startswith("Sample: other programs")
+
+
+def test_the_budget_is_enough_for_two_of_three(lab: Lab, choices: Make) -> None:
+    lab.cost.set_budget(
+        Budget(
+            name="Sample budget",
+            scope=BudgetScope.PROJECT,
+            scope_id=CLAIMS_PROJECT_ID,
+            spending=Spending.TRAINING,
+            limit=Money.from_decimal("5", "USD"),
+        )
+    )
+    body = choices()
+    plan = lab.post("/plan", body)  # the stand-in says at most 2 USD for each
+    assert plan["budget"]["enough_for"] == 2
+    assert plan["budget"]["of"] == 3
+    assert plan["budget"]["detail"]
+    launch = start(lab, body)
+    assert [run["state"] == "failed" for run in launch["runs"]] == [False, False, True]
+    refused = launch["runs"][2]
+    assert refused["code"].startswith("cost.")
+    assert refused["next_step"]
+
+
+def test_a_model_that_is_not_here_yet_is_part_of_the_plan(lab: Lab, choices: Make) -> None:
+    lab.catalogue._folders.pop(OTHER_STUDENT_ID)
+    plan = lab.post("/plan", choices())
+    missing = plan["candidates"][1]
+    assert missing["download_bytes"] == str(3_000_000_000 * 2)
+    assert missing["problems"][0]["code"] == "catalogue.model_not_on_this_computer"
+
+
+def test_a_model_that_the_licence_forbids_does_not_start(lab: Lab, choices: Make) -> None:
+    plan = lab.post("/plan", choices(LOCKED_TEACHER_ID, TINY_ID))
+    assert not plan["candidates"][0]["can_start"]
+    assert plan["candidates"][0]["problems"][0]["code"].startswith("catalogue.")
+
+    # Blocked between the plan and the start: the last check happens at the start.
+    body = choices(TINY_ID)
+    confirmed = digests(lab.post("/plan", body))
+    lab.catalogue.block(TINY_ID)
+    lab.post("/launches", {"choices": body, "confirmed": confirmed}, status=422)
+    assert lab.compute.runs == {}
+
+
+def test_a_plan_that_changed_must_be_confirmed_again(lab: Lab, choices: Make) -> None:
+    body = choices(TINY_ID)
+    answer = lab.client.post(
+        lab.api + "/launches", json={"choices": body, "confirmed": ["sha256:" + "0" * 64]}
+    )
+    assert answer.status_code == 409
+    assert answer.json()["code"] == "training.plan_conflict"
+    assert lab.compute.runs == {}
+
+
+def test_a_draft_or_an_archived_line_starts_nothing(lab: Lab, choices: Make) -> None:
+    body = choices(stages=[{"method": "sft", "dataset_version_id": DRAFT_VERSION_ID}])
+    answer = lab.client.post(lab.api + "/plan", json=body)
+    assert answer.status_code == 409
+    assert answer.json()["next_step"]
+
+    body = choices(TINY_ID, line_id=ARCHIVED_LINE_ID)
+    plan = lab.post("/plan", body)
+    answer = lab.client.post(
+        lab.api + "/launches", json={"choices": body, "confirmed": digests(plan)}
+    )
+    assert answer.json()["code"] == "projects.line_archived"
+    assert lab.compute.runs == {}
+
+
+def test_rows_of_the_wrong_kind_are_refused(lab: Lab, choices: Make) -> None:
+    body = choices(TINY_ID, stages=[{"dataset_version_id": PREFERENCE_VERSION_ID}])
+    plan = lab.post("/plan", body)
+    assert plan["candidates"][0]["problems"][0]["code"] == "training.dataset_wrong_kind"
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"seeed": 1}, "seeed"),
+        ({"adapter": {"rank": 0}}, "adapter.rank"),
+        ({"candidates": []}, "candidates"),
+        ({"candidates": [{"model_id": TINY_ID}] * 2}, "candidates[1]"),
+        ({"candidates": [{"model_id": f"m{i}"} for i in range(6)]}, "candidates"),
+    ],
+)
+def test_wrong_choices_name_the_field(
+    lab: Lab, choices: Make, change: dict[str, Any], field: str
+) -> None:
+    answer = lab.client.post(lab.api + "/plan", json=choices() | change)
+    assert answer.status_code == 422
+    assert field in answer.json()["detail"]
+
+
+# Run files
+
+
+def test_the_same_choices_give_the_same_file(lab: Lab, choices: Make) -> None:
+    body = choices(TINY_ID)
+    first, second = lab.post("/plan", body), lab.post("/plan", body)
+    assert first["candidates"][0]["run_file"] == second["candidates"][0]["run_file"]
+    run = start(lab, body)["runs"][0]
+    file = lab.client.get(f"{lab.api}/runs/{run['id']}/file").text
+    assert file == first["candidates"][0]["run_file"]
+    assert load_run_file(file).digest == first["candidates"][0]["digest"]
+
+
+def test_a_run_started_again_from_its_file_has_the_same_settings(lab: Lab, choices: Make) -> None:
+    first = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    file = lab.client.get(f"{lab.api}/runs/{first['id']}/file").text
+    body = {"project_id": first["project_id"], "line_id": first["line_id"], "run_file": file}
+    second = lab.wait(lab.post("/runs/from-file", body, status=201)["id"])
+    assert second["repeats_run_id"] == first["id"]
+    assert lab.client.get(f"{lab.api}/runs/{second['id']}/file").text == file
+    same = lab.get(f"/runs/{second['id']}/differences")
+    assert same == {"repeats_run_id": first["id"], "known": True, "differences": []}
+
+    # Another version of a package: it is listed.
+    record = db.current().path.parent / "runs" / second["id"] / "record.json"
+    record.write_text(record.read_text().replace('"sample-package": "0"', '"sample-package": "1"'))
+    changed = lab.get(f"/runs/{second['id']}/differences")["differences"]
+    assert changed == [{"name": "package sample-package", "then": "0", "now": "1"}]
+
+    third = lab.post(f"/runs/{first['id']}/repeat", status=201)
+    assert third["repeats_run_id"] == first["id"]
+
+
+def test_a_file_with_an_unknown_field_is_refused(lab: Lab, choices: Make) -> None:
+    file = lab.post("/plan", choices(TINY_ID))["candidates"][0]["run_file"] + "epochs: 3\n"
+    body = {"project_id": CLAIMS_PROJECT_ID, "line_id": CLAIMS_LINE_ID, "run_file": file}
+    answer = lab.client.post(lab.api + "/runs/from-file", json=body)
+    assert answer.status_code == 422
+    assert "epochs" in answer.json()["detail"]
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == []
+
+
+def test_a_dataset_that_changed_stops_the_start(lab: Lab, choices: Make) -> None:
+    file = lab.post("/plan", choices(TINY_ID))["candidates"][0]["run_file"]
+    digest = load_run_file(file).stages[0].dataset.digest
+    body = {
+        "project_id": CLAIMS_PROJECT_ID,
+        "line_id": CLAIMS_LINE_ID,
+        "run_file": file.replace(digest, "sha256:" + "f" * 64),
+    }
+    answer = lab.client.post(lab.api + "/runs/from-file", json=body)
+    assert answer.json()["code"] == "training.dataset_digest_mismatch"
+    assert lab.compute.runs == {}
+    # The refused start is kept, so that nobody has to guess what happened.
+    kept = lab.get("/runs", line_id=CLAIMS_LINE_ID)[0]
+    assert (kept["state"], kept["code"]) == ("failed", "training.dataset_digest_mismatch")
+
+
+# What stays behind
+
+
+def test_a_start_and_an_end_are_in_the_activity_log(lab: Lab, choices: Make) -> None:
+    run = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    entries = lab.security.audit.search(AuditFilter(object_id=run["id"])).entries
+    assert [(e.action, e.result.value) for e in reversed(entries)] == [
+        ("training.run_started", "started"),
+        ("training.run_ended", "succeeded"),
+    ]
+    lab.get(f"/runs/{run['id']}")
+    assert len(lab.security.audit.search(AuditFilter(object_id=run["id"])).entries) == 2
+
+
+def test_everything_in_trn_9_is_stored(lab: Lab, choices: Make) -> None:
+    run = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    record = lab.get(f"/runs/{run['id']}/record")
+    assert record["seed"] == 42
+    assert record["environment"]["code_version"]
+    assert record["environment"]["packages_digest"].startswith("sha256:")
+    assert record["datasets"][0]["version_id"] == CHAT_VERSION_ID
+    assert record["gpu_hours"] > 0
+    assert record["compute_estimate"]["flops"] > 0
+
+
+def test_a_tiny_model_without_a_gpu_and_a_large_one(lab: Lab, choices: Make) -> None:
+    from nx_engine.fakes.compute import laptop
+
+    lab.compute.machine = laptop()
+    plan = lab.post("/plan", choices(TINIEST_ID, OPEN_STUDENT_ID))
+    tiny, large = plan["candidates"]
+    assert load_run_file(tiny["run_file"]).target.kind.value == "local_cpu"
+    assert large["problems"][0]["code"] == "training.no_gpu"
+    assert large["problems"][0]["next_step"]
+    # The choice between 16, 8 and 4 bits says what it saves, and why it is off.
+    assert [w["available"] for w in large["weights"]] == [True, False, False]
+    assert large["weights"][2]["reason"]
+    assert large["weights"][2]["saved_bytes"] == str(4_000_000_000 * 12 // 8)
+
+
+def test_the_module_answers_its_contract(lab: Lab) -> None:
+    from nx_engine.contracts.training import Training
+
+    assert isinstance(registry.get(Training), Training)
+    assert registry.get(Catalogue) is lab.catalogue

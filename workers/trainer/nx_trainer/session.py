@@ -217,6 +217,7 @@ def run_worker(
             weights_bits=spec.precision.weights_bits,
             compute=compute,
             resumed_from_step=found.state.step if found.state else None,
+            environment=now,
         )
         session.phase(PhaseName.CHECKING)
         if changed:
@@ -351,6 +352,7 @@ def _record(
         parent=inputs.parent,
         seed=spec.seed,
         base_model=spec.base_model,
+        base_weights_digest=session.inputs.base_weights_digest,
         datasets=tuple(stage.dataset for stage in spec.stages),
         weights_bits=spec.precision.weights_bits,
         compute=session.compute,

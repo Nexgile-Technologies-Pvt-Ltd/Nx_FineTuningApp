@@ -11,7 +11,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from nx_engine.contracts.datasets import DatasetRow, Datasets, Message, RowKind, Split, VersionState
+from nx_engine.contracts.datasets import DatasetRow, Datasets, Message, RowKind, Split
 from nx_engine.contracts.training import (
     DatasetChangedError,
     Method,
@@ -69,15 +69,11 @@ def row_json(row: DatasetRow) -> dict[str, Any]:
 
 def check_dataset(stage: Stage, number: int, datasets: Datasets) -> None:
     """Raises `TrainingError` when the dataset is not exactly the one that was chosen."""
-    version = datasets.get_version(stage.dataset.version_id)
+    version = datasets.require_trainable(stage.dataset.version_id)
     name = f"{version.dataset_name}, version {version.number}"
-    if version.state is not VersionState.FROZEN or version.digest is None:
-        raise TrainingError(
-            f"“{name}” is still a draft, so its rows can change.",
-            code="training.dataset_not_frozen",
-            next_step="Freeze the dataset version, then start the run.",
-        )
-    if version.digest.removeprefix("sha256:") != stage.dataset.digest.removeprefix("sha256:"):
+    if version.digest is None or version.digest.removeprefix(
+        "sha256:"
+    ) != stage.dataset.digest.removeprefix("sha256:"):
         raise DatasetChangedError(
             f"“{name}” does not have the content that this run file names. The digests differ."
         )
@@ -125,6 +121,7 @@ def prepare_run_folder(
     parent: Parent | None = None,
     start_adapter: str | None = None,
     start_checkpoint: str | None = None,
+    base_weights_digest: str | None = None,
 ) -> RunInputs:
     """Check the datasets, then write the rows, `run.yaml` and `inputs.json`.
 
@@ -160,6 +157,7 @@ def prepare_run_folder(
         start_checkpoint=start_checkpoint,
         parent=parent,
         code_version=code_version,
+        base_weights_digest=base_weights_digest,
         sample=sample,
     )
     write_atomic(folder.run_file, dump_run_file(spec))

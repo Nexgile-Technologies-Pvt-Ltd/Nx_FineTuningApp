@@ -72,12 +72,21 @@ class TrainingError(Exception):
 
     code = "training.error"
     next_step = "Try again. If it happens again, look at the run log."
+    status = 422
+    """The HTTP status of the API's answer."""
 
     def __init__(
-        self, detail: str, *, code: str | None = None, next_step: str | None = None
+        self,
+        detail: str,
+        *,
+        code: str | None = None,
+        next_step: str | None = None,
+        status: int | None = None,
     ) -> None:
         super().__init__(detail)
         self.detail = detail
+        if status is not None:
+            self.status = status
         if code is not None:
             self.code = code
         if next_step is not None:
@@ -118,6 +127,7 @@ class RunFileError(TrainingError):
 
 class RunNotFoundError(TrainingError):
     code = "training.run_not_found"
+    status = 404
     next_step = "Go back to the list of runs and choose one that is there."
 
 
@@ -125,11 +135,13 @@ class RunStateError(TrainingError):
     """The run is in a state that does not allow this, such as pausing a finished run."""
 
     code = "training.wrong_state"
+    status = 409
     next_step = "Reload the run to see its present state."
 
 
 class DatasetChangedError(TrainingError):
     code = "training.dataset_digest_mismatch"
+    status = 409
     next_step = "Choose the dataset version again, and start a new run from it."
 
 
@@ -652,6 +664,8 @@ class RunInputs(_Report):
     code_version: str = "unknown"
     """The version of the app, with its git commit where that is known."""
     container_digest: Digest | None = None
+    base_weights_digest: Digest | None = None
+    """`registry.weights_digest` of the model files, from the catalogue."""
     sample: bool = False
     """True when the rows are made up."""
 
@@ -756,6 +770,25 @@ class DeviceInfo(_Report):
     driver: str | None = None
 
 
+class Environment(_Report):
+    """What a run needs to be repeated, beside the run file."""
+
+    code_version: str
+    python: str
+    system: str
+    packages: Mapping[str, str]
+    container_digest: Digest | None = None
+    devices: tuple[DeviceInfo, ...]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def packages_digest(self) -> str:
+        """One value for all package versions. It stands in for the container digest when a
+        run has no container, as on a desktop."""
+        lines = "".join(f"{name}=={self.packages[name]}\n" for name in sorted(self.packages))
+        return "sha256:" + hashlib.sha256(lines.encode()).hexdigest()
+
+
 class StartEvent(_Event):
     """The first event of each worker process, so there is one more after each resume."""
 
@@ -769,6 +802,8 @@ class StartEvent(_Event):
     compute: ComputeFormat
     """The format really used. Never `auto`."""
     resumed_from_step: int | None = None
+    environment: Environment | None = None
+    """What the run needs to be repeated. None from a worker that is older than this field."""
 
     model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
 
@@ -1072,25 +1107,6 @@ def finite(**values: float | None) -> tuple[dict[str, float | None], tuple[str, 
 # --------------------------------------------------------------------------------------
 
 
-class Environment(_Report):
-    """What a run needs to be repeated, beside the run file."""
-
-    code_version: str
-    python: str
-    system: str
-    packages: Mapping[str, str]
-    container_digest: Digest | None = None
-    devices: tuple[DeviceInfo, ...]
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def packages_digest(self) -> str:
-        """One value for all package versions. It stands in for the container digest when a
-        run has no container, as on a desktop."""
-        lines = "".join(f"{name}=={self.packages[name]}\n" for name in sorted(self.packages))
-        return "sha256:" + hashlib.sha256(lines.encode()).hexdigest()
-
-
 class Difference(_Report):
     name: str
     then: str
@@ -1158,6 +1174,7 @@ class RunRecord(_Report):
     parent: Parent | None = None
     seed: int
     base_model: BaseModelRef
+    base_weights_digest: Digest | None = None
     datasets: tuple[DatasetRef, ...]
     weights_bits: int
     compute: ComputeFormat
@@ -1216,9 +1233,27 @@ class Run(_Report):
     """Always there for a failed run, in words that a user can act on."""
     next_step: str | None = None
     parent_run_id: str | None = None
+    """The run this one was forked from."""
+    repeats_run_id: str | None = None
+    """The run whose file this one used again."""
+    launch_id: str | None = None
+    """Runs that were started together, on the same data, have the same one."""
     created_at: datetime
     ended_at: datetime | None = None
     sample: bool = False
+
+
+class ResultFile(_Report):
+    """One file of the result of a run."""
+
+    name: str
+    digest: Digest
+    size_bytes: int
+
+
+RUN_FINISHED = "training.run.finished"
+"""The topic when a run ends, with `run_id`, `line_id`, `project_id` and `state`. It can come
+more than once for one run."""
 
 
 @runtime_checkable
@@ -1243,6 +1278,15 @@ class Training(Protocol):
 
     def record(self, run_id: str) -> RunRecord | None:
         """None until the worker has ended for the first time."""
+        ...
+
+    def result_files(self, run_id: str) -> Sequence[ResultFile]:
+        """The adapter, its settings and the run file. For a run that failed or was cancelled,
+        those of its best checkpoint. Empty when nothing can be used."""
+        ...
+
+    def base_weights_digest(self, run_id: str) -> str | None:
+        """`registry.weights_digest` of the base model that the run loaded."""
         ...
 
     def pause(self, run_id: str) -> Run: ...
