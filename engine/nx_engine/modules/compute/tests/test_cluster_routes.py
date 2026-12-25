@@ -98,6 +98,9 @@ def app(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "token_file": str(token),
     }
     monkeypatch.setenv(VARIABLE, json.dumps(settings))
+    # Only a computer inside the cluster knows its names. Behind a proxy nobody looks them up.
+    egress = registry.get(Security).egress
+    monkeypatch.setattr(egress, "_look_up", lambda host, port: ["10.0.0.1"])
     monkeypatch.setattr(setup, "Kube", functools.partial(Kube, transport=there.transport))
     monkeypatch.setattr(
         Cluster,

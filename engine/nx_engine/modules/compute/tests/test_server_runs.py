@@ -9,7 +9,6 @@ import contextlib
 import json
 import os
 import shutil
-import signal
 import sys
 import time
 from collections.abc import Iterator, Mapping
@@ -49,7 +48,7 @@ from nx_engine.modules.compute.servers.link import Link
 from nx_engine.modules.compute.servers.place import OnServer, Others, Pace
 from nx_engine.modules.compute.servers.ssh import Ssh, Way
 
-from .sample_server import NEEDS_SSHD, Cable, SampleServer
+from .sample_server import NEEDS_SSHD, Cable, SampleServer, send_all
 from .test_runs import ENGINE, PACK, wait_for
 from .test_ssh import way_to
 
@@ -209,7 +208,7 @@ class Bench:
             number = json.loads(session.read_text()).get("process")
             if number:
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(number, signal.SIGKILL)
+                    send_all(number)
         self.cable.close()
         for runs in self.opened:
             for run in runs.all():
@@ -579,7 +578,7 @@ def _restart_the_server(bench: Bench) -> None:
     place = bench.there() / "session.json"
     session = json.loads(place.read_text())
     place.write_text(json.dumps(session | {"boot": "the start before"}))
-    os.killpg(number, signal.SIGKILL)
+    send_all(number)
     time.sleep(0.2)
     (bench.there() / "exit.json").unlink(missing_ok=True)
     bench.server.start()

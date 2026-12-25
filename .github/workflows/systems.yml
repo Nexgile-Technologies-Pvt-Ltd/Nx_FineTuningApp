@@ -43,6 +43,24 @@ jobs:
       - run: uv run nx setup --ci
       - name: How long this computer looks for its own name
         run: uv run python -c "import socket,time; t=time.time(); print(socket.getfqdn('127.0.0.1'), round(time.time()-t,1), 'seconds')"
+      - name: What the app finds on this computer, and what the system says
+        if: always() && matrix.it.part == 'probe'
+        run: |
+          uv run python - <<'EOF'
+          import dataclasses, json
+          from pathlib import Path
+          from nx_engine.modules.compute.detect import detect
+          from nx_engine.modules.compute.system import System
+          print(json.dumps(dataclasses.asdict(detect(System(), Path.home())), default=str, indent=1))
+          EOF
+          if [ "$RUNNER_OS" = macOS ]; then
+            system_profiler SPHardwareDataType SPDisplaysDataType SPSoftwareDataType | grep -v -i "serial\|UUID\|UDID"
+            sysctl hw.memsize hw.ncpu hw.physicalcpu machdep.cpu.brand_string; vm_stat; df -k ~; sw_vers
+          else
+            powershell -Command "Get-CimInstance Win32_VideoController | Format-List Name,AdapterRAM,DriverVersion,VideoProcessor; Get-CimInstance Win32_ComputerSystem | Format-List Manufacturer,Model,TotalPhysicalMemory,NumberOfLogicalProcessors; Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,BuildNumber,FreePhysicalMemory; Get-CimInstance Win32_Processor | Format-List Name; Get-PSDrive C,D | Format-List Name,Used,Free"
+            where nvidia-smi || true
+          fi
+          uv run pytest engine/nx_engine/modules/compute/tests/test_probe.py -q -p no:xdist
       - name: Tests of the engine
         if: always() && matrix.it.part == 'tests'
         run: |
