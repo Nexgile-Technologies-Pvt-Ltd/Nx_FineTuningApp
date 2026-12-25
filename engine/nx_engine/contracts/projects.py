@@ -71,6 +71,8 @@ class Outcome(StrEnum):
 
 
 class LineAction(StrEnum):
+    """What a user wants to do to a model line, or to a whole project."""
+
     ARCHIVE = "archive"
     DELETE = "delete"
 
@@ -103,6 +105,34 @@ class LineArchivedError(ProjectsError):
 
     code = "projects.line_archived"
     next_step = "Restore the model line first, then try again."
+
+
+class NameTakenError(ProjectsError):
+    """Two model lines of one project, or two projects, would have the same name."""
+
+    code = "projects.name_taken"
+    status = 409
+
+
+class NameNotValidError(ProjectsError):
+    code = "projects.name_not_valid"
+    status = 422
+    next_step = "Type a name with at least one letter or digit, and at most 200 characters."
+
+
+class WrongNameError(ProjectsError):
+    """The name typed to confirm a deletion is not the name of the thing."""
+
+    code = "projects.wrong_name"
+    status = 422
+    next_step = "Type the name exactly as it is shown."
+
+
+class InUseError(ProjectsError):
+    """Something is still running or live, so this cannot be archived or deleted now."""
+
+    code = "projects.in_use"
+    status = 409
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -259,7 +289,27 @@ class LineParticipant(Protocol):
     def holdings(self, line_id: str) -> Sequence[LineHolding]: ...
 
     def delete_line(self, line_id: str) -> None:
-        """Delete what this module keeps for the line, except what `holdings` said stays."""
+        """Delete what this module keeps for the line, except what `holdings` said stays.
+
+        It may be called twice for one line: when another module fails, the user
+        tries again. Nothing left to delete is not an error."""
+        ...
+
+
+@runtime_checkable
+class ProjectParticipant(Protocol):
+    """Registered by every module that keeps data for a project as a whole, such as
+    its sources or its keys. One class can be this and a `LineParticipant`."""
+
+    @property
+    def module(self) -> str: ...
+
+    def project_blockers(self, project_id: str, action: LineAction) -> Sequence[LineBlocker]: ...
+
+    def project_holdings(self, project_id: str) -> Sequence[LineHolding]: ...
+
+    def delete_project(self, project_id: str) -> None:
+        """Called after `delete_line` of each line. The same rules apply."""
         ...
 
 
@@ -287,6 +337,6 @@ class Projects(Protocol):
         when the line or its project is archived, and LineNotFoundError."""
         ...
 
-    def register(self, participant: LineParticipant) -> None:
-        """Call once when your module starts. A second call replaces the first."""
+    def register(self, participant: LineParticipant | ProjectParticipant) -> None:
+        """Call this in `start()` of your `service.py`. A second call replaces the first."""
         ...

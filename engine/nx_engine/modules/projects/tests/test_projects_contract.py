@@ -1,5 +1,4 @@
-"""The contract tests. They run against the fake, and against the real module
-once it is there: add it to the `make` fixture."""
+"""The contract tests. They run against the fake and against the real module."""
 
 from __future__ import annotations
 
@@ -19,13 +18,15 @@ from nx_engine.contracts.projects import (
     Trigger,
     TriggerKind,
 )
+from nx_engine.core.db import Database
 from nx_engine.fakes import projects as fake
 
+from .support import real_with_sample_data
 
-@pytest.fixture(params=[fake.FakeProjects], ids=["fake"])
-def make(request: pytest.FixtureRequest) -> Callable[[], Projects]:
-    factory: Callable[[], Projects] = request.param
-    return factory
+
+@pytest.fixture(params=["fake", "real"])
+def make(request: pytest.FixtureRequest, workspace: Database) -> Callable[[], Projects]:
+    return fake.FakeProjects if request.param == "fake" else real_with_sample_data
 
 
 def _event(**changes: object) -> LineEvent:
