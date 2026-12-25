@@ -60,7 +60,7 @@ class Host:
     # --- Start and stop ---
 
     def start(self) -> None:
-        """Open the workspace that was used last, or make the first one.
+        """Open the workspace that was used last, or make the first one, unless the app wants to ask for it.
 
         When it cannot be opened, the engine still runs, so that the app can explain why and offer a way out.
         """
@@ -68,9 +68,14 @@ class Host:
         try:
             if folders:
                 self.open(folders[0])
+            elif self._settings.first_workspace == "ask":
+                raise NoWorkspaceYetError
             else:
                 self._create(FIRST_NAME)
         except AppError as error:
+            if self.problem is None:
+                self.problem = error
+                db.use(None, reason=error)
             log.warning("No workspace is open: %s", error.detail)
 
     def open(self, folder: Path) -> Workspace:
@@ -190,13 +195,7 @@ class Host:
 
     def _create(self, name: str, folder: Path | None = None) -> Workspace:
         folder = folder or self._settings.data_dir / "workspaces" / new_id()
-        try:
-            files.create(folder, name)
-        except AppError as error:
-            if self._opened is None:
-                self.problem = error
-                db.use(None, reason=error)
-            raise
+        files.create(folder, name)
         return self.open(folder)
 
     def rename(self, workspace_id: str, name: str) -> Workspace:
@@ -293,6 +292,19 @@ def _look_after(opened: OpenWorkspace, stop: threading.Event) -> None:
                 )
         if stop.wait(UPKEEP_EVERY):
             return
+
+
+class NoWorkspaceYetError(NotAvailableError):
+    """The app was started for the first time, and asks the user where the first workspace goes."""
+
+    code = "core.no_workspace"
+    title = "There is no workspace yet"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This computer has no workspace yet.",
+            next_step="Choose a name and a folder for the first one.",
+        )
 
 
 class WorkspaceBusyError(ConflictError):

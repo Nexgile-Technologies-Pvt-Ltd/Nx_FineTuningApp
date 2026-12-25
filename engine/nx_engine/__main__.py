@@ -3,7 +3,8 @@
 How the engine and the program that starts it talk (docs/decisions/E01.1.md, agreed with dev39):
 
 - The first line on standard input is `{"protocol": 1, "token": "..."}`. The token never appears on a command
-  line or in a log.
+  line or in a log. With `"first_workspace": "ask"` the engine makes no workspace on a new computer, and the
+  status says `core.no_workspace`, so that the app can ask for a name and a folder. Other fields are ignored.
 - Standard input stays open. `{"command": "shutdown"}`, or the end of standard input, asks for a clean stop.
   That way no engine is left behind when the app is gone, on any system.
 - Standard output carries only messages, one JSON object a line: `ready` with the port, or `failed` with a code,
@@ -19,7 +20,7 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 
@@ -67,13 +68,14 @@ def _fail(error: Exception) -> int:
     return 1
 
 
-def _read_token() -> str:
+def _read_start() -> tuple[str, Literal["make", "ask"]]:
+    """Return the token, and what to do when there is no workspace yet."""
     line = sys.stdin.readline()
     try:
         message = json.loads(line)
         if message["protocol"] != PROTOCOL:
             raise ValueError("unknown protocol")
-        return str(message["token"])
+        return str(message["token"]), "ask" if message.get("first_workspace") == "ask" else "make"
     except (ValueError, KeyError, TypeError):
         # Never log the line itself: it may hold a token.
         raise SystemExit(
@@ -115,9 +117,11 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    token = _read_token()
+    token, first_workspace = _read_start()
     try:
-        app = create_app(Settings.from_env(data_dir=args.data_dir, token=token))
+        app = create_app(
+            Settings.from_env(data_dir=args.data_dir, token=token, first_workspace=first_workspace)
+        )
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
         config = uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=5)

@@ -53,6 +53,7 @@ Library versions are not listed here on purpose. Use the latest stable release w
 | --- | --- | --- |
 | `apps/desktop/src/main/`, `src/preload/`, `build/` | Electron main process, IPC, packaging, updates | dev39 |
 | `apps/desktop/src/renderer/app/` | App frame, routes, theme | dev168 |
+| `apps/desktop/src/renderer/features/desktop/` | The screens that belong to no module: first start, workspaces, offline, updates, backup, diagnostics | dev39 |
 | `apps/desktop/src/renderer/features/<module>/` | The screens of one module | Module owner |
 | `packages/ui/` | Shared components and the chart kit | dev168 |
 | `tools/nx_tasks/` | The task runner behind `uv run nx` ([E01.1](decisions/E01.1.md)) | dev209 |

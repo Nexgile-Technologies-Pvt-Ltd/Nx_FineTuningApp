@@ -69,7 +69,7 @@ These R1 tasks block the most other R1 tasks. Push a first version of them early
 
 ## E03 Desktop app
 
-[Epic #3](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/3), owned by dev39. Folders: `apps/desktop/src/main/`, `apps/desktop/src/preload/`, `apps/desktop/build/`.
+[Epic #3](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/3), owned by dev39. Folders: `apps/desktop/src/main/`, `apps/desktop/src/preload/`, `apps/desktop/build/`, `apps/desktop/src/renderer/features/desktop/`.
 
 | Issue | Task | Release | Owner | Needs |
 | --- | --- | --- | --- | --- |

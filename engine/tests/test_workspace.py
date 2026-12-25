@@ -366,12 +366,12 @@ def test_a_file_that_antivirus_holds_for_a_moment_is_tried_again(
 
 
 @pytest.fixture
-def start(settings: Settings) -> Iterator[Callable[[], TestClient]]:
+def start(settings: Settings) -> Iterator[Callable[..., TestClient]]:
     opened: list[TestClient] = []
 
-    def run() -> TestClient:
+    def run(changed: Settings = settings) -> TestClient:
         client = TestClient(
-            create_app(settings), BASE_URL, headers={"Authorization": f"Bearer {settings.token}"}
+            create_app(changed), BASE_URL, headers={"Authorization": f"Bearer {settings.token}"}
         )
         opened.append(client.__enter__())
         return client
@@ -430,6 +430,32 @@ def test_a_damaged_workspace_is_explained_and_the_app_can_restore_it(start, sett
     assert restored.json()["reason"] == "daily"
     assert client.get("/api/v1/core/status").json()["workspace_problem"] is None
     assert len(client.get("/api/v1/hello/greetings").json()["items"]) == 1
+
+
+def test_on_a_new_computer_the_app_can_ask_for_the_first_workspace(
+    start, settings, tmp_path
+) -> None:
+    client = start(replace(settings, first_workspace="ask"))
+    status = client.get("/api/v1/core/status").json()
+    assert status["workspace"] is None
+    assert status["workspace_problem"]["code"] == "core.no_workspace"
+    assert client.get("/api/v1/core/workspaces").json() == []
+    assert client.get("/api/v1/hello/greetings").json()["code"] == "core.no_workspace"
+    # A folder that does not work is refused, and the app still asks.
+    (tmp_path / "used").mkdir()
+    (tmp_path / "used" / "letter.txt").write_text("mine")
+    used = {"name": "Claims", "folder": str(tmp_path / "used")}
+    assert client.post("/api/v1/core/workspaces", json=used).status_code >= 400
+    status = client.get("/api/v1/core/status").json()
+    assert status["workspace_problem"]["code"] == "core.no_workspace"
+    made = client.post("/api/v1/core/workspaces", json={"name": "Claims"})
+    assert made.status_code == 201
+    status = client.get("/api/v1/core/status").json()
+    assert (status["workspace"]["name"], status["workspace_problem"]) == ("Claims", None)
+    stop(client)
+    # The next start opens it without a question.
+    client = start(replace(settings, first_workspace="ask"))
+    assert client.get("/api/v1/core/status").json()["workspace"]["name"] == "Claims"
 
 
 def test_an_open_workspace_can_be_moved(client: TestClient, tmp_path: Path) -> None:

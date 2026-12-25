@@ -26,6 +26,7 @@ uv run nx dev      # start the app. `--web` shows it in a browser instead of a w
 uv run nx check    # lint, types, rules and tests of what you changed. `--all` checks everything
 uv run nx test     # tests only. Name modules to run just theirs
 uv run nx e2e      # start the app and test its screens
+uv run nx e2e projects.browser --enable datasets   # only these screen tests, with a hidden module
 ```
 
 To build a module, read [docs/adding-a-module.md](docs/adding-a-module.md) and copy `hello`. When two people change a lockfile at the same moment, see [E01.1](docs/decisions/E01.1.md#two-people-change-a-lockfile-at-the-same-moment).

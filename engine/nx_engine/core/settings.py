@@ -35,9 +35,17 @@ class Settings:
     """A PostgreSQL database instead of the SQLite file, for the team server (R2) and for tests."""
     enable_modules: frozenset[str] = frozenset()
     disable_modules: frozenset[str] = frozenset()
+    first_workspace: Literal["make", "ask"] = "make"
+    """What to do when there is no workspace yet: make one, or let the app ask the user for its name and folder."""
 
     @classmethod
-    def from_env(cls, *, data_dir: Path | None = None, token: str | None = None) -> Settings:
+    def from_env(
+        cls,
+        *,
+        data_dir: Path | None = None,
+        token: str | None = None,
+        first_workspace: Literal["make", "ask"] = "make",
+    ) -> Settings:
         """Read the development settings from the environment."""
         env_dir = os.environ.get("NX_DATA_DIR")
         return cls(
@@ -46,4 +54,5 @@ class Settings:
             allow_fakes=os.environ.get("NX_ALLOW_FAKES") == "1",
             enable_modules=_names(os.environ.get("NX_ENABLE_MODULES")),
             disable_modules=_names(os.environ.get("NX_DISABLE_MODULES")),
+            first_workspace=first_workspace,
         )

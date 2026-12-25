@@ -53,7 +53,20 @@ def main(argv: list[str] | None = None) -> int:
 
     e2e = commands.add_parser("e2e", help="start the app and test its screens")
     e2e.add_argument(
+        "tests",
+        nargs="*",
+        metavar="test",
+        help="run only these files of apps/desktop/e2e, for example `projects.browser`",
+    )
+    e2e.add_argument(
         "--window", action="store_true", help="fail when the desktop window is missing"
+    )
+    e2e.add_argument(
+        "--enable",
+        action="append",
+        default=[],
+        metavar="MODULE",
+        help="start a hidden module as well",
     )
     commands.add_parser("client", help="build the TypeScript client from the engine's API")
 
@@ -110,7 +123,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "e2e":
         from .dev import e2e
 
-        return e2e(need_window=args.window)
+        return e2e(args.tests, need_window=args.window, enable=args.enable)
     if args.command == "client":
         from .client import build_client
 

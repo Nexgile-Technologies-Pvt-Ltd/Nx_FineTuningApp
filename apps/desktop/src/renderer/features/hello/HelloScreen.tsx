@@ -29,7 +29,7 @@ export function HelloScreen() {
     try {
       await unwrap(engine.POST('/api/v1/hello/greetings', { body: { name } }));
       setName('');
-      if (greetings.status !== 'loading') greetings.reload();
+      greetings.reload();
     } catch (error) {
       setProblem(toProblem(error));
     }

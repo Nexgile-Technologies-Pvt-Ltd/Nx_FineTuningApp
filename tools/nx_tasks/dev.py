@@ -117,8 +117,11 @@ def dev(*, web: bool, enable: Sequence[str], disable: Sequence[str]) -> int:
         return screens.returncode
 
 
-def e2e(*, need_window: bool = False) -> int:
-    """Test the screens: in the desktop window when it is installed, otherwise in a browser."""
+def e2e(tests: Sequence[str] = (), *, need_window: bool = False, enable: Sequence[str] = ()) -> int:
+    """Test the screens: in the desktop window when it is installed, otherwise in a browser.
+
+    With `tests`, only these files of `apps/desktop/e2e` run.
+    """
     build_client()
     window = electron_ready()
     if need_window and not window:
@@ -134,7 +137,7 @@ def e2e(*, need_window: bool = False) -> int:
             raise TaskError(f"The app could not be built:\n{built.stdout}")
     with (
         tempfile.TemporaryDirectory(prefix="nx e2e é ", ignore_cleanup_errors=True) as folder,
-        running_engine(Path(folder)) as engine,
+        running_engine(Path(folder), enable=enable) as engine,
     ):
         env = {
             **engine.env,
@@ -142,8 +145,8 @@ def e2e(*, need_window: bool = False) -> int:
             "NX_E2E_WINDOW": "1" if window else "0",
         }
         env["NX_CHROMIUM"] = browser
-        suites = [start([*pnpm(), "--dir", DESKTOP, "run", "e2e"], env=env)]
-        if window:
+        suites = [start([*pnpm(), "--dir", DESKTOP, "exec", "playwright", "test", *tests], env=env)]
+        if window and not tests:
             # The tests of the desktop app itself bring a made-up engine, so they must not see this one.
             shell = ["exec", "playwright", "test", "-c", "src/main/e2e"]
             suites.append(start([*pnpm(), "--dir", DESKTOP, *shell]))

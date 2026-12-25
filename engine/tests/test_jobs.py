@@ -285,8 +285,10 @@ def test_a_failed_job_starts_again(running: ModuleType) -> None:
 
 
 def test_after_a_killed_engine_jobs_go_on_or_say_why_not(
-    samples: ModuleType, settings: Settings
+    samples: ModuleType, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Both engines need the key of the workspace, so they share a secret store.
+    monkeypatch.setenv("NX_TEST_SECRET_STORE", f"file:{tmp_path / 'secrets.json'}")
     if settings.database_url:
         pytest.skip("not run on PostgreSQL: the engine of this test makes its own SQLite file")
     engine = subprocess.Popen(

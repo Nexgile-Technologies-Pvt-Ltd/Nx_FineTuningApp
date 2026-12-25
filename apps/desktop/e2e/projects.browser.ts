@@ -61,11 +61,19 @@ test('a project and its model lines from the first step to deletion', async ({ p
   for (const part of ['Data', 'Runs', 'Versions', 'Tests', 'Policy', 'Endpoint']) {
     await expect(main.getByRole('heading', { level: 2, name: part, exact: true })).toBeVisible();
   }
-  // Each part leads to its own screen, for this line only.
-  const id = page.url().match(/lines\/([^?]+)/)?.[1];
-  await main.getByRole('link', { name: 'Open the datasets' }).click();
-  await expect(page).toHaveURL(new RegExp(`/datasets\\?project=.+&line=${id}$`));
-  await page.goBack();
+  // Each part leads to its own screen, for this line only. A part that is switched off has no link.
+  const status = await (await page.request.get('/api/v1/core/status')).json();
+  const isOn = (name: string) =>
+    status.modules.some((it: Record<string, string>) => it.name === name && it.source === 'real');
+  const datasets = main.getByRole('link', { name: 'Open the datasets' });
+  if (isOn('datasets')) {
+    const id = page.url().match(/lines\/([^?]+)/)?.[1];
+    await datasets.click();
+    await expect(page).toHaveURL(new RegExp(`/datasets\\?project=.+&line=${id}$`));
+    await page.goBack();
+  } else {
+    await expect(datasets).toHaveCount(0);
+  }
   await expectAccessible(page);
 
   // The same name again is refused, and the form offers another one.
