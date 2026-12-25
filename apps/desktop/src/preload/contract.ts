@@ -90,7 +90,8 @@ export const ALLOWED_REQUEST_HEADERS = [
  * is a random name for it that only the main process can turn into a path.
  *
  * Where the engine needs the path of a chosen file or folder in the JSON of a request,
- * write `{ $handle: id }` there. The main process puts the path in its place, and answers
+ * write `{ $handle: id }` there, or `{ $handle: id, child: 'Name' }` for a folder inside a
+ * chosen folder. The main process puts the path in its place, and answers
  * with the problem `unknown_file` when it does not know the handle.
  */
 export interface FileHandle {

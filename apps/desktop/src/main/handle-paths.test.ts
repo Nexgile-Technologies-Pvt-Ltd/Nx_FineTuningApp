@@ -6,7 +6,7 @@ import path from 'node:path';
 import { beforeEach, expect, test } from 'vitest';
 
 import { FileHandles } from './file-handles';
-import { putPaths, putPathsInText, UnknownHandle } from './handle-paths';
+import { folderName, putPaths, putPathsInText, UnknownHandle } from './handle-paths';
 
 let folder: string;
 let files: FileHandles;
@@ -51,4 +51,29 @@ test('a value that contains itself is an error and not an endless loop', () => {
   const value: Record<string, unknown> = {};
   value['self'] = value;
   expect(() => putPaths(value, files)).toThrow(RangeError);
+});
+
+test('names a new folder inside a chosen folder, and never one outside of it', async () => {
+  const chosen = await files.add(folder);
+  const inside = (child: string) => putPaths({ $handle: chosen!.id, child }, files);
+  expect(inside('Claims 2026')).toBe(path.join(folder, 'Claims 2026'));
+  for (const child of ['../../etc', '..', '/etc', 'C:\\Windows', '', '.']) {
+    expect(path.dirname(inside(child) as string)).toBe(folder);
+  }
+  expect(() => putPaths({ $handle: 'made-up', child: 'x' }, files)).toThrow(UnknownHandle);
+  const file = await files.add(path.join(folder, 'new.zip'), 'save');
+  expect(() => putPaths({ $handle: file!.id, child: 'x' }, files)).toThrow(UnknownHandle);
+});
+
+test.each([
+  ['Claims: Q3/Q4?', 'Claims Q3 Q4'],
+  ['Übersicht 契約', 'Übersicht 契約'],
+  ['...', 'Workspace'],
+  ['nul', 'Workspace nul'],
+  ['COM1.old', 'Workspace COM1.old'],
+  ['console', 'console'],
+  ['ends with a dot. ', 'ends with a dot'],
+  ['a\nb', 'a b'],
+])('makes a folder name that each system accepts from %j', (text, expected) => {
+  expect(folderName(text)).toBe(expected);
 });

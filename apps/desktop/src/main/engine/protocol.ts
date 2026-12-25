@@ -2,7 +2,9 @@
  * What the app and the engine say to each other over standard input and output.
  *
  * App to engine, one JSON object a line:
- *   {"protocol": 1, "token": "..."}   first line, before the engine opens a port
+ *   {"protocol": 1, "token": "...", "first_workspace": "ask"}
+ *                                     first line, before the engine opens a port. "ask": when there
+ *                                     is no workspace yet, the user chooses its name and folder
  *   {"command": "shutdown"}           finish writes, then exit with code 0
  *   (end of input)                    the app is gone, so do the same clean stop
  *
@@ -21,7 +23,7 @@ export type EngineMessage =
   | { event: 'failed'; problem: Problem };
 
 export const helloLine = (token: string): string =>
-  `${JSON.stringify({ protocol: PROTOCOL, token })}\n`;
+  `${JSON.stringify({ protocol: PROTOCOL, token, first_workspace: 'ask' })}\n`;
 export const shutdownLine = `${JSON.stringify({ command: 'shutdown' })}\n`;
 
 /** Null for a line that is not a message, such as a stray `print` of a library. */

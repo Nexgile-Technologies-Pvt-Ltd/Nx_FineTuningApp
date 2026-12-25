@@ -2,11 +2,15 @@
  * Puts the path of a chosen file or folder into a request to the engine.
  *
  * A screen writes `{ "$handle": "<id>" }` where the engine expects a path. The main process
- * puts the path there, so the window never learns it.
+ * puts the path there, so the window never learns it. With `"child": "<name>"` beside it, the
+ * path is that of a folder with this name inside the chosen folder. It does not have to exist.
  */
+import path from 'node:path';
+
 import type { FileHandles } from './file-handles';
 
 const KEY = '$handle';
+const CHILD = 'child';
 const MAX_DEPTH = 100;
 
 export class UnknownHandle extends Error {}
@@ -16,11 +20,16 @@ export function putPaths(value: unknown, files: FileHandles, depth = 0): unknown
   if (depth > MAX_DEPTH) throw new RangeError('The request is nested too deeply.');
   if (Array.isArray(value)) return value.map((item) => putPaths(item, files, depth + 1));
   const entries = Object.entries(value);
-  const [first] = entries;
-  if (entries.length === 1 && first?.[0] === KEY && typeof first[1] === 'string') {
-    const found = files.resolve(first[1], 'folder') ?? files.resolve(first[1], 'file');
+  const { [KEY]: id, [CHILD]: child } = value as Record<string, unknown>;
+  if (typeof id === 'string' && entries.length === 1) {
+    const found = files.resolve(id, 'folder') ?? files.resolve(id, 'file');
     if (found === null) throw new UnknownHandle();
     return found;
+  }
+  if (typeof id === 'string' && typeof child === 'string' && entries.length === 2) {
+    const found = files.resolve(id, 'folder');
+    if (found === null) throw new UnknownHandle();
+    return path.join(found, folderName(child));
   }
   return Object.fromEntries(entries.map(([key, item]) => [key, putPaths(item, files, depth + 1)]));
 }
@@ -35,4 +44,18 @@ export function putPathsInText(text: string, files: FileHandles): string {
     return text; // The engine says what is wrong with it.
   }
   return JSON.stringify(putPaths(value, files));
+}
+
+/** Turns any text into the name of one folder that Windows, macOS and Linux accept. */
+export function folderName(text: string): string {
+  const name = [...text.normalize('NFC')]
+    .map((char) => (char < ' ' || '<>:"/\\|?*\u007f'.includes(char) ? ' ' : char))
+    .join('')
+    .replace(/\s+/g, ' ')
+    .slice(0, 60)
+    // Windows drops dots and spaces at the end. A dot at the start hides a folder on the other systems.
+    .replace(/^[. ]+|[. ]+$/g, '');
+  // https://learn.microsoft.com/windows/win32/fileio/naming-a-file#naming-conventions
+  const reserved = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name);
+  return name === '' || reserved ? `Workspace ${name}`.trim() : name;
 }

@@ -45,7 +45,7 @@ describe('messages of the engine', () => {
   });
 
   it('start with one line that holds the token', () => {
-    expect(helloLine('abc')).toBe('{"protocol":1,"token":"abc"}\n');
+    expect(helloLine('abc')).toBe('{"protocol":1,"token":"abc","first_workspace":"ask"}\n');
   });
 });
 
