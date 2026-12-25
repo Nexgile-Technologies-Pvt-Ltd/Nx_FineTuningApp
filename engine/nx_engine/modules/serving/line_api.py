@@ -125,7 +125,7 @@ class LineChange(ContractModel):
     reason: str | None = Field(None, max_length=300)
 
 
-@router.get("/lines")
+@router.get("/lines", openapi_extra={"x-right": "look"})
 def list_live_lines(project_id: Id | None = None) -> LiveLineList:
     """List the model lines with the version that answers their real users."""
     projects = registry.get(Projects)
@@ -140,7 +140,7 @@ def list_live_lines(project_id: Id | None = None) -> LiveLineList:
     )
 
 
-@router.get("/lines/{line_id}")
+@router.get("/lines/{line_id}", openapi_extra={"x-right": "look"})
 def get_live_line(line_id: Id) -> LiveLineDetail:
     """Return one model line with the versions that it can switch to, and its last switches."""
     name_of = _names()
@@ -160,7 +160,7 @@ def get_live_line(line_id: Id) -> LiveLineDetail:
 @router.post(
     "/lines/{line_id}/switch",
     status_code=202,
-    openapi_extra={"x-audit": ["serving.switched", "serving.rolled_back"]},
+    openapi_extra={"x-right": "approve", "x-audit": ["serving.switched", "serving.rolled_back"]},
 )
 def switch_version(line_id: Id, body: NewSwitch) -> VersionSwitch:
     """Move a line to another version. The new one starts beside the old one, and gets the
@@ -174,7 +174,7 @@ def switch_version(line_id: Id, body: NewSwitch) -> VersionSwitch:
 @router.post(
     "/lines/{line_id}/rollback",
     status_code=202,
-    openapi_extra={"x-audit": ["serving.rolled_back"]},
+    openapi_extra={"x-right": "approve", "x-audit": ["serving.rolled_back"]},
 )
 def roll_back(line_id: Id, body: LineChange) -> VersionSwitch:
     """Go back to the version before this one."""
@@ -184,14 +184,14 @@ def roll_back(line_id: Id, body: LineChange) -> VersionSwitch:
 @router.post(
     "/lines/{line_id}/take-down",
     status_code=204,
-    openapi_extra={"x-audit": ["serving.line_taken_down"]},
+    openapi_extra={"x-right": "approve", "x-audit": ["serving.line_taken_down"]},
 )
 def take_down(line_id: Id, body: LineChange) -> None:
     """Answer the real users of a line no longer, and free the memory."""
     service().take_down(line_id, reason=body.reason)
 
 
-@router.get("/switches/{switch_id}")
+@router.get("/switches/{switch_id}", openapi_extra={"x-right": "look"})
 def get_switch(switch_id: Id) -> VersionSwitch:
     """Return one switch. Ask again until it has ended."""
     return VersionSwitch.of(service().get_switch(switch_id), _names())

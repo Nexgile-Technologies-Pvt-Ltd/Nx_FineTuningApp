@@ -25,8 +25,8 @@ def check(client: Callable[[], httpx.Client], endpoint: Endpoint) -> None:
         "temperature": 0,
         "logprobs": True,
     }
-    # llm: a question to our own server, before the version is live. Nobody reads the answer.
-    url = f"{endpoint.base_url}/chat/completions"
+    # A question to our own server, before the version is live. Nobody reads the answer.
+    url = f"{endpoint.base_url}/chat/completions"  # llm: a check of the server, not of the model
     headers = {"Authorization": f"Bearer {endpoint.api_key}"}
     try:
         with client() as http:
