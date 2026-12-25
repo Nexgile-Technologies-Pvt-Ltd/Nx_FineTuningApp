@@ -1947,5 +1947,7 @@ it('says in the plan that the add-on pack for training is missing, before anythi
   expect(await screen.findByText('The add-on pack for training is not installed')).toBeTruthy();
   expect(screen.getByText('The add-on pack “Sample: trainer” is not installed.')).toBeTruthy();
   expect(screen.getByText('Open Compute, choose Add-on packs and install it.')).toBeTruthy();
-  expect(screen.getByText('No candidate can start. The plan says what is in the way.')).toBeTruthy();
+  expect(
+    screen.getByText('No candidate can start. The plan says what is in the way.'),
+  ).toBeTruthy();
 });
