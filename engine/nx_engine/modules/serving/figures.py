@@ -233,6 +233,12 @@ class Figures:
         with self._read_session() as session:
             return list(session.scalars(query))
 
+    def all_versions(self, line_id: str) -> list[str]:
+        """Every version that has answered real users of this line, as far as it is known."""
+        query = sa.select(ServedRow.version_id).where(ServedRow.line_id == line_id).distinct()
+        with self._read_session() as session:
+            return list(session.scalars(query))
+
     def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
         self.write()
         seconds = max((until - since).total_seconds(), 1e-9)
@@ -257,8 +263,8 @@ class Figures:
             requests=sum(use.requests for use in by_agent.values()),
             errors=sum(use.errors for use in by_agent.values()),
             cancelled=sum(use.cancelled for use in by_agent.values()),
-            first_token=_percentiles(first),
-            total=_percentiles(total),
+            first_token=percentiles(first),
+            total=percentiles(total),
             output_tokens_per_second=None if written is None else written / seconds,
             requests_per_minute=sum(use.requests for use in by_agent.values()) * 60 / seconds,
             gpu_use_percent=gpu_use,
@@ -322,7 +328,7 @@ def _gpu_use(session: Session, version_id: str, since: datetime, until: datetime
     return float(percent) / float(looks) if looks else None
 
 
-def _percentiles(values: Iterable[float]) -> Percentiles | None:
+def percentiles(values: Iterable[float]) -> Percentiles | None:
     """By nearest rank: a value that was really measured, and never one in between."""
     ordered = sorted(values)
     if not ordered:

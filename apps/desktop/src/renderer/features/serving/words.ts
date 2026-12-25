@@ -16,6 +16,7 @@ export const PURPOSES: Record<Server['purpose'], string> = {
   test_chat: 'Test chat',
   evaluation: 'Evaluation',
   production: 'Answers real users',
+  guardrail: 'Checks texts for the guardrails',
 };
 
 export const ENGINES: Record<Server['engine'], string> = {

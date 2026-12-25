@@ -31,6 +31,7 @@ from nx_engine.modules.serving.controller import Controller
 from nx_engine.modules.serving.conversion import Converter
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher, ServerEngine
+from nx_engine.modules.serving.guard.keeper import Watch
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.service import SavedProcesses
 from nx_engine.modules.serving.sources import Sources
@@ -134,7 +135,11 @@ class World:
                 self.open_file,
                 self.folder / "served",
             ),
-            Door(lambda: httpx.AsyncClient(trust_env=False), hold_seconds=20),
+            Door(
+                lambda: httpx.AsyncClient(trust_env=False),
+                hold_seconds=20,
+                watch=lambda *request: self.watch(*request),
+            ),
             lambda: self.compute,
             utc_now,
             idle=timedelta(seconds=idle),
@@ -143,6 +148,10 @@ class World:
         self.http = httpx.Client(trust_env=False, timeout=20)
         self.patience = timedelta(seconds=20)
         self.add_base("the base")
+
+    def watch(self, line_id: str, version_id: str, request_id: str | None) -> Watch | None:
+        """The guardrails of a live version. There are none here."""
+        return None
 
     # --- what is there ---
 

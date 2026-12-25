@@ -39,6 +39,7 @@ _PURPOSES = {
     Purpose.PRODUCTION: LoadPurpose.PRODUCTION,
     Purpose.EVALUATION: LoadPurpose.EVALUATION,
     Purpose.TEST_CHAT: LoadPurpose.CHAT,
+    Purpose.GUARDRAIL: LoadPurpose.EVALUATION,
 }
 _SMALL_FILE_BYTES = 64 * 1024 * 1024
 

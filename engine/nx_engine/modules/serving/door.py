@@ -20,7 +20,14 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Generator, MutableMapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Generator,
+    MutableMapping,
+)
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -28,6 +35,8 @@ from typing import Any, Protocol
 import httpx
 import uvicorn
 
+from nx_engine.modules.serving.guard.check import StoppedError
+from nx_engine.modules.serving.guard.questions import NotTextError, refusal
 from nx_engine.modules.serving.turns import Turns
 
 log = logging.getLogger(__name__)
@@ -64,6 +73,22 @@ class Prepare(Protocol):
         ...
 
 
+class Watch(Protocol):
+    """The guardrails of one request, see `guard/keeper.py`."""
+
+    async def question(self, body: dict[str, Any]) -> None:
+        """Can change `body`. Raises StoppedError."""
+        ...
+
+    async def whole(self, data: bytes) -> bytes: ...
+    def stream(self, pieces: AsyncIterator[bytes]) -> AsyncGenerator[bytes]: ...
+    def end(self) -> None: ...
+
+
+type FindWatch = Callable[[str, str, str | None], Watch | None]
+"""For a line, a version and the ID of a request. None when the line has no guardrails."""
+
+
 class Upstream:
     """A running model server, as the door sees it."""
 
@@ -88,9 +113,15 @@ class Entrance:
     id: str
     model_name: str
     key: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
+    own_key: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
+    """For the question that the app itself asks before a version goes live. The guardrails do
+    not count for it. Nobody outside of this module gets it."""
     upstream: Upstream | None = None
     """None while its server starts or is replaced. Requests wait then."""
     adapter: str | None = None
+    live: tuple[str, str] | None = None
+    """The line and the version, when it answers real users. Then the guardrails of the line
+    count."""
     closed_because: str | None = None
     last_used: float = field(default_factory=time.monotonic)
     open_requests: int = 0
@@ -123,8 +154,10 @@ class Door:
         client: Callable[[], httpx.AsyncClient],
         *,
         hold_seconds: float = HOLD_SECONDS,
+        watch: FindWatch = lambda *_: None,
     ) -> None:
         self._make_client = client
+        self._watch = watch
         self._hold_seconds = hold_seconds
         self._entrances: dict[str, Entrance] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -234,7 +267,7 @@ class Door:
 
     async def _handle(self, scope: Message, receive: Receive, answer: _Answer) -> None:
         headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope["headers"]}
-        entrance, operation = self._find(scope["path"], headers)
+        entrance, operation, is_own = self._find(scope["path"], headers)
         entrance.last_used = time.monotonic()
         if operation == MODELS:
             if scope["method"] != "GET":
@@ -251,14 +284,44 @@ class Door:
         if scope["method"] != "POST":
             raise Refusal(405, "method", "Use POST for this request.")
         body = _parse(await _read(receive, headers))
+        watch = None
+        if entrance.live and operation != COUNT and not is_own:
+            watch = self._watch(*entrance.live, headers.get("x-request-id"))
         entrance.open_requests += 1
         try:
-            await _until_caller_leaves(receive, self._forward(entrance, operation, body, answer))
+            await _until_caller_leaves(
+                receive, self._check_and_forward(entrance, operation, body, answer, watch)
+            )
         finally:
             entrance.open_requests -= 1
             entrance.last_used = time.monotonic()
+            if watch:
+                watch.end()
 
-    def _find(self, path: str, headers: dict[str, str]) -> tuple[Entrance, str]:
+    async def _check_and_forward(
+        self,
+        entrance: Entrance,
+        operation: str,
+        body: dict[str, Any],
+        answer: _Answer,
+        watch: Watch | None,
+    ) -> None:
+        if watch:
+            try:
+                await watch.question(body)
+            except NotTextError:
+                raise Refusal(
+                    400,
+                    "guardrail_text_only",
+                    "This model has guardrails, so send text, not tokens.",
+                ) from None
+            except StoppedError as stopped:
+                # Not a 5xx: then the gateway would ask the next model, which has no guardrails.
+                await answer.whole(400, refusal(stopped), {})
+                return
+        await self._forward(entrance, operation, body, answer, watch)
+
+    def _find(self, path: str, headers: dict[str, str]) -> tuple[Entrance, str, bool]:
         # A web page can point its own name at 127.0.0.1. It still sends that name here.
         if headers.get("host") != f"{HOST}:{self.port}":
             raise Refusal(403, "host", "This address answers only to programs on this computer.")
@@ -268,12 +331,20 @@ class Door:
         given = headers.get("authorization", "").removeprefix("Bearer ").encode()
         # The same answer for a wrong key and for an endpoint that is not there.
         expected = entrance.key if entrance else secrets.token_urlsafe(32)
-        if not secrets.compare_digest(given, expected.encode()) or entrance is None:
+        own = entrance.own_key if entrance else secrets.token_urlsafe(32)
+        is_own = secrets.compare_digest(given, own.encode())
+        is_right = secrets.compare_digest(given, expected.encode())
+        if not (is_right or is_own) or entrance is None:
             raise Refusal(401, "key", "The key for this model server is missing or wrong.")
-        return entrance, operation
+        return entrance, operation, is_own
 
     async def _forward(
-        self, entrance: Entrance, operation: str, body: dict[str, Any], answer: _Answer
+        self,
+        entrance: Entrance,
+        operation: str,
+        body: dict[str, Any],
+        answer: _Answer,
+        watch: Watch | None,
     ) -> None:
         until = time.monotonic() + self._hold_seconds
         while True:
@@ -285,7 +356,7 @@ class Door:
                 if entrance.upstream is not upstream and entrance.upstream is not None:
                     continue  # It was replaced while this request waited for its turn.
                 try:
-                    await self._ask(upstream, adapter, entrance, operation, body, answer)
+                    await self._ask(upstream, adapter, entrance, operation, body, answer, watch)
                     return
                 except httpx.ConnectError:
                     # The server is gone, and has not seen this request. Its successor gets it.
@@ -318,6 +389,7 @@ class Door:
         operation: str,
         body: dict[str, Any],
         answer: _Answer,
+        watch: Watch | None,
     ) -> None:
         assert self._client is not None
         prepared = upstream.prepare({**body, "model": entrance.model_name}, adapter)
@@ -334,8 +406,14 @@ class Door:
             timeout=TIMEOUT,
         ) as reply:
             headers = {k: v for k, v in reply.headers.items() if k in _PASSED_ON}
+            pieces = reply.aiter_raw()
+            if watch and reply.status_code == 200:
+                if not headers.get("content-type", "").startswith("text/event-stream"):
+                    await answer.whole(200, await watch.whole(await reply.aread()), headers)
+                    return
+                pieces = watch.stream(pieces)
             await answer.start(reply.status_code, headers)
-            async for chunk in reply.aiter_raw():
+            async for chunk in pieces:
                 await answer.write(chunk)
             await answer.end()
 

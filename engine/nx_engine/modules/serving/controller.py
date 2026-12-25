@@ -15,7 +15,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from nx_engine.contracts.compute import Compute, ComputeError, Gpu
@@ -62,6 +62,8 @@ KEPT = 200
 """Stopped endpoints that `get` still knows."""
 
 _OPEN = (EndpointState.STARTING, EndpointState.READY)
+_FOR_USERS = (Purpose.PRODUCTION, Purpose.GUARDRAIL)
+"""Without the small model of the guardrails, the live one could not answer either."""
 
 
 @dataclass(slots=True, eq=False)
@@ -113,6 +115,12 @@ class _Group:
     def bytes(self) -> int:
         adapters = {m.adapter: m.source.adapter_bytes for m in self.members}
         return self.plan.bytes + sum(adapters.values())
+
+
+def _live(source: Source, purpose: Purpose) -> tuple[str, str] | None:
+    if purpose is not Purpose.PRODUCTION or not source.line_id or not source.ref.version_id:
+        return None
+    return source.line_id, source.ref.version_id
 
 
 type ChooseEngine = Callable[[sizes.Plan, Gpu | None], ServerEngine]
@@ -171,7 +179,9 @@ class Controller:
                 member = _Member(
                     source=source,
                     purpose=purpose,
-                    entrance=Entrance(id=new_id(), model_name=source.name),
+                    entrance=Entrance(
+                        id=new_id(), model_name=source.name, live=_live(source, purpose)
+                    ),
                     engine=engine.engine,
                     created_at=self._clock(),
                 )
@@ -224,6 +234,11 @@ class Controller:
         """Answers that are being written, or wait for their turn."""
         with self._changed:
             return self._find(endpoint_id).entrance.open_requests
+
+    def for_own_question(self, endpoint: Endpoint) -> Endpoint:
+        """The same endpoint with the key for a question that no guardrail reads."""
+        with self._changed:
+            return replace(endpoint, api_key=self._find(endpoint.id).entrance.own_key)
 
     def memory_of(self, endpoint_id: str) -> int:
         """What its server uses. Others can share it."""
@@ -323,7 +338,7 @@ class Controller:
         if size <= free:
             return
         if group:
-            if any(m.purpose is Purpose.PRODUCTION for m in group.members):
+            if any(m.purpose in _FOR_USERS for m in group.members):
                 raise NotEnoughMemoryError(
                     f"One more adapter needs {sizes.text(size)} of free memory for a moment, "
                     f"and {sizes.text(free)} is free. The model that answers real users keeps "
@@ -472,7 +487,7 @@ class Controller:
             on_gpu=group.plan.on_gpu,
         )
         if old and not self._has_room_beside(group):
-            if any(m.purpose is Purpose.PRODUCTION for m in proven):
+            if any(m.purpose in _FOR_USERS for m in proven):
                 text = "There is not enough memory for a second model server beside the one "
                 text += "that answers real users. That one keeps running."
                 with self._changed:
@@ -627,7 +642,7 @@ class Controller:
         for member in list(group.members):
             entrance = member.entrance
             if (
-                member.purpose is not Purpose.PRODUCTION
+                member.purpose not in _FOR_USERS
                 and member.state is EndpointState.READY
                 and not entrance.open_requests
                 and now - entrance.last_used > self._idle.total_seconds()

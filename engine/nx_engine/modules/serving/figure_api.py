@@ -61,6 +61,12 @@ class VersionFigures(ContractModel):
         None, description="Until the first word. Only for answers that come word by word."
     )
     total: Speed | None = Field(None, description="Until the end of the answer.")
+    guardrails_first: Speed | None = Field(
+        None, description="The part of `first_token` that the guardrails added."
+    )
+    guardrails_total: Speed | None = Field(
+        None, description="The part of `total` that the guardrails added."
+    )
     requests_per_minute: float
     output_tokens_per_second: float | None = Field(
         None, description="All tokens that were written, over the whole period."
@@ -81,6 +87,8 @@ class VersionFigures(ContractModel):
             cancelled=stats.cancelled,
             first_token=Speed.of(stats.first_token),
             total=Speed.of(stats.total),
+            guardrails_first=Speed.of(stats.guardrails_first),
+            guardrails_total=Speed.of(stats.guardrails_total),
             requests_per_minute=stats.requests_per_minute,
             output_tokens_per_second=stats.output_tokens_per_second,
             gpu_use_percent=stats.gpu_use_percent,
@@ -131,7 +139,7 @@ def get_line_figures(
         until=until,
         versions=[
             VersionFigures.of(
-                figures.stats(version_id, since, until),
+                service().stats(version_id, since, until),
                 is_live=version_id == live,
                 name_of=name_of,
                 agent_of=agent_of,

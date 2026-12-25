@@ -36,6 +36,9 @@ from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving import health
 from nx_engine.modules.serving.figures import Figures
+from nx_engine.modules.serving.guard.keeper import Keeper, Watch
+from nx_engine.modules.serving.guard.rules import GuardRule
+from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.models import LineRow, SwitchRow
 from nx_engine.modules.serving.service import ServingService
@@ -87,7 +90,9 @@ class Town(World):
                 projects=lambda: self.projects,
                 security=lambda: self.security,
                 publish=lambda topic, data: self.told.append(f"{topic} {data['line_id']}"),
-                check=lambda e: self.check(lambda: httpx.Client(trust_env=False), e),
+                check=lambda e: self.check(
+                    lambda: httpx.Client(trust_env=False), self.controller.for_own_question(e)
+                ),
                 clock=self.now,
                 look_every=0.02,
             )
@@ -99,9 +104,42 @@ class Town(World):
             gpu_use=self.compute.gpu_use,
             clock=self.now,
         )
+
+        def guardrails(servers: ServingService) -> Keeper:
+            saved = SavedGuardrails(
+                self.database.session,
+                self.database.read_session,
+                projects=lambda: self.projects,
+                security=lambda: self.security,
+                clock=self.now,
+            )
+            tenth = timedelta(seconds=0.1)
+            return Keeper(
+                saved,
+                self.small_model,
+                servers,
+                self.now,
+                write_every=0.05,
+                look_every=tenth,
+                linger=tenth,
+            )
+
         return ServingService(
-            self.controller, lambda: None, self.processes, lambda: self.security, lines, figures
+            self.controller,
+            lambda: None,
+            self.processes,
+            lambda: self.security,
+            lines,
+            figures,
+            guardrails,
         )
+
+    def watch(self, line_id: str, version_id: str, request_id: str | None) -> Watch | None:
+        return self.serving.guardrails.watch(line_id, version_id, request_id)
+
+    async def small_model(self, rule: GuardRule, line_id: str, text: str) -> bool:
+        """Instead of a real one: it says yes to a text about explosives."""
+        return "explosive" in text
 
     def now(self) -> datetime:
         return utc_now() + self.later

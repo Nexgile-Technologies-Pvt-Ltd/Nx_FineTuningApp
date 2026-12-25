@@ -36,6 +36,9 @@ class Purpose(StrEnum):
     EVALUATION = "evaluation"
     PRODUCTION = "production"
     """Only for versions that have passed the gate (EVL-8)."""
+    GUARDRAIL = "guardrail"
+    """A small base model that checks questions and answers of live versions (SRV-7).
+    `serving` starts and stops it by itself."""
 
 
 class Engine(StrEnum):
@@ -236,7 +239,7 @@ class Endpoint:
     @property
     def is_test(self) -> bool:
         """The screen and copied text must say "test, not released"."""
-        return self.purpose is not Purpose.PRODUCTION
+        return self.purpose not in (Purpose.PRODUCTION, Purpose.GUARDRAIL)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -330,6 +333,11 @@ class ServingStats:
     that GPU. None means "not available"."""
     agents: Sequence[AgentUse] = ()
     """The one with the most requests first."""
+    guardrails_first: Percentiles | None = None
+    """The time that the guardrails of the line added to `first_token`, and the part of it that
+    is not the model's. None when no complete answer was checked."""
+    guardrails_total: Percentiles | None = None
+    """The same for `total`."""
 
 
 @runtime_checkable

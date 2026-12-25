@@ -89,6 +89,9 @@ class Servers(Protocol):
     def end(self, endpoint_id: str, reason: str, *, patience: float = ...) -> Endpoint: ...
     def open_requests(self, endpoint_id: str) -> int: ...
     def memory_of(self, endpoint_id: str) -> int: ...
+    def wait_for_guardrails(self, line_id: str) -> None:
+        """Raises StartFailedError when no answer could get through."""
+        ...
 
 
 @dataclass(slots=True)
@@ -499,6 +502,8 @@ class Lines:
                 # A version that was live until now needs no question.
                 self._note(job, SwitchState.CHECKING)
                 self._check(endpoint)
+                if not job.is_rollback:
+                    self._servers.wait_for_guardrails(job.line_id)
             self._move(job, endpoint)
         except _NeedsConsent as consent:
             self._end_switch(job, SwitchState.NEEDS_CONSENT, ServingError(consent.reason))

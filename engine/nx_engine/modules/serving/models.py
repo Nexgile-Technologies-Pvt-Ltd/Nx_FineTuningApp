@@ -114,6 +114,56 @@ class RequestRow(Base):
     outcome: Mapped[str]
 
 
+class GuardrailsRow(Base):
+    """What a user has set for one model line."""
+
+    __tablename__ = "serving_guardrails"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    settings: Mapped[str]
+    """JSON, see `guard/rules.py`."""
+    revision: Mapped[int]
+    changed_at: Mapped[datetime]
+    changed_by: Mapped[str]
+
+
+class GuardHitRow(Base):
+    """What one rule did in one request. It never holds the text."""
+
+    __tablename__ = "serving_guard_hits"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str]
+    request_id: Mapped[str | None]
+    """The ID of the request in the log of the router."""
+    rule_id: Mapped[str]
+    rule_name: Mapped[str]
+    """Its name at that time."""
+    direction: Mapped[str]
+    action: Mapped[str]
+    count: Mapped[int]
+    is_test: Mapped[bool]
+    """Nothing was done. It only shows what would have happened."""
+    failed: Mapped[bool]
+    """The check itself did not work."""
+
+
+class GuardTimeRow(Base):
+    """The time that the guardrails added to one complete answer."""
+
+    __tablename__ = "serving_guard_times"
+    __table_args__ = ({"sqlite_with_rowid": False, "info": OF_VERSION},)
+
+    version_id: Mapped[str] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(primary_key=True)
+    first_ms: Mapped[float | None]
+    total_ms: Mapped[float]
+
+
 class GpuUseRow(Base):
     """How busy the GPU of a live version was in one minute, as sums, so that the average of
     any period is right."""

@@ -103,10 +103,10 @@ def main() -> int:
             end = json.dumps(
                 {"choices": [{"delta": {}, "finish_reason": "length" if is_cut else "stop"}]}
             )
-            pieces = [
-                json.dumps({"choices": [{"delta": {"content": f"{word} "}}]})
-                for word in words[:longest]
-            ]
+            bits = [f"{word} " for word in words[:longest]]
+            if text.startswith("in small pieces"):
+                bits = [said[at : at + 2] for at in range(0, len(said), 2)]
+            pieces = [json.dumps({"choices": [{"delta": {"content": bit}}]}) for bit in bits]
             try:
                 for piece in [*pieces, end, "[DONE]"]:
                     if piece == end:

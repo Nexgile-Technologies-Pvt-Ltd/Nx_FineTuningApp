@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import httpx
@@ -37,7 +38,10 @@ from nx_engine.modules.serving.controller import STOP_SECONDS, Controller
 from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher
-from nx_engine.modules.serving.figures import Figures
+from nx_engine.modules.serving.figures import Figures, percentiles
+from nx_engine.modules.serving.guard.asking import SmallModels
+from nx_engine.modules.serving.guard.keeper import Keeper, Watch
+from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.models import ProcessRow
@@ -68,6 +72,11 @@ def create() -> ServingService:
     launcher = Launcher(compute, client, processes, folder / "logs", free_port)
     llama_cpp = LlamaCpp(compute, converter, launcher)
     vllm = Vllm(compute, client, launcher, folder / "vllm")
+    made: list[ServingService] = []
+
+    def watch(line_id: str, version_id: str, request_id: str | None) -> Watch | None:
+        return made[0].guardrails.watch(line_id, version_id, request_id)
+
     controller = Controller(
         lambda plan, gpu: vllm if fits_vllm(compute(), plan, gpu) else llama_cpp,
         Sources(
@@ -76,7 +85,7 @@ def create() -> ServingService:
             artifacts.open,
             folder / "models",
         ),
-        Door(lambda: security().egress.async_client(EgressPurpose.LOCAL_PROCESS)),
+        Door(lambda: security().egress.async_client(EgressPurpose.LOCAL_PROCESS), watch=watch),
         compute,
         utc_now,
     )
@@ -94,7 +103,7 @@ def create() -> ServingService:
             projects=lambda: registry.get(Projects),
             security=security,
             publish=events.publish,
-            check=lambda endpoint: health.check(client, endpoint),
+            check=lambda endpoint: health.check(client, controller.for_own_question(endpoint)),
             clock=utc_now,
         )
 
@@ -105,7 +114,23 @@ def create() -> ServingService:
         gpu_use=lambda gpu_id: compute().gpu_use(gpu_id),
         clock=utc_now,
     )
-    return ServingService(controller, tidy, processes, security, lines, figures)
+
+    def guardrails(servers: ServingService) -> Keeper:
+        saved = SavedGuardrails(
+            database.session,
+            database.read_session,
+            projects=lambda: registry.get(Projects),
+            security=security,
+            clock=utc_now,
+        )
+        asks = SmallModels(
+            lambda: registry.get(Llm), lambda model_id: servers.guardrails.server_of(model_id)
+        )
+        return Keeper(saved, asks, servers, utc_now)
+
+    service = ServingService(controller, tidy, processes, security, lines, figures, guardrails)
+    made.append(service)
+    return service
 
 
 def fits_vllm(compute: Compute, plan: Plan, gpu: Gpu | None) -> bool:
@@ -176,12 +201,14 @@ class ServingService:
         security: Callable[[], Security],
         lines: Callable[[ServingService], Lines],
         figures: Figures,
+        guardrails: Callable[[ServingService], Keeper],
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
         self._processes = processes
         self._security = security
         self.figures = figures
+        self.guardrails = guardrails(self)
         self.lines = lines(self)
         self.chats = Chats(
             self,
@@ -199,6 +226,7 @@ class ServingService:
         self._clean_up()
         self.lines.forget_unfinished()
         self.figures.open()
+        self.guardrails.open()
 
         def begin() -> None:
             try:
@@ -216,6 +244,7 @@ class ServingService:
         self.lines.close()
         self.chats.end()
         self._controller.close()
+        self.guardrails.close()
         self.figures.close()
 
     # --- model servers ---
@@ -227,6 +256,7 @@ class ServingService:
             self._note("serving.model_started", endpoint)
             if purpose is Purpose.PRODUCTION:
                 self.figures.served(endpoint)
+                self.guardrails.look_soon()
         return endpoint
 
     def wait_until_ready(self, endpoint_id: str, timeout: timedelta | None = None) -> Endpoint:
@@ -246,6 +276,8 @@ class ServingService:
         stopped = self._controller.stop(endpoint_id, reason, patience=patience)
         if before.state is not EndpointState.STOPPED:
             self._note("serving.model_stopped", stopped)
+            if stopped.purpose is Purpose.PRODUCTION:
+                self.guardrails.look_soon()
         return stopped
 
     def get(self, endpoint_id: str) -> Endpoint:
@@ -260,6 +292,9 @@ class ServingService:
 
     def memory_of(self, endpoint_id: str) -> int:
         return self._controller.memory_of(endpoint_id)
+
+    def wait_for_guardrails(self, line_id: str) -> None:
+        self.guardrails.wait_until_ready(line_id)
 
     def _note(self, action: str, endpoint: Endpoint) -> None:
         self._security().audit.record(
@@ -308,7 +343,12 @@ class ServingService:
         self.figures.record(record)
 
     def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
-        return self.figures.stats(version_id, since, until)
+        first, total = self.guardrails.saved.times(version_id, since, until)
+        return replace(
+            self.figures.stats(version_id, since, until),
+            guardrails_first=percentiles(first),
+            guardrails_total=percentiles(total),
+        )
 
 
 def service() -> ServingService:
