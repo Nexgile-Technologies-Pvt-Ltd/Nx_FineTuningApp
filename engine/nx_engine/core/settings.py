@@ -67,6 +67,32 @@ class BackupSettings:
 
 
 @dataclass(frozen=True)
+class GatewaySettings:
+    """The gateway of a team server, in pods of its own. See `core/gateways.py`."""
+
+    host: str
+    """The name that leads to all of them."""
+    key: str = field(repr=False)
+    """The engine and the gateways know each other by it."""
+    port: int = 17860
+    """Where the gateways take the requests of agents."""
+    address: str = ""
+    """What an agent calls, such as `https://agents.example.com`."""
+
+
+@dataclass(frozen=True)
+class TelemetrySettings:
+    """Where a team server tells about its own work (`core/telemetry.py`). Empty: nowhere."""
+
+    traces_to: str = ""
+    """The address of an OpenTelemetry collector, such as `http://collector:4318`."""
+    headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    """What the collector wants to see, such as a key."""
+    metrics_port: int = 0
+    """Where Prometheus reads the metrics. 0: nowhere."""
+
+
+@dataclass(frozen=True)
 class ServerSettings:
     """What the admin of a team server decides. See `core/server_settings.py`."""
 
@@ -85,6 +111,9 @@ class ServerSettings:
     """The text of the licence file, see `core/licence.py`."""
     has_bundle: bool = False
     """The pod has brought base models and packs from a bundle (`core/bundle_files.py`)."""
+    gateways: GatewaySettings | None = None
+    """None: the engine runs a gateway itself, as in the desktop app."""
+    telemetry: TelemetrySettings = field(default_factory=TelemetrySettings)
     ca_file: Path | None = None
     """More certificates to trust, for a database or a storage with a certificate of the company."""
 
@@ -112,7 +141,13 @@ class Settings:
         """Return what the process of a job may know: nothing that opens the engine or its database."""
         server = self.server
         if server:
-            server = replace(server, database=replace(server.database, password=""), backup=None)
+            server = replace(
+                server,
+                database=replace(server.database, password=""),
+                backup=None,
+                gateways=None,
+                telemetry=TelemetrySettings(),
+            )
         return replace(self, token="", database_url=None, server=server)
 
     @classmethod

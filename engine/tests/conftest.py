@@ -5,14 +5,18 @@ from __future__ import annotations
 import contextlib
 import socket
 import threading
+import time
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
 from nx_engine.core.settings import Bucket, DatabaseServer, ServerSettings, Settings
 from nx_engine.modules.security.tests.team_server import with_a_user_of_its_own
 from nx_engine.testing import PLAYED
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 SERVER_TOKEN = "a made-up token with more than 32 characters"
 
@@ -124,3 +128,48 @@ def server_settings(empty_postgres: str, doors: dict[str, Door], tmp_path: Path)
         disable_modules=PLAYED,
         server=ServerSettings(installation=installation, database=database, bucket=bucket),
     )
+
+
+class Collector:
+    """A stand-in for the OpenTelemetry collector of a customer. It keeps what it gets."""
+
+    def __init__(self) -> None:
+        self.spans: list[tuple[str, Any]] = []
+        self.keys: set[str | None] = set()
+        self.wait = 0.0
+        there = self
+
+        class Door(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                assert self.path == "/v1/traces"
+                body = self.rfile.read(int(self.headers["content-length"]))
+                time.sleep(there.wait)
+                there.keys.add(self.headers["x-key"])
+                for found in ExportTraceServiceRequest.FromString(body).resource_spans:
+                    [service] = [
+                        it.value.string_value
+                        for it in found.resource.attributes
+                        if it.key == "service.name"
+                    ]
+                    for scope in found.scope_spans:
+                        there.spans += [(service, span) for span in scope.spans]
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_: Any) -> None:
+                """Say nothing."""
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Door)
+        self.address = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def collector() -> Iterator[Collector]:
+    made = Collector()
+    yield made
+    made.close()

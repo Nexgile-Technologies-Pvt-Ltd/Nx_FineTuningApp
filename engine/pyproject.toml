@@ -38,7 +38,17 @@ dependencies = [
 [project.optional-dependencies]
 # Only the team server (R2) and the checks use PostgreSQL. psycopg is under the LGPL, which AGENTS.md does not allow.
 # The login (#190) reads SAML answers with lxml and signxml, and OIDC tokens with pyjwt.
-server = ["azure-identity>=1.27", "azure-storage-blob>=12.31", "lxml>=6.1", "pg8000>=1.31", "pyjwt[crypto]>=2.15", "signxml>=5.4"]
+server = [
+    "azure-identity>=1.27",
+    "azure-storage-blob>=12.31",
+    "lxml>=6.1",
+    "opentelemetry-exporter-otlp-proto-http>=1.40",
+    "opentelemetry-sdk>=1.40",
+    "pg8000>=1.31",
+    "prometheus-client>=0.24",
+    "pyjwt[crypto]>=2.15",
+    "signxml>=5.4",
+]
 
 [project.scripts]
 nx-engine = "nx_engine.__main__:main"

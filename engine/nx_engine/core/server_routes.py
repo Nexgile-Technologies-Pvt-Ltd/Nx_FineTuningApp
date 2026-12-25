@@ -5,16 +5,16 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import StringConstraints
 
-from . import backup_watch, host, jobs, licence
+from . import availability, backup_watch, host, jobs, licence
 from .backup import BACKUP, TEST
 from .backup_place import Place
 from .errors import ConflictError
 from .restore import Report
 from .routes import JobInfo, job_info
-from .types import BigInt, ContractModel, Id, UtcDatetime
+from .types import BigInt, ContractModel, Id, UtcDatetime, utc_now
 from .web import Problem, as_problem
 
 router = APIRouter()
@@ -226,6 +226,64 @@ def get_licence() -> ServerLicence:
         days_left=found.days_left,
         today=found.today,
         problems=[as_problem(problem) for problem in found.problems],
+    )
+
+
+# --- Availability (E02.5) ------------------------------------------------------------------------------------------------
+
+
+class AvailabilityOf(ContractModel):
+    """How often one model, or all of them together, gave an answer."""
+
+    target_id: str | None
+    """Empty for the router, which is all models together."""
+    answered: BigInt
+    failed: BigInt
+    availability: float | None
+    """From 0 to 1. Empty when there was no request that counts."""
+    reaches_target: bool | None
+
+
+class ServerAvailability(ContractModel):
+    """The availability in one month, from the requests of agents."""
+
+    since: UtcDatetime
+    until: UtcDatetime
+    formula: str
+    target: float
+    """What NFR-5 asks for."""
+    router: AvailabilityOf
+    models: list[AvailabilityOf]
+    left_out: BigInt
+    """Requests that were refused by a rule, a limit or a key, that the model did not accept, or whose caller hung up."""
+
+
+@router.get("/server/availability", dependencies=ON_SERVER, openapi_extra=_SEE)
+def get_availability(
+    month: Annotated[str, Query(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")] = "",
+) -> ServerAvailability:
+    """Say how often agents got an answer in a month such as `2026-12`, in UTC. Without a month: in this one."""
+    today = utc_now()
+    year, number = map(int, month.split("-")) if month else (today.year, today.month)
+    found = availability.report(*availability.month(year, number))
+
+    def shown(one: availability.Availability) -> AvailabilityOf:
+        return AvailabilityOf(
+            target_id=one.target_id,
+            answered=one.answered,
+            failed=one.failed,
+            availability=one.share,
+            reaches_target=None if one.share is None else one.share >= availability.TARGET,
+        )
+
+    return ServerAvailability(
+        since=found.since,
+        until=found.until,
+        formula=availability.FORMULA,
+        target=availability.TARGET,
+        router=shown(found.router),
+        models=[shown(one) for one in found.models],
+        left_out=found.left_out,
     )
 
 

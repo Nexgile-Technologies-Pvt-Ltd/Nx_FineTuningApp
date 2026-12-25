@@ -1,7 +1,7 @@
-"""Connections of the core to the database and the storage of a team server.
+"""Connections of the core to the database, the storage and the trace collector of a team server.
 
-The admin of the server names both when the server is installed, so no user has to allow them. `security` stops
-every connection that nobody declared, so it gives a way to declare these two.
+The admin of the server names each when the server is installed, so no user has to allow them. `security` stops
+every connection that nobody declared, so it gives a way to declare these.
 """
 
 from __future__ import annotations

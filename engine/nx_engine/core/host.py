@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
+from .. import __version__
 from . import (
     artifacts,
     backup_watch,
@@ -22,6 +23,7 @@ from . import (
     db,
     disks,
     events,
+    gateways,
     job_runner,
     jobs,
     registry,
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
     from .object_storage import RemoteStore
+    from .telemetry import Telemetry
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +75,10 @@ class Host:
         self._engine_lock: server.EngineLock | None = None
         self._store: RemoteStore | None = None
         self._backups: backup_watch.Watch | None = None
+        self.telemetry: Telemetry | None = None
+        """What a team server tells the tools of the customer."""
+        if settings.server:
+            self.telemetry = _telemetry(self, settings.server)
         self.since: datetime | None = None
         """When the workspace was opened."""
         self.problem: AppError | None = None
@@ -114,6 +121,8 @@ class Host:
         """
         # Without this, a request before the first workspace is open would not learn why it is not.
         self._use_registry()
+        if self.telemetry:
+            self.telemetry.start()
         if self._keeper:
             self._keeper.start()
             return
@@ -174,6 +183,8 @@ class Host:
             held = self.is_server and server.is_on_hold()
             self._runner = job_runner.JobRunner(self._settings, info, names, held=held)
             jobs.use(self._runner)
+            if self.server and self.telemetry:
+                gateways.open_door(self.server.gateways, self.telemetry.entries)
             self._started = _start(self._modules)
             self._runner.start()
         except Exception as error:
@@ -201,6 +212,8 @@ class Host:
         if self._keeper:
             self._keeper.stop()
         self.close()
+        if self.telemetry:
+            self.telemetry.stop()
 
     def leave(self) -> None:
         """Close the workspace because the user asked for it. The app then shows the list of workspaces."""
@@ -224,6 +237,7 @@ class Host:
             jobs.use(None)
             self._runner = None
             _stop(self._started)
+            gateways.close_door()
             use_log(None)
             self._started = []
             if self._upkeep and self._upkeep.is_alive():
@@ -462,6 +476,16 @@ class PartFailedError(NotAvailableError):
             "A part of the app that keeps your work safe could not start, so the workspace was closed again.",
             next_step="Start the app again. If it happens again, create a diagnostics file for support.",
         )
+
+
+def _telemetry(host: Host, settings: ServerSettings) -> Telemetry:
+    # Only a team server has these libraries.
+    from .server_figures import of
+    from .telemetry import Telemetry
+
+    made = Telemetry(settings.telemetry, installation=settings.installation, version=__version__)
+    made.watch(*of(host))
+    return made
 
 
 def _start(modules: Sequence[ModuleInfo]) -> list[ModuleInfo]:

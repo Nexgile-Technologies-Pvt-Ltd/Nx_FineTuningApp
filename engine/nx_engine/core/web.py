@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from typing import Annotated
+from collections.abc import Callable, Mapping
+from typing import Annotated, Any
 
 from fastapi import Depends, Query
 from fastapi.responses import JSONResponse
@@ -96,3 +96,14 @@ def _page_request(
 
 PageQuery = Annotated[PageRequest, Depends(_page_request)]
 """Use as the type of a route parameter to accept `?cursor=&limit=`."""
+
+
+def route_of(scope: Mapping[str, Any]) -> str:
+    """The pattern of the address, such as `/api/v1/hello/greetings/{greeting_id}`.
+
+    For logs and figures, because the address itself may hold a name. A route in a router of a router knows only the
+    end of its pattern, so this asks FastAPI for the whole one.
+    """
+    whole = scope.get("fastapi", {}).get("effective_route_context")
+    path = getattr(whole, "path", None) or getattr(scope.get("route"), "path", None)
+    return str(path or "unknown")

@@ -1,7 +1,8 @@
 """Starts the engine: `python -I -m nx_engine --mode desktop --data-dir <folder>`.
 
 With `--mode server` it is a team server (R2), see docs/decisions/E02.1.md: it reads its settings from
-`core/server_settings.py`, listens on the network, and stops on a signal. The rest of this text is about the app.
+`core/server_settings.py`, listens on the network, and stops on a signal. `--mode gateway` is its gateway in a pod of
+its own, see `core/gateway_pod.py`. The rest of this text is about the app.
 
 How the engine and the program that starts it talk (docs/decisions/E01.1.md, agreed with dev39):
 
@@ -32,8 +33,8 @@ from typing import Any, Literal
 
 import uvicorn
 
-from . import __version__
-from .core import bundle_files, events, server, server_settings
+from . import __version__, agent_requests
+from .core import availability, bundle_files, events, server, server_settings
 from .core.api import create_app
 from .core.disks import size_text
 from .core.errors import AppError
@@ -189,11 +190,14 @@ def _server(args: argparse.Namespace) -> int:
         if args.migrate:
             server.migrate(settings, modules)
             return 0
+        assert settings.server
+        if settings.server.ca_file:
+            server_settings.trust_more(settings.server.ca_file, settings.data_dir)
+        availability.use_source(agent_requests.counted)
         app = create_app(settings)
     except AppError as error:
         log.error("%s %s", error.detail, error.next_step)
         return 1
-    assert settings.server
     config = uvicorn.Config(
         app,
         host="0.0.0.0",  # noqa: S104 - a pod. Who may reach it is decided by the cluster and by the token
@@ -203,6 +207,18 @@ def _server(args: argparse.Namespace) -> int:
         timeout_graceful_shutdown=20,
     )
     _QuietServer(config).run()
+    return 0
+
+
+def _gateway() -> int:
+    """Run the gateway of a team server, in a pod of its own."""
+    from .core import gateway_pod
+
+    try:
+        gateway_pod.main()
+    except AppError as error:
+        log.error("%s %s", error.detail, error.next_step)
+        return 1
     return 0
 
 
@@ -216,7 +232,7 @@ def _moment(text: str) -> datetime:
 def main(argv: list[str] | None = None) -> int:
     """Run the engine and return its exit code."""
     parser = argparse.ArgumentParser(prog="nx-engine", description="The engine of Nx FineTuningApp")
-    parser.add_argument("--mode", choices=["desktop", "server"], default="desktop")
+    parser.add_argument("--mode", choices=["desktop", "server", "gateway"], default="desktop")
     parser.add_argument(
         "--migrate", action="store_true", help="server: upgrade the database, then stop"
     )
@@ -269,6 +285,15 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if args.mode != "desktop":
+        from .core.server_log import use_json
+
+        use_json(
+            "engine" if args.mode == "server" else "gateway",
+            content=os.environ.get("NX_LOG_CONTENT") == "1",
+        )
+    if args.mode == "gateway":
+        return _gateway()
     if args.mode == "server":
         return _server(args)
     token, first_workspace, interrupted_jobs = _read_start()

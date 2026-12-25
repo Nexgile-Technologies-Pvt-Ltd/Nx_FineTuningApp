@@ -247,7 +247,7 @@ def status(now: datetime | None = None) -> Status:
     if row.on_hold_since:
         problems.append(OnHoldError())
     else:
-        last = _snapshot_of(backups.passed)
+        last = snapshot_of(backups.passed)
         # A server that was off for a night gets the time for one backup before it complains.
         if now - max(last or row.created_at, since) > LOSE_AT_MOST:
             problems.append(BackupLateError(last))
@@ -271,7 +271,7 @@ def status(now: datetime | None = None) -> Status:
     )
 
 
-def _snapshot_of(job: jobs.Job | None) -> datetime | None:
+def snapshot_of(job: jobs.Job | None) -> datetime | None:
     return datetime.fromisoformat(job.result["snapshot_at"]) if job else None
 
 

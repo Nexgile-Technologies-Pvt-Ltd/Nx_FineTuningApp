@@ -11,12 +11,17 @@ A secret is never a variable, because every program that the engine starts would
 | `NX_PORT` | where the API listens, 8000 if empty |
 | `NX_SIGN_IN` | `1` when people sign in through the login service of their company (docs/sign-in.md) |
 | `NX_CA_FILE` | more certificates to trust (PEM) |
+| `NX_GATEWAYS` | the name that leads to the pods of the gateway (`core/gateways.py`). Empty: the engine runs one itself |
+| `NX_GATEWAY_PORT` | where the gateways take the requests of agents, 17860 if empty |
+| `NX_GATEWAY_ADDRESS` | what agents call, such as `https://agents.example.com` |
 | `NX_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the PostgreSQL database |
 | `NX_DATABASE_TLS` | `verify`, or `off` when something else protects the connection |
 | `NX_STORAGE_KIND` | `s3` for every storage that speaks the S3 protocol, or `azure` |
 | `NX_STORAGE_BUCKET`, `_PREFIX`, `_REGION`, `_ENDPOINT` | the storage. No endpoint means Amazon S3 |
-
 | `NX_BUNDLE` | `1`: the pod has copied models and packs of a bundle to its volume (`core/bundle_files.py`) |
+| `NX_TRACES_TO` | an OpenTelemetry collector that gets the traces, such as `http://collector:4318`. Empty: nobody |
+| `NX_METRICS_PORT` | where Prometheus reads the metrics. Empty: nowhere |
+| `NX_LOG_CONTENT` | `1`: the log also shows the text of unexpected errors, which can hold a part of a document |
 | `NX_BACKUP_BUCKET` | where the backups go (E02.3). Empty: there are none |
 | `NX_BACKUP_KIND`, `_PREFIX`, `_REGION`, `_ENDPOINT` | as for the storage |
 | `NX_BACKUP_EVERY_MINUTES`, `NX_BACKUP_KEEP_HOURS`, `NX_BACKUP_KEEP_DAYS` | how often, and how long they stay |
@@ -30,17 +35,29 @@ bucket. In Azure: the name of the storage account and its key |
 | `backup-key` | what seals the backups, at least 32 characters. New ones are sealed with the first line. Keep older
 keys as more lines, as long as there are backups that need them |
 | `backup-access-key`, `backup-secret-key` | as for the storage. Without them, the pod has its own right |
+| `gateway-key` | with `NX_GATEWAYS`: what the engine and the gateways know each other by, at least 32 characters |
+| `traces-headers` | what the collector wants to see, one `name: value` on each line |
 | `licence` | the licence file (E02.4), see `core/licence.py` |
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
+from . import pipes
 from .errors import InvalidError
-from .settings import BackupSettings, Bucket, DatabaseServer, ServerSettings, Settings
+from .settings import (
+    BackupSettings,
+    Bucket,
+    DatabaseServer,
+    GatewaySettings,
+    ServerSettings,
+    Settings,
+    TelemetrySettings,
+)
 
 MIN_TOKEN = 32
 
@@ -154,6 +171,21 @@ def read(environment: Mapping[str, str]) -> Settings:
     ca_file = Path(value("NX_CA_FILE", "")) if environment.get("NX_CA_FILE") else None
     if ca_file and not ca_file.is_file():
         problems.append(f"The file {ca_file} of NX_CA_FILE does not exist.")
+    gateways = None
+    if host := value("NX_GATEWAYS", ""):
+        key = secret("gateway-key") or ""
+        if key and len(key) < pipes.MIN_KEY:
+            problems.append(f"The secret `gateway-key` needs at least {pipes.MIN_KEY} characters.")
+        port = number("NX_GATEWAY_PORT", 17860)
+        gateways = GatewaySettings(host, key, port, value("NX_GATEWAY_ADDRESS", ""))
+    traces_to = value("NX_TRACES_TO", "")
+    if traces_to and not traces_to.startswith(("https://", "http://")):
+        problems.append("NX_TRACES_TO has to start with https:// or http://.")
+    telemetry = TelemetrySettings(
+        traces_to=traces_to,
+        headers=_headers(secret("traces-headers", needed=False) or "", problems),
+        metrics_port=number("NX_METRICS_PORT", 0) if value("NX_METRICS_PORT", "") else 0,
+    )
     server = ServerSettings(
         installation=installation,
         database=database,
@@ -165,6 +197,8 @@ def read(environment: Mapping[str, str]) -> Settings:
         backup=backup(),
         licence=secret("licence", needed=False),
         has_bundle=value("NX_BUNDLE", "0") == "1",
+        gateways=gateways,
+        telemetry=telemetry,
     )
     data_dir = Path(value("NX_DATA_DIR", "/data"))
     if problems:
@@ -173,8 +207,34 @@ def read(environment: Mapping[str, str]) -> Settings:
     return replace(common, server=server)
 
 
+def _headers(text: str, problems: list[str]) -> tuple[tuple[str, str], ...]:
+    found = []
+    for line in filter(None, map(str.strip, text.splitlines())):
+        name, colon, content = line.partition(":")
+        if not colon or not name.strip():
+            problems.append("Each line of the secret `traces-headers` has to be `name: value`.")
+            break
+        found.append((name.strip(), content.strip()))
+    return tuple(found)
+
+
 def _names(folder: Path) -> tuple[str, ...]:
     """Kubernetes puts each secret there as a file, and a few folders of its own that begin with dots."""
     if not folder.is_dir():
         return ()
     return tuple(sorted(file.name for file in folder.iterdir() if not file.name.startswith("..")))
+
+
+OF_THE_IMAGE = Path("/etc/ssl/certs/ca-certificates.crt")
+
+
+def trust_more(ca_file: Path, folder: Path) -> None:
+    """Let every library of this process, and every program that it starts, trust the company's certificates too.
+
+    `SSL_CERT_FILE` takes the place of the usual list and does not add to it, so this writes one file with both.
+    """
+    known = OF_THE_IMAGE.read_text(encoding="utf-8") if OF_THE_IMAGE.is_file() else ""
+    folder.mkdir(parents=True, exist_ok=True)
+    both = folder / "trusted.pem"
+    both.write_text(f"{known}\n{ca_file.read_text(encoding='utf-8')}", encoding="utf-8")
+    os.environ["SSL_CERT_FILE"] = str(both)
