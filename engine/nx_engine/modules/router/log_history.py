@@ -16,8 +16,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import RouterError
 from nx_engine.contracts.security import AuditCategory
-from nx_engine.core.sql import start_of_hour
-from nx_engine.modules.router.log_queries import ADDED_UP, REQUESTS, WITHOUT_TOKENS
+from nx_engine.modules.router.log_sums import NAMES, sums_of, take_out
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
     DecisionRow,
@@ -25,6 +24,7 @@ from nx_engine.modules.router.models import (
     GatewayRow,
     LogGapRow,
     LogHourRow,
+    LogSumRow,
 )
 from nx_engine.modules.router.parts import Parts
 
@@ -36,25 +36,6 @@ MAX_DAYS = 3650
 #: Entries for each turn. Between two turns other writers get theirs (proposed).
 GROUP = 10_000
 MAX_GAPS = 20
-
-_SAME = (
-    "project_id",
-    "agent_id",
-    "key_id",
-    "task",
-    "unknown_task",
-    "policy_version_id",
-    "target_id",
-    "line_id",
-    "version_id",
-    "kind",
-    "result",
-    "currency",
-    "is_test",
-    "rollout_id",
-    "hard_case",
-    "signal",
-)
 
 
 def forget_explanations(session: Session) -> None:
@@ -145,21 +126,8 @@ class LogHistory:
             old = select(DecisionRow.at).where(too_old).order_by(DecisionRow.at)
             last = session.scalar(old.offset(GROUP - 1).limit(1))
             chosen = too_old if last is None else too_old & (DecisionRow.at <= last)
-            hour = start_of_hour(DecisionRow.at)
-            columns = [getattr(DecisionRow, name) for name in _SAME]
-            sums = (
-                select(
-                    hour,
-                    *columns,
-                    func.sum(REQUESTS),
-                    func.sum(WITHOUT_TOKENS),
-                    *(func.coalesce(func.sum(getattr(DecisionRow, name)), 0) for name in ADDED_UP),
-                )
-                .where(chosen)
-                .group_by(hour, *columns)
-            )
-            names = ["at", *_SAME, "requests", "requests_without_tokens", *ADDED_UP]
-            session.execute(insert(LogHourRow).from_select(names, sums))
+            session.execute(insert(LogHourRow).from_select(NAMES, sums_of(chosen)))
+            take_out(session, chosen)
             gone: int = session.execute(delete(DecisionRow).where(chosen)).rowcount  # type: ignore[attr-defined]
             if gone:
                 self._record(
@@ -167,6 +135,12 @@ class LogHistory:
                     "router.log_summarised",
                     {"entries": gone, "before": (last or limit).isoformat()},
                 )
+            else:
+                # The running sums of these hours are zero now.
+                empty = LogSumRow.at < limit
+                if held:
+                    empty &= LogSumRow.project_id.not_in(held)
+                session.execute(delete(LogSumRow).where(empty))
             return gone
 
     def _record(self, session: Session, action: str, details: dict[str, str | int | None]) -> None:
