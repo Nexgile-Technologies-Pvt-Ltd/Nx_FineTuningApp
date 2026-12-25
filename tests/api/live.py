@@ -66,7 +66,7 @@ from nx_engine.modules.evaluation.service import EvaluationService
 #: The parts that the examples use, and that may still be switched off in the app.
 PARTS = frozenset({"api", "projects", "datasets", "training", "evaluation", "registry", "fit"})
 #: Played by stand-ins, also when the real part is switched on.
-PLAYED = frozenset({"catalogue", "compute", "llm", "serving"})
+PLAYED = frozenset({"catalogue", "compute", "curation", "llm", "serving"})
 
 #: What the made-up claims of the examples are about, and the right answer.
 KINDS = {"train": "travel", "hotel": "travel", "lunch": "meals", "laptop": "equipment"}

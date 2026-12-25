@@ -26,6 +26,8 @@ Everything that changes your data has a route in the API. The window of the app 
 | `background.change` | Changes these settings | Set it in the app. `POST /api/v1/core/jobs/{job_id}/pause` pauses one job |
 | `background.away` | Says since when no window was open while jobs worked | `GET /api/v1/core/jobs` has the times |
 | `background.seen` | Remembers that you have seen what happened in that time | Not needed |
+| `background.jobs` | Shows the jobs at work as the window knew them a moment ago, without a call | `GET /api/v1/core/jobs` |
+| `background.endedRuns` | Lists the training runs that ended while no window was open | `GET /api/v1/training/runs` |
 | `updates.state` | Shows whether the app looks for updates, and what it found | See it in the app |
 | `updates.onState` | Hears when that changes | Not needed |
 | `updates.change` | Changes the settings for updates | Set it in the app |

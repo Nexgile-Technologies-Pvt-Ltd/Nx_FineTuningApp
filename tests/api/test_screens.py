@@ -17,10 +17,6 @@ DESKTOP_ONLY = ROOT / "docs/api/desktop-only.md"
 
 #: Routes whose owner was asked for a description on 2026-12-25. Take one off as soon as it has one.
 WITHOUT_DESCRIPTION = {
-    "POST /api/v1/llm/connections",
-    "PUT /api/v1/llm/connections/{connection_id}",
-    "DELETE /api/v1/llm/connections/{connection_id}",
-    "DELETE /api/v1/llm/answers",
     "GET /api/v1/security/network-settings",
     "GET /api/v1/security/licences/{number}",
 }

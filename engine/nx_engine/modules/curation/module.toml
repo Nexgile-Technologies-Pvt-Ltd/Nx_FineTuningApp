@@ -2,6 +2,6 @@ title = "Curation"
 owner = "dev18"
 # Set to true when the module works. Until then it adds no route, no table and no menu entry.
 # `uv run nx dev --enable curation` starts it on your computer only.
-enabled = false
+enabled = true
 # Modules whose contract this one calls.
 depends_on = ["catalogue", "llm", "projects", "security", "sources"]
