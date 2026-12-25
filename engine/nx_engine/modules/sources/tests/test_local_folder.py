@@ -104,11 +104,15 @@ def test_files_that_are_no_documents(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such files in folders")
-def test_pipes_and_sockets_are_never_opened(tmp_path: Path) -> None:
+def test_pipes_and_sockets_are_never_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     os.mkfifo(tmp_path / "pipe")
     assert code(listed(tmp_path)["pipe"]) is ProblemCode.NOT_A_FILE
     with socket.socket(socket.AF_UNIX) as server:
-        server.bind(str(tmp_path / "s"))
+        # The address of a socket may be only about 100 characters long.
+        monkeypatch.chdir(tmp_path)
+        server.bind("s")
         assert code(listed(tmp_path)["s"]) is ProblemCode.NOT_A_FILE
 
 
