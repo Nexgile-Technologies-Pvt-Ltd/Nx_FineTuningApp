@@ -11,14 +11,14 @@ from enum import StrEnum
 from nx_engine.contracts.pricing import Money, Pricing, TokenPrice, TokenUsage, token_cost
 
 
-class SpendBasis(StrEnum):
+class UsageSpendBasis(StrEnum):
     FILE = "file"  # the file says it
     CALCULATED = "calculated"  # tokens × the list price of that day
     ESTIMATED = "estimated"  # the same with something assumed
     UNKNOWN = "unknown"
 
 
-class SpendWhy(StrEnum):
+class UsageSpendWhy(StrEnum):
     NONE = ""
     TODAYS_PRICE = "todays_price"  # no price is known for that day
     ASSUMED_OUTPUT = "assumed_output"
@@ -31,8 +31,8 @@ class SpendWhy(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Spend:
-    basis: SpendBasis
-    why: SpendWhy = SpendWhy.NONE
+    basis: UsageSpendBasis
+    why: UsageSpendWhy = UsageSpendWhy.NONE
     amount: Money | None = None
     price_id: str | None = None
 
@@ -54,8 +54,8 @@ class PriceFinder:
         self._pricing = pricing
         self._chosen = chosen
         self._now = now
-        self._ways: dict[str, tuple[str, str] | SpendWhy] = {}
-        self._found: dict[tuple[str, date], tuple[TokenPrice | None, SpendWhy]] = {}
+        self._ways: dict[str, tuple[str, str] | UsageSpendWhy] = {}
+        self._found: dict[tuple[str, date], tuple[TokenPrice | None, UsageSpendWhy]] = {}
 
     def spend(
         self,
@@ -70,16 +70,18 @@ class PriceFinder:
         cache_write: int,
     ) -> Spend:
         if input_tokens is None:
-            return Spend(SpendBasis.UNKNOWN, SpendWhy.NO_INPUT)
+            return Spend(UsageSpendBasis.UNKNOWN, UsageSpendWhy.NO_INPUT)
         if output_tokens is None:
-            return Spend(SpendBasis.UNKNOWN, SpendWhy.NO_OUTPUT)
+            return Spend(UsageSpendBasis.UNKNOWN, UsageSpendWhy.NO_OUTPUT)
         price, why = self.price(model, day)
         if price is None:
-            return Spend(SpendBasis.UNKNOWN, why)
+            return Spend(UsageSpendBasis.UNKNOWN, why)
         usage = TokenUsage(input_tokens, output_tokens, cached, cache_write, max(requests, 1))
-        if why is SpendWhy.NONE and output_assumed:
-            why = SpendWhy.ASSUMED_OUTPUT
-        basis = SpendBasis.CALCULATED if why is SpendWhy.NONE else SpendBasis.ESTIMATED
+        if why is UsageSpendWhy.NONE and output_assumed:
+            why = UsageSpendWhy.ASSUMED_OUTPUT
+        basis = (
+            UsageSpendBasis.CALCULATED if why is UsageSpendWhy.NONE else UsageSpendBasis.ESTIMATED
+        )
         return Spend(basis, why, token_cost(price, usage).amount, price.id)
 
     def longest_rate(self, model: str, day: date, average: int) -> int:
@@ -87,38 +89,38 @@ class PriceFinder:
         price, _ = self.price(model, day)
         return price.rates_for(average).over_input_tokens if price is not None else 0
 
-    def price(self, model: str, day: date) -> tuple[TokenPrice | None, SpendWhy]:
+    def price(self, model: str, day: date) -> tuple[TokenPrice | None, UsageSpendWhy]:
         key = (model, day)
         if key not in self._found:
             self._found[key] = self._look_up(model, day)
         return self._found[key]
 
-    def _look_up(self, model: str, day: date) -> tuple[TokenPrice | None, SpendWhy]:
+    def _look_up(self, model: str, day: date) -> tuple[TokenPrice | None, UsageSpendWhy]:
         way = self._way(model)
-        if isinstance(way, SpendWhy):
+        if isinstance(way, UsageSpendWhy):
             return None, way
         item, path = way
         that_day = self._pricing.price(item, path, datetime.combine(day, time(12), UTC))
         if that_day.price is not None:
-            return that_day.price, SpendWhy.NONE
+            return that_day.price, UsageSpendWhy.NONE
         today = self._pricing.price(item, path, self._now)
         if today.price is not None:
-            return today.price, SpendWhy.TODAYS_PRICE
-        return None, SpendWhy.NO_PRICE
+            return today.price, UsageSpendWhy.TODAYS_PRICE
+        return None, UsageSpendWhy.NO_PRICE
 
-    def _way(self, model: str) -> tuple[str, str] | SpendWhy:
+    def _way(self, model: str) -> tuple[str, str] | UsageSpendWhy:
         if not model:
-            return SpendWhy.NO_MODEL
+            return UsageSpendWhy.NO_MODEL
         if model in self._chosen:
             return self._chosen[model]
         if model not in self._ways:
-            self._ways[model] = SpendWhy.NO_PRICE
+            self._ways[model] = UsageSpendWhy.NO_PRICE
             for name in dict.fromkeys((model, plain_name(model))):
                 paths = self._pricing.paths(name, self._now)
                 if len(paths) == 1:
                     self._ways[model] = (name, str(paths[0].path))
                     break
                 if paths:
-                    self._ways[model] = SpendWhy.SEVERAL_PRICES
+                    self._ways[model] = UsageSpendWhy.SEVERAL_PRICES
                     break
         return self._ways[model]

@@ -13,10 +13,10 @@ import {
   toProblem,
 } from '@nexgile/ui';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { engine } from '../../../app/engine';
 import type { ScreenProps } from '../../../app/feature';
-import { linkTo, NoProject, projectOf } from '../project';
+import { linkTo, NoProject } from '../project';
 import { CheckFile } from './CheckFile';
 import { ENDINGS, openFile, systemChooser } from './files';
 import { ReportView } from './ReportView';
@@ -29,7 +29,7 @@ type Step =
   | { at: 'import'; id: string };
 
 export function ImportUsageScreen(props: ScreenProps) {
-  const projectId = projectOf(props);
+  const { projectId } = props;
   const back = linkTo(props, '/fit/usage');
   const [step, setStep] = useState<Step>({ at: 'choose' });
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -107,6 +107,7 @@ const LOOK_EVERY_MS = 700;
 
 function Importing(props: { id: string; back: string; onAgain: () => void }) {
   const { id } = props;
+  const navigate = useNavigate();
   const [found, setFound] = useState<UsageImport | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -172,9 +173,9 @@ function Importing(props: { id: string; back: string; onAgain: () => void }) {
         <Result found={found} />
       </div>
       <div className="nx-row">
-        <Link className="nx-button nx-button-primary" to={props.back}>
+        <Button variant="primary" onClick={() => void navigate(props.back)}>
           Show the ranking
-        </Link>
+        </Button>
         <Button onClick={props.onAgain}>Import another file</Button>
       </div>
       {found.state === 'done' && found.report && <ReportView report={found.report} />}

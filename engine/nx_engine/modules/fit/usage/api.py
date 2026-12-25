@@ -24,24 +24,24 @@ from nx_engine.core.web import PageQuery
 from ..models import UsageImportRow, UsageRow
 from ..service import FitService
 from . import interpret, ranking
-from .mapping import Role, UsageMapping
-from .prices import SpendBasis, SpendWhy
+from .mapping import UsageMapping, UsageRole
+from .prices import UsageSpendBasis, UsageSpendWhy
 from .ranking import Ranked, UsageFilter, UsageGroup, UsageSort
-from .service import ImportState, Preview, UsageFile, UsageService
+from .service import Preview, UsageFile, UsageImportState, UsageService
 
 router = APIRouter()
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 
 WHY = {
-    SpendWhy.NONE: "",
-    SpendWhy.TODAYS_PRICE: "No price is known for these days, so the price of today is used.",
-    SpendWhy.ASSUMED_OUTPUT: "The output tokens are assumed.",
-    SpendWhy.NO_MODEL: "The file does not name the model.",
-    SpendWhy.NO_INPUT: "The file does not give the input tokens.",
-    SpendWhy.NO_OUTPUT: "The file does not give the output tokens.",
-    SpendWhy.NO_PRICE: "The price book has no price for this model name.",
-    SpendWhy.SEVERAL_PRICES: "The price book has several ways of buying this model.",
+    UsageSpendWhy.NONE: "",
+    UsageSpendWhy.TODAYS_PRICE: "No price is known for these days, so the price of today is used.",
+    UsageSpendWhy.ASSUMED_OUTPUT: "The output tokens are assumed.",
+    UsageSpendWhy.NO_MODEL: "The file does not name the model.",
+    UsageSpendWhy.NO_INPUT: "The file does not give the input tokens.",
+    UsageSpendWhy.NO_OUTPUT: "The file does not give the output tokens.",
+    UsageSpendWhy.NO_PRICE: "The price book has no price for this model name.",
+    UsageSpendWhy.SEVERAL_PRICES: "The price book has several ways of buying this model.",
 }
 
 
@@ -78,7 +78,7 @@ class UsageLineView(ContractModel):
     """One line of the file: what stands there, and what the app understood."""
 
     line: int
-    cells: dict[Role, str]
+    cells: dict[UsageRole, str]
     problem: str | None = Field(description="Why the line does not count.")
     day: date | None
     time: UtcDatetime | None = Field(description="In UTC. Empty when the file gives a day only.")
@@ -95,7 +95,7 @@ class UsageLineView(ContractModel):
     spend: str | None = Field(description="With all digits, for example `0.0123 USD`.")
 
 
-class SkippedLinesView(ContractModel):
+class UsageSkippedLines(ContractModel):
     code: str
     text: str
     count: int
@@ -108,12 +108,12 @@ class UsagePreview(ContractModel):
     questions: list[UsageQuestion]
     lines: list[UsageLineView]
     sample_lines: int
-    skipped: list[SkippedLinesView]
+    skipped: list[UsageSkippedLines]
     assumptions: list[str]
     already_imported: UsageImportView | None
 
 
-class SharedDays(ContractModel):
+class UsageSharedDays(ContractModel):
     file_name: str
     days: int
 
@@ -131,9 +131,9 @@ class UsageReport(ContractModel):
     without: dict[str, int] = Field(
         description="Lines that do not say something, by what is missing."
     )
-    skipped: list[SkippedLinesView]
+    skipped: list[UsageSkippedLines]
     assumptions: list[str]
-    shared_days: list[SharedDays] = Field(
+    shared_days: list[UsageSharedDays] = Field(
         description="Other files with use of the same day, task, agent and model."
     )
 
@@ -143,7 +143,7 @@ class UsageImportView(ContractModel):
     project_id: str
     file_name: str
     size: BigInt
-    state: ImportState
+    state: UsageImportState
     started_at: UtcDatetime
     finished_at: UtcDatetime | None
     percent: float
@@ -195,8 +195,8 @@ class UsageGap(ContractModel):
     """Lines whose spend is unknown or estimated."""
 
     model: str | None
-    basis: SpendBasis
-    why: SpendWhy
+    basis: UsageSpendBasis
+    why: UsageSpendWhy
     text: str
     lines: int
     requests: BigInt
@@ -231,7 +231,7 @@ class UsageRowView(ContractModel):
     output_assumed: bool
     cached_tokens: BigInt
     spend: Money | None
-    spend_basis: SpendBasis
+    spend_basis: UsageSpendBasis
     spend_note: str
     price_id: str | None
 
@@ -239,18 +239,18 @@ class UsageRowView(ContractModel):
 # --- What comes in ------------------------------------------------------------------------------------
 
 
-class ChosenFile(ContractModel):
+class UsageFileChoice(ContractModel):
     path: Annotated[str, StringConstraints(min_length=1, max_length=4_096)] = Field(
         description="A file on the computer that runs the engine."
     )
 
 
-class PreviewRequest(ContractModel):
+class UsagePreviewRequest(ContractModel):
     project_id: Id
     mapping: UsageMapping
 
 
-class ImportRequest(ContractModel):
+class UsageImportRequest(ContractModel):
     file_id: Id
     project_id: Id
     mapping: UsageMapping
@@ -258,11 +258,11 @@ class ImportRequest(ContractModel):
     save_as: Text | None = Field(None, description="Keep these answers for the next file.")
 
 
-class RemoveUsage(ContractModel):
+class UsageRemoval(ContractModel):
     reason: Text
 
 
-class PriceChoice(ContractModel):
+class UsagePriceChoice(ContractModel):
     """Which price belongs to a model name in the files."""
 
     project_id: Id
@@ -271,7 +271,7 @@ class PriceChoice(ContractModel):
     path: Text
 
 
-class Changed(ContractModel):
+class UsageChanged(ContractModel):
     changed: int
 
 
@@ -282,8 +282,12 @@ def _service() -> UsageService:
     return cast(FitService, registry.get(Fit)).usage
 
 
-@router.post("/files", status_code=201)
-def open_usage_file(body: ChosenFile) -> UsageFileView:
+@router.post(
+    "/files",
+    status_code=201,
+    openapi_extra={"x-audit": "Changes nothing: it looks at a file."},
+)
+def open_usage_file(body: UsageFileChoice) -> UsageFileView:
     """Look at a file on this computer. It is read from its place, whatever its size."""
     service = _service()
     return _file(service, service.open_path(Path(body.path)))
@@ -293,12 +297,13 @@ def open_usage_file(body: ChosenFile) -> UsageFileView:
     "/files/content",
     status_code=201,
     openapi_extra={
+        "x-audit": "Changes no data: the file is only looked at until its import starts.",
         "requestBody": {
             "required": True,
             "content": {
                 "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
             },
-        }
+        },
     },
 )
 async def send_usage_file(
@@ -315,14 +320,21 @@ async def send_usage_file(
     return await anyio.to_thread.run_sync(store)
 
 
-@router.delete("/files/{file_id}", status_code=204)
+@router.delete(
+    "/files/{file_id}",
+    status_code=204,
+    openapi_extra={"x-audit": "Changes no data: it forgets a file that was not imported."},
+)
 def close_usage_file(file_id: Id) -> None:
     """Forget a file that is not imported."""
     _service().close_file(file_id)
 
 
-@router.post("/files/{file_id}/preview")
-def preview_usage(file_id: Id, body: PreviewRequest) -> UsagePreview:
+@router.post(
+    "/files/{file_id}/preview",
+    openapi_extra={"x-audit": "Changes nothing: it shows what an import would do."},
+)
+def preview_usage(file_id: Id, body: UsagePreviewRequest) -> UsagePreview:
     """Show what the app understands with these answers. Nothing is saved."""
     service = _service()
     return _preview(service.preview(service.file(file_id), body.mapping, body.project_id))
@@ -331,8 +343,12 @@ def preview_usage(file_id: Id, body: PreviewRequest) -> UsagePreview:
 # --- Imports ------------------------------------------------------------------------------------------
 
 
-@router.post("/imports", status_code=202)
-def import_usage(body: ImportRequest) -> UsageImportView:
+@router.post(
+    "/imports",
+    status_code=202,
+    openapi_extra={"x-audit": ["fit.usage_import_started", "fit.usage_imported"]},
+)
+def import_usage(body: UsageImportRequest) -> UsageImportView:
     """Read the whole file in the background. The same file counts only once in a project."""
     row = _service().start_import(
         body.file_id, body.project_id, body.mapping, replace=body.replace, save_as=body.save_as
@@ -352,14 +368,17 @@ def get_usage_import(import_id: Id) -> UsageImportView:
     return _import(_service().get_import(import_id))
 
 
-@router.post("/imports/{import_id}/cancel")
+@router.post(
+    "/imports/{import_id}/cancel",
+    openapi_extra={"x-audit": ["fit.usage_import_stopped"]},
+)
 def cancel_usage_import(import_id: Id) -> UsageImportView:
     """Stop an import that is running. Nothing of it stays."""
     return _import(_service().cancel(import_id))
 
 
-@router.post("/imports/{import_id}/remove")
-def remove_usage_import(import_id: Id, body: RemoveUsage) -> UsageImportView:
+@router.post("/imports/{import_id}/remove", openapi_extra={"x-audit": ["fit.usage_removed"]})
+def remove_usage_import(import_id: Id, body: UsageRemoval) -> UsageImportView:
     """Take the numbers of an import out of the ranking. The import stays on the record."""
     return _import(_service().remove(import_id, body.reason))
 
@@ -378,7 +397,11 @@ def list_usage_mappings() -> list[UsageMappingView]:
     ]
 
 
-@router.delete("/mappings/{mapping_id}", status_code=204)
+@router.delete(
+    "/mappings/{mapping_id}",
+    status_code=204,
+    openapi_extra={"x-audit": ["fit.usage_mapping_deleted"]},
+)
 def delete_usage_mapping(mapping_id: Id) -> None:
     """Delete a saved choice of columns. Earlier imports stay as they are."""
     _service().delete_mapping(mapping_id)
@@ -420,8 +443,8 @@ def rank_usage(
             UsageGap(
                 model=gap.model or None,
                 basis=gap.basis,
-                why=SpendWhy(gap.why),
-                text=WHY[SpendWhy(gap.why)],
+                why=UsageSpendWhy(gap.why),
+                text=WHY[UsageSpendWhy(gap.why)],
                 lines=gap.lines,
                 requests=gap.requests,
             )
@@ -456,17 +479,17 @@ def list_usage_rows(
     return Page(items=[_row(row, name) for row, name in found], next_cursor=cursor)
 
 
-@router.put("/prices")
-def choose_usage_price(body: PriceChoice) -> Changed:
+@router.put("/prices", openapi_extra={"x-audit": ["fit.usage_price_chosen"]})
+def choose_usage_price(body: UsagePriceChoice) -> UsageChanged:
     """Say which price in the price book belongs to a model name, and calculate again."""
     changed = _service().choose_price(body.project_id, body.model, body.item, body.path)
-    return Changed(changed=changed)
+    return UsageChanged(changed=changed)
 
 
-@router.post("/calculate-again")
-def calculate_usage_again(project_id: Id) -> Changed:
+@router.post("/calculate-again", openapi_extra={"x-audit": ["fit.usage_calculated_again"]})
+def calculate_usage_again(project_id: Id) -> UsageChanged:
     """Use the prices of now wherever a file does not give the spend."""
-    return Changed(changed=_service().calculate_again(project_id))
+    return UsageChanged(changed=_service().calculate_again(project_id))
 
 
 # --- Helpers ------------------------------------------------------------------------------------------
@@ -539,7 +562,7 @@ def _preview(found: Preview) -> UsagePreview:
         lines=lines,
         sample_lines=found.sample_lines,
         skipped=[
-            SkippedLinesView(
+            UsageSkippedLines(
                 code=code, text=interpret.REASONS[code], count=count, lines=[], examples=[]
             )
             for code, count in found.skipped.items()
@@ -554,13 +577,13 @@ def _import(row: UsageImportRow) -> UsageImportView:
     if report is not None:
         skipped = [{**each, "text": interpret.REASONS[each["code"]]} for each in report["skipped"]]
         report = {**report, "skipped": skipped}
-    ended = row.state != ImportState.RUNNING
+    ended = row.state != UsageImportState.RUNNING
     return UsageImportView(
         id=row.id,
         project_id=row.project_id,
         file_name=row.file_name,
         size=row.size,
-        state=ImportState(row.state),
+        state=UsageImportState(row.state),
         started_at=row.created_at,
         finished_at=row.finished_at,
         percent=100.0 if ended else round(100 * row.bytes_read / max(row.size, 1), 1),
@@ -595,9 +618,9 @@ def _item(item: Ranked, currency: str | None, whole: int | None) -> UsageItem:
         spend=[
             UsageSpend(
                 amount=_money(sum(parts.values()), code),
-                from_file=_money(parts.get(SpendBasis.FILE, 0), code),
-                calculated=_money(parts.get(SpendBasis.CALCULATED, 0), code),
-                estimated=_money(parts.get(SpendBasis.ESTIMATED, 0), code),
+                from_file=_money(parts.get(UsageSpendBasis.FILE, 0), code),
+                calculated=_money(parts.get(UsageSpendBasis.CALCULATED, 0), code),
+                estimated=_money(parts.get(UsageSpendBasis.ESTIMATED, 0), code),
             )
             for code, parts in sorted(item.spend.items(), key=lambda p: (p[0] != currency, p[0]))
         ],
@@ -638,8 +661,8 @@ def _row(row: UsageRow, file_name: str) -> UsageRowView:
         output_assumed=row.output_assumed,
         cached_tokens=row.cached_tokens,
         spend=spend,
-        spend_basis=SpendBasis(row.spend_basis),
-        spend_note=WHY[SpendWhy(row.spend_why)],
+        spend_basis=UsageSpendBasis(row.spend_basis),
+        spend_note=WHY[UsageSpendWhy(row.spend_why)],
         price_id=row.price_id,
     )
 

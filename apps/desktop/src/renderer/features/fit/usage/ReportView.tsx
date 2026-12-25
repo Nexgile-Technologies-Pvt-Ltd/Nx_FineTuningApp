@@ -70,15 +70,22 @@ export function ReportView({ report }: { report: Report }) {
   );
 }
 
-export function SkippedList({ skipped }: { skipped: Array<Schemas['SkippedLinesView']> }) {
+function whereOf({ lines: numbers, count }: Schemas['UsageSkippedLines']): string {
+  const list = numbers.map((line) => whole(line)).join(', ');
+  if (count > numbers.length) return `the first are ${list}`;
+  return numbers.length === 1 ? `number ${list}` : `numbers ${list}`;
+}
+
+export function SkippedList({ skipped }: { skipped: Array<Schemas['UsageSkippedLines']> }) {
   return (
     <ul>
       {skipped.map((each) => (
         <li key={each.code}>
           {each.text}: {lines(each.count)}
-          {each.lines.length > 0 &&
-            `, ${each.count > each.lines.length ? 'the first are' : 'at'} ${each.lines.map((line) => whole(line)).join(', ')}`}
-          {each.examples.length > 0 && ` (${each.examples.map((it) => `“${it}”`).join(', ')})`}.
+          {each.lines.length > 0 && ` (${whereOf(each)})`}
+          {each.examples.length > 0 &&
+            `, such as ${each.examples.map((it) => `“${it}”`).join(', ')}`}
+          .
         </li>
       ))}
     </ul>

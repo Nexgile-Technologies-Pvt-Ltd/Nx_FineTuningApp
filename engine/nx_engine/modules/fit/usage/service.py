@@ -28,7 +28,7 @@ from ..models import UsageImportRow, UsageMappingRow, UsageModelRow, UsageRow
 from . import interpret, mapping, reading, values
 from .grouping import Grouper, Tally, calculated
 from .mapping import UsageMapping
-from .prices import PriceFinder, SpendBasis
+from .prices import PriceFinder, UsageSpendBasis
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ _LOOK_EVERY = 2_000
 _BLOCK = 1024 * 1024
 
 
-class ImportState(StrEnum):
+class UsageImportState(StrEnum):
     RUNNING = "running"
     DONE = "done"
     ALREADY_IMPORTED = "already_imported"  # the same file is there, so nothing was added
@@ -83,7 +83,7 @@ class ReadLine:
     """One line of the sample: what stands there, and what the app understood."""
 
     number: int
-    cells: dict[mapping.Role, str]
+    cells: dict[mapping.UsageRole, str]
     use: interpret.Use | None
     moment: values.Moment | None
     problem: str = ""
@@ -241,7 +241,7 @@ class UsageService:
         found = mapping.guess_columns(
             [column.name for column in columns], {c.name for c in columns if c.is_text}
         )
-        currency = None if mapping.Role.CURRENCY in found else mapping.guess_currency(found)
+        currency = None if mapping.UsageRole.CURRENCY in found else mapping.guess_currency(found)
         return interpret.fill_in(UsageMapping(columns=found, currency=currency), file.sample), None
 
     def preview(self, file: UsageFile, chosen: UsageMapping, project_id: str) -> Preview:
@@ -340,7 +340,7 @@ class UsageService:
             file_name=file.name[:300],
             size=file.size,
             sha256=None,
-            state=ImportState.RUNNING,
+            state=UsageImportState.RUNNING,
             engine_run=self._engine_run,
             created_at=self._now(),
             mapping=chosen.model_dump(mode="json", exclude_none=True),
@@ -375,12 +375,12 @@ class UsageService:
         try:
             self._read_all(import_id, project_id, file, chosen, replace=replace)
         except _CancelledError:
-            self._stopped(import_id, ImportState.CANCELLED, None)
+            self._stopped(import_id, UsageImportState.CANCELLED, None)
         except FitError as error:
-            self._stopped(import_id, ImportState.FAILED, error)
+            self._stopped(import_id, UsageImportState.FAILED, error)
         except OSError:
             log.warning("The usage import %s could not read its file", import_id, exc_info=True)
-            self._stopped(import_id, ImportState.FAILED, reading.not_readable(file.name))
+            self._stopped(import_id, UsageImportState.FAILED, reading.not_readable(file.name))
         except Exception:
             log.exception("The usage import %s failed", import_id)
             unexpected = FitError(
@@ -388,7 +388,7 @@ class UsageService:
                 "The import stopped because of an error in the app. Nothing was added.",
                 "Try again. If it happens again, send the log file to support.",
             )
-            self._stopped(import_id, ImportState.FAILED, unexpected)
+            self._stopped(import_id, UsageImportState.FAILED, unexpected)
         finally:
             self._cancelled.discard(import_id)
             if file.is_copy:
@@ -459,16 +459,16 @@ class UsageService:
             row.finished_at = self._now()
             known = _import_of(session, project_id, digest)
             if known is not None and not replace:
-                row.state = ImportState.ALREADY_IMPORTED
+                row.state = UsageImportState.ALREADY_IMPORTED
                 row.other_import = known.id
                 _delete_rows(session, import_id)
             else:
                 if known is not None:
-                    known.state = ImportState.REPLACED
+                    known.state = UsageImportState.REPLACED
                     known.other_import = import_id
                     _delete_rows(session, known.id)
                     session.flush()  # the index allows one import of a file at a time
-                row.state = ImportState.DONE
+                row.state = UsageImportState.DONE
             row.report = _report(tally, chosen, _shared_days(session, project_id, import_id))
             self._audit.record(
                 "fit.usage_imported",
@@ -484,7 +484,7 @@ class UsageService:
                 session=session,
             )
 
-    def _stopped(self, import_id: str, state: ImportState, error: FitError | None) -> None:
+    def _stopped(self, import_id: str, state: UsageImportState, error: FitError | None) -> None:
         with db.session() as session:
             row = session.get_one(UsageImportRow, import_id)
             row.state = state
@@ -504,7 +504,7 @@ class UsageService:
 
     def cancel(self, import_id: str) -> UsageImportRow:
         row = self.get_import(import_id)
-        if row.state == ImportState.RUNNING:
+        if row.state == UsageImportState.RUNNING:
             self._cancelled.add(import_id)
         return row
 
@@ -521,14 +521,14 @@ class UsageService:
             row = session.get(UsageImportRow, import_id)
             if row is None:
                 raise _import_not_found()
-            if row.state != ImportState.DONE:
+            if row.state != UsageImportState.DONE:
                 raise FitError(
                     "usage_not_counted",
                     "This import does not count, so there is nothing to remove.",
                     "Look at the list of imports to see which ones count.",
                     status=409,
                 )
-            row.state = ImportState.REMOVED
+            row.state = UsageImportState.REMOVED
             _delete_rows(session, import_id)
             self._audit.record(
                 "fit.usage_removed",
@@ -567,7 +567,7 @@ class UsageService:
         with db.read_session() as session:
             open_ones = session.scalars(
                 select(UsageImportRow.id).where(
-                    UsageImportRow.state == ImportState.RUNNING,
+                    UsageImportRow.state == UsageImportState.RUNNING,
                     UsageImportRow.engine_run != self._engine_run,
                 )
             ).all()
@@ -577,7 +577,7 @@ class UsageService:
             "Import the file again.",
         )
         for import_id in open_ones:
-            self._stopped(import_id, ImportState.FAILED, closed)
+            self._stopped(import_id, UsageImportState.FAILED, closed)
 
     # saved mappings
 
@@ -666,7 +666,7 @@ class UsageService:
                     select(UsageRow)
                     .where(
                         UsageRow.project_id == project_id,
-                        UsageRow.spend_basis != SpendBasis.FILE,
+                        UsageRow.spend_basis != UsageSpendBasis.FILE,
                         UsageRow.id > after,
                     )
                     .order_by(UsageRow.id)
@@ -734,7 +734,7 @@ def _import_of(session: Session, project_id: str, sha256: str | None) -> UsageIm
         select(UsageImportRow).where(
             UsageImportRow.project_id == project_id,
             UsageImportRow.sha256 == sha256,
-            UsageImportRow.state == ImportState.DONE,
+            UsageImportRow.state == UsageImportState.DONE,
         )
     )
 
@@ -762,7 +762,7 @@ def _shared_days(session: Session, project_id: str, import_id: str) -> list[dict
             mine.import_id == import_id,
             other.import_id != import_id,
             mine.project_id == project_id,
-            UsageImportRow.state == ImportState.DONE,
+            UsageImportRow.state == UsageImportState.DONE,
         )
         .group_by(UsageImportRow.id, UsageImportRow.file_name)
     )

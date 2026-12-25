@@ -4,7 +4,7 @@ import { formatMoney, formatNumber, plural } from '@nexgile/ui';
 
 export type UsageFile = Schemas['UsageFileView'];
 export type Mapping = Schemas['UsageMapping-Input'];
-export type Role = Schemas['Role'];
+export type Role = Schemas['UsageRole'];
 export type Preview = Schemas['UsagePreview'];
 export type UsageImport = Schemas['UsageImportView'];
 export type Report = Schemas['UsageReport'];
@@ -79,7 +79,8 @@ export function headline(ranking: Ranking): string | null {
   if (!first || first.share_percent === null || first.share_percent <= 0) return null;
   const name = nameOf(ranking.group_by, first.name);
   const quoted = first.name === null ? name : `“${name}”`;
-  const of = ranking.total.lines_without_spend > 0 ? 'the known spend' : 'the spend';
+  const amount = ranking.total.lines_without_spend > 0 ? 'the known spend' : 'the spend';
+  const of = ranking.currencies.length > 1 ? `${amount} in ${ranking.currency}` : amount;
   const share = `${formatNumber(first.share_percent)}%`;
   if (!second) return `${quoted} is all of ${of}.`;
   if (first.share_percent >= 50) return `${quoted} alone is ${share} of ${of}.`;

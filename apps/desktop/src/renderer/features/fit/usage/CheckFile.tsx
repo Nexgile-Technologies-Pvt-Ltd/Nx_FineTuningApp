@@ -158,7 +158,7 @@ export function CheckFile(props: {
           const known = found.already_imported;
           return (
             <div className="nx-stack">
-              <Card title="What the file leaves open">
+              <Card title="How to read it">
                 <Answers
                   found={found}
                   mapping={mapping}
@@ -175,7 +175,11 @@ export function CheckFile(props: {
                   <DataTable
                     label="The first lines of the file"
                     layout="fit"
-                    columns={LINE_COLUMNS}
+                    columns={
+                      found.lines.some((it) => it.problem)
+                        ? LINE_COLUMNS
+                        : LINE_COLUMNS.filter((it) => it.id !== 'problem')
+                    }
                     rows={found.lines}
                     rowId={(line) => String(line.line)}
                   />
@@ -379,7 +383,13 @@ function CurrencyRule(props: {
 }
 
 /** What was understood, with the text of the file below it when the two look different. */
-function understood(value: string | null, source: string | undefined): ReactNode {
+function understood(
+  line: Line,
+  value: string | null,
+  source: string | null | undefined,
+): ReactNode {
+  // A line that does not count has no values, so its row shows what stands in the file.
+  if (line.problem && value === null) return source || 'no data';
   const shown = value ?? 'no data';
   if (!source || source === shown) return shown;
   return (
@@ -395,32 +405,33 @@ const number = (value: string | null): string | null => (value === null ? null :
 
 const LINE_COLUMNS: Array<Column<Line>> = [
   { id: 'line', header: 'Line', cell: (it) => formatNumber(it.line), minWidth: 4, grow: 0 },
+  { id: 'problem', header: 'Does not count', minWidth: 10, cell: (it) => it.problem ?? '' },
   {
     id: 'day',
     header: 'Day',
-    minWidth: 11,
-    cell: (it) => understood(dayOf(it), it.cells.day),
+    minWidth: 8,
+    cell: (it) => understood(it, dayOf(it), it.cells.day),
   },
-  { id: 'task', header: 'Task', minWidth: 10, cell: (it) => understood(it.task, it.cells.task) },
+  { id: 'task', header: 'Task', minWidth: 8, cell: (it) => understood(it, it.task, it.cells.task) },
   {
     id: 'model',
     header: 'Model',
-    minWidth: 10,
-    cell: (it) => understood(it.model, it.cells.model),
+    minWidth: 8,
+    cell: (it) => understood(it, it.model, it.cells.model),
   },
   {
     id: 'requests',
     header: 'Requests',
     align: 'end',
     minWidth: 6,
-    cell: (it) => understood(number(it.requests), it.cells.requests),
+    cell: (it) => understood(it, number(it.requests), it.cells.requests),
   },
   {
     id: 'input',
     header: 'Input tokens',
     align: 'end',
-    minWidth: 8,
-    cell: (it) => understood(number(it.input_tokens), it.cells.input_tokens),
+    minWidth: 7,
+    cell: (it) => understood(it, number(it.input_tokens), it.cells.input_tokens),
   },
   {
     id: 'output',
@@ -430,16 +441,15 @@ const LINE_COLUMNS: Array<Column<Line>> = [
     cell: (it) =>
       it.output_assumed
         ? `${whole(it.output_tokens)}, assumed`
-        : understood(number(it.output_tokens), it.cells.output_tokens),
+        : understood(it, number(it.output_tokens), it.cells.output_tokens),
   },
   {
     id: 'spend',
     header: 'Spend',
     align: 'end',
     minWidth: 8,
-    cell: (it) => understood(it.spend, it.cells.spend),
+    cell: (it) => understood(it, it.spend, it.cells.spend),
   },
-  { id: 'problem', header: 'Does not count', minWidth: 10, cell: (it) => it.problem ?? '' },
 ];
 
 function dayOf(line: Line): string | null {

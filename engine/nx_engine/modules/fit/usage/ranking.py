@@ -18,8 +18,8 @@ from nx_engine.contracts.fit import FitError
 from nx_engine.contracts.pricing import PICOS_PER_MICRO
 
 from ..models import UsageImportRow, UsageRow
-from .prices import SpendBasis
-from .service import ImportState
+from .prices import UsageSpendBasis
+from .service import UsageImportState
 
 
 class UsageGroup(StrEnum):
@@ -49,7 +49,8 @@ class UsageFilter:
 
     def conditions(self) -> list[ColumnElement[bool]]:
         counted = select(UsageImportRow.id).where(
-            UsageImportRow.project_id == self.project_id, UsageImportRow.state == ImportState.DONE
+            UsageImportRow.project_id == self.project_id,
+            UsageImportRow.state == UsageImportState.DONE,
         )
         found = [UsageRow.project_id == self.project_id, UsageRow.import_id.in_(counted)]
         for column, name in (
@@ -83,7 +84,7 @@ class Ranked:
     lines_without_spend: int = 0
     both_input: int = 0  # of the lines that give input and output
     both_output: int = 0
-    spend: dict[str, dict[SpendBasis, int]] = field(default_factory=dict)
+    spend: dict[str, dict[UsageSpendBasis, int]] = field(default_factory=dict)
     first_day: date | None = None
     last_day: date | None = None
 
@@ -114,10 +115,10 @@ class Ranked:
             "both_output",
         ):
             setattr(self, name, getattr(self, name) + int(getattr(found, name) or 0))
-        if found.spend_basis == SpendBasis.UNKNOWN:
+        if found.spend_basis == UsageSpendBasis.UNKNOWN:
             self.lines_without_spend += int(found.lines)
         else:
-            basis = SpendBasis(found.spend_basis)
+            basis = UsageSpendBasis(found.spend_basis)
             parts = self.spend.setdefault(found.currency, {})
             picos = int(found.micros or 0) * PICOS_PER_MICRO + int(found.picos or 0)
             parts[basis] = parts.get(basis, 0) + picos
@@ -224,7 +225,7 @@ class SpendGap:
     """Lines whose spend is unknown or estimated, with the reason."""
 
     model: str
-    basis: SpendBasis
+    basis: UsageSpendBasis
     why: str
     lines: int
     requests: int
@@ -247,7 +248,7 @@ def gaps(session: Session, chosen: UsageFilter) -> tuple[SpendGap, ...]:
     return tuple(
         SpendGap(
             model=found.model,
-            basis=SpendBasis(found.spend_basis),
+            basis=UsageSpendBasis(found.spend_basis),
             why=found.spend_why,
             lines=int(found.lines),
             requests=int(found.requests),

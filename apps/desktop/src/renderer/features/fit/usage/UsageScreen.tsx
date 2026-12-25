@@ -21,10 +21,10 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { useNavigate } from 'react-router';
 import { engine } from '../../../app/engine';
 import type { ScreenProps } from '../../../app/feature';
-import { linkTo, NoProject, projectOf } from '../project';
+import { linkTo, NoProject } from '../project';
 import { ChoosePrice } from './ChoosePrice';
 import { Files } from './Files';
 import {
@@ -46,18 +46,19 @@ import {
 type View = 'ranking' | 'files';
 
 export function UsageScreen(props: ScreenProps) {
-  const projectId = projectOf(props);
+  const { projectId } = props;
   const toImport = linkTo(props, '/fit/usage/import');
   const [view, setView] = useState<View>('ranking');
+  const navigate = useNavigate();
   return (
     <div className="nx-stack">
       <PageHeader
         title="Token use"
         actions={
           projectId && (
-            <Link className="nx-button nx-button-primary" to={toImport}>
+            <Button variant="primary" onClick={() => void navigate(toImport)}>
               Import token use
-            </Link>
+            </Button>
           )
         }
       >
@@ -87,6 +88,7 @@ export function UsageScreen(props: ScreenProps) {
 }
 
 function RankingView({ projectId, toImport }: { projectId: string; toImport: string }) {
+  const navigate = useNavigate();
   const [group, setGroup] = useState<Group>('task');
   const [firstDay, setFirstDay] = useState('');
   const [lastDay, setLastDay] = useState('');
@@ -135,7 +137,7 @@ function RankingView({ projectId, toImport }: { projectId: string; toImport: str
           ) : (
             <EmptyState
               title="No token use yet"
-              action={<Link to={toImport}>Import token use</Link>}
+              action={<Button onClick={() => void navigate(toImport)}>Import token use</Button>}
             >
               Import the usage file of your AI service or of your own log. The app then shows which
               task costs the most, and so where a cheaper model could save money.
@@ -168,6 +170,7 @@ function RankingView({ projectId, toImport }: { projectId: string; toImport: str
           <Rows
             query={{ project_id: projectId, [group]: opened.name ?? '', ...period }}
             item={opened}
+            group={group}
           />
         )}
       </SidePanel>
@@ -239,7 +242,7 @@ interface RowsQuery {
   last_day?: string;
 }
 
-function Rows({ query, item }: { query: RowsQuery; item: Item }) {
+function Rows({ query, item, group }: { query: RowsQuery; item: Item; group: Group }) {
   const rows = useCursorRows<Row>(
     async ({ cursor, limit, signal }) => {
       const page = await unwrap(
@@ -260,7 +263,7 @@ function Rows({ query, item }: { query: RowsQuery; item: Item }) {
       </p>
       <DataTable
         label="Token use by day"
-        columns={ROW_COLUMNS}
+        columns={ROW_COLUMNS.filter((column) => column.id !== group)}
         rows={rows}
         rowId={(row) => row.id}
       />
@@ -319,7 +322,7 @@ function columns(group: Group): Array<Column<Item>> {
         item.lines_without_requests === item.lines ? 'no data' : whole(item.requests),
       sortValue: (item) => Number(item.requests),
       align: 'end',
-      minWidth: 7,
+      minWidth: 9,
     },
   ];
 }
@@ -362,7 +365,7 @@ const ROW_COLUMNS: Array<Column<Row>> = [
   },
 ];
 
-const BASIS: Record<Schemas['SpendBasis'], string> = {
+const BASIS: Record<Schemas['UsageSpendBasis'], string> = {
   file: 'From the file',
   calculated: 'Tokens × list price',
   estimated: 'Estimated',

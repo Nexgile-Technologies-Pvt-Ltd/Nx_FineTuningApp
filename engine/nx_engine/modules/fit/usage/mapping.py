@@ -16,7 +16,7 @@ from nx_engine.core.types import ContractModel
 from .values import DateOrder, DecimalMark
 
 
-class Role(StrEnum):
+class UsageRole(StrEnum):
     """What a column can mean."""
 
     DAY = "day"
@@ -32,8 +32,14 @@ class Role(StrEnum):
     CURRENCY = "currency"
 
 
-COUNTS = (Role.REQUESTS, Role.INPUT, Role.OUTPUT, Role.CACHED, Role.CACHE_WRITE)
-NAMES = (Role.TASK, Role.AGENT, Role.MODEL)
+COUNTS = (
+    UsageRole.REQUESTS,
+    UsageRole.INPUT,
+    UsageRole.OUTPUT,
+    UsageRole.CACHED,
+    UsageRole.CACHE_WRITE,
+)
+NAMES = (UsageRole.TASK, UsageRole.AGENT, UsageRole.MODEL)
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -43,7 +49,7 @@ Currency = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 class UsageMapping(ContractModel):
     """The user's answers for one file. It can be saved and used for the next file."""
 
-    columns: dict[Role, Column] = Field(default_factory=dict)
+    columns: dict[UsageRole, Column] = Field(default_factory=dict)
 
     task_for_all: Name | None = Field(None, description="When no column names the task.")
     model_for_all: Name | None = Field(None, description="When no column names the model.")
@@ -63,30 +69,30 @@ class UsageMapping(ContractModel):
         "UTC", description="For times without a zone, such as `Asia/Kolkata`."
     )
 
-    def column(self, role: Role) -> str | None:
+    def column(self, role: UsageRole) -> str | None:
         return self.columns.get(role)
 
 
-_KNOWN: dict[Role, tuple[str, ...]] = {
-    Role.DAY: ("date", "day", "timestamp", "usagedate", "createdat", "starttime", "time", "datetime",
+_KNOWN: dict[UsageRole, tuple[str, ...]] = {
+    UsageRole.DAY: ("date", "day", "timestamp", "usagedate", "createdat", "starttime", "time", "datetime",
                "created", "period", "month", "dateutc", "usagedateutc"),
-    Role.TASK: ("task", "taskname", "workload", "usecase", "feature", "operation", "workflow",
+    UsageRole.TASK: ("task", "taskname", "workload", "usecase", "feature", "operation", "workflow",
                 "tasktype", "taskid"),
-    Role.AGENT: ("agent", "agentname", "agentid", "application", "app", "service", "apikeyname",
+    UsageRole.AGENT: ("agent", "agentname", "agentid", "application", "app", "service", "apikeyname",
                  "client"),
-    Role.MODEL: ("model", "modelname", "modelid", "modelversion"),
-    Role.REQUESTS: ("requests", "requestcount", "numrequests", "nrequests", "calls", "callcount",
+    UsageRole.MODEL: ("model", "modelname", "modelid", "modelversion"),
+    UsageRole.REQUESTS: ("requests", "requestcount", "numrequests", "nrequests", "calls", "callcount",
                     "nummodelrequests"),
-    Role.INPUT: ("inputtokens", "prompttokens", "tokensin", "tokensinput", "input", "totalinputtokens",
+    UsageRole.INPUT: ("inputtokens", "prompttokens", "tokensin", "tokensinput", "input", "totalinputtokens",
                  "tokensprompt"),
-    Role.OUTPUT: ("outputtokens", "completiontokens", "tokensout", "tokensoutput", "output",
+    UsageRole.OUTPUT: ("outputtokens", "completiontokens", "tokensout", "tokensoutput", "output",
                   "generatedtokens", "totaloutputtokens", "tokenscompletion"),
-    Role.CACHED: ("cachedinputtokens", "cachedtokens", "inputcachedtokens", "cachereadinputtokens",
+    UsageRole.CACHED: ("cachedinputtokens", "cachedtokens", "inputcachedtokens", "cachereadinputtokens",
                   "cachereadtokens"),
-    Role.CACHE_WRITE: ("cachewritetokens", "cachecreationinputtokens", "cachecreationtokens"),
-    Role.SPEND: ("spend", "cost", "totalcost", "amount", "costusd", "spendusd", "costeur", "price",
+    UsageRole.CACHE_WRITE: ("cachewritetokens", "cachecreationinputtokens", "cachecreationtokens"),
+    UsageRole.SPEND: ("spend", "cost", "totalcost", "amount", "costusd", "spendusd", "costeur", "price",
                  "totalspend", "costinr"),
-    Role.CURRENCY: ("currency", "currencycode"),
+    UsageRole.CURRENCY: ("currency", "currencycode"),
 }  # fmt: skip
 _TEXTS = re.compile(
     r"prompt|message|completion|response|content|text|answer|question|instruction|^input$|^output$",
@@ -98,10 +104,10 @@ def _plain(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
-def guess_columns(columns: Iterable[str], texts: Collection[str]) -> dict[Role, Column]:
+def guess_columns(columns: Iterable[str], texts: Collection[str]) -> dict[UsageRole, Column]:
     """The first proposal. The user sees it before anything is imported."""
     open_columns = [name for name in columns if name not in texts]
-    found: dict[Role, Column] = {}
+    found: dict[UsageRole, Column] = {}
     for role, known in _KNOWN.items():
         for wanted in known:
             for name in open_columns:
@@ -114,9 +120,9 @@ def guess_columns(columns: Iterable[str], texts: Collection[str]) -> dict[Role, 
     return found
 
 
-def guess_currency(columns: dict[Role, Column]) -> str | None:
+def guess_currency(columns: dict[UsageRole, Column]) -> str | None:
     """``cost_usd`` names its currency."""
-    match = re.search(r"(?:^|[^a-z])(usd|eur|gbp|inr)$", columns.get(Role.SPEND, "").lower())
+    match = re.search(r"(?:^|[^a-z])(usd|eur|gbp|inr)$", columns.get(UsageRole.SPEND, "").lower())
     return match[1].upper() if match else None
 
 

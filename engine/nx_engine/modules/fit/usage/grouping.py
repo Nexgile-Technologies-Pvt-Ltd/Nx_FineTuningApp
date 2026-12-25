@@ -10,7 +10,7 @@ from nx_engine.contracts.fit import FitError
 from nx_engine.contracts.pricing import Money
 
 from .interpret import Skipped, Use
-from .prices import PriceFinder, SpendBasis, SpendWhy
+from .prices import PriceFinder, UsageSpendBasis, UsageSpendWhy
 
 MAX_NAMES = 10_000
 MAX_NAME_LENGTH = 200
@@ -177,7 +177,9 @@ class Grouper:
             }
             if currency is not None:
                 row |= spend_values(
-                    SpendBasis.FILE, SpendWhy.NONE, Money.from_picos(group.spend_picos, currency)
+                    UsageSpendBasis.FILE,
+                    UsageSpendWhy.NONE,
+                    Money.from_picos(group.spend_picos, currency),
                 )
             else:
                 row |= calculated(self._finder, row)
@@ -203,7 +205,7 @@ def calculated(finder: PriceFinder, row: dict[str, Any]) -> dict[str, Any]:
 
 
 def spend_values(
-    basis: SpendBasis, why: SpendWhy, amount: Money | None, price_id: str | None = None
+    basis: UsageSpendBasis, why: UsageSpendWhy, amount: Money | None, price_id: str | None = None
 ) -> dict[str, Any]:
     return {
         "spend_basis": basis.value,
