@@ -37,10 +37,12 @@ from nx_engine.modules.security.identity.provider import (
     SignInRefusedError,
     clean_name,
     ending_soon,
+    refused_by_list,
     wrong,
 )
 from nx_engine.modules.security.identity.providers import Kind, Providers
 from nx_engine.modules.security.identity.roles import RoleRules, manages_the_server
+from nx_engine.modules.security.identity.scim.directory import Directory
 from nx_engine.modules.security.identity.sessions import NewSession, OpenSessions, actor_of
 from nx_engine.modules.security.models import PersonRow, Sessions, SignInRow
 
@@ -92,6 +94,7 @@ class SignIns:
         options: Options,
         providers: Providers,
         rules: RoleRules,
+        directory: Directory,
         open_sessions: OpenSessions,
         now: Callable[[], datetime],
     ) -> None:
@@ -100,6 +103,7 @@ class SignIns:
         self._options = options
         self._providers = providers
         self._rules = rules
+        self._directory = directory
         self._open_sessions = open_sessions
         self._now = now
 
@@ -153,8 +157,11 @@ class SignIns:
         found: Answer | None = None
         try:
             found = self._providers.open(row.provider_id).finish(form, json.loads(row.asked), now)
-            grants = self._rules.grants(row.provider_id, found.groups)
-            if not grants:
+            standing = self._directory.standing(row.provider_id, found.subject)
+            if standing.refusal:
+                raise refused_by_list(standing.refusal)
+            groups = found.groups if standing.groups is None else standing.groups
+            if not self._rules.grants(row.provider_id, groups):
                 raise SignInRefusedError(
                     Refusal.NO_ROLE,
                     f"You signed in as {found.name}, but you have no role on this server.",
@@ -175,13 +182,14 @@ class SignIns:
                 )
                 session.add(person)
             person.name, person.email, person.signed_in_at = found.name, found.email, now
+            person.groups = json.dumps(list(found.groups), ensure_ascii=False)
             session.execute(
                 sa.update(SignInRow)
                 .where(SignInRow.state_digest == row.state_digest)
                 .values(
                     code_digest=digest(code),
                     person_id=person.id,
-                    groups=json.dumps(list(found.groups), ensure_ascii=False),
+                    groups=person.groups,
                     how=found.how,
                     session_until=found.until,
                     ends_at=now + TIME_TO_EXCHANGE,
@@ -223,8 +231,11 @@ class SignIns:
     # -- 3. to the app --------------------------------------------------------------- #
 
     def exchange(self, code: str, verifier: str, device: str) -> NewSession:
-        """One try for each code."""
+        """One try for each code. It is used up and the session begins in one step, so that a person
+        whom the login service switches off in this moment does not slip through."""
         now = self._now()
+        opened: NewSession | None = None
+        refused = SignInRefusedError(Refusal.TOO_LATE, "This code is not valid any more.")
         with self._sessions.session() as session:
             taken = session.execute(
                 sa.delete(SignInRow)
@@ -234,32 +245,30 @@ class SignIns:
                     SignInRow.session_until, SignInRow.ends_at, SignInRow.provider_id,
                 )
             ).one_or_none()  # fmt: skip
-        if taken is None or taken.ends_at <= now:
-            raise SignInRefusedError(Refusal.TOO_LATE, "This code is not valid any more.")
-        if not secrets.compare_digest(taken.challenge, challenge_of(verifier)):
+            person = session.get(PersonRow, taken.person_id) if taken else None
+            if taken is None or person is None or taken.ends_at <= now:
+                pass
+            elif not secrets.compare_digest(taken.challenge, challenge_of(verifier)):
+                refused = wrong("This code belongs to a sign-in of another app.")
+            else:
+                device = clean_name(device, "Unknown device")[:100]
+                opened = self._open_sessions.begin(
+                    session, person, groups=taken.groups, device=device, until=taken.session_until
+                )
+                self._audit.record(
+                    "security.signed_in", "person", person.id,
+                    {
+                        "provider_id": taken.provider_id, "device": device,
+                        "how": taken.how, "ends_at": opened.ends_at.isoformat(timespec="seconds"),
+                    },
+                    category=AuditCategory.SECURITY, actor=actor_of(person), session=session,
+                )  # fmt: skip
+        if taken is not None and refused.why is Refusal.WRONG_ANSWER:
             self._note_refusal(Refusal.WRONG_ANSWER, taken.provider_id, None)
-            raise wrong("This code belongs to a sign-in of another app.")
-        with self._sessions.session() as session:
-            person = session.get(PersonRow, taken.person_id)
-            if person is None:
-                raise SignInRefusedError(Refusal.TOO_LATE, "This code is not valid any more.")
-            opened = self._open_sessions.begin(
-                session,
-                person,
-                groups=taken.groups,
-                device=clean_name(device, "Unknown device")[:100],
-                until=taken.session_until,
-            )
-            self._audit.record(
-                "security.signed_in", "person", person.id,
-                {
-                    "provider_id": taken.provider_id, "device": clean_name(device, "?")[:100],
-                    "how": taken.how, "ends_at": opened.ends_at.isoformat(timespec="seconds"),
-                },
-                category=AuditCategory.SECURITY, actor=actor_of(person), session=session,
-            )  # fmt: skip
-            grants = self._rules.grants(taken.provider_id, json.loads(taken.groups))
-            if manages_the_server(grants):
+        if opened is None:
+            raise refused
+        if manages_the_server(self._open_sessions.find(opened.token).grants):
+            with self._sessions.session() as session:
                 self._options.close_setup(session)
         return opened
 

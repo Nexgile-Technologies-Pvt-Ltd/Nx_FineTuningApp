@@ -42,10 +42,12 @@ from nx_engine.modules.security.audit.routes import leaves, leaves_none
 from nx_engine.modules.security.console import routes as console_routes
 from nx_engine.modules.security.egress.journal import Destination
 from nx_engine.modules.security.identity import routes as identity_routes
+from nx_engine.modules.security.identity.scim import routes as scim_routes
 from nx_engine.modules.security.service import SecurityService, for_workspace, keeper
 
 router = APIRouter()
 router.include_router(identity_routes.router)
+router.include_router(scim_routes.router)
 router.include_router(console_routes.router)
 
 

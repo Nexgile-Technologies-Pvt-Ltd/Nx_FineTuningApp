@@ -40,6 +40,9 @@ from nx_engine.modules.security.models import (
     SessionRow,
     Sessions,
     SignInRow,
+    SyncedGroupRow,
+    SyncedPersonRow,
+    SyncRow,
 )
 from nx_engine.modules.security.secret_store.service import SecretService
 
@@ -218,7 +221,7 @@ class Providers:
                 session=session,
             )  # fmt: skip
             session.execute(sa.delete(SessionRow).where(SessionRow.person_id.in_(people)))
-            for table in (SignInRow, RoleRuleRow):
+            for table in (SignInRow, RoleRuleRow, SyncedGroupRow, SyncedPersonRow, SyncRow):
                 session.execute(sa.delete(table).where(table.provider_id == provider_id))
             session.execute(
                 sa.delete(IdentityProviderRow).where(IdentityProviderRow.id == provider_id)

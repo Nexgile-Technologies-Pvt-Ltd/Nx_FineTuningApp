@@ -36,6 +36,8 @@ from nx_engine.modules.security.identity.sessions import OpenSession, SignedOutE
 from nx_engine.modules.security.identity.sign_in import TIME_TO_SIGN_IN, Done
 
 COOKIE = "nx-sign-in"
+SCIM_PLACE = "/api/v1/security/scim/v2"
+ADMINS = {MARK: "manage everywhere"}
 
 
 class NoLoginHereError(SecurityError):
@@ -338,6 +340,17 @@ class CertificateView(ContractModel):
     ends_at: UtcDatetime
 
 
+class PeopleListView(ContractModel):
+    """The login service sends its people and groups by itself (SCIM)."""
+
+    decides: bool
+    """Only people from the list get in, and their roles come from the groups in the list."""
+    token_made_at: UtcDatetime
+    heard_at: UtcDatetime | None
+    people: int
+    groups: int
+
+
 class ProviderView(ContractModel):
     id: Id
     kind: Literal["oidc", "saml"]
@@ -349,10 +362,12 @@ class ProviderView(ContractModel):
     certificates: list[CertificateView]
     ends_soon_at: UtcDatetime | None
     """The login stops working then, unless somebody adds the next certificate."""
+    people_list: PeopleListView | None
 
     @classmethod
     def of(cls, known: KnownProvider, service: IdentityService) -> Self:
         settings, certificates = known.settings, service.providers.certificates(known)
+        sync = next((it for it in service.directory.all() if it.provider_id == known.id), None)
         if isinstance(settings, OidcSettings):
             address, client_id, groups = settings.issuer, settings.client_id, settings.groups_claim
         else:
@@ -369,6 +384,15 @@ class ProviderView(ContractModel):
                 for it in certificates
             ],
             ends_soon_at=ending_soon(certificates, service.now()),
+            people_list=PeopleListView(
+                decides=sync.decides,
+                token_made_at=sync.token_made_at,
+                heard_at=sync.heard_at,
+                people=sync.people,
+                groups=sync.groups,
+            )
+            if sync
+            else None,
         )
 
 
@@ -569,6 +593,62 @@ def remove_certificate(service: Service, provider_id: Id, fingerprint: str) -> P
 def remove_provider(service: Service, provider_id: Id) -> None:
     """Signs out everybody who came through this provider."""
     service.providers.remove(provider_id)
+
+
+# -- the list of people that a login service sends (SCIM) ---------------------------------------- #
+
+
+class PeopleListToken(ContractModel):
+    address: str
+    token: str
+    """Shown once. The server keeps only a digest of it."""
+
+
+class PeopleListChange(ContractModel):
+    decides: bool
+
+
+@router.post(
+    "/identity/providers/{provider_id}/people-list/token",
+    status_code=201,
+    openapi_extra=ADMINS | leaves("security.sync_token_made"),
+)
+def make_people_list_token(service: Service, provider_id: Id) -> PeopleListToken:
+    """Let this login service send its people and groups. An earlier token stops working now."""
+    service.providers.get(provider_id)
+    address = service.options.address() or ""
+    token = service.directory.turn_on(provider_id)
+    return PeopleListToken(address=f"{address}{SCIM_PLACE}", token=token)
+
+
+@router.put(
+    "/identity/providers/{provider_id}/people-list",
+    status_code=204,
+    openapi_extra=ADMINS | leaves("security.sync_decides_changed"),
+)
+def change_people_list(service: Service, provider_id: Id, body: PeopleListChange) -> None:
+    """Let the list decide who gets in and with which roles, or let each sign-in say it."""
+    service.directory.let_it_decide(provider_id, body.decides)
+
+
+@router.delete(
+    "/identity/providers/{provider_id}/people-list",
+    status_code=204,
+    openapi_extra=ADMINS | leaves("security.sync_turned_off"),
+)
+def remove_people_list(service: Service, provider_id: Id) -> None:
+    """Forget the list and its token. The groups of each sign-in count again."""
+    service.directory.turn_off(provider_id)
+
+
+@router.post(
+    "/identity/providers/{provider_id}/people-list/people/{synced_person_id}/access",
+    status_code=204,
+    openapi_extra=ADMINS | leaves("security.access_given_back"),
+)
+def give_access_back(service: Service, provider_id: Id, synced_person_id: Id) -> None:
+    """Let somebody in again whom the login service switched off once, and on again."""
+    service.directory.give_back(provider_id, synced_person_id)
 
 
 @router.post(

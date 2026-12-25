@@ -22,9 +22,10 @@ from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.identity import separation, who
 from nx_engine.modules.security.identity.options import Options
 from nx_engine.modules.security.identity.providers import Providers
-from nx_engine.modules.security.identity.rights import Need, reach_of
+from nx_engine.modules.security.identity.rights import EVERYWHERE, Need, reach_of
 from nx_engine.modules.security.identity.roles import RoleRules, manages_the_server
-from nx_engine.modules.security.identity.sessions import OpenSessions
+from nx_engine.modules.security.identity.scim.directory import TOKEN_START, Directory
+from nx_engine.modules.security.identity.sessions import OpenSessions, SignedOutError
 from nx_engine.modules.security.identity.sign_in import SignIns
 from nx_engine.modules.security.models import Sessions
 from nx_engine.modules.security.secret_store.service import SecretService
@@ -48,9 +49,17 @@ class IdentityService:
         self.options = Options(sessions, audit)
         self.rules = RoleRules(sessions, audit)
         self.providers = Providers(sessions, audit, secrets, egress, self.options, self.rules)
-        self.sessions = OpenSessions(sessions, audit, self.options, self.rules, now)
+        self.directory = Directory(sessions, audit, self.rules, now)
+        self.sessions = OpenSessions(sessions, audit, self.options, self.rules, self.directory, now)
         self.sign_ins = SignIns(
-            sessions, audit, self.options, self.providers, self.rules, self.sessions, now
+            sessions,
+            audit,
+            self.options,
+            self.providers,
+            self.rules,
+            self.directory,
+            self.sessions,
+            now,
         )
         self.now = now
         self._audit = audit
@@ -96,7 +105,21 @@ class IdentityService:
     def caller_with(self, token: str, *, counts_as_use: bool = True) -> who.Caller:
         """Who sent this request. Raises SignedOutError."""
         if self.options.is_setup_code(token):
-            return who.Caller(actor=FIRST_SETUP, session_id=None, grants=(), ends_at=None)
+            # A rule for one project leaves an entry in the log of that project, so the setup reaches
+            # them all. The gate lets it do nothing but the settings of the login.
+            return who.Caller(
+                actor=FIRST_SETUP, session_id=None, grants=(), ends_at=None, reach=EVERYWHERE
+            )
+        if token.startswith(TOKEN_START):
+            if sender := self.directory.sender(token):
+                provider_id, actor = sender
+                return who.Caller(
+                    actor=actor, session_id=None, grants=(), ends_at=None, provider_id=provider_id
+                )
+            raise SignedOutError(
+                "This token is not valid any more.",
+                next_step="Make a new token in this app, and enter it at your login service.",
+            )
         return self.sessions.find(token, counts_as_use=counts_as_use)
 
 

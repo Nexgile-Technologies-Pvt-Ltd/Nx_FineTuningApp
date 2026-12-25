@@ -74,6 +74,7 @@ KNOWN: Final[Mapping[str, str]] = {
     "cost_codes": _WHOLE,
     "cost_counting_rule": _WHOLE,
     "cost_months": _WHOLE,
+    "cost_spread": _WHOLE,
     # curation
     "curation_chunks": "cut_id in curation_cuts.id",
     "curation_dataset_chunks": "dataset_version_id in curation_dataset_uses.dataset_version_id",
@@ -123,14 +124,20 @@ KNOWN: Final[Mapping[str, str]] = {
     # security
     "security_audit_head": "shared: the number and digest of the last entry",
     "security_connections": _WHOLE,
+    "security_custom_roles": _ADMIN,
     "security_egress_rules": _WHOLE,
     "security_identity_providers": _ADMIN,
     "security_people": _ADMIN,
+    "security_project_labels": "project_id",
     "security_role_rules": _ADMIN,
     "security_secrets": _ADMIN,
     "security_sessions": "shared: everybody sees only their own sessions",
     "security_settings": _ADMIN,
     "security_sign_ins": "shared: found only by a secret code",
+    "security_synced_groups": _ADMIN,
+    "security_synced_members": _ADMIN,
+    "security_synced_people": _ADMIN,
+    "security_syncs": _ADMIN,
     # serving
     "serving_model_files": _WHOLE,
     "serving_processes": _WHOLE,

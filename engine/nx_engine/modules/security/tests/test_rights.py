@@ -35,6 +35,7 @@ from nx_engine.modules.security.identity.rights import (
     written_down,
 )
 from nx_engine.modules.security.identity.roles import EVERY_PROJECT, Grant, Role
+from nx_engine.modules.security.identity.scim.messages import ERROR
 from nx_engine.modules.security.service import for_workspace
 from nx_engine.modules.security.tests import slow_job as slow_job
 from nx_engine.modules.security.tests.team_server import (
@@ -162,6 +163,10 @@ def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) 
                 tried += 1
                 if need.desktop_only:
                     wanted: object = (403, "security.desktop_only_not_allowed")
+                elif need.login_service:
+                    assert answer.json()["schemas"] == [ERROR]
+                    assert answer.status_code == 403, f"{name}: {method} {path}"
+                    continue
                 elif not may or (need.everywhere and reach != "every"):
                     wanted = (403, "security.right_required")
                 else:
@@ -337,6 +342,8 @@ NO_TRAINING_CONTENT = {
     "GET fit/verdicts/questions": REPORT,
     "GET pricing/import-template": "an empty table",
     "GET projects/home/value": REPORT,
+    "GET cost/savings/{month}": "a rule of the method, and a note about a number",
+    "GET cost/savings/{month}/lines/{line_id}": "a note about a number",
     "GET router/policy/draft/review": REPORT,
     "GET router/policy/compare": REPORT,
     "GET security/licences/{number}": LICENCE,

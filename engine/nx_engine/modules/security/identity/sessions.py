@@ -15,7 +15,9 @@ from nx_engine.contracts.security import Actor, ActorKind, AuditCategory, Securi
 from nx_engine.core.ids import new_id
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.identity.options import Options, digest
+from nx_engine.modules.security.identity.provider import refused_by_list
 from nx_engine.modules.security.identity.roles import RoleRules
+from nx_engine.modules.security.identity.scim.directory import Directory
 from nx_engine.modules.security.identity.who import Caller
 from nx_engine.modules.security.models import PersonRow, SessionRow, Sessions
 
@@ -57,12 +59,14 @@ class OpenSessions:
         audit: AuditService,
         options: Options,
         rules: RoleRules,
+        directory: Directory,
         now: Callable[[], datetime],
     ) -> None:
         self._sessions = sessions
         self._audit = audit
         self._options = options
         self._rules = rules
+        self._directory = directory
         self._now = now
 
     def begin(
@@ -106,14 +110,15 @@ class OpenSessions:
         if now >= min(row.ends_at, row.used_at + self._options.limits().idle):
             self._delete(SessionRow.id == row.id)
             raise SignedOutError("Your session has ended.")
-        grants = self._rules.grants(person.provider_id, json.loads(row.groups))
+        standing = self._directory.standing(person.provider_id, person.subject)
+        if standing.refusal:
+            self._end_because(standing.refusal.value, row, person)
+            refused = refused_by_list(standing.refusal)
+            raise SignedOutError(refused.detail, next_step=refused.next_step)
+        groups = json.loads(row.groups) if standing.groups is None else standing.groups
+        grants = self._rules.grants(person.provider_id, groups)
         if not grants:
-            with self._sessions.session() as session:
-                self._audit.record(
-                    "security.session_ended", "session", row.id, {"reason": "no_role"},
-                    category=AuditCategory.SECURITY, actor=actor_of(person), session=session,
-                )  # fmt: skip
-                session.execute(sa.delete(SessionRow).where(SessionRow.id == row.id))
+            self._end_because("no_role", row, person)
             raise SignedOutError(
                 "You have no role on this server any more.",
                 next_step="Ask an admin of this server.",
@@ -124,6 +129,14 @@ class OpenSessions:
                     sa.update(SessionRow).where(SessionRow.id == row.id).values(used_at=now)
                 )
         return Caller(actor=actor_of(person), session_id=row.id, grants=grants, ends_at=row.ends_at)
+
+    def _end_because(self, reason: str, row: SessionRow, person: PersonRow) -> None:
+        with self._sessions.session() as session:
+            self._audit.record(
+                "security.session_ended", "session", row.id, {"reason": reason},
+                category=AuditCategory.SECURITY, actor=actor_of(person), session=session,
+            )  # fmt: skip
+            session.execute(sa.delete(SessionRow).where(SessionRow.id == row.id))
 
     def of(self, person_id: str) -> Sequence[OpenSession]:
         now, idle = self._now(), self._options.limits().idle

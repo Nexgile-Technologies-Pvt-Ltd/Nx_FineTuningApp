@@ -116,8 +116,12 @@ class Need:
     everywhere: bool = False
     """The right has to be there for every project, because all projects share this."""
     desktop_only: bool = False
+    login_service: bool = False
+    """Only the login service of the company, with the token that an admin gave it (SCIM)."""
 
     def __str__(self) -> str:
+        if self.login_service:
+            return "login_service"
         if self.desktop_only:
             return "desktop_only"
         if self.right is None:
@@ -127,6 +131,7 @@ class Need:
 
 EVERYONE: Final = Need(None)
 DESKTOP_ONLY: Final = Need(None, desktop_only=True)
+LOGIN_SERVICE: Final = Need(None, login_service=True)
 
 
 def need_from(text: object) -> Need:
@@ -135,6 +140,8 @@ def need_from(text: object) -> Need:
         return EVERYONE
     if text == "desktop_only":
         return DESKTOP_ONLY
+    if text == "login_service":
+        return LOGIN_SERVICE
     name, _, scope = str(text).partition(" ")
     if scope not in ("", "everywhere"):
         raise ValueError(f"“{text}”: after the right there can only be “everywhere”.")
@@ -148,6 +155,10 @@ def check(need: Need, grants: Sequence[Grant]) -> Reach:
     exists never shows: the database does not find it (`separation.py`)."""
     if need.desktop_only:
         raise DesktopOnlyError("This works only in the app on one computer, not on a team server.")
+    if need.login_service:
+        raise RightRequiredError(
+            "Only the login service of your company may do this, with its own token."
+        )
     if need.right is None:
         return reach_of(grants, Right.LOOK)
     reach = reach_of(grants, need.right)

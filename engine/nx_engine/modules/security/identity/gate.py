@@ -24,6 +24,8 @@ from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
 from nx_engine.modules.security.identity import events, places, rights, who
 from nx_engine.modules.security.identity.providers import ROUTES as SIGN_IN
+from nx_engine.modules.security.identity.routes import SCIM_PLACE
+from nx_engine.modules.security.identity.scim import routes as scim_routes
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.identity.sessions import SignedOutError
 
@@ -44,6 +46,11 @@ type FindService = Callable[[], IdentityService]
 class SetupOnlyError(SecurityError):
     code = "security.setup_code_not_allowed"
     next_step = "Finish the setup of the login, then sign in."
+
+
+class LoginServiceOnlyError(SecurityError):
+    code = "security.sync_token_not_allowed"
+    next_step = "Check the address that your login service has for this app."
 
 
 class UnclearRightError(SecurityError):
@@ -83,7 +90,8 @@ class Gate:
             if route in places.NAMED and not self._identity().manages(caller):
                 receive = await places.refuse_places(route, receive)
         except Exception as error:
-            answer = problem_from(error)
+            within = _is_within(path, SCIM_PLACE)
+            answer = scim_routes.error_answer(error) if within else problem_from(error)
             if answer is None:
                 raise
             if isinstance(error, SignedOutError):
@@ -96,6 +104,10 @@ class Gate:
     def _let_in(self, scope: Scope, token: str, counts_as_use: bool) -> tuple[who.Caller, str]:
         """Who is calling, with the projects in which they may do this, and the route."""
         caller, path = self._find(token, counts_as_use), scope["path"]
+        if caller.provider_id is not None:
+            if not _is_within(path, SCIM_PLACE):
+                raise LoginServiceOnlyError("This token only sends people and groups.")
+            return caller, path
         if caller.session_id is None:
             if not _is_within(path, FOR_SETUP):
                 raise SetupOnlyError("The setup code only opens the settings of the login.")

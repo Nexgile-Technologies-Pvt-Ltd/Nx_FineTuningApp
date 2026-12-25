@@ -22,6 +22,7 @@ from nx_engine.core import db
 from nx_engine.core.settings import Settings
 from nx_engine.modules.security.identity import gate
 from nx_engine.modules.security.identity.oidc import challenge_of
+from nx_engine.modules.security.identity.routes import SCIM_PLACE as PLACE
 from nx_engine.modules.security.service import SecurityService, for_workspace
 from nx_engine.modules.security.tests.internet import Internet
 from nx_engine.modules.security.tests.login_services import (
@@ -51,6 +52,7 @@ class Server:
         identity = self.security.identity
         clock = lambda: datetime.now(UTC) + self.late  # noqa: E731
         identity.now = identity.sessions._now = identity.sign_ins._now = clock
+        identity.directory._now = clock
 
     def call(self, method: str, path: str, token: str | None = None, **more: Any) -> Any:
         headers = {"authorization": f"Bearer {token}"} if token else {}
@@ -240,7 +242,8 @@ def test_no_route_answers_without_a_session(server: Server, oidc: str) -> None:
                 headers = {"authorization": f"Bearer {wrong}"} if wrong else {}
                 answer = server.client.request(method, path, headers=headers)
                 assert answer.status_code == 401, f"{method} {path}"
-                assert answer.json()["code"] == "security.signed_out"
+                if not path.startswith(PLACE):  # there the errors have the form of SCIM
+                    assert answer.json()["code"] == "security.signed_out"
                 count += 1
     assert count > 300
 

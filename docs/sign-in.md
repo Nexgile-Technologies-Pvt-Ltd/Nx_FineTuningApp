@@ -46,6 +46,33 @@ Do this in your login service, for example with a conditional access policy for 
 
 Somebody in several groups has the roles of all of them. Somebody in none is refused, and the activity log says why.
 
+## 5. Let your login service send its people and groups (optional)
+
+Many login services can send their people and groups by themselves, with the standard SCIM 2.0. Then somebody whom you remove there is out here with their next click, and not only when their session ends.
+
+1. In the app, open Security › Sign-in, and make a token for this login service. The app shows the address `https://<server>/api/v1/security/scim/v2` and the token, once.
+2. Enter both at your login service, assign the people and groups, and start it.
+3. Wait until the app shows people and groups. An admin has to be among them.
+4. Turn on “The list decides who gets in”. From then on only people from the list can sign in, and their roles come from the groups in the list. Before that, the list only shuts people out, and the groups of each sign-in count.
+
+The app has to find the same person in the list and at the sign-in. It compares the ID of the sign-in with `externalId`, and then with `userName`. It never uses the mail address, because some login services let people change their own.
+
+| Service | What to set |
+| --- | --- |
+| **Microsoft Entra ID** (OIDC) | In the app, set the claim for the ID to `oid`. In the [attribute mapping](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/customize-application-attributes) of the provisioning, set `externalId` to `objectId`. Microsoft's own example uses `mailNickname`, which does not fit |
+| **Microsoft Entra ID** (SAML) | Nothing, if the name ID is the user principal name. `userName` is the same |
+| **Okta** (OIDC) | Nothing. `externalId` is the ID that Okta also uses at the sign-in |
+| **Okta** (SAML) | Nothing, if the name ID is the Okta user name |
+| Others | `externalId` or `userName` has to be the ID that the service sends at the sign-in |
+
+If they do not fit, the app refuses step 4 and says so. So nobody locks everybody out by mistake.
+
+**How soon it counts.** The app ends all sessions of a person in the moment in which the message arrives. When the message arrives is up to your login service. Okta sends it at once. Entra ID sends its changes [about every 40 minutes](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups). If it is urgent, choose “Provision on demand” in Entra ID, or take the role away from their group in the app.
+
+**Somebody comes back.** When your login service switches somebody off and later on again, they do not get in by themselves. An admin of this server has to say yes once, on the same page.
+
+The app keeps only the name, the user name, the mail addresses and the ID of each person, and whether they are switched on. It ignores everything else that arrives, also a password.
+
 ## How long people stay signed in
 
 | Rule | At the start (proposed) | Possible |
@@ -53,7 +80,7 @@ Somebody in several groups has the roles of all of them. Somebody in none is ref
 | Longest session | 8 hours | 15 minutes to 24 hours |
 | Without use | 1 hour | 5 minutes or more |
 
-Somebody whom you remove at your login service can go on until their session ends. To stop them at once, choose “Sign out everywhere” for them, or remove the role of their group.
+Without step 5, somebody whom you remove at your login service can go on until their session ends. To stop them at once, choose “Sign out everywhere” for them, or remove the role of their group.
 
 ## When something does not work
 
@@ -64,8 +91,10 @@ Somebody whom you remove at your login service can go on until their session end
 | “Its clock and the clock of this server may differ” | Compare both clocks. Two minutes of difference are fine |
 | “The certificate of the login service has ended” | Add the new certificate. The app warns 30 days before. Two certificates can be valid at the same time |
 | “The login service calls itself …” | Enter the issuer exactly as the message shows it |
+| “Your company's login service does not have you in its list for this app” | Assign the person to this app at your login service, and wait until it has sent them. Then compare the IDs, as in step 5 |
+| “Your access was switched off once” | An admin of this server lets the person in again, under Security › Sign-in |
 | “The login service encrypts its answer a second time” | Turn off encrypted assertions for this app. The connection is encrypted already |
 
 ## What was tested
 
-Keycloak 26.8.2 with OIDC and SAML, on 25 December 2026. The steps for the other services come from their own documentation, and nobody has tried them with this app yet.
+Keycloak 26.8.2 with OIDC and SAML, on 25 December 2026. The steps for the other services come from their own documentation, and nobody has tried them with this app yet. For step 5, the messages of Entra ID and Okta were made after their guides, and not recorded from a real tenant.

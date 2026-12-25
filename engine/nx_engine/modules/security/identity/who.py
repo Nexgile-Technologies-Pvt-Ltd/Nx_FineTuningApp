@@ -17,15 +17,17 @@ from nx_engine.modules.security.identity.roles import EVERY_PROJECT, Grant
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Caller:
-    """Somebody with an open session, or with the code for the first setup."""
+    """Somebody with an open session or with the code for the first setup, or a login service."""
 
     actor: Actor
     session_id: str | None
-    """None during the first setup."""
+    """None during the first setup, and for a login service."""
     grants: Sequence[Grant]
     ends_at: datetime | None
     reach: Reach = NOWHERE
     """The projects in which they have the right that this request needs."""
+    provider_id: str | None = None
+    """Set for a login service that sends its people and groups. It may do nothing else."""
 
 
 _caller: ContextVar[Caller | None] = ContextVar("security_caller", default=None)

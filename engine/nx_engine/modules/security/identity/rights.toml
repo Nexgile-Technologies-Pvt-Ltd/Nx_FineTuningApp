@@ -101,6 +101,13 @@
 "POST /codes" = "manage everywhere"
 "GET /counting-rule" = "look everywhere"
 "POST /counting-rule" = "manage everywhere"
+"GET /spread" = "look everywhere"
+"POST /spread" = "manage everywhere"
+"GET /savings/{month}" = "look everywhere"
+"GET /savings/{month}/page" = "look everywhere"
+"GET /savings/{month}/savings.csv" = "look everywhere"
+"GET /savings/{month}/lines/{line_id}" = "look everywhere"
+"GET /savings/{month}/lines/{line_id}/failed" = "look everywhere"
 
 [curation]
 "GET /privacy/rules" = "read_content"

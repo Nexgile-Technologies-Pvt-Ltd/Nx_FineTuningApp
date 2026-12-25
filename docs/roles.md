@@ -65,6 +65,7 @@ The engine checks each request before your code runs. A route says what it needs
 | `"build everywhere"` | Whoever has this right for every project. For things that all projects share |
 | `"everyone"` | Everybody who is signed in. For things that are no secret, such as licences |
 | `"desktop_only"` | Nobody on the team server |
+| `"login_service"` | Only a login service, with its own token. For the list of people and groups that it sends |
 
 A route without this text is refused on the server, and fails the check on `main`. Routes from before
 this rule are in `engine/nx_engine/modules/security/identity/rights.toml`. A text in your own file counts

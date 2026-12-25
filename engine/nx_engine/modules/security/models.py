@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Protocol
 
-from sqlalchemy import Index, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from nx_engine.core import db
@@ -155,6 +155,8 @@ class PersonRow(Base):
     email: Mapped[str | None]
     added_at: Mapped[datetime]
     signed_in_at: Mapped[datetime]
+    groups: Mapped[str | None]
+    """JSON list, from the last sign-in. For the page that says why somebody may do something."""
 
 
 class RoleRuleRow(Base):
@@ -212,3 +214,95 @@ class SessionRow(Base):
     started_at: Mapped[datetime]
     used_at: Mapped[datetime]
     ends_at: Mapped[datetime]
+
+
+class SyncRow(Base):
+    """A login service that sends its people and groups by itself (SCIM)."""
+
+    __tablename__ = "security_syncs"
+
+    provider_id: Mapped[str] = mapped_column(primary_key=True)
+    token_digest: Mapped[str] = mapped_column(unique=True)
+    token_made_at: Mapped[datetime]
+    decides: Mapped[bool]
+    """True: only people from this list may sign in, and their roles come from these groups.
+    False: the list fills up, and the groups of each sign-in still count."""
+    heard_at: Mapped[datetime | None]
+
+
+class SyncedPersonRow(Base):
+    """Somebody whom the login service sent. `PersonRow` is somebody who has signed in."""
+
+    __tablename__ = "security_synced_people"
+    __table_args__ = (
+        UniqueConstraint("provider_id", "user_name_key"),
+        Index(None, "provider_id", "external_id"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    provider_id: Mapped[str]
+    user_name_key: Mapped[str]
+    """In small letters, because the standard does not tell upper and lower case apart."""
+    external_id: Mapped[str | None]
+    email_key: Mapped[str | None]
+    data: Mapped[str]
+    """JSON: the few fields that the app keeps, as the login service spelled them."""
+    active: Mapped[bool]
+    paused: Mapped[bool]
+    """They were switched off once. Until an admin says yes, they cannot sign in again."""
+    version: Mapped[int]
+    created_at: Mapped[datetime]
+    changed_at: Mapped[datetime]
+
+
+class SyncedGroupRow(Base):
+    __tablename__ = "security_synced_groups"
+    __table_args__ = (UniqueConstraint("provider_id", "name_key"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    provider_id: Mapped[str]
+    name: Mapped[str]
+    name_key: Mapped[str]
+    external_id: Mapped[str | None]
+    version: Mapped[int]
+    created_at: Mapped[datetime]
+    changed_at: Mapped[datetime]
+
+
+class SyncedMemberRow(Base):
+    __tablename__ = "security_synced_members"
+    __table_args__ = (Index(None, "member_id"),)
+
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("security_synced_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    member_id: Mapped[str] = mapped_column(
+        ForeignKey("security_synced_people.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class CustomRoleRow(Base):
+    """A role that an admin made from the rights of the app (ADM-8)."""
+
+    __tablename__ = "security_custom_roles"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(unique=True)
+    rights: Mapped[str]
+    """JSON list."""
+    business_units: Mapped[str]
+    data_classes: Mapped[str]
+    regions: Mapped[str]
+    """Three JSON lists. An empty one sets no limit."""
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+
+
+class ProjectLabelRow(Base):
+    """What a custom role can ask of a project, next to its business unit."""
+
+    __tablename__ = "security_project_labels"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    data_class: Mapped[str | None]
+    region: Mapped[str | None]

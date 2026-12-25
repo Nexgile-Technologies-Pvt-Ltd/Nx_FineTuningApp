@@ -32,6 +32,11 @@ class Refusal(StrEnum):
     OTHER_BROWSER = "other_browser"
     TOO_MANY_GROUPS = "too_many_groups"
     NOT_SUPPORTED = "not_supported"
+    NOT_IN_LIST = "not_in_list"
+    """The login service sends a list of people (SCIM), and this person is not in it."""
+    SWITCHED_OFF = "switched_off"
+    WAS_AWAY = "was_away"
+    """The login service switched them off once, and on again."""
 
 
 _NEXT_STEP: Mapping[Refusal, str] = {
@@ -46,6 +51,15 @@ _NEXT_STEP: Mapping[Refusal, str] = {
     "setup guide says how.",
     Refusal.NOT_SUPPORTED: "Ask your admin to change the settings of the login service. The setup "
     "guide says how.",
+    Refusal.NOT_IN_LIST: "Ask the people who run your company's login to give you this app.",
+    Refusal.SWITCHED_OFF: "Ask the people who run your company's login.",
+    Refusal.WAS_AWAY: "Ask an admin of this server to let you in again.",
+}
+
+_NOT_FROM_LIST: Mapping[Refusal, str] = {
+    Refusal.NOT_IN_LIST: "Your company's login service does not have you in its list for this app.",
+    Refusal.SWITCHED_OFF: "Your company's login service has switched off your access to this app.",
+    Refusal.WAS_AWAY: "Your access was switched off once. It does not come back by itself.",
 }
 
 
@@ -101,6 +115,10 @@ class Provider(Protocol):
     def certificates(self) -> Sequence[Certificate]:
         """Empty when the provider changes its keys by itself."""
         ...
+
+
+def refused_by_list(why: Refusal) -> SignInRefusedError:
+    return SignInRefusedError(why, _NOT_FROM_LIST[why])
 
 
 def ending_soon(certificates: Sequence[Certificate], now: datetime) -> datetime | None:
