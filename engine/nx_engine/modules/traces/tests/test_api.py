@@ -321,7 +321,12 @@ def test_feedback_from_a_script_and_its_review(client: TestClient) -> None:
         ("user-1", 0),
         ("user-2", 1),
     }
-    assert client.get(f"{BASE}/review", params=PROJECT).json() == {"traces": 1, "senders": []}
+    assert client.get(f"{BASE}/review", params=PROJECT).json() == {
+        "traces": 1,
+        "senders": [],
+        "ready": 0,
+        "left_in_datasets": [],
+    }
     [waits] = client.get(f"{BASE}/review/items", params=PROJECT).json()["items"]
     assert (waits["trace"]["id"], waits["waiting"], waits["is_mixed"]) == (first["id"], 1, True)
 

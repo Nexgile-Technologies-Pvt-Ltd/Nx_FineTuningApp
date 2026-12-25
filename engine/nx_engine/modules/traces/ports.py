@@ -10,6 +10,7 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry
@@ -78,6 +79,7 @@ class Ports:
     router: Callable[[], Router]
     versions: Callable[[], Registry]
     datasets: Callable[[], Datasets]
+    catalogue: Callable[[], Catalogue]
     cleaner: Cleaner
     jobs: Jobs
     now: Callable[[], datetime]

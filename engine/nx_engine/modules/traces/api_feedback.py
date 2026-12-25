@@ -8,6 +8,7 @@ from fastapi import APIRouter, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field as Limits
 
+from nx_engine.contracts.datasets import RowKind
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.traces import Opinion
 from nx_engine.core import registry
@@ -30,6 +31,7 @@ from nx_engine.modules.traces.feedback import (
     UnusualFeedback,
 )
 from nx_engine.modules.traces.models import BetterRow, TraceRow
+from nx_engine.modules.traces.to_dataset import DatasetWish, WhyNotAdded
 
 router = APIRouter()
 
@@ -156,11 +158,45 @@ class FeedbackSender(ContractModel):
     decided_at: UtcDatetime | None
 
 
+class LeftInDataset(ContractModel):
+    """Traces were deleted after their better answers went into this dataset. The rows are still
+    there, and a person has to decide about them."""
+
+    version_id: str
+    dataset_name: str
+    traces: int
+    last_at: UtcDatetime
+
+
+class BetterAnswersForDataset(ContractModel):
+    """Where the accepted better answers of a project go."""
+
+    project_id: Id
+    kind: RowKind
+    """`chat`: the better answer. `preference`: a pair with the answer that the agent gave."""
+    name: Annotated[str, Limits(min_length=1, max_length=200)] | None = None
+    """For a new dataset."""
+    version_id: Id | None = None
+    """Or a draft that is there."""
+    line_id: Id | None = None
+
+
+class AnswersAdded(ContractModel):
+    version_id: str
+    dataset_name: str
+    rows: int
+    left_out: dict[WhyNotAdded, int]
+    """How many of them did not get in, and why."""
+
+
 class ReviewOverview(ContractModel):
     """What waits for a person."""
 
     traces: int
     senders: list[FeedbackSender]
+    ready: int
+    """Accepted better answers that are in no dataset yet."""
+    left_in_datasets: list[LeftInDataset]
 
 
 class SenderDecision(ContractModel):
@@ -295,6 +331,41 @@ def list_traces_to_review(project_id: Id, page: PageQuery) -> Page[TraceToReview
     return Page(items=items, next_cursor=following)
 
 
+# Into a dataset
+
+
+@router.post(
+    "/better-answers/to-dataset",
+    openapi_extra={
+        "x-right": "build",
+        "x-audit": ["traces.better_answers_added", "traces.cases_used"],
+    },
+)
+def add_better_answers_to_dataset(body: BetterAnswersForDataset) -> AnswersAdded:
+    """Put all accepted better answers into a draft, up to 5,000 at once. Their cases are then
+    for training for good."""
+    wish = DatasetWish(
+        kind=body.kind, name=body.name, version_id=body.version_id, line_id=body.line_id
+    )
+    done = service().to_dataset.add(body.project_id, wish)
+    return AnswersAdded(
+        version_id=done.version_id,
+        dataset_name=done.dataset_name,
+        rows=done.rows,
+        left_out=dict(done.left_out),
+    )
+
+
+@router.delete(
+    "/review/datasets/{version_id}",
+    openapi_extra={"x-right": "build", "x-audit": ["traces.dataset_checked"]},
+)
+def settle_left_in_dataset(version_id: Id, project_id: Id) -> ReviewOverview:
+    """Say that you have looked after the rows of deleted traces in this dataset."""
+    service().to_dataset.settle_left_behind(project_id, version_id)
+    return _overview(project_id)
+
+
 # From the module to the wire
 
 
@@ -303,6 +374,16 @@ def _overview(project_id: str) -> ReviewOverview:
     return ReviewOverview(
         traces=here.better.count_to_review(project_id),
         senders=[_sender(it) for it in here.feedback.unusual(project_id)],
+        ready=here.to_dataset.ready(project_id),
+        left_in_datasets=[
+            LeftInDataset(
+                version_id=it.dataset_version_id,
+                dataset_name=it.dataset_name,
+                traces=it.traces,
+                last_at=it.last_at,
+            )
+            for it in here.to_dataset.left_behind(project_id)
+        ],
     )
 
 

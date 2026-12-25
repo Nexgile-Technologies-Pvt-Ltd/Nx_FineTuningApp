@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from typing import Any, Protocol, cast
 
+from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.projects import Projects
@@ -93,6 +94,7 @@ def connect() -> TracesService:
             router=lambda: _router(),
             versions=lambda: registry.get(Registry),
             datasets=lambda: registry.get(Datasets),
+            catalogue=lambda: registry.get(Catalogue),
             cleaner=CurationCleaner(),
             jobs=_Jobs(),
             now=utc_now,

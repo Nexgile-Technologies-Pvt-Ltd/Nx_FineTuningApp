@@ -248,6 +248,19 @@ class BetterRow(Base):
     dataset_name: Mapped[str | None]
 
 
+class LeftInDatasetRow(Base):
+    """A dataset with rows of traces that were deleted since then. A person has to look at it,
+    because nobody but them can say what happens to a dataset that a model learned from."""
+
+    __tablename__ = "traces_left_in_dataset"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    dataset_version_id: Mapped[str] = mapped_column(primary_key=True)
+    dataset_name: Mapped[str]
+    traces: Mapped[int]
+    last_at: Mapped[datetime]
+
+
 class ViewRow(Base):
     """A filter with a name, for everybody in the project."""
 
