@@ -58,10 +58,10 @@ export class SmallWindow {
     // Its links lead to the screens of the app, which belong in the big window.
     window.webContents.on('will-navigate', (event) => {
       if (!isAppPage(event.url)) return;
-      const { pathname, search, hash } = new URL(event.url);
+      const { pathname, hash } = new URL(event.url);
       if (pathname.startsWith(SHELL_PATH)) return;
       event.preventDefault();
-      this.parts.onOpen(pathname + search + hash);
+      this.parts.onOpen(hash.slice(1) || '/');
     });
     window.on('close', (event) => {
       event.preventDefault();
