@@ -190,7 +190,9 @@ class LeftInDataset(ContractModel):
 
     version_id: str
     dataset_name: str
-    traces: int
+    number: int
+    """The number of the version."""
+    rows: int
     last_at: UtcDatetime
 
 
@@ -213,6 +215,11 @@ class AnswersAdded(ContractModel):
     rows: int
     left_out: dict[WhyNotAdded, int]
     """How many of them did not get in, and why."""
+
+
+class VersionWithoutDeleted(ContractModel):
+    version_id: str
+    number: int
 
 
 class ReviewOverview(ContractModel):
@@ -392,6 +399,16 @@ def settle_left_in_dataset(version_id: Id, project_id: Id) -> ReviewOverview:
     return _overview(project_id)
 
 
+@router.post(
+    "/review/datasets/{version_id}/next",
+    openapi_extra={"x-right": "build", "x-audit": ["traces.version_without_deleted"]},
+)
+def begin_version_without_deleted(version_id: Id, project_id: Id) -> VersionWithoutDeleted:
+    """Begin the next version of a dataset, without the rows of deleted traces."""
+    draft = service().to_dataset.without_deleted(project_id, version_id)
+    return VersionWithoutDeleted(version_id=draft.id, number=draft.number)
+
+
 # From the module to the wire
 
 
@@ -403,9 +420,10 @@ def _overview(project_id: str) -> ReviewOverview:
         ready=here.to_dataset.ready(project_id),
         left_in_datasets=[
             LeftInDataset(
-                version_id=it.dataset_version_id,
-                dataset_name=it.dataset_name,
-                traces=it.traces,
+                version_id=it.version.id,
+                dataset_name=it.version.dataset_name,
+                number=it.version.number,
+                rows=len(it.row_ids),
                 last_at=it.last_at,
             )
             for it in here.to_dataset.left_behind(project_id)

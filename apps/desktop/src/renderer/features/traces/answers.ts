@@ -14,6 +14,7 @@ export type Rewrite = Schemas['AnswerRewrite'];
 export type Outcome = Schemas['RewriteOutcome'];
 export type RowKind = Schemas['RowKind'];
 export type Added = Schemas['AnswersAdded'];
+export type VersionWithout = Schemas['VersionWithoutDeleted'];
 export type LicenceAnswer = Schemas['DecisionOut'];
 export type Purpose = Schemas['CheckIn']['purpose'];
 
@@ -89,6 +90,15 @@ export function decideSender(projectId: string, senderId: string, counts: boolea
 export function settleDataset(projectId: string, versionId: string) {
   return unwrap(
     engine.DELETE('/api/v1/traces/review/datasets/{version_id}', {
+      params: { path: { version_id: versionId }, query: { project_id: projectId } },
+    }),
+  );
+}
+
+/** Begin the next version of a dataset, without the rows of deleted traces. */
+export function beginWithout(projectId: string, versionId: string) {
+  return unwrap(
+    engine.POST('/api/v1/traces/review/datasets/{version_id}/next', {
       params: { path: { version_id: versionId }, query: { project_id: projectId } },
     }),
   );

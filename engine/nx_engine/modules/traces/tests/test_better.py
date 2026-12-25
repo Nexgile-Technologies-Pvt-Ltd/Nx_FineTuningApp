@@ -37,6 +37,7 @@ from nx_engine.modules.traces.tests.standins import World
 from nx_engine.modules.traces.to_dataset import (
     DatasetWish,
     DraftNotUsableError,
+    NothingLeftBehindError,
     NothingToAddError,
     WhyNotAdded,
 )
@@ -306,23 +307,57 @@ def test_a_dataset_that_was_deleted_gives_its_answers_back(world: World) -> None
     assert world.traces.to_dataset.add(PROJECT, CHAT).rows == 1
 
 
+def test_a_later_version_can_have_the_answers_of_a_deleted_one(world: World) -> None:
+    world.traces.better.write(store(world), NEW, accept=True)
+    first = world.traces.to_dataset.add(PROJECT, CHAT).version_id
+    later = world.datasets.create_draft(project_id=PROJECT, parent_version_id=first).id
+    world.datasets.delete_version(first)
+    assert world.traces.to_dataset.ready(PROJECT) == 0, "else the same row goes in twice"
+    world.datasets.delete_version(later)
+    assert world.traces.to_dataset.ready(PROJECT) == 1
+
+
 def test_a_yes_that_is_taken_back_after_that(world: World) -> None:
     trace_id = store(world, conversation_digest="c1", user_digest="u1")
     world.traces.better.write(trace_id, NEW, accept=True)
+    world.traces.better.write(store(world, CAR, 1), NEW, accept=True)
     done = world.traces.to_dataset.add(PROJECT, CHAT)
+    later = world.datasets.create_draft(project_id=PROJECT, parent_version_id=done.version_id)
     assert world.traces.to_dataset.left_behind(PROJECT) == []
     world.traces.forgetting.withdraw(
         Withdrawal(agent_id=AGENT, project_id=PROJECT, user_digest="u1")
     )
-    [left] = world.traces.to_dataset.left_behind(PROJECT)
-    assert (left.dataset_version_id, left.dataset_name, left.traces) == (
-        done.version_id,
-        "From traces",
-        1,
+    left = {it.version.id: it for it in world.traces.to_dataset.left_behind(PROJECT)}
+    assert set(left) == {done.version_id, later.id}, "a later version took the row over"
+    row_of_it = next(
+        it for it in rows_of(world, done.version_id) if it.row_id in left[done.version_id].row_ids
     )
+    assert row_of_it.trace_id == trace_id
+    assert row_of_it.messages[0].content == ROOF
+
+    clean = world.traces.to_dataset.without_deleted(PROJECT, done.version_id)
+    assert [it.messages[0].content for it in rows_of(world, clean.id)] == [CAR]
+    assert len(rows_of(world, done.version_id)) == 2, "only a person decides about the old one"
+    assert "traces.version_without_deleted" in world.actions()
+    with pytest.raises(NothingLeftBehindError):
+        world.traces.to_dataset.without_deleted(PROJECT, clean.id)
+
     world.traces.to_dataset.settle_left_behind(PROJECT, done.version_id)
-    assert world.traces.to_dataset.left_behind(PROJECT) == []
+    assert [it.version.id for it in world.traces.to_dataset.left_behind(PROJECT)] == [later.id]
     assert "traces.dataset_checked" in world.actions()
+
+
+def test_a_decision_counts_only_for_what_was_deleted_until_then(world: World) -> None:
+    first, second = store(world), store(world, CAR, 1)
+    for trace_id in (first, second):
+        world.traces.better.write(trace_id, NEW, accept=True)
+    done = world.traces.to_dataset.add(PROJECT, CHAT)
+    world.traces.delete_trace(first)
+    world.traces.to_dataset.settle_left_behind(PROJECT, done.version_id)
+    world.time += MINUTE
+    world.traces.delete_trace(second)
+    [left] = world.traces.to_dataset.left_behind(PROJECT)
+    assert len(left.row_ids) == 1
 
 
 def test_a_deleted_dataset_has_nothing_left_in_it(world: World) -> None:
