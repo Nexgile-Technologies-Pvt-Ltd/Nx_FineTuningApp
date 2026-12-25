@@ -282,7 +282,7 @@ class NewSending(ContractModel):
 @router.post(
     "/plans",
     status_code=201,
-    openapi_extra=_BUILD | {"x-audit": ["registry.version_exported"]},
+    openapi_extra=_BUILD | {"x-audit": "`registry` records `registry.version_exported`."},
 )
 def make_plan(body: PlanInput) -> PlanView:
     """Put together what would be sent, and list it with its size. Asks no server."""
