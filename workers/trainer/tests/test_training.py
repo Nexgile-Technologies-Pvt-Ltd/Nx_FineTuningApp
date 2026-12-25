@@ -82,8 +82,8 @@ def test_the_loss_falls_and_the_adapter_works_in_a_fresh_process(
 
     questions = [row["messages"][0]["content"] for row in sample_rows(8)]
     at_the_end: list[list[int]] = []
-    finish = torch_backend.StageRun._finish
-    make_trainer = torch_backend.StageRun._trainer
+    finish = torch_backend.TorchStage.finish
+    make_trainer = torch_backend.TorchStage._trainer
     made: list[Any] = []
 
     def keep_trainer(self: Any, model: Any) -> Any:
@@ -106,8 +106,8 @@ def test_the_loss_falls_and_the_adapter_works_in_a_fresh_process(
             at_the_end.append(ids[0, batch["input_ids"].shape[1] :].tolist())
         return finish(self)
 
-    monkeypatch.setattr(torch_backend.StageRun, "_trainer", keep_trainer)
-    monkeypatch.setattr(torch_backend.StageRun, "_finish", answer_first)
+    monkeypatch.setattr(torch_backend.TorchStage, "_trainer", keep_trainer)
+    monkeypatch.setattr(torch_backend.TorchStage, "finish", answer_first)
 
     folder = make_run(sample_rows(8), settings={"epochs": 60, "batch_size": 8})
     code, events = train(folder)

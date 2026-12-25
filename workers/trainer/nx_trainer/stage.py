@@ -1,0 +1,576 @@
+"""One stage of a run: its rows, its checks, its events and its result. The same for TRL and MLX.
+
+A backend loads the model, calculates the steps and writes the weights. This file decides when
+to check, to save and to stop, and says what happened.
+"""
+
+from __future__ import annotations
+
+import math
+import shutil
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, ClassVar
+
+from nx_engine.contracts.training import (
+    AdapterFormat,
+    AdapterResult,
+    CheckpointEvent,
+    CheckpointReason,
+    ComputeFormat,
+    ControlCommand,
+    GpuUse,
+    Method,
+    PhaseName,
+    RowsEvent,
+    Stage,
+    StepEvent,
+    ValidationEvent,
+    file_digest,
+    finite,
+    write_atomic,
+)
+
+from nx_trainer.checkpoints import SEAL, Found, folder_bytes, read_json, rotate, seal
+from nx_trainer.failures import RunPaused, WorkerFailure, is_disk_full
+from nx_trainer.pace import Pace
+from nx_trainer.rows import (
+    ChatEncoder,
+    ChatRow,
+    RowReport,
+    encode_chat_rows,
+    padding_token,
+    read_rows,
+)
+from nx_trainer.session import STAGE_DONE, Result, RunCancelled, Session
+from nx_trainer.stopping import BestTracker
+
+SMALL_VALIDATION_SET = 50
+"""Fewer rows than this make the validation loss jump (proposed, our choice)."""
+
+
+@dataclass(slots=True)
+class Prepared:
+    """The rows of one stage as tokens."""
+
+    train: list[ChatRow]
+    validation: list[ChatRow]
+    total_steps: int
+    check_every: int | None
+    work: float
+    """Tokens that all epochs calculate with. It compares the length of two stages."""
+
+
+def read_tokenizer(model_dir: Path) -> Any:
+    # Only the environment of a worker has this library.
+    from transformers import AutoTokenizer  # type: ignore[import-not-found]
+
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_dir, local_files_only=True, trust_remote_code=False
+        )
+    except (OSError, ValueError) as error:
+        raise WorkerFailure(
+            "tokenizer_missing",
+            f"The tokenizer of the base model cannot be read: {type(error).__name__}.",
+            "Import the base model again.",
+        ) from None
+    tokenizer.pad_token_id = padding_token(tokenizer)
+    return tokenizer
+
+
+def prepare_stage(
+    session: Session, tokenizer: Any, number: int, marked_template: str | None = None
+) -> Prepared:
+    """Reads the rows of a stage and says what became of them."""
+    session.phase(PhaseName.READING_ROWS, number)
+    stage, files = session.spec.stages[number], session.inputs.stages[number]
+    settings = stage.settings
+    encoder = ChatEncoder(tokenizer, marked_template)
+    report = RowReport()
+    if stage.method is not Method.SFT:
+        raise WorkerFailure(
+            "method_not_available",
+            f"This worker cannot train with the method {stage.method.value} yet.",
+            "Update the training pack, or choose supervised tuning.",
+        )
+
+    folder = session.folder.path
+    train = encode_chat_rows(read_rows(folder, files.train), encoder, settings.max_length, report)
+    train_tokens = report.total_tokens
+    validation: list[ChatRow] = []
+    if files.validation:
+        validation = encode_chat_rows(
+            read_rows(folder, files.validation), encoder, settings.max_length, report
+        )
+    batches = math.ceil(len(train) / settings.batch_size)
+    steps_per_epoch = max(1, math.ceil(batches / settings.gradient_accumulation))
+    total = math.ceil(settings.epochs * steps_per_epoch)
+    if settings.max_steps is not None:
+        total = min(total, settings.max_steps)
+    session.event(
+        RowsEvent,
+        stage=number,
+        train_rows=len(train),
+        validation_rows=len(validation),
+        cut_rows=report.cut_rows,
+        dropped_rows=report.dropped_rows,
+        dropped=tuple(report.dropped),
+        longest_tokens=report.longest_tokens,
+        total_tokens=report.total_tokens,
+        answer_tokens=report.answer_tokens,
+        total_steps=total,
+    )
+    if encoder.only_last_answer:
+        session.warn(
+            "only_last_answer",
+            f"In {encoder.only_last_answer} conversations only the last answer counts, "
+            "because the chat template of this model writes earlier answers differently.",
+            stage=number,
+        )
+    _check_row_count(session, stage, number, len(train), report)
+    return Prepared(
+        train=train,
+        validation=validation,
+        total_steps=total,
+        check_every=_check_every(session, number, total, len(validation)),
+        work=train_tokens * total / steps_per_epoch,
+    )
+
+
+def _check_every(session: Session, number: int, total: int, validation_rows: int) -> int | None:
+    if validation_rows == 0:
+        session.warn(
+            "no_validation_rows",
+            "This dataset has no validation rows. Early stopping is off, and nobody can see "
+            "whether the model learns the rows by heart. The last step is the result.",
+            "Choose a dataset version with a validation part.",
+            stage=number,
+        )
+        return None
+    if validation_rows < SMALL_VALIDATION_SET:
+        session.warn(
+            "few_validation_rows",
+            f"There are only {validation_rows} validation rows, so the validation loss can "
+            "jump up and down by chance.",
+            f"Use at least {SMALL_VALIDATION_SET} rows to validate.",
+            stage=number,
+        )
+    return session.spec.validation.every_steps or max(1, total // 10)
+
+
+def _check_row_count(
+    session: Session, stage: Stage, number: int, rows: int, report: RowReport
+) -> None:
+    settings = stage.settings
+    per_step = settings.batch_size * settings.gradient_accumulation
+    if rows == 0:
+        reason = report.dropped[0].reason if report.dropped else "The dataset is empty."
+        raise WorkerFailure(
+            "no_rows_left",
+            f"No row of stage {number + 1} can be used. The first reason: {reason}",
+            f"Set the longest row above {settings.max_length} tokens, or check the dataset.",
+        )
+    if rows < settings.batch_size:
+        raise WorkerFailure(
+            "fewer_rows_than_a_batch",
+            f"Stage {number + 1} has {rows} rows to train on, and one batch needs "
+            f"{settings.batch_size}.",
+            f"Add rows, or set the batch size to {rows}.",
+        )
+    if rows < per_step:
+        session.warn(
+            "less_than_one_step",
+            f"All {rows} rows together are fewer than the {per_step} rows of one step, so each "
+            "epoch is one small step.",
+            "Lower gradient accumulation, or add rows.",
+            stage=number,
+        )
+
+
+@dataclass(slots=True)
+class Next:
+    """What to do after a step."""
+
+    check: bool = False
+    save: bool = False
+    stop: bool = False
+
+
+class StageRun:
+    """One stage, from the model to its adapter. A backend adds `train`."""
+
+    weights_file: ClassVar[str]
+    """Name of the file with the weights of the adapter. In a checkpoint and in the result."""
+    adapter_format: ClassVar[AdapterFormat]
+
+    def __init__(self, session: Session, prepared: Sequence[Prepared], number: int) -> None:
+        self.session = session
+        self.rows = prepared[number]
+        self.later = prepared[number + 1 :]
+        self.number = number
+        self.stage = session.spec.stages[number]
+        validation = session.spec.validation
+        self.tracker = BestTracker(
+            validation.patience,
+            validation.min_change,
+            validation.early_stopping and bool(self.rows.validation),
+        )
+        self.stopped_early = False
+        self.failure: WorkerFailure | None = None
+        self.paused: RunPaused | None = None
+        self.cancelled = False
+        self.save_reason = CheckpointReason.SCHEDULE
+        self._saves_anyway = False
+        self._pace = Pace()
+        self._step_started = self._step_ended = 0.0
+        self._tokens_before = 0
+        self._last_save = time.monotonic()
+
+    # For the backend
+
+    def train(self, found: Found) -> None:
+        """Load the model, set `session.parameters`, begin the phase `training`, and make the
+        steps. Go on from the checkpoint if there is one."""
+        raise NotImplementedError
+
+    def run(self) -> Result:
+        session = self.session
+        found = session.find_checkpoint(self.number)
+        if found.state:
+            self.tracker.restore(dict(found.state.tracker))
+            session.tokens = max(session.tokens, found.state.tokens)
+            session.forward_tokens = found.state.forward_tokens
+            session.step = found.state.step
+            session.best_step = self.tracker.best_step
+        session.phase(PhaseName.LOADING_MODEL, self.number)
+        self.train(found)
+        if self.failure:
+            raise self.failure
+        if self.cancelled:
+            raise RunCancelled
+        if self.paused:
+            raise self.paused
+        session.phase(PhaseName.SAVING, self.number)
+        return self.finish()
+
+    # The adapter to go on from
+
+    def start_adapter(self) -> Path | None:
+        """That of the stage before, or an older run's."""
+        if self.number > 0:
+            return self.session.adapter_folder(self.number - 1)
+        if self.session.inputs.start_adapter:
+            return self.session.folder.resolve(self.session.inputs.start_adapter)
+        return None
+
+    def check_adapter(self, start: Path, base: dict[str, Any]) -> None:
+        """`base` is what the adapter's own settings file says about its base model."""
+        spec = self.session.spec
+        weights = start / self.weights_file
+        wanted = spec.start_from.adapter_digest if spec.start_from and self.number == 0 else None
+        if not weights.is_file() or (wanted and file_digest(weights) != wanted):
+            raise WorkerFailure(
+                "adapter_changed",
+                "The adapter to start from is missing or is not the one that was chosen.",
+                "Choose the adapter again on the launch screen.",
+            )
+        base = (read_json(start / STAGE_DONE) or {}).get("base_model") or base
+        if base != spec.base_model.model_dump():
+            raise WorkerFailure(
+                "adapter_of_another_model",
+                f"This adapter was trained on {base.get('id')} at commit "
+                f"{str(base.get('commit'))[:12]}, and this run uses {spec.base_model.id} at "
+                f"commit {spec.base_model.commit[:12]}.",
+                "Choose the base model of the adapter, or start without an adapter.",
+            )
+
+    # Each step
+
+    def step_begins(self) -> None:
+        self._step_started = time.monotonic()
+        self._tokens_before = self.session.tokens
+
+    def is_cancelled(self) -> bool:
+        """For the middle of a step. A step can take a minute, and a cancel does not wait."""
+        self.cancelled = self.cancelled or self.session.command is ControlCommand.CANCEL
+        return self.cancelled
+
+    def step_ends(self, step: int) -> Next:
+        """What comes after this step, by plan or because the user asked."""
+        total, every = self.rows.total_steps, self.rows.check_every
+        last = step >= total
+        after = Next(check=bool(every and (step % every == 0 or last)), stop=last)
+        checkpoints = self.session.spec.checkpoints
+        save_every = checkpoints.every_steps or every or max(1, total // 10)
+        minutes = checkpoints.every_minutes
+        waited = time.monotonic() - self._last_save
+        after.save = last or step % save_every == 0 or bool(minutes and waited >= minutes * 60)
+        self.save_reason = CheckpointReason.END if last else CheckpointReason.SCHEDULE
+        if self.is_cancelled():
+            return Next(stop=True)
+        if self.session.command is ControlCommand.PAUSE:
+            self.pause(RunPaused("pause", "The run is paused. Resume goes on from this step."))
+        if self.paused:
+            after.save = after.stop = True
+        self._saves_anyway = after.save
+        return after
+
+    def pause(self, paused: RunPaused) -> None:
+        """Save after this step, and stop."""
+        self.paused = paused
+        self.save_reason = CheckpointReason.PAUSE
+
+    def report_step(
+        self,
+        step: int,
+        *,
+        epoch: float,
+        learning_rate: float,
+        loss: float | None,
+        grad_norm: float | None,
+        gpus: tuple[GpuUse, ...] = (),
+        **preference: float | None,
+    ) -> bool:
+        """False when the training broke, and has to stop without a save."""
+        session = self.session
+        seconds = time.monotonic() - self._step_started
+        self._pace.step(seconds)
+        session.step = step
+        values, not_finite = finite(loss=loss, grad_norm=grad_norm, **preference)
+        session.event(
+            StepEvent,
+            stage=self.number,
+            step=step,
+            total_steps=self.rows.total_steps,
+            epoch=round(epoch, 4),
+            learning_rate=learning_rate,
+            not_finite=not_finite,
+            tokens=session.tokens,
+            tokens_per_second=round((session.tokens - self._tokens_before) / seconds, 1)
+            if seconds > 0
+            else None,
+            gpus=gpus,
+            time_left_s=self._time_left(step),
+            **values,
+        )
+        self._step_ended = time.monotonic()
+        # fp16 skips a step when its gradient is infinite and then goes on. That is normal.
+        gradient_broke = "grad_norm" in not_finite and session.compute is not ComputeFormat.FP16
+        if "loss" in not_finite or gradient_broke:
+            self.failure = self.not_a_number(step)
+            return False
+        return True
+
+    def report_check(self, step: int, loss: float | None, margin: float | None = None) -> Next:
+        """The result of a validation check. Says whether to save, and whether to stop early."""
+        session = self.session
+        loss = math.nan if loss is None else loss
+        check = self.tracker.add(step, loss)
+        session.best_step = self.tracker.best_step
+        values, not_finite = finite(loss=loss, margin=margin)
+        session.event(
+            ValidationEvent,
+            stage=self.number,
+            step=step,
+            best=check.best,
+            checks_without_improvement=check.without_improvement,
+            not_finite=not_finite,
+            **values,
+        )
+        after = Next()
+        if check.best:
+            after.save = True
+            if not self._saves_anyway:
+                self.save_reason = CheckpointReason.BEST
+        if check.stop and step < self.rows.total_steps and not self.paused and not self.cancelled:
+            self.stopped_early = after.save = after.stop = True
+            self.save_reason = CheckpointReason.END
+        return after
+
+    def _time_left(self, step: int) -> float | None:
+        left, checks = self.rows.total_steps - step, 0
+        if self.rows.check_every:
+            checks = math.ceil(left / self.rows.check_every)
+        later = sum(stage.work for stage in self.later) / max(self.rows.work, 1.0)
+        return self._pace.left(left, checks, later * self.rows.total_steps)
+
+    # Checkpoints and the result
+
+    def checkpoint_folder(self, step: int) -> Path:
+        return self.session.stage_checkpoints(self.number) / f"checkpoint-{step}"
+
+    def save(self, step: int, write: Callable[[Path], None]) -> None:
+        """`write` puts the files into the folder. The seal comes last."""
+        session = self.session
+        stage_folder = session.stage_checkpoints(self.number)
+        folder = self.checkpoint_folder(step)
+        try:
+            write(folder)
+            seal(
+                folder,
+                run_id=session.inputs.run_id,
+                run_file_digest=session.inputs.run_file_digest,
+                base_model=session.spec.base_model,
+                weights_bits=session.spec.precision.weights_bits,
+                adapter=session.spec.adapter.model_dump(mode="json"),
+                stage=self.number,
+                step=step,
+                tokens=session.tokens,
+                forward_tokens=session.forward_tokens,
+                tracker=self.tracker.state(),
+                environment=session.environment,
+            )
+        except Exception as error:
+            if not is_disk_full(error):
+                raise
+            shutil.rmtree(folder, ignore_errors=True)
+            raise _disk_full(stage_folder) from None
+        rotate(stage_folder, session.spec.checkpoints.keep, self.tracker.best_step)
+
+    def report_save(self, step: int) -> None:
+        if self._step_ended:
+            self._pace.check(time.monotonic() - self._step_ended)
+        self._last_save = time.monotonic()
+        folder = self.checkpoint_folder(step)
+        if not folder.is_dir():
+            return  # The weights were not finite, so nothing was saved.
+        self.session.event(
+            CheckpointEvent,
+            stage=self.number,
+            step=step,
+            path=self.session.relative(folder),
+            bytes=folder_bytes(folder),
+            reason=self.save_reason,
+            best=self.tracker.best_step == step,
+        )
+
+    def finish(self) -> Result:
+        """Copy the best checkpoint into the folder of the result."""
+        session, step = self.session, self.session.step
+        best = self.tracker.best_step
+        used = best if best is not None else step
+        source = self.checkpoint_folder(used)
+        target = session.adapter_folder(self.number)
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        for name in (self.weights_file, "adapter_config.json"):
+            shutil.copyfile(source / name, target / name)
+        adapter = AdapterResult(
+            path=session.relative(target),
+            digest=file_digest(target / self.weights_file),
+            format=self.adapter_format,
+            base_model=session.spec.base_model,
+            weights_bits=session.spec.precision.weights_bits,
+            stage=self.number,
+            step=used,
+        )
+        write_atomic(target / STAGE_DONE, adapter.model_dump_json(by_alias=True, indent=2) + "\n")
+        session.best_step = best
+        if best is not None and self.tracker.checks > 1 and best == self._first_check():
+            session.warn(
+                "best_at_first_check",
+                "The validation loss was lowest at the first check, so the later training did "
+                "not help.",
+                "Try a lower learning rate, more rows or fewer epochs.",
+                stage=self.number,
+                step=step,
+            )
+        if self.stopped_early:
+            code = "stopped_early"
+            message = (
+                f"The validation loss did not improve in {self.tracker.without_improvement} "
+                f"checks in a row, so the run stopped at step {step}. The result is the best "
+                f"checkpoint, from step {used}."
+            )
+        else:
+            code = "finished"
+            message = f"The run is finished. The result is the checkpoint of step {used}."
+        return Result(code, message, self.number, step, best, adapter)
+
+    def _first_check(self) -> int | None:
+        every = self.rows.check_every
+        return None if every is None else min(every, self.rows.total_steps)
+
+    def not_a_number(self, step: int) -> WorkerFailure:
+        best = self.tracker.best_step
+        kept = (
+            f"The checkpoint of step {best} is kept."
+            if best is not None
+            else "No checkpoint of this stage was good."
+        )
+        rate = self.stage.settings.learning_rate
+        return WorkerFailure(
+            "not_a_number",
+            f"The loss was not a number at step {step}, so the training went wrong. {kept}",
+            f"Start again with a lower learning rate, for example {rate / 2:g} instead of "
+            f"{rate:g}.",
+        )
+
+
+def run_stages(session: Session, one_stage: Callable[[int], Result]) -> Result:
+    """All stages from the first one that is not done."""
+    result: Result | None = None
+    for number in range(session.stage, len(session.spec.stages)):
+        session.stage = number
+        session.step = 0
+        session.best_step = None
+        if session.is_done(number):
+            result = _finished(session, number)
+            continue
+        session.stop_if_told()
+        result = one_stage(number)
+    assert result is not None
+    return result
+
+
+def _finished(session: Session, number: int) -> Result:
+    folder = session.adapter_folder(number)
+    adapter = AdapterResult.model_validate(read_json(folder / STAGE_DONE))
+    session.step = session.best_step = adapter.step
+    return Result(
+        "finished", "The run was finished before.", number, adapter.step, adapter.step, adapter
+    )
+
+
+def _disk_full(checkpoints: Path) -> RunPaused:
+    good = [path for path in checkpoints.iterdir() if (path / SEAL).exists()]
+    if good:
+        needed = max(folder_bytes(path) for path in good)
+        text = f"about {max(1, math.ceil(needed / 1024**2))} MB"
+    else:
+        text = "more"
+    return RunPaused(
+        "disk_full",
+        "The disk is full, so the checkpoint could not be saved. The older checkpoint is kept, "
+        "and the run is paused.",
+        f"Free {text} of space on the disk of the workspace, then resume the run.",
+    )
+
+
+def split_memory(
+    *, weights: int, adapter: int, optimizer: int, highest: int, reserved: int, used: int
+) -> dict[str, int]:
+    """Split the measured memory into the parts of the memory chart (VIS-3).
+
+    The sizes of weights, adapter, gradients and optimiser are known. What is left of the
+    highest use in a step are the activations and other passing values.
+    """
+    # Gradients exist only during a step. Each is as large as its weight.
+    gradients = adapter
+    known = weights + adapter + gradients + optimizer
+    activations = max(0, highest - known)
+    cache = max(0, reserved - known - activations)
+    other = max(0, used - known - activations - cache)
+    return {
+        "weights_bytes": weights,
+        "adapter_bytes": adapter,
+        "gradients_bytes": gradients,
+        "optimizer_bytes": optimizer,
+        "activations_bytes": activations,
+        "cache_bytes": cache,
+        "other_bytes": other,
+        "total_bytes": known + activations + cache + other,
+    }

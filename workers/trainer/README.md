@@ -19,7 +19,8 @@ Use `--extra cuda` for a real run on Windows or Linux. The training pack is buil
 | `pace.py` | Speed and time left |
 | `failures.py` | Failures with a cause and a next step |
 | `environment.py` | Versions, and the settings that keep the libraries offline |
-| `torch_backend.py` | The only file that uses PyTorch, Transformers, PEFT and TRL |
+| `stage.py` | One stage: its rows, when to check, save and stop, its events and its result |
+| `torch_backend.py` | The only file that uses PyTorch, PEFT and TRL |
 
 The worker for Apple Silicon, in `workers/mlx/`, uses all of these except the last one.
 
