@@ -118,7 +118,7 @@ class ConfirmSpellingsRequest(ContractModel):
 
 @router.post(
     "/{removal_id}/confirm",
-    openapi_extra={"x-right": "build", "x-audit": ["monitoring.removal_confirmed"]},
+    openapi_extra={"x-right": "review", "x-audit": ["monitoring.removal_confirmed"]},
 )
 def confirm_spellings(removal_id: Id, body: ConfirmSpellingsRequest) -> Removal:
     """Say which spellings are this person, and which documents go. Then the app makes the plan."""

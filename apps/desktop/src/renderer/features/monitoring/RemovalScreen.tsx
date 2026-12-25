@@ -102,7 +102,11 @@ function RemovalPage({ removal, reload }: { removal: Removal; reload: () => void
       />
       <Held items={removal.items} />
       {about.state === 'to_confirm' && (
-        <ConfirmSpellings removal={removal} mayConfirm={mayBuild} onDone={reload} />
+        <ConfirmSpellings
+          removal={removal}
+          mayConfirm={can('review', about.project_id)}
+          onDone={reload}
+        />
       )}
       {report && <Report report={report} />}
       {removal.searched_at && about.state !== 'to_confirm' && <Plan removal={removal} />}
