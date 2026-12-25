@@ -425,6 +425,8 @@ class _Story:
         needed = self.needed
         if needed is not None and needed.volume is not None and case.volume >= needed.volume:
             return f"{text} This volume needs one GPU more than it can pay for."
+        if needed is None or needed.volume is None:
+            return f"{text} {self._needs()}".strip()
         return f"{text} {self._needs()} This task has {words.tokens(case.volume)}."
 
     def _needs(self) -> str:

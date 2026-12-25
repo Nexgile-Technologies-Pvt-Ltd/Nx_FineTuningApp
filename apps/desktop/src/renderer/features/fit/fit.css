@@ -1,0 +1,22 @@
+/* The numbers beside their result. On a narrow window the result comes first below them. */
+.fit-estimate {
+  display: grid;
+  gap: var(--nx-6);
+  grid-template-columns: minmax(18rem, 2fr) minmax(0, 5fr);
+  align-items: start;
+}
+
+.fit-estimate legend {
+  font-weight: 600;
+  margin-block-end: var(--nx-2);
+}
+
+.fit-estimate fieldset + fieldset {
+  margin-block-start: var(--nx-4);
+}
+
+@media (width < 60rem) {
+  .fit-estimate {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

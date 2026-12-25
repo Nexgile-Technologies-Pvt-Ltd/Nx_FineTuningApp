@@ -9,11 +9,11 @@ import {
   type Problem,
   SelectField,
   toProblem,
-  useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { engine } from '../../../app/engine';
+import { labelOf, newest, usePriceBook } from '../prices';
 
 export function ChoosePrice(props: {
   model: string;
@@ -24,17 +24,8 @@ export function ChoosePrice(props: {
   const [chosen, setChosen] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
-  const prices = useRequest(
-    (signal) =>
-      unwrap(engine.GET('/api/v1/pricing/prices', { params: { query: { limit: 200 } }, signal })),
-    [],
-  );
-  const models = (prices.status === 'ready' ? prices.data.items : [])
-    .filter((entry) => entry.withdrawn_at === null && entry.price.kind === 'token')
-    .map((entry) => entry.price)
-    // One line for each way of buying, with its newest price.
-    .toSorted((a, b) => a.item.localeCompare(b.item) || b.starts_on.localeCompare(a.starts_on))
-    .filter((it, at, all) => all.findIndex((o) => o.item === it.item && o.path === it.path) === at);
+  const prices = usePriceBook();
+  const models = newest(prices.status === 'ready' ? prices.data.items : [], 'token');
 
   async function save() {
     const price = models.find((it) => it.id === chosen);
@@ -96,10 +87,7 @@ export function ChoosePrice(props: {
               placeholder="Choose a price"
               value={chosen}
               onChange={setChosen}
-              options={models.map((price) => ({
-                value: price.id,
-                label: `${price.item}, ${price.provider}: ${price.summary}`,
-              }))}
+              options={models.map((price) => ({ value: price.id, label: labelOf(price) }))}
             />
             {problem && <ErrorState problem={problem} compact />}
           </div>

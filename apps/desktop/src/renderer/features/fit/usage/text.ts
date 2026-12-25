@@ -89,13 +89,7 @@ export function headline(ranking: Ranking): string | null {
 
 export const lines = (count: number): string => plural(count, 'line', 'lines');
 
-/** A day such as "2026-12-25". It has no time and no time zone, so it never shifts. */
-export function formatDay(day: string | null): string {
-  if (day === null) return 'no data';
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(
-    new Date(`${day}T00:00:00Z`),
-  );
-}
+export { formatDay } from '../days';
 
 export function zones(): string[] {
   const all = Intl.supportedValuesOf('timeZone');
