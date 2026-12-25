@@ -88,3 +88,11 @@ def use_json(part: str, *, content: bool = False) -> None:
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JsonLines(part, content=content))
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    leave_out_addresses()
+
+
+def leave_out_addresses() -> None:
+    """The library for requests notes the whole address of each one. It can hold a key or the text of a user, such
+    as the address of a webhook, so none of them goes into a log."""
+    for library in ("httpx", "httpx2"):
+        logging.getLogger(library).setLevel(logging.WARNING)

@@ -39,6 +39,7 @@ from .core.api import create_app
 from .core.disks import size_text
 from .core.errors import AppError
 from .core.modules import enabled_modules
+from .core.server_log import leave_out_addresses, use_json
 from .core.settings import Settings
 
 PROTOCOL = 1
@@ -285,9 +286,8 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    leave_out_addresses()
     if args.mode != "desktop":
-        from .core.server_log import use_json
-
         use_json(
             "engine" if args.mode == "server" else "gateway",
             content=os.environ.get("NX_LOG_CONTENT") == "1",

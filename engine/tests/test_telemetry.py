@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import socket
@@ -18,7 +19,7 @@ from nx_engine.core import server
 from nx_engine.core.api import create_app
 from nx_engine.core.ids import new_id
 from nx_engine.core.modules import enabled_modules
-from nx_engine.core.server_log import JsonLines
+from nx_engine.core.server_log import JsonLines, use_json
 from nx_engine.core.settings import Settings, TelemetrySettings
 from nx_engine.core.telemetry import MAX_WAITING, Telemetry, read_traceparent, trace_of
 from nx_engine.testing import BASE_URL
@@ -240,3 +241,21 @@ def test_the_text_of_an_error_is_shown_only_when_the_customer_wants_it() -> None
     assert "4,200" not in said(content=False)
     assert json.loads(said(content=False))["message"] == "It failed: ValueError"
     assert json.loads(said(content=True))["error"][0]["text"] == SECRET
+
+
+def test_the_log_holds_no_address_of_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The address of a webhook is a key, and the library for requests notes each one."""
+    root = logging.getLogger()
+    before = root.level, root.handlers[:]
+    monkeypatch.setattr("sys.stderr", said := io.StringIO())
+    try:
+        use_json("engine")
+        transport = httpx.MockTransport(lambda _: httpx.Response(200))
+        with httpx.Client(transport=transport) as client:  # egress: never connects
+            client.post("https://hooks.example.com/a-made-up-key")
+        logging.getLogger("nx_engine").info("something else")
+    finally:
+        root.setLevel(before[0])
+        root.handlers[:] = before[1]
+    assert "something else" in said.getvalue()
+    assert "a-made-up-key" not in said.getvalue()
