@@ -1,0 +1,423 @@
+"""The only way to a model server (SRV-3).
+
+A model server listens on 127.0.0.1 and asks for a key that only this file knows. Callers
+get an address of the door, with a key of their own. The door lets three kinds of request
+through: chat, completions and embeddings. Everything else is closed, above all the routes
+that load or switch adapters.
+
+The door also makes changes invisible. Its address stays the same when a server restarts or
+is replaced, and requests that arrive in between wait instead of failing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import secrets
+import socket
+import sys
+import threading
+import time
+from collections.abc import Awaitable, Callable, Generator, MutableMapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import httpx
+import uvicorn
+
+from nx_engine.modules.serving.turns import Turns
+
+log = logging.getLogger(__name__)
+
+type Message = MutableMapping[str, Any]
+type Receive = Callable[[], Awaitable[Message]]
+type Send = Callable[[Message], Awaitable[None]]
+
+HOST = "127.0.0.1"
+OPEN = ("chat/completions", "completions", "embeddings")
+CONTROLS = ("lora", "lora_request", "id_slot", "slot_id")
+"""Fields that choose adapters or the inner places of a server. Only the door sets them."""
+
+MAX_BODY_BYTES = 64 * 1024 * 1024
+HOLD_SECONDS = 120.0
+"""How long a request waits while its server starts or is replaced (proposed). Agents of
+OpenAI's own client give up after 10 minutes."""
+TIMEOUT = httpx.Timeout(None, connect=10.0)
+"""An answer may take as long as it needs. The caller can always hang up."""
+
+_PASSED_ON = {"content-type", "cache-control"}
+
+
+class Prepare(Protocol):
+    def __call__(self, body: dict[str, Any], adapter: str | None) -> dict[str, Any]:
+        """The request as this kind of server needs it, with the adapter chosen."""
+        ...
+
+
+class Upstream:
+    """A running model server, as the door sees it."""
+
+    def __init__(self, base_url: str, key: str, slots: int, prepare: Prepare) -> None:
+        self.base_url = base_url
+        self.key = key
+        self.slots = slots
+        self.prepare = prepare
+        self.turns = Turns(slots)
+
+    @property
+    def open_requests(self) -> int:
+        return self.turns.running + self.turns.waiting
+
+
+@dataclass(slots=True, eq=False)
+class Entrance:
+    """The address of one endpoint."""
+
+    id: str
+    model_name: str
+    key: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
+    upstream: Upstream | None = None
+    """None while its server starts or is replaced. Requests wait then."""
+    adapter: str | None = None
+    closed_because: str | None = None
+    last_used: float = field(default_factory=time.monotonic)
+    open_requests: int = 0
+
+
+class Refusal(Exception):
+    """An answer in the format of OpenAI's errors, with a next step in the text."""
+
+    def __init__(self, status: int, code: str, message: str, **headers: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        kind = {401: "authentication_error", 403: "permission_error"}.get(
+            status, "api_error" if status >= 500 else "invalid_request_error"
+        )
+        self.body = json.dumps(
+            {"error": {"message": message, "type": kind, "code": f"serving.{code}"}}
+        ).encode()
+
+
+class CallerGoneError(Exception):
+    pass
+
+
+class Door:
+    """Runs in a thread of its own, with its own event loop."""
+
+    def __init__(
+        self,
+        client: Callable[[], httpx.AsyncClient],
+        *,
+        hold_seconds: float = HOLD_SECONDS,
+    ) -> None:
+        self._make_client = client
+        self._hold_seconds = hold_seconds
+        self._entrances: dict[str, Entrance] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._client: httpx.AsyncClient | None = None
+        self._changed: asyncio.Event | None = None
+        self._server: _Server | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self.port = 0
+
+    # --- for the controller, from any thread ---
+
+    def open(self, entrance: Entrance) -> str:
+        """Let requests in. Returns the address for them."""
+        self._start()
+        self._entrances[entrance.id] = entrance
+        return self.address(entrance.id)
+
+    def address(self, endpoint_id: str) -> str:
+        return f"http://{HOST}:{self.port}/e/{endpoint_id}/v1"
+
+    def lead_to(self, entrance: Entrance, upstream: Upstream | None, adapter: str | None) -> None:
+        """From now on, new requests go there. Those that are running end where they are."""
+        entrance.upstream, entrance.adapter = upstream, adapter
+        self._tell()
+
+    def close(self, entrance: Entrance, reason: str) -> None:
+        entrance.closed_because = reason
+        self._tell()
+
+    def forget(self, endpoint_id: str) -> None:
+        self._entrances.pop(endpoint_id, None)
+
+    def stop(self, seconds: float = 5.0) -> None:
+        with self._lock:
+            server, thread = self._server, self._thread
+            self._server = self._thread = None
+        for entrance in list(self._entrances.values()):
+            self.close(entrance, "The app is closing.")
+        if server and thread:
+            server.should_exit = True
+            thread.join(seconds)
+            server.force_exit = True
+            thread.join(seconds)
+
+    def _tell(self) -> None:
+        if self._loop and self._changed and not self._loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                self._loop.call_soon_threadsafe(self._changed.set)
+
+    # --- the thread ---
+
+    def _start(self) -> None:
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            listener = _listen()
+            self.port = listener.getsockname()[1]
+            self._server = _Server(
+                uvicorn.Config(
+                    self,
+                    log_config=None,
+                    access_log=False,
+                    server_header=False,
+                    lifespan="off",
+                    ws="none",
+                    proxy_headers=False,
+                    timeout_keep_alive=75,
+                    timeout_graceful_shutdown=2,
+                )
+            )
+            self._thread = threading.Thread(
+                target=self._run, args=(self._server, listener), name="serving-door", daemon=True
+            )
+            self._thread.start()
+
+    def _run(self, server: _Server, listener: socket.socket) -> None:
+        async def main() -> None:
+            self._loop = asyncio.get_running_loop()
+            self._changed = asyncio.Event()
+            async with self._make_client() as self._client:
+                await server.serve(sockets=[listener])
+
+        with contextlib.suppress(asyncio.CancelledError):
+            asyncio.run(main())
+
+    # --- one request ---
+
+    async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return
+        answer = _Answer(send)
+        try:
+            await self._handle(scope, receive, answer)
+        except CallerGoneError:
+            pass
+        except Refusal as refusal:
+            await answer.whole(refusal.status, refusal.body, refusal.headers)
+        except httpx.HTTPError as error:
+            log.warning("A model server broke off an answer: %s", type(error).__name__)
+            if answer.started:
+                raise  # The caller sees that the answer is not complete.
+            broken = Refusal(
+                502, "server_failed", "The model server stopped during this answer. Try again."
+            )
+            await answer.whole(broken.status, broken.body, {})
+
+    async def _handle(self, scope: Message, receive: Receive, answer: _Answer) -> None:
+        headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope["headers"]}
+        entrance, operation = self._find(scope["path"], headers)
+        entrance.last_used = time.monotonic()
+        if operation == "models":
+            if scope["method"] != "GET":
+                raise Refusal(405, "method", "Use GET to list the models.")
+            model = {"id": entrance.model_name, "object": "model", "owned_by": "this computer"}
+            await answer.whole(200, json.dumps({"object": "list", "data": [model]}).encode(), {})
+            return
+        if operation not in OPEN:
+            raise Refusal(
+                404,
+                "closed",
+                "This route is closed. Only the app itself can manage the model server.",
+            )
+        if scope["method"] != "POST":
+            raise Refusal(405, "method", "Use POST for this request.")
+        body = _parse(await _read(receive, headers))
+        entrance.open_requests += 1
+        try:
+            await _until_caller_leaves(receive, self._forward(entrance, operation, body, answer))
+        finally:
+            entrance.open_requests -= 1
+            entrance.last_used = time.monotonic()
+
+    def _find(self, path: str, headers: dict[str, str]) -> tuple[Entrance, str]:
+        # A web page can point its own name at 127.0.0.1. It still sends that name here.
+        if headers.get("host") != f"{HOST}:{self.port}":
+            raise Refusal(403, "host", "This address answers only to programs on this computer.")
+        _, _, rest = path.partition("/e/")
+        endpoint_id, _, operation = rest.partition("/v1/")
+        entrance = self._entrances.get(endpoint_id)
+        given = headers.get("authorization", "").removeprefix("Bearer ").encode()
+        # The same answer for a wrong key and for an endpoint that is not there.
+        expected = entrance.key if entrance else secrets.token_urlsafe(32)
+        if not secrets.compare_digest(given, expected.encode()) or entrance is None:
+            raise Refusal(401, "key", "The key for this model server is missing or wrong.")
+        return entrance, operation
+
+    async def _forward(
+        self, entrance: Entrance, operation: str, body: dict[str, Any], answer: _Answer
+    ) -> None:
+        until = time.monotonic() + self._hold_seconds
+        while True:
+            upstream = await self._ready(entrance, until)
+            adapter = entrance.adapter
+            async with upstream.turns.turn(adapter):
+                if entrance.upstream is not upstream and entrance.upstream is not None:
+                    continue  # It was replaced while this request waited for its turn.
+                try:
+                    await self._ask(upstream, adapter, entrance, operation, body, answer)
+                    return
+                except httpx.ConnectError:
+                    # The server is gone, and has not seen this request. Its successor gets it.
+                    # A request that it did see could be the one that made it fall over.
+                    if time.monotonic() > until:
+                        raise
+            await asyncio.sleep(0.1)
+
+    async def _ready(self, entrance: Entrance, until: float) -> Upstream:
+        assert self._changed is not None
+        while True:
+            if entrance.closed_because:
+                raise Refusal(503, "stopped", entrance.closed_because)
+            if entrance.upstream:
+                return entrance.upstream
+            left = until - time.monotonic()
+            if left <= 0:
+                raise Refusal(
+                    503, "loading", "The model is still loading. Try again soon.", retry_after="10"
+                )
+            self._changed.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._changed.wait(), min(left, 0.5))
+
+    async def _ask(
+        self,
+        upstream: Upstream,
+        adapter: str | None,
+        entrance: Entrance,
+        operation: str,
+        body: dict[str, Any],
+        answer: _Answer,
+    ) -> None:
+        assert self._client is not None
+        prepared = upstream.prepare({**body, "model": entrance.model_name}, adapter)
+        async with self._client.stream(
+            "POST",
+            f"{upstream.base_url}/v1/{operation}",
+            json=prepared,
+            headers={
+                "Authorization": f"Bearer {upstream.key}",
+                "Accept-Encoding": "identity",
+                # A connection from before could break just when it is used again.
+                "Connection": "close",
+            },
+            timeout=TIMEOUT,
+        ) as reply:
+            headers = {k: v for k, v in reply.headers.items() if k in _PASSED_ON}
+            await answer.start(reply.status_code, headers)
+            async for chunk in reply.aiter_raw():
+                await answer.write(chunk)
+            await answer.end()
+
+
+class _Server(uvicorn.Server):
+    """It shares the process with the engine, so it leaves the signals alone."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Generator[None]:
+        yield
+
+
+class _Answer:
+    def __init__(self, send: Send) -> None:
+        self._send = send
+        self.started = False
+
+    async def start(self, status: int, headers: dict[str, str]) -> None:
+        self.started = True
+        pairs = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
+        await self._send({"type": "http.response.start", "status": status, "headers": pairs})
+
+    async def write(self, data: bytes) -> None:
+        await self._send({"type": "http.response.body", "body": data, "more_body": True})
+
+    async def end(self) -> None:
+        await self._send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def whole(self, status: int, data: bytes, headers: dict[str, str]) -> None:
+        fixed = {"content-type": "application/json", "content-length": str(len(data))}
+        await self.start(status, fixed | headers)
+        await self._send({"type": "http.response.body", "body": data, "more_body": False})
+
+
+async def _read(receive: Receive, headers: dict[str, str]) -> bytes:
+    length = headers.get("content-length", "0")
+    pieces, size = [], int(length) if length.isdigit() else 0
+    if size <= MAX_BODY_BYTES:
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                raise CallerGoneError
+            pieces.append(message.get("body", b""))
+            size += len(pieces[-1])
+            if size > MAX_BODY_BYTES or not message.get("more_body"):
+                break
+    if size > MAX_BODY_BYTES:
+        raise Refusal(413, "too_large", "This request is too large.")
+    return b"".join(pieces)
+
+
+def _parse(data: bytes) -> dict[str, Any]:
+    try:
+        body = json.loads(data)
+    except ValueError:
+        raise Refusal(400, "json", "The request is not valid JSON.") from None
+    if not isinstance(body, dict):
+        raise Refusal(400, "json", "The request must be a JSON object.")
+    for name in CONTROLS:
+        if name in body:
+            raise Refusal(
+                403, "adapter", f"“{name}” is refused. Only the app itself chooses adapters."
+            )
+    return body
+
+
+async def _until_caller_leaves(receive: Receive, work: Awaitable[None]) -> None:
+    """End the work when the caller hangs up, so that the model does not write for nobody."""
+
+    async def gone() -> None:
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    working, leaving = asyncio.ensure_future(work), asyncio.ensure_future(gone())
+    try:
+        await asyncio.wait({working, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not working.done():
+            working.cancel()
+            await asyncio.wait({working})
+            raise CallerGoneError
+        working.result()
+    finally:
+        leaving.cancel()
+        if not working.done():
+            working.cancel()
+
+
+def _listen() -> socket.socket:
+    # Without the name of the protocol, asyncio leaves a delay for small packets on.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    if sys.platform == "win32":
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    listener.bind((HOST, 0))
+    listener.listen(256)
+    listener.setblocking(False)
+    return listener
