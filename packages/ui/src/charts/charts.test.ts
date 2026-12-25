@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { init } from 'echarts/core';
 import { describe, expect, it } from 'vitest';
 
 import { resolveHeadline } from './headline';
@@ -121,6 +122,14 @@ describe('the value axis', () => {
     expect(cut.note).toContain('cut');
     // A line cannot pass through zero on a log axis.
     expect(valueScale([0, 3, 5, 4, 5000], AXIS, 'line').kind).toBe('cut');
+  });
+
+  it('never cuts the axis for a limit that is far away', () => {
+    const scale = valueScale([0.001, 0.002, 0.003], AXIS, 'line', [0.25]);
+    expect(scale).toMatchObject({ kind: 'linear', cutAt: null });
+    expect(scale.max).toBeGreaterThanOrEqual(0.25);
+    // Without values there is nothing to compare with the limit.
+    expect(valueScale([], AXIS, 'line', [0.25])).toMatchObject({ min: 0, max: 1 });
   });
 
   it('keeps a wished range, and grows when a value lies outside', () => {
@@ -417,4 +426,26 @@ describe('the colours', () => {
       }
     });
   }
+});
+
+describe('a chart whose data grows while it is open', () => {
+  it('draws nothing that is no longer there', () => {
+    // A few marks have dots. When there are many, only the line is left.
+    const few = plotOf([1, 3, 2, 4]);
+    const many = plotOf(Array.from({ length: 60 }, (_, at) => at % 7));
+    const size = { width: 600, height: 300 };
+    const optionOf = (plot: Plot) => drawPlot(plot, getPalette('light'), size).option;
+    const open = init(null, null, { renderer: 'svg', ssr: true, ...size });
+    const elements = (plot: Plot) => {
+      open.setOption(optionOf(plot), { notMerge: true });
+      return open.renderToSVGString().match(/<path/g)?.length;
+    };
+    const withDots = elements(few);
+    const alone = elements(many);
+    open.clear();
+    expect(elements(many)).toBe(alone);
+    open.clear();
+    expect(elements(few)).toBe(withDots);
+    open.dispose();
+  });
 });

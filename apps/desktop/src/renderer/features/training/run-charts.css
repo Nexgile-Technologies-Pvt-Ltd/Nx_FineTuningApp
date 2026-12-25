@@ -1,0 +1,17 @@
+.run-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(28rem, 100%), 1fr));
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-charts > * {
+  align-content: start;
+}
+
+/* Three candidates side by side in a window of the usual size. */
+.run-charts.candidates {
+  grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+}

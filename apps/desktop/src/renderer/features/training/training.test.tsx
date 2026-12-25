@@ -895,7 +895,9 @@ it('says why a run failed and what to do, and offers to resume it', async () => 
   open(`/training/runs/${id}`);
   expect(await screen.findByText('The loss is not a number.')).toBeTruthy();
   expect(screen.getByText('Lower the learning rate.')).toBeTruthy();
-  expect(await screen.findByText('The loss stopped being a number at step 3')).toBeTruthy();
+  expect(
+    await screen.findByText('The run went wrong: the loss stopped being a number at step 3'),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Resume run' }));
   await waitFor(() => expect(resumed).toHaveBeenCalled());
 });

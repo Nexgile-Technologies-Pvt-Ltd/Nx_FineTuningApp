@@ -62,6 +62,15 @@ export function formatBytes(bytes: number | null | undefined, locale?: Locale): 
   return `${formatNumber(value, { maximumFractionDigits: 1 }, locale)} ${UNITS[unit]}`;
 }
 
+/** Powers of 1,024, as GPUs and their tools count: a card of "24 GB" has 24 times 1,024³ bytes. */
+export function formatMemory(bytes: number | null | undefined, locale?: Locale): string {
+  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return NO_VALUE;
+  const large = Math.abs(bytes) >= 1024 ** 3;
+  const value = bytes / 1024 ** (large ? 3 : 2);
+  const digits = { maximumFractionDigits: large ? 1 : 0 };
+  return `${formatNumber(value, digits, locale)} ${large ? 'GB' : 'MB'}`;
+}
+
 export function formatDateTime(
   iso: string | number | Date | null | undefined,
   options: { locale?: Locale; timeZone?: string; seconds?: boolean } = {},

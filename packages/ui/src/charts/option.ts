@@ -12,7 +12,7 @@ import { DASHES, SHAPE_PATHS, SHAPES, TONE_SHAPES, type Palette, type Shape } fr
 import { reduceMarks, value } from './reduce';
 import { type ValueScale, valueScale } from './scale';
 import { axisFormat } from './table';
-import type { Mark, Plot, Series } from './types';
+import type { Mark, Plot, Reference, Series } from './types';
 
 // Single quotes: ECharts writes the name into a double-quoted attribute of the SVG file as it is.
 export const FONT = "system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif";
@@ -162,11 +162,9 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
   }
   values.push(...stackTotals.values());
   const references = plot.references ?? [];
+  const across = references.flatMap((it) => (it.axis === 'y' ? [Number(it.at)] : []));
   const hasValues = values.length > 0;
-  for (const reference of references) {
-    if (reference.axis === 'y' && hasValues) values.push(Number(reference.at));
-  }
-  const scale = valueScale(values, plot.y, plot.kind);
+  const scale = valueScale(values, plot.y, plot.kind, across);
   const formatY = axisFormat(plot.y);
   const formatX = axisFormat(plot.x);
 
@@ -257,6 +255,8 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     data: [[0, 0]],
     renderItem: (params: RenderParams, api: RenderApi) => ({
       type: 'group',
+      // Without this a running chart keeps what it drew before: dots that are no longer there.
+      $mergeChildren: false,
       children: draw(params, api),
     }),
   });
@@ -265,11 +265,14 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     layout.band = bandWidth(layout, params.coordSys);
   };
 
+  const rows = labelRows(references.filter(({ axis }) => axis === (horizontal ? 'y' : 'x')));
   const series: unknown[] = [
     custom(4, (params, api) =>
       references
         .filter((reference) => hasValues || reference.axis === 'x')
-        .flatMap((reference) => referenceLine(reference, layout, params, palette, toPixel(api))),
+        .flatMap((reference) =>
+          referenceLine(reference, layout, params, palette, toPixel(api), rows.get(reference) ?? 0),
+        ),
     ),
   ];
 
@@ -322,7 +325,7 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
     );
   }
 
-  const above = references.some((reference) => reference.axis === (horizontal ? 'y' : 'x'));
+  const above = rows.size > 0 ? 12 + 14 * (Math.max(...rows.values()) + 1) : 14;
 
   return {
     layout,
@@ -334,7 +337,7 @@ export function drawPlot(plot: Plot, palette: Palette, size: { width: number }):
       grid: {
         left: 4,
         right,
-        top: above ? 26 : 14,
+        top: above,
         bottom: 4,
         outerBoundsMode: 'same',
         outerBoundsContain: 'all',
@@ -423,12 +426,19 @@ function firstPlace(layout: Layout): number {
   return 0;
 }
 
+/** Up to three rows above the chart, so that the names of neighbours do not cover each other. */
+function labelRows(upright: readonly Reference[]): Map<Reference, number> {
+  const inOrder = upright.toSorted((a, b) => Number(a.at) - Number(b.at));
+  return new Map(inOrder.map((reference, at) => [reference, at % 3]));
+}
+
 function referenceLine(
-  reference: NonNullable<Plot['references']>[number],
+  reference: Reference,
   layout: Layout,
   params: RenderParams,
   palette: Palette,
   toPixel: ToPixel,
+  row: number,
 ): Element[] {
   const { x, y, width, height } = params.coordSys;
   const { plot, scale, names } = layout;
@@ -438,7 +448,7 @@ function referenceLine(
     : toPixel(placeOf({ plot, names }, reference.at), scale.min);
   const upright = onValue === Boolean(plot.horizontal);
   const shape = upright
-    ? { x1: at.x, y1: y - 6, x2: at.x, y2: y + height }
+    ? { x1: at.x, y1: y - 6 - 14 * row, x2: at.x, y2: y + height }
     : { x1: x, y1: at.y, x2: x + width, y2: at.y };
   const lineElement = {
     type: 'line',
@@ -448,11 +458,16 @@ function referenceLine(
   };
   const wide = textWidth(reference.label);
   const label = upright
-    ? text(reference.label, Math.min(Math.max(at.x, x + wide / 2), x + width - wide / 2), y - 8, {
-        fill: palette.text,
-        align: 'center',
-        verticalAlign: 'bottom',
-      })
+    ? text(
+        reference.label,
+        Math.min(Math.max(at.x, x + wide / 2), x + width - wide / 2),
+        y - 8 - 14 * row,
+        {
+          fill: palette.text,
+          align: 'center',
+          verticalAlign: 'bottom',
+        },
+      )
     : text(reference.label, x + 4, at.y - 4, {
         fill: palette.text,
         align: 'left',

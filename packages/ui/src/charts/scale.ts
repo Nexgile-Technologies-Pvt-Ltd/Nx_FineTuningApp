@@ -29,11 +29,18 @@ function tidy(value: number): number {
 /**
  * The range of a value axis. It is chosen here and not by the chart library, so
  * that nothing, one value and equal values also give an axis that makes sense.
+ * `lines` are the places of the lines across the chart. They must be seen, but only the values
+ * decide whether the axis is cut: a limit that is far away must also look far away.
  */
-export function valueScale(values: readonly number[], axis: Axis, kind: Plot['kind']): ValueScale {
+export function valueScale(
+  values: readonly number[],
+  axis: Axis,
+  kind: Plot['kind'],
+  lines: readonly number[] = [],
+): ValueScale {
   let low = Number.POSITIVE_INFINITY;
   let high = Number.NEGATIVE_INFINITY;
-  for (const value of values) {
+  for (const value of values.length > 0 ? [...values, ...lines] : []) {
     if (value < low) low = value;
     if (value > high) high = value;
   }
