@@ -148,6 +148,13 @@ def judge(run: EvaluationRun, assessment: Assessment | None, start: StartValue |
     parts = results_of(run)
     if not parts:
         return _not_run("The test run ended without a result.", "Look at its test set.")
+    if run.answers_reused:
+        return _not_run(
+            f"{run.answers_reused} of the answers came from an earlier test. So the check did not "
+            "ask the version that runs now, and says nothing about it.",
+            "Start the check again. If this happens each time, update the app.",
+            parts,
+        )
     known = {it.name: it for it in start.parts} if start is not None else {}
     parts = tuple(compare(it, known[it.name]) if it.name in known else it for it in parts)
     whole = parts[0]

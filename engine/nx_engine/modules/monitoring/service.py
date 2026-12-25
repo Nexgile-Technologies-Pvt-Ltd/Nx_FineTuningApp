@@ -351,13 +351,26 @@ class MonitoringService:
                 )
             elif run.state is RunState.SUCCEEDED:
                 start, kind = self._start_value(check, run)
-                verdict = judge(run, self._parts.evaluation.assess(run.id), start)
+                verdict = self._judge(run, start)
             else:
                 verdict = judge(run, None, None)
         except Exception as error:
             verdict = _did_not_start(error)
         self._end(check_id, verdict, start, new_start=kind)
         return True
+
+    def _judge(self, run: EvaluationRun, start: StartValue | None) -> Verdict:
+        try:
+            assessment = self._parts.evaluation.assess(run.id)
+        except Exception as error:
+            verdict = judge(run, None, start)
+            if verdict.state is not CheckState.FINE:
+                return verdict
+            # Without the limits nobody knows whether this result is good enough.
+            problem = _did_not_start(error)
+            reason = f"The result could not be compared with the limits. {problem.reason}"
+            return replace(problem, reason=reason, parts=verdict.parts)
+        return judge(run, assessment, start)
 
     def _time_is_over(self, check_id: str) -> int | None:
         """The limit in minutes when it is reached, and None before. The time in which the

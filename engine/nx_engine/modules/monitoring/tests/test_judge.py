@@ -78,6 +78,13 @@ def test_a_limit_that_only_errors_broke_says_nothing_about_the_model() -> None:
     assert "8 of 200 cases ended in an error" in (verdict.reason or "")
 
 
+def test_answers_of_an_earlier_test_are_no_check_of_what_runs_now() -> None:
+    exam, run = run_with(Part("Motor", 90))
+    verdict = judge(replace(run, answers_reused=100), exam.assess(run.id), None)
+    assert verdict.state is CheckState.NOT_RUN
+    assert "100 of the answers came from an earlier test" in (verdict.reason or "")
+
+
 def test_a_few_errors_are_named_and_do_not_stop_a_good_result() -> None:
     exam, run = run_with(Part("Motor", 90, errors=2), Part("Travel", 95))
     verdict = judge(run, exam.assess(run.id), None)

@@ -78,6 +78,7 @@ class Exam(FakeEvaluation):
         self.results: dict[str, tuple[Part, ...]] = {}
         self.more_rules: tuple[RuleResult, ...] = ()
         self.broken: Exception | None = None
+        self.no_limits: Exception | None = None
         self.started: list[EvaluationRun] = []
 
     def run(
@@ -127,6 +128,8 @@ class Exam(FakeEvaluation):
         )
 
     def assess(self, run_id: str) -> Assessment:
+        if self.no_limits is not None:
+            raise self.no_limits
         run = self.get_run(run_id)
         assert run.state is RunState.SUCCEEDED
         rules = (*(_floor(it) for it in run.slices), *self.more_rules)

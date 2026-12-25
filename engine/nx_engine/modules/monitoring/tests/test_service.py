@@ -325,6 +325,17 @@ def test_a_line_without_a_test_set_gives_an_alert(watched: World) -> None:
     assert (alert.kind, alert.detail) == (AlertKind.NOT_RUN, "This model line has no test set.")
 
 
+def test_a_result_that_cannot_be_compared_with_the_limits_is_not_fine(watched: World) -> None:
+    watched.released_with(Part("Motor", 294, 300))
+    watched.evaluation.no_limits = SubjectNotUsableError("The policy cannot be read.")
+    check = watched.check(Part("Motor", 294, 300))
+    assert check.state is CheckState.NOT_RUN
+    assert (check.reason or "").endswith("with the limits. The policy cannot be read.")
+    assert check.parts[0].change == 0
+    # A clear drop is seen without the limits, too.
+    assert watched.check(Part("Motor", 200, 300)).state is CheckState.WORSE
+
+
 def test_a_clockwork_that_stopped_is_seen(watched: World) -> None:
     watched.check(*GOOD)
     assert watched.watch().state is WatchState.FINE
