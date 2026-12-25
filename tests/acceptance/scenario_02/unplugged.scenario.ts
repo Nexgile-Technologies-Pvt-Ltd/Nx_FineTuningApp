@@ -9,6 +9,7 @@ import {
   addFiles,
   askedByScreens,
   connections,
+  decide,
   documents,
   expect,
   FILES,
@@ -20,9 +21,11 @@ import {
   reviewAndFreeze,
   rowsOf,
   sample,
+  sayYes,
   startTraining,
   test,
   unwrap,
+  writeRows,
 } from './offline';
 
 test.describe.configure({ mode: 'serial' });
@@ -139,23 +142,22 @@ test('a model on this computer writes questions and answers, and checks them', a
   await screens.getByRole('button', { name: 'New dataset' }).first().click();
   await screens.getByLabel('Name', { exact: true }).fill(DATASET);
   await screens.getByRole('button', { name: 'Create dataset' }).click();
-  await screens.getByRole('tab', { name: 'Make rows' }).click();
-  await screens.getByLabel('Teacher').selectOption({ label: TEACHER });
-  // The user reads before the run that it needs no connection.
-  await expect(screens.getByText(/^Works without a connection\./)).toBeVisible();
-  await screens.getByRole('button', { name: 'Try five passages' }).click();
-  const write = screens.getByRole('button', { name: /^Write rows for \d+ passages$/ });
-  await expect(write).toBeEnabled({ timeout: 20 * MINUTE });
-  await write.click();
+  await writeRows(screens, TEACHER, /^Works without a connection\./, 20 * MINUTE);
   const runs = screens.getByRole('list', { name: 'Runs' });
   await expect(runs.getByText('Done', { exact: true })).toBeVisible({ timeout: 20 * MINUTE });
 
   const { id: versionId } = await theVersion(engine);
   const rows = await rowsOf(engine, versionId);
   expect(rows.length).toBeGreaterThan(0);
-  await goTo(`/datasets/versions/${versionId}?part=check`);
-  await screens.getByLabel('Judge').selectOption({ label: TEACHER });
-  await screens.getByRole('button', { name: `Check ${rows.length} rows` }).click();
+  const check = async () => {
+    await goTo(`/datasets/versions/${versionId}?part=check`);
+    await screens.getByLabel('Judge').selectOption({ label: TEACHER });
+    await screens.getByRole('button', { name: `Check ${rows.length} rows` }).click();
+  };
+  // To judge training data is a second decision, although it is the same model.
+  await check();
+  await sayYes(screens, /^Let .* judge training data/, 'Sample: we check some rows ourselves');
+  await check();
   await expect(fact(screens, 'Not checked yet')).toHaveText('0', { timeout: 20 * MINUTE });
 });
 
@@ -180,11 +182,7 @@ test('a person approves the dataset, and a model learns from it on this computer
   await screens.getByRole('button', { name: 'New training' }).first().click();
   await expect(screens.getByText(/This step needs a decision first/)).toBeVisible();
   await goTo(`/registry/gates?project=${line.project_id}`);
-  await screens.getByRole('row', { name: new RegExp(DATASET) }).dblclick();
-  await screens.getByRole('radio', { name: 'Approve' }).check();
-  await screens.getByLabel('Reason').fill('Sample: I have read all of the rows');
-  await screens.getByRole('button', { name: 'Save the decision' }).click();
-  await expect(screens.getByText(/Approved/).first()).toBeVisible();
+  await decide(screens, new RegExp(DATASET), 'Sample: I have read all of the rows');
 
   const ready = { ...line, projectId: line.project_id, datasetId: (await theVersion(engine)).id };
   const { id: launch_id } = await startTraining(engine, ready, STUDENT);

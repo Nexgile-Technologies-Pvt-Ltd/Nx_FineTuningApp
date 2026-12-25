@@ -31,6 +31,7 @@ import {
 import { Contradiction, DecisionItem, saveNote } from './Contradiction';
 import { answer, CheckLabel, origin, question, ReviewLabel } from './labels';
 import { type ChosenModel, ModelField } from './ModelField';
+import { RunProblem } from './RunProblem';
 import { RunsPanel } from './RunsPanel';
 
 const AT_ONCE = 10;
@@ -123,7 +124,7 @@ function Judge(props: { details: VersionDetails; changes: number; onChanged: () 
                     This version has too many rows to look for questions in other words.
                   </Notice>
                 )}
-                {action.problem && <ErrorState problem={action.problem} compact />}
+                {action.problem && <RunProblem problem={action.problem} />}
                 <div className="nx-row">
                   <Button
                     busy={action.busy}

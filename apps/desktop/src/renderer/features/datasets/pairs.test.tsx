@@ -72,12 +72,15 @@ const sentTo = (request: ReturnType<typeof playEngine>, end: string) => {
   return call && JSON.parse(String(call.body));
 };
 
-it('shows worse answers and their cost before it writes them for all', async () => {
+const START = 'Write worse answers for 12 questions';
+
+/** Chooses a teacher and tries five answers. `answer` is what the engine says to the start. */
+async function tryFive(answer: [number, unknown]) {
   const request = playEngine({
     ...teacher(true),
     ...basics,
     [`POST /versions/${ID}/worse-answers/preview`]: [200, preview],
-    [`POST /versions/${ID}/worse-answers`]: [201, {}],
+    [`POST /versions/${ID}/worse-answers`]: answer,
   });
   open(`/datasets/versions/${ID}`);
   fireEvent.click(await screen.findByRole('tab', { name: 'Make rows' }));
@@ -94,14 +97,19 @@ it('shows worse answers and their cost before it writes them for all', async () 
   expect(screen.getByText('Try five answers first, to see the cost.')).toBeDefined();
   fireEvent.click(screen.getByLabelText('A rule is applied in the wrong way'));
   fireEvent.click(screen.getByRole('button', { name: 'Try five answers' }));
+  await screen.findByRole('region', { name: 'Preview of the worse answers' });
+  return request;
+}
 
-  const shown = within(await screen.findByRole('region', { name: 'Preview of the worse answers' }));
+it('shows worse answers and their cost before it writes them for all', async () => {
+  const request = await tryFive([201, {}]);
+  const shown = within(screen.getByRole('region', { name: 'Preview of the worse answers' }));
   expect(shown.getByText('Two days.')).toBeDefined();
   expect(shown.getByText(/The rule says ten\./)).toBeDefined();
   expect(shown.getByText(/None of the chosen mistakes fits/)).toBeDefined();
   expect(shown.getByText('$1.25')).toBeDefined();
   expect(shown.getByText('The terms of this teacher were read long ago.')).toBeDefined();
-  fireEvent.click(screen.getByRole('button', { name: 'Write worse answers for 12 questions' }));
+  fireEvent.click(screen.getByRole('button', { name: START }));
   await waitFor(() => expect(sentTo(request, '/worse-answers')).toBeDefined());
   expect(sentTo(request, '/worse-answers')).toEqual({
     model_id: 'sample-teacher',
@@ -110,6 +118,17 @@ it('shows worse answers and their cost before it writes them for all', async () 
     per_prompt: 1,
     skip_used: true,
   });
+});
+
+it('leads to the decision when a person has to say yes to the teacher first', async () => {
+  await tryFive([
+    409,
+    { code: 'registry.gate_open', title: 'Not yet', detail: 'Wait.', next_step: 'Decide.' },
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: START }));
+  await screen.findByText('This model needs a decision first');
+  const link = screen.getByRole('link', { name: 'Open “Decisions”' });
+  expect(link.getAttribute('href')).toBe('/registry/gates');
 });
 
 it('turns the edits of reviewers into pairs, and says what it left out', async () => {

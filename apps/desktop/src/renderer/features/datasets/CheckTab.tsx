@@ -20,6 +20,7 @@ import { type SampleRow, type SupportStatus, useAction, type VersionDetails } fr
 import { CHECK } from './labels';
 import { type ChosenModel, ModelField } from './ModelField';
 import { PreferenceCard } from './PreferenceCard';
+import { RunProblem } from './RunProblem';
 import { RunsPanel } from './RunsPanel';
 
 const RESULTS = ['passed', 'review', 'unsure', 'failed'] as const;
@@ -71,7 +72,7 @@ function StartCheck(props: {
         checked={again}
         onChange={setAgain}
       />
-      {action.problem && <ErrorState problem={action.problem} compact />}
+      {action.problem && <RunProblem problem={action.problem} />}
       <div className="nx-row">
         <Button
           variant="primary"

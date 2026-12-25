@@ -1,6 +1,7 @@
 /** The two steps to a run that costs money: try a few, see the cost, and only then start it all. */
-import { announce, Button, ErrorState } from '@nexgile/ui';
+import { announce, Button } from '@nexgile/ui';
 import { useAction } from './api';
+import { RunProblem } from './RunProblem';
 
 export function TryAndStart<Preview>(props: {
   /** Why it cannot go on with these settings, for example “Choose a teacher first.” */
@@ -17,7 +18,7 @@ export function TryAndStart<Preview>(props: {
   const action = useAction();
   return (
     <>
-      {action.problem && <ErrorState problem={action.problem} compact />}
+      {action.problem && <RunProblem problem={action.problem} />}
       <div className="nx-row">
         <Button
           busy={action.busy}
