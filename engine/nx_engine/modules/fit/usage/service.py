@@ -113,7 +113,7 @@ class UsageService:
         pricing: Pricing,
         projects: Projects,
         audit: Audit,
-        kept: WorkspaceFiles,
+        kept: Callable[[], WorkspaceFiles],
         now: Callable[[], datetime],
         new_id: Callable[[], str],
         copies: Callable[[], Path],
@@ -154,7 +154,7 @@ class UsageService:
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as copy:
             path = Path(copy.name)
             try:
-                writer = self._kept.writer(cast(BinaryIO, copy))
+                writer = self._kept().writer(cast(BinaryIO, copy))
                 while block := stream.read(_BLOCK):
                     size += writer.write(block)
                 writer.finish(path.name)
@@ -178,7 +178,7 @@ class UsageService:
             raise
 
     def _read_copy(self, path: Path) -> BinaryIO:
-        return self._kept.reader(path.open("rb"), path.name)
+        return self._kept().reader(path.open("rb"), path.name)
 
     def _open(
         self, path: Path, name: str, read: Callable[[], BinaryIO], size: int, *, is_copy: bool

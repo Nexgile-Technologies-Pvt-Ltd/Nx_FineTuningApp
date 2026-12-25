@@ -121,7 +121,8 @@ class FitService:
             registry.get(Pricing),
             registry.get(Projects),
             registry.get(Security).audit,
-            registry.get(Security).files,
+            # Asked for with each upload: a workspace without encryption still has all the rest.
+            lambda: registry.get(Security).files,
             self._now,
             self._new_id,
             copies=lambda: host.workspace().folder / "fit-usage-copies",
