@@ -15,10 +15,12 @@ from nx_engine.contracts.datasets import (
     NewRow,
     Party,
     PartyKind,
+    RowOrigin,
     RowPurpose,
+    TeacherRecord,
 )
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.registry import DatasetRef, Registry, VersionStatus
+from nx_engine.contracts.registry import DatasetRef, Registry, TeacherRef, VersionStatus
 from nx_engine.contracts.sources import (
     TOPIC_DOCUMENT_CHANGED,
     Grant,
@@ -173,6 +175,86 @@ def test_an_answer_that_names_no_document_counts_as_restricted(world: World) -> 
     assert not audience.known and audience.limited_by == (NO_DOCUMENT,)
     say(world, COMPANY)
     assert "rows that name no document" in check(world, version).reasons[0]
+
+
+def taught(models: FakeRegistry, *learned_from: str, **changes: Any) -> str:
+    """A model of our own that learned from these versions. Gives its ID."""
+    some = next(iter(FakeRegistry().versions.values()))
+    refs = tuple(DatasetRef(dataset_version_id=it, digest="e" * 64) for it in learned_from)
+    values: dict[str, Any] = {
+        "id": new_id(),
+        "project_id": SAMPLE_PROJECT_ID,
+        "datasets": refs,
+        "teachers": (),
+        "parent_version_id": None,
+    }
+    model = replace(some, **(values | changes))
+    models.versions[model.id] = model
+    return model.id
+
+
+def written_by(model_id: str, *citations: Citation, **changes: Any) -> list[NewRow]:
+    teacher = TeacherRecord(
+        model_id="sample-base", provider="local", terms_version="1", prompt_version="1",
+        model_version=model_id,
+    )  # fmt: skip
+    rows = made_from(*citations)
+    return [replace(row, origin=RowOrigin.TEACHER, teacher=teacher, **changes) for row in rows]
+
+
+def test_what_the_teacher_learned_from_limits_the_audience_too(
+    world: World, models: FakeRegistry
+) -> None:
+    """The rows cite only the handbook, and their answers can repeat what stands in the salaries."""
+    handbook = about(world, "handbook.pdf", [grant(COMPANY)])
+    secret = frozen(world, *made_from(handbook, about(world, "salaries.pdf", [grant(BOARD)])))
+    teacher = taught(models, secret)
+    version = drafted(world, *written_by(teacher, handbook))
+    audience = world.service.audience(version)
+    assert (audience.known, audience.groups) == (True, ("SAMPLE Board",))
+    (limit,) = audience.limited_by
+    assert limit.startswith("salaries.pdf (known to the teacher ")
+    say(world, COMPANY)
+    assert limit in check(world, version).reasons[0]
+    # A row that only says "I do not know" repeats nothing.
+    unanswered = drafted(world, *written_by(teacher, handbook, purpose=RowPurpose.NOT_IN_DOCUMENTS))
+    assert world.service.audience(unanswered).everyone
+
+
+def test_the_teacher_of_the_teacher_and_the_model_before_it_count_too(
+    world: World, models: FakeRegistry
+) -> None:
+    handbook = about(world, "handbook.pdf", [grant(COMPANY)])
+    first = taught(models, frozen(world, *made_from(about(world, "salaries.pdf", [grant(BOARD)]))))
+    second = taught(models, frozen(world, *written_by(first, handbook)))
+    scored = taught(
+        models,
+        frozen(world, *made_from(handbook)),
+        teachers=(TeacherRef(model_id=second, name="SAMPLE second"),),
+    )
+    third = taught(models, frozen(world, *made_from(handbook)), parent_version_id=scored)
+    # A model can be its own ancestor only by a mistake, and the app does not hang then.
+    models.versions[first] = replace(models.versions[first], parent_version_id=third)
+    version = drafted(world, *written_by(third, handbook))
+    assert world.service.audience(version).groups == ("SAMPLE Board",)
+
+
+@pytest.mark.parametrize("why", ["says nothing", "other project", "dataset gone", "parent gone"])
+def test_a_teacher_whose_data_nobody_can_name_counts_as_restricted(
+    world: World, models: FakeRegistry, why: str
+) -> None:
+    handbook = about(world, "handbook.pdf", [grant(COMPANY)])
+    open_data = frozen(world, *made_from(handbook))
+    teacher = {
+        "says nothing": lambda: taught(models),
+        "other project": lambda: taught(models, open_data, project_id=new_id()),
+        "dataset gone": lambda: taught(models, new_id()),
+        "parent gone": lambda: taught(models, open_data, parent_version_id=new_id()),
+    }[why]()
+    audience = world.service.audience(drafted(world, *written_by(teacher, handbook)))
+    assert not audience.known and not audience.everyone
+    (limit,) = audience.limited_by
+    assert "that this project cannot name" in limit
 
 
 def test_without_a_word_only_the_project_counts(world: World) -> None:
