@@ -57,6 +57,12 @@ _SAME = (
 )
 
 
+def forget_explanations(session: Session) -> None:
+    """Many requests share one explanation. It goes with the last of them."""
+    used = select(DecisionRow.explanation).distinct()
+    session.execute(delete(ExplanationRow).where(ExplanationRow.digest.not_in(used)))
+
+
 class LogDaysError(RouterError):
     code = "router.log_days_not_allowed"
     next_step = f"Choose a number from {MIN_DAYS} to {MAX_DAYS}, or keep every entry."
@@ -124,8 +130,7 @@ class LogHistory:
             total += gone
         if total:
             with self._parts.session() as session:
-                used = select(DecisionRow.explanation).distinct()
-                session.execute(delete(ExplanationRow).where(ExplanationRow.digest.not_in(used)))
+                forget_explanations(session)
             log.info("Summarised %d old entries of the decision log", total)
         return total
 
@@ -134,6 +139,9 @@ class LogHistory:
             handed_over = session.get_one(GatewayRow, GATEWAY_ROW).ledger_position
             # An entry waits until the ledger has it. Otherwise its cost would be lost.
             too_old = (DecisionRow.at < limit) & (DecisionRow.position <= handed_over)
+            # The database refuses the whole group when one entry in it is under a legal hold.
+            if held := self._parts.security.retention.held_projects():
+                too_old &= DecisionRow.project_id.not_in(held)
             old = select(DecisionRow.at).where(too_old).order_by(DecisionRow.at)
             last = session.scalar(old.offset(GROUP - 1).limit(1))
             chosen = too_old if last is None else too_old & (DecisionRow.at <= last)

@@ -81,6 +81,7 @@ from nx_engine.modules.router.link import (
     address_for_agents,
 )
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
+from nx_engine.modules.router.log_keeper import LogKeeper
 from nx_engine.modules.router.log_queries import KeyUse
 from nx_engine.modules.router.model_results import ModelResults
 from nx_engine.modules.router.model_servers import ModelServers
@@ -151,7 +152,9 @@ def current() -> RouterService:
 
 def start() -> None:
     """Start the gateway if it has agents. Called when the workspace opens."""
-    current().start_if_used()
+    router = current()
+    modules.get(Security).retention.register(router.log_keeper)
+    router.start_if_used()
 
 
 def stop() -> None:
@@ -217,6 +220,7 @@ class RouterService:
         )
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
+        self.log_keeper = LogKeeper(parts)
         self.asking = Asking(parts, self.targets, self._ask)
         self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
         self.replays = Replays(parts, self.routing, ModelResults(parts, self.targets))
