@@ -21,6 +21,7 @@ import type { EngineState } from '../../preload/contract';
 import { EngineBanner } from './engine-state';
 import type { Feature } from './feature';
 import { type JobSource, JobTray } from './JobTray';
+import { focusHeading, keepFocus } from './keep-focus';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { SearchBox } from './SearchBox';
 import { menuEntries, openEntry, SideMenu } from './SideMenu';
@@ -141,29 +142,11 @@ function useScreenChange(main: React.RefObject<HTMLElement | null>): void {
   }, [title]);
   useEffect(() => {
     // The first screen leaves the focus where the browser puts it.
-    if (before.current === pathname) return undefined;
+    if (before.current === pathname) return;
     before.current = pathname;
-    const giveFocus = () => {
-      const heading = main.current?.querySelector('h1');
-      heading?.focus({ preventScroll: true });
-      if (!heading || document.activeElement !== heading) {
-        main.current?.focus({ preventScroll: true });
-      }
-      return document.activeElement;
-    };
-    let given = giveFocus();
-    // Many screens put another heading in place of the first one when their data has come. The focus
-    // would go with the old one, and the next Tab would start at the top of the window again.
-    const watcher = new MutationObserver(() => {
-      const now = document.activeElement;
-      const lost = now === document.body && !given?.isConnected;
-      const stillWaiting = now === main.current && main.current?.querySelector('h1');
-      if (lost || stillWaiting) given = giveFocus();
-      else if (now !== given) watcher.disconnect(); // The user has gone on.
-    });
-    if (main.current) watcher.observe(main.current, { childList: true, subtree: true });
-    return () => watcher.disconnect();
+    if (main.current) focusHeading(main.current);
   }, [pathname, main]);
+  useEffect(() => (main.current ? keepFocus(main.current) : undefined), [main]);
 }
 
 /** "Settings" in the menu of the window, a click on a notification, and so on. */
