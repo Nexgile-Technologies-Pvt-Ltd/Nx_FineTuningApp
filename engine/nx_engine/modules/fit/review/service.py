@@ -25,7 +25,7 @@ from nx_engine.contracts.fit import FitError, Verdict
 from nx_engine.contracts.pricing import round_half_even
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import Registry, VersionStatus
-from nx_engine.contracts.security import THE_APP, Audit
+from nx_engine.contracts.security import THE_APP, Security
 from nx_engine.core import db
 from nx_engine.core.types import ContractModel, Id, Money, UtcDatetime
 
@@ -133,7 +133,7 @@ class ReviewService:
         self,
         *,
         projects: Projects,
-        audit: Audit,
+        security: Security,
         evaluation: Evaluation,
         estimates: EstimateService,
         comparisons: ComparisonService,
@@ -148,7 +148,8 @@ class ReviewService:
     ) -> None:
         """``cost`` and ``versions`` give None when that module is off or played by a stand-in."""
         self._projects = projects
-        self._audit = audit
+        self._audit = security.audit
+        self._identity = security.identity
         self._evaluation = evaluation
         self._estimates = estimates
         self._comparisons = comparisons
@@ -441,7 +442,9 @@ class ReviewService:
         months = list(_whole_months(since, until))
         if not months:
             return nothing("There was no whole month after the answer yet.")
-        found = [cost.savings(line_id, month) for month in months]
+        # a GPU that lines of several projects share is split by the work of all of them
+        with self._identity.whole_server():
+            found = [cost.savings(line_id, month) for month in months]
         used = [one for one in found if one.requests and one.net is not None]
         if not used:
             unknown = next((one for one in found if one.net is None), None)

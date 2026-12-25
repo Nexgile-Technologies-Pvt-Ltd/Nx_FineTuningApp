@@ -259,7 +259,7 @@ class FitService:
         """How often the answers were right."""
         return ReviewService(
             projects=registry.get(Projects),
-            audit=registry.get(Security).audit,
+            security=registry.get(Security),
             evaluation=registry.get(Evaluation),
             estimates=self.estimates,
             comparisons=self.comparisons,

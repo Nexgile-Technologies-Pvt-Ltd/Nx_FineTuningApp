@@ -20,13 +20,13 @@ def _fit() -> FitService:
     return cast(FitService, registry.get(Fit))
 
 
-@router.get("/reviews")
+@router.get("/reviews", openapi_extra={"x-right": "look"})
 def get_review_report(project_id: Id) -> FitReviewReport:
     """Return how often the answers of a project were right, with the number of cases."""
     return _fit().reviews.of_project(project_id)
 
 
-@router.get("/verdicts/{verdict_id}/review")
+@router.get("/verdicts/{verdict_id}/review", openapi_extra={"x-right": "look"})
 def get_verdict_review(verdict_id: Id) -> FitReviewDetails:
     """Return what an answer expected beside what was measured. It changes nothing."""
     return _fit().reviews.of_verdict(verdict_id)
