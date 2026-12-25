@@ -97,6 +97,30 @@ def _an_adapter(question: Question) -> Iterator[_Change]:
         )
 
 
+def _smaller_teacher(question: Question) -> Iterator[_Change]:
+    """Its weights only read, so fewer bits change the scores a little and not what is trained."""
+    if question.kind is TargetKind.LOCAL_CPU:
+        return
+    now = max(
+        (stage.work.teacher_bits for stage in question.stages if stage.work.teacher), default=0
+    )
+    for bits in (8, 4):
+        if bits < now:
+
+            def smaller(work: Workload, bits: int = bits) -> Workload:
+                return replace(work, teacher_bits=min(work.teacher_bits, bits))
+
+            yield _Change(
+                f"Load the teacher in {bits} bits. Its scores become a little less exact.",
+                {
+                    f"stages.{number}.teacher.weights_bits": bits
+                    for number, stage in enumerate(question.stages)
+                    if stage.work.teacher and stage.work.teacher_bits > bits
+                },
+                smaller,
+            )
+
+
 def _fewer_bits(question: Question) -> Iterator[_Change]:
     # On a processor, bitsandbytes makes a run far slower, and only tests run there.
     # Weights in fewer bits cannot train themselves.
@@ -155,6 +179,7 @@ _KINDS: tuple[_Kind, ...] = (
     _checkpointing,
     _smaller_batch,
     _an_adapter,
+    _smaller_teacher,
     _fewer_bits,
     _shorter_rows,
     _lower_rank,

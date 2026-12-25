@@ -158,6 +158,7 @@ class FakeCompute:
         self.forced_fit = fit
         self.runs: dict[str, ComputeRun] = {}
         self.run_specs: dict[str, RunSpec] = {}
+        self.teacher_dirs: dict[str, tuple[Path, ...]] = {}
         self.overrides: dict[str, Override] = {}
         self.run_events: dict[str, list[RunEvent]] = {}
         self.installed: dict[PackKind, Path] = (
@@ -295,6 +296,7 @@ class FakeCompute:
         run_id: str,
         run_dir: Path,
         model_dir: Path,
+        teacher_dirs: Sequence[Path] = (),
         override: Override | None = None,
     ) -> ComputeRun:
         if run_id in self.runs:
@@ -305,6 +307,7 @@ class FakeCompute:
         if override is not None:
             self.overrides[run_id] = override
         self.run_specs[run_id] = run_spec
+        self.teacher_dirs[run_id] = tuple(teacher_dirs)
         self.run_events[run_id] = []
         self.runs[run_id] = ComputeRun(
             id=run_id,
