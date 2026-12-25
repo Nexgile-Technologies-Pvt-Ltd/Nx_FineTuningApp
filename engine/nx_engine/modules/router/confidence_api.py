@@ -10,7 +10,7 @@ from pydantic import Field
 
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.router.confidence import MOST_QUESTIONS, CheckedModel, ConfidenceCheck, State
-from nx_engine.modules.router.confidence_math import Measured, Verdict
+from nx_engine.modules.router.confidence_math import ConfidenceVerdict, Measured
 from nx_engine.modules.router.service import RouterService
 from nx_engine.modules.router.web import Service, logs
 
@@ -27,7 +27,7 @@ class ConfidenceAtLimit(ContractModel):
 class ConfidenceNumbers(ContractModel):
     right: int
     wrong: int
-    verdict: Verdict
+    verdict: ConfidenceVerdict
     ranks_right_percent: float | None = Field(
         description="Of one wrong and one right answer, how often the wrong one had less "
         "confidence. 50 is a coin toss."

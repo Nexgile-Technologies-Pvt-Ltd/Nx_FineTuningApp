@@ -35,7 +35,7 @@ from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, FRAUD_LINE_ID
 from nx_engine.modules.router import tasks
 from nx_engine.modules.router.confidence import JOB, MOST_QUESTIONS, ConfidenceCheck
-from nx_engine.modules.router.confidence_math import LEAST_OF_EACH, Verdict, measure
+from nx_engine.modules.router.confidence_math import LEAST_OF_EACH, ConfidenceVerdict, measure
 from nx_engine.modules.router.link import ModelGaveNoAnswerError, NoGatewayError
 from nx_engine.modules.router.models import ConfidenceCheckRow
 from nx_engine.modules.router.policy import RoutingTask
@@ -53,7 +53,7 @@ QUESTION, HISTORY, ANSWER = "marker-question-okapi", "marker-history-lynx", "mar
 
 def test_a_value_that_shows_mistakes_and_one_that_does_not() -> None:
     good = measure([(0.9, True)] * 50 + [(0.4, False)] * 20)
-    assert (good.ranks_right, good.verdict) == (1.0, Verdict.USEFUL)
+    assert (good.ranks_right, good.verdict) == (1.0, ConfidenceVerdict.USEFUL)
     by_limit = {at.limit: (at.caught, at.needless) for at in good.at_limits}
     assert by_limit[0.5] == (20, 0)
     assert by_limit[0.95] == (20, 50)
@@ -61,23 +61,25 @@ def test_a_value_that_shows_mistakes_and_one_that_does_not() -> None:
     dice = random.Random(3)
     noise = measure([(dice.random(), n % 3 > 0) for n in range(300)])
     assert noise.ranks_right == pytest.approx(0.5, abs=0.1)
-    assert noise.verdict is Verdict.MEANS_LITTLE
+    assert noise.verdict is ConfidenceVerdict.MEANS_LITTLE
     # Surer of its mistakes than of its right answers.
-    assert measure([(0.4, True)] * 50 + [(0.9, False)] * 20).verdict is Verdict.MEANS_LITTLE
+    assert (
+        measure([(0.4, True)] * 50 + [(0.9, False)] * 20).verdict is ConfidenceVerdict.MEANS_LITTLE
+    )
 
 
 def test_the_same_value_for_everything_is_a_coin_toss() -> None:
     same = measure([(0.8, n % 2 == 0) for n in range(100)])
-    assert (same.ranks_right, same.verdict) == (0.5, Verdict.MEANS_LITTLE)
+    assert (same.ranks_right, same.verdict) == (0.5, ConfidenceVerdict.MEANS_LITTLE)
     # A limit sends what is below it, not what is at it, as the gateway does.
     assert next(at for at in same.at_limits if at.limit == 0.8).caught == 0
 
 
 def test_too_few_mistakes_say_nothing() -> None:
     few = measure([(0.9, True)] * 100 + [(0.4, False)] * (LEAST_OF_EACH - 1))
-    assert (few.verdict, few.wrong) == (Verdict.TOO_FEW, LEAST_OF_EACH - 1)
+    assert (few.verdict, few.wrong) == (ConfidenceVerdict.TOO_FEW, LEAST_OF_EACH - 1)
     none = measure([(0.9, True)] * 100)
-    assert (none.verdict, none.ranks_right) == (Verdict.TOO_FEW, None)
+    assert (none.verdict, none.ranks_right) == (ConfidenceVerdict.TOO_FEW, None)
 
 
 def test_the_area_is_the_share_of_pairs_and_the_range_is_that_of_hanley_and_mcneil() -> None:
@@ -194,7 +196,7 @@ def test_the_screen_says_how_well_the_value_shows_mistakes(stage: Stage) -> None
     assert (check.state, check.questions, check.without_answer) == ("done", 60, 0)
     assert check.measured is not None
     assert (check.measured.wrong, check.measured.right) == (20, 40)
-    assert check.measured.verdict is Verdict.USEFUL
+    assert check.measured.verdict is ConfidenceVerdict.USEFUL
     (shown,) = stage.shown()
     assert shown.check.id == check.id
     # The limit of the active rule is in the table, with the usual ones.

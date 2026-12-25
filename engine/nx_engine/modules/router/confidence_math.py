@@ -21,7 +21,7 @@ LIMITS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 _TWO_SIDED_95 = 1.96
 
 
-class Verdict(StrEnum):
+class ConfidenceVerdict(StrEnum):
     USEFUL = "useful"
     MEANS_LITTLE = "means_little"
     TOO_FEW = "too_few"
@@ -43,7 +43,7 @@ class AtLimit:
 class Measured:
     right: int
     wrong: int
-    verdict: Verdict
+    verdict: ConfidenceVerdict
     ranks_right: float | None
     """Take one wrong and one right answer: how often had the wrong one less confidence?
     0.5 is a coin toss. This is the area under the ROC curve. None without both kinds."""
@@ -59,11 +59,11 @@ def measure(answers: Iterable[tuple[float, bool]], *, limits: Sequence[float] = 
     area = _area(right, wrong)
     low = max(0.0, area - _TWO_SIDED_95 * _error(area, right, wrong)) if area is not None else None
     if area is None or low is None or min(len(right), len(wrong)) < LEAST_OF_EACH:
-        verdict = Verdict.TOO_FEW
+        verdict = ConfidenceVerdict.TOO_FEW
     elif area < LEAST_USEFUL or low <= 0.5:
-        verdict = Verdict.MEANS_LITTLE
+        verdict = ConfidenceVerdict.MEANS_LITTLE
     else:
-        verdict = Verdict.USEFUL
+        verdict = ConfidenceVerdict.USEFUL
     return Measured(
         right=len(right),
         wrong=len(wrong),
