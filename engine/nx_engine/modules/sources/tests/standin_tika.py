@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from nx_engine.modules.sources.parsing.measure import DOCUMENTS
+from nx_engine.modules.sources.tests.measure import DOCUMENTS
 
 HOST = "tika.company.example"
 ADDRESS = f"https://{HOST}:9998"

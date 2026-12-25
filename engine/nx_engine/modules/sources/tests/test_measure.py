@@ -1,4 +1,4 @@
-from nx_engine.modules.sources.parsing.measure import Result, compare, distance, table_of
+from nx_engine.modules.sources.tests.measure import Result, compare, distance, table_of
 
 from .test_structure import item, read, table
 

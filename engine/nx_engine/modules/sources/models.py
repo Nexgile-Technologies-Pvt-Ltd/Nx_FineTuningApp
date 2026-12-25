@@ -181,6 +181,9 @@ class ReaderServerRow(Base):
     the workspace, and its address is all that the app keeps."""
 
     __tablename__ = "sources_reader_server"
+    __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it
+        "info": {"projects": "shared: the server that an admin confirmed for everybody"}
+    }
 
     id: Mapped[str] = mapped_column(primary_key=True)
     address: Mapped[str]

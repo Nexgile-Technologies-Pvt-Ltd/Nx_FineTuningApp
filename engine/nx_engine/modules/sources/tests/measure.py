@@ -2,11 +2,11 @@
 
 A developer's tool. The built-in reader needs nothing else:
 
-    uv run python -m nx_engine.modules.sources.parsing.measure --reader built_in
+    uv run python -m nx_engine.modules.sources.tests.measure --reader built_in
 
 The document reader needs the folder of a developer (see ``packs.DEVELOPER_FOLDER``):
 
-    NX_DOCUMENT_READER=/path/to/folder uv run python -m nx_engine.modules.sources.parsing.measure
+    NX_DOCUMENT_READER=/path/to/folder uv run python -m nx_engine.modules.sources.tests.measure
 
 And the reader on a server needs an Apache Tika server on this computer:
 

@@ -23,11 +23,11 @@ from nx_engine.modules.sources.parsers import (
     ReadSettings,
 )
 from nx_engine.modules.sources.parsing import tika
-from nx_engine.modules.sources.parsing.measure import DOCUMENTS, compare
 from nx_engine.modules.sources.parsing.tika import PURPOSE, READS, TikaParser
 from nx_engine.modules.sources.problems import ProblemCode
 from nx_engine.modules.sources.reading import Reading
 from nx_engine.modules.sources.tests import samples
+from nx_engine.modules.sources.tests.measure import DOCUMENTS, compare
 from nx_engine.modules.sources.tests.standin_tika import ADDRESS, HOST, VERSIONS, StandInTika, body
 
 EXPECTED = json.loads((DOCUMENTS / "expected.json").read_text(encoding="utf-8"))["documents"]

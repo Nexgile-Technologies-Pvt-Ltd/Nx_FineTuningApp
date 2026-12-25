@@ -18,10 +18,10 @@ from nx_engine.modules.sources.parsers import (
 )
 from nx_engine.modules.sources.parsing.light import LightParser, package, pages
 from nx_engine.modules.sources.parsing.light.reader import READS
-from nx_engine.modules.sources.parsing.measure import DOCUMENTS, compare
 from nx_engine.modules.sources.problems import ProblemCode
 from nx_engine.modules.sources.reading import Reading
 from nx_engine.modules.sources.tests import samples
+from nx_engine.modules.sources.tests.measure import DOCUMENTS, compare
 
 EXPECTED = json.loads((DOCUMENTS / "expected.json").read_text(encoding="utf-8"))["documents"]
 GAPS = {
