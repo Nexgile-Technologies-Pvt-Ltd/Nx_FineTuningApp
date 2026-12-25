@@ -8,8 +8,8 @@
 #    is for a team server.
 # 2. Make a key for scripts, and store it in the build server as the secret NX_API_KEY. Store the
 #    address as the variable NX_API_URL.
-# 3. In the app, open "API", "Guide", and save the Python package. Put the file into the folder `tools`
-#    of your repository.
+# 3. In the app, open "API", "Guide", and save the Python package. Open the release check of a version,
+#    and save `release_check.py`. Put both files into the folder `tools` of your repository.
 # 4. The model line needs a test set, the safety cases and its rules for a release. The pipeline can
 #    neither change nor skip them.
 name: Release check
@@ -35,14 +35,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install the command line tool
+      - name: Install the Python package
         run: python3 -m pip install tools/nx_finetuning-*.whl
 
       # Starts every test that the rules ask for, waits for them, and prints each rule with its result.
       # The exit code is 0 only when the version passed. If this job ends too early, run it again: tests
       # that have started go on without it, and nothing runs twice.
       - name: Test the version
-        run: nxft check "$VERSION_ID" --asked-by "Build $GITHUB_RUN_ID of $GITHUB_REPOSITORY"
+        run: |
+          python3 tools/release_check.py "$VERSION_ID" \
+            --asked-by "Build $GITHUB_RUN_ID of $GITHUB_REPOSITORY"
 
       # From here on, only for a version that passed. A person still decides in the app.
       - name: Ask for the release

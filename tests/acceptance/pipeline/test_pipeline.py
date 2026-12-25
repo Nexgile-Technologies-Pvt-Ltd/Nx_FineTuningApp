@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -27,16 +28,14 @@ ROOT = Path(__file__).parents[3]
 SDK = ROOT / "sdk"
 CLAIMS = ROOT / "docs/api/examples/sample-claims.jsonl"
 PIPELINE = Path(__file__).with_name("release-check.yml")
+SCRIPT = Path(__file__).with_name("release_check.py")
+"""The app offers it on the page of the release check."""
 
 sys.path.insert(0, str(ROOT / "tests/api"))
 live = importlib.import_module("live")
 
 BASH = shutil.which("bash")
-HAS_COMMAND = '"check"' in (SDK / "nx_finetuning/cli.py").read_text("utf-8")
-pytestmark = [
-    pytest.mark.skipif(BASH is None, reason="the steps of the pipeline need bash"),
-    pytest.mark.skipif(not HAS_COMMAND, reason="waits for the command `nxft check`, see #21"),
-]
+pytestmark = pytest.mark.skipif(BASH is None, reason="the steps of the pipeline need bash")
 
 WRONG: set[str] = set()
 
@@ -53,6 +52,7 @@ class Line:
 
     nx: Any
     person: Any
+    repository: Path
     env: dict[str, str]
     project_id: str
     line_id: str
@@ -68,21 +68,36 @@ def line(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Line]:
         patch.syspath_prepend(str(SDK))
         client = importlib.import_module("nx_finetuning").Client
         with live.running(folder, says=says) as engine:
-            door = live.door_for_scripts(engine)
+            door = _open_door(engine)
             nx = client(door.url, key=door.token)
             # What a person does on the screens takes the way of the screens, and not the one of scripts.
             person = client(engine.url, key=engine.token)
-            yield _prepare(nx, person, {**os.environ, **_command_line(folder / "bin", door)})
+            env = {**os.environ, **_build_server(folder / "repository", door)}
+            yield _prepare(nx, person, folder / "repository", env)
 
 
-def _command_line(folder: Path, door: Any) -> dict[str, str]:
-    """`nxft` as an installed package has it, and the variables of the build server."""
-    folder.mkdir()
-    command = folder / "nxft"
-    command.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m nx_finetuning "$@"\n', "utf-8")
-    command.chmod(0o755)
+def _open_door(engine: Any) -> Any:
+    """On a busy computer the app answers before the address for scripts is open. Then ask again."""
+    for _ in range(9):
+        try:
+            return live.door_for_scripts(engine)
+        except AssertionError:
+            time.sleep(1)
+    return live.door_for_scripts(engine)
+
+
+def _build_server(repository: Path, door: Any) -> dict[str, str]:
+    """A repository with the script, the installed Python package, and the variables of the build."""
+    tools, installed = repository / "tools", repository.parent / "bin"
+    tools.mkdir(parents=True)
+    installed.mkdir()
+    shutil.copy(SCRIPT, tools)
+    for name, words in (("python3", ""), ("nxft", " -m nx_finetuning")):
+        command = installed / name
+        command.write_text(f'#!/bin/sh\nexec "{sys.executable}"{words} "$@"\n', "utf-8")
+        command.chmod(0o755)
     return {
-        "PATH": os.pathsep.join([str(folder), os.environ["PATH"]]),
+        "PATH": os.pathsep.join([str(installed), os.environ["PATH"]]),
         "PYTHONPATH": str(SDK),
         "PYTHONIOENCODING": "utf-8",
         "NX_API_URL": door.url,
@@ -92,7 +107,7 @@ def _command_line(folder: Path, door: Any) -> dict[str, str]:
     }
 
 
-def _prepare(nx: Any, person: Any, env: dict[str, str]) -> Line:
+def _prepare(nx: Any, person: Any, repository: Path, env: dict[str, str]) -> Line:
     owner = "Sample Owner"
     project = nx.projects.create("SAMPLE Claims in a pipeline", owner=owner)["id"]
     line = nx.lines.create(project, "Claims", task="Say which kind of cost a claim is", owner=owner)
@@ -106,7 +121,7 @@ def _prepare(nx: Any, person: Any, env: dict[str, str]) -> Line:
     nx.tests.set_from_dataset(dataset["id"])
     nx.tests.safety_set(line["id"])
     WRONG.add(versions[1])
-    return Line(nx, person, env, project, line["id"], *versions)
+    return Line(nx, person, repository, env, project, line["id"], *versions)
 
 
 def _overrule_the_fit_check(person: Any, line_id: str) -> None:
@@ -137,7 +152,7 @@ def steps() -> list[tuple[str, str]]:
     the app saves."""
     [job] = yaml.safe_load(PIPELINE.read_text("utf-8"))["jobs"].values()
     found = [(step["name"], step["run"]) for step in job["steps"] if "run" in step]
-    assert found[0][0] == "Install the command line tool"
+    assert found[0][0] == "Install the Python package"
     return found[1:]
 
 
@@ -149,20 +164,26 @@ class Build:
     said: str
 
 
-def build(line: Line, version_id: str) -> Build:
-    """Runs the steps with the shell of GitHub Actions, and stops at the first that fails."""
+def run(line: Line, command: str, version_id: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """One step, with the shell of GitHub Actions."""
     assert BASH
+    return subprocess.run(
+        [BASH, "-e", "-c", command],
+        cwd=line.repository,
+        env={**line.env, "VERSION_ID": version_id, **env},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+
+
+def build(line: Line, version_id: str) -> Build:
+    """Runs the steps, and stops at the first that fails."""
     ran: list[str] = []
     said = ""
     for name, command in steps():
-        done = subprocess.run(
-            [BASH, "-e", "-c", command],
-            env={**line.env, "VERSION_ID": version_id},
-            capture_output=True,
-            encoding="utf-8",
-            timeout=120,
-            check=False,
-        )
+        done = run(line, command, version_id)
         ran.append(name)
         said += done.stdout + done.stderr
         if done.returncode:
@@ -211,13 +232,19 @@ def test_two_builds_of_one_version_share_its_tests_and_both_go_on(line: Line) ->
 
 def test_a_build_that_ended_too_early_asks_again_later(line: Line) -> None:
     _, command = steps()[0]
-    env = {**line.env, "VERSION_ID": line.third}
-    assert BASH
-    early = subprocess.run(
-        [BASH, "-e", "-c", f"{command} --start-only"], env=env, timeout=60, check=False
-    )
-    assert early.returncode == 0
-    begun = {run["id"] for run in runs_of(line, line.third)}
+    early = run(line, f"{command.rstrip()} --start-only", line.third)
+    assert early.returncode == 0, early.stderr
+    begun = {it["id"] for it in runs_of(line, line.third)}
     assert len(begun) == 2
     assert build(line, line.third).code == 0
-    assert {run["id"] for run in runs_of(line, line.third)} == begun
+    assert {it["id"] for it in runs_of(line, line.third)} == begun
+
+
+def test_a_question_that_nobody_answers_stops_the_pipeline_too(line: Line) -> None:
+    _, command = steps()[0]
+    unknown = run(line, command, "00000000-0000-7000-8000-000000000000")
+    wrong_key = run(line, command, line.good, NX_API_KEY="made-up")
+    assert (unknown.returncode, wrong_key.returncode) == (4, 4)
+    for done in (unknown, wrong_key):
+        assert done.stderr
+        assert "Traceback" not in done.stderr
