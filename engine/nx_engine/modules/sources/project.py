@@ -6,17 +6,25 @@ from collections.abc import Sequence
 
 from sqlalchemy import func, select
 
-from nx_engine.contracts.projects import LineAction, LineBlocker, LineHolding
+from nx_engine.contracts.projects import (
+    LineAction,
+    LineBlocker,
+    LineHolding,
+    LostItem,
+    RowScope,
+    RowStep,
+)
 from nx_engine.contracts.security import THE_APP
 from nx_engine.modules.sources.connections import Connections
 from nx_engine.modules.sources.forget import delete_project_data
+from nx_engine.modules.sources.losses import STEP, lost_files, read_step
 from nx_engine.modules.sources.models import DocumentRow, SourceRow, VersionRow
 from nx_engine.modules.sources.ports import Ports
 from nx_engine.modules.sources.previews import Previews
 
 
 class SourcesOfAProject:
-    """The ``ProjectParticipant`` of this module."""
+    """The ``ProjectParticipant`` and ``StepParticipant`` of this module."""
 
     module = "sources"
 
@@ -73,6 +81,17 @@ class SourcesOfAProject:
                 project_id=project_id,
                 actor=THE_APP,
             )
+
+    def row_steps(self, scope: RowScope) -> Sequence[RowStep]:
+        step = read_step(self._ports, scope)
+        return [step] if step else []
+
+    def lost_items(
+        self, scope: RowScope, step_id: str, loss_id: str, *, after: str | None, limit: int
+    ) -> Sequence[LostItem]:
+        if step_id != STEP:
+            return []
+        return lost_files(self._ports, scope, loss_id, after=after, limit=limit)
 
     def _sources(self, project_id: str) -> list[SourceRow]:
         with self._ports.read_session() as session:

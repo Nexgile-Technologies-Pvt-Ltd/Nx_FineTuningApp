@@ -58,7 +58,12 @@ from nx_engine.modules.sources.connectors.base import (
     search_key,
 )
 from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
-from nx_engine.modules.sources.forget import ORIGINAL_DROPPED, delete_files, drop_versions
+from nx_engine.modules.sources.forget import (
+    ORIGINAL_DROPPED,
+    SOURCE_REMOVED,
+    delete_files,
+    drop_versions,
+)
 from nx_engine.modules.sources.languages import ReadingChoice
 from nx_engine.modules.sources.models import (
     DocumentRow,
@@ -380,7 +385,7 @@ class SourcesService:
             )
             for document in session.scalars(documents):
                 document.state = DocumentState.EXCLUDED
-                document.state_code = "source_removed"
+                document.state_code = SOURCE_REMOVED
                 document.state_reason = reason
                 document.state_next_step = "Connect the source again if you need its documents."
                 document.changed_at = now

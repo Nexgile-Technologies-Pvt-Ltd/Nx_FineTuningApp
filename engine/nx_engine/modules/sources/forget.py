@@ -25,6 +25,7 @@ from nx_engine.modules.sources.ports import USE_READING, USE_VERSION, Ports
 from nx_engine.modules.sources.reading import from_json
 
 ORIGINAL_DROPPED = "original_dropped"
+SOURCE_REMOVED = "source_removed"
 _AT_ONCE = 200
 """Documents that are deleted in one step, so that nobody waits long for the database."""
 
