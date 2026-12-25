@@ -613,7 +613,9 @@ class Lines:
                 session=session,
             )
         self._hand_over_to(job, endpoint, before, now)
-        self._end_switch(job, SwitchState.DONE, unlike_tests=self._servers.unlike_tests(endpoint.id))
+        self._end_switch(
+            job, SwitchState.DONE, unlike_tests=self._servers.unlike_tests(endpoint.id)
+        )
         self._tell(job.line_id)
 
     def _hand_over_to(

@@ -10,19 +10,18 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from nx_engine.contracts.registry import FileRole, Version
 from nx_engine.contracts.serving import Engine, ModelRef, Purpose
 from nx_engine.core.db import Database
 from nx_engine.fakes.catalogue import make_model
 from nx_engine.fakes.compute import workstation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
-from nx_engine.fakes.registry import sample_new_version
 from nx_engine.modules.serving.conversion import Precision
 from nx_engine.modules.serving.forms import Form
 
 from .real_pack import NEEDS_PACK, RealPack, make_models
 from .support import BASE, eventually
 from .test_lines import Town
+from .test_real_server import merged, tuned
 
 pytestmark = NEEDS_PACK
 
@@ -43,17 +42,8 @@ def town(workspace: Database, tmp_path: Path, models: Path) -> Iterator[Town]:
     made.close()
 
 
-def tuned(town: Town, folder: Path) -> Version:
-    roles = {
-        "adapter_model.safetensors": FileRole.ADAPTER,
-        "adapter_config.json": FileRole.ADAPTER_CONFIG,
-    }
-    files = tuple(town.file(n, (folder / n).read_bytes(), r) for n, r in roles.items())
-    return town.add("tuned", replace(sample_new_version("tuned"), files=files))
-
-
 def test_every_form_loads_answers_and_is_measured(town: Town, models: Path) -> None:
-    original = tuned(town, models / "adapter")
+    original = tuned(town, models)
     ends = {}
     for precision in (Precision.FULL, Precision.Q4):
         town.builds.make(original.id, Form(Engine.LLAMA_CPP, precision), with_tests=False)
@@ -84,3 +74,20 @@ def test_every_form_loads_answers_and_is_measured(town: Town, models: Path) -> N
         assert version.settings["build_adapter_sha256"] == placed.made["adapter_sha256"]
         assert set(placed.made.values()) - {placed.made["tool"]} <= files
     assert len({v.settings["build_model_sha256"] for v in ends.values()}) == 2
+
+
+def test_the_same_pack_makes_the_same_files_again(town: Town, models: Path) -> None:
+    for version in (tuned(town, models), merged(town, models)):
+        found = []
+        for _ in range(2):
+            endpoint = town.controller.try_out(
+                ModelRef.version(version.id), Form(Engine.LLAMA_CPP, Precision.Q4)
+            )
+            town.ready(endpoint)
+            placed = town.controller.placed(endpoint.id)
+            assert placed
+            found.append(placed.files)
+            town.controller.stop(endpoint.id)
+            for file in town.converter.folder.rglob("*.gguf"):
+                file.unlink()
+        assert found[0] and found[0] == found[1]

@@ -162,6 +162,7 @@ def test_a_build_is_a_version_of_its_own_that_says_how_it_was_made(
 ) -> None:
     original = town.released("one", merged=merged)
     build = made(town, original)
+    assert build.origin is VersionOrigin.BUILD
     assert (build.parent_version_id, build.line_id) == (original.id, original.line_id)
     assert (build.files, build.base, build.datasets) == (
         original.files,
@@ -356,10 +357,10 @@ def test_what_cannot_be_made(town: Town) -> None:
     assert town.asked[-1][0].id == original.id
 
 
-def test_an_import_cannot_be_signed_as_our_own_work(town: Town) -> None:
+def test_an_import_can_have_builds_and_they_never_pass_as_our_own_work(town: Town) -> None:
     version = town.adapter("one", origin=VersionOrigin.IMPORT)
-    with pytest.raises(BuildError, match="came from outside"):
-        town.builds.make(version.id, FOUR, with_tests=True)
+    build = made(town, version)
+    assert (build.origin, build.parent_version_id) == (VersionOrigin.BUILD, version.id)
 
 
 def test_a_build_whose_files_were_deleted_can_be_made_again(town: Town) -> None:
@@ -461,7 +462,10 @@ def test_the_app_says_when_it_has_made_other_files_since_the_tests(town: Town) -
     make_the_files_again()
     assert live() is None  # The same tool makes the same files.
     make_the_files_again()
-    town.compute.commands["python"].append("newer")
+    town.compute.commands = {
+        **town.compute.commands,
+        "python": [*town.compute.commands["python"], "newer"],
+    }
     said = live()
     assert said
     assert said.startswith("The app has made its files again since its tests")

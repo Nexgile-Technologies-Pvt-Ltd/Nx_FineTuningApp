@@ -2,7 +2,7 @@
 
 A build is a version of its own in the registry. It has the same checked safetensors files as its
 original, and its settings say how the smaller file is made from them. So it needs its own tests
-and its own release, like every version. The registry knows nothing special about it.
+and its own release, like every version.
 
 It is registered only after it has loaded and answered here. When anything goes wrong before
 that, there is no new version, and the original was never touched.
@@ -30,6 +30,7 @@ from nx_engine.contracts.registry import (
     Version,
     VersionNotFoundError,
     VersionOrigin,
+    trained_version,
 )
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import (
@@ -188,13 +189,9 @@ class Builds:
     def original_of(self, version_id: str) -> Version:
         """A build of a build is a build of the first version, because it has the same files."""
         try:
-            version = self._versions().get(version_id)
-            known = self._forms.known(version_id)
-            if known and known.original_id != version_id:
-                version = self._versions().get(known.original_id)
+            return trained_version(self._versions().get(version_id), self._versions().get)
         except VersionNotFoundError as error:
             raise ModelNotFoundError(error.detail, next_step=error.next_step) from None
-        return version
 
     def choices(self, version_id: str) -> Choices:
         original = self.original_of(version_id)
@@ -280,7 +277,6 @@ class Builds:
             )
         if chosen.blocked:
             raise BuildError(chosen.blocked, next_step=chosen.next_step)
-        _check_origin(original)
         self._sources.find(ModelRef.version(original.id), Purpose.EVALUATION)
         return self._submit(original, form, with_tests)
 
@@ -292,7 +288,7 @@ class Builds:
             if job_id in self._at_work.by_job:
                 return
             self._at_work.by_job[job_id] = making
-        # Whoever asked for the job is also the one who made the version.
+        # Whoever asked for the job is also the one who made the build.
         who = contextvars.copy_context()
         threading.Thread(
             target=lambda: who.run(self._work, making), name="serving-build", daemon=True
@@ -402,7 +398,7 @@ class Builds:
                 datasets=original.datasets,
                 files=original.files,
                 owner_name=original.owner_name,
-                origin=original.origin,
+                origin=VersionOrigin.BUILD,
                 teachers=original.teachers,
                 parent_version_id=original.id,
                 settings={
@@ -461,12 +457,3 @@ class Builds:
             except EvaluationError as error:
                 problem = f"{error.detail} {error.next_step}".strip()
         return tuple(started), problem
-
-
-def _check_origin(original: Version) -> None:
-    if original.origin is VersionOrigin.IMPORT:
-        raise BuildError(
-            f"{original.name} came from outside, and the app cannot sign a build of it as your "
-            "own work.",
-            next_step="Use the version as it is, or import a smaller one.",
-        )
