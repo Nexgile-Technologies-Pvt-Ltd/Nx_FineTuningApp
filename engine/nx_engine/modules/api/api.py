@@ -16,10 +16,14 @@ from nx_engine.core import host, registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 
 from .reference import for_scripts
+from .run_copies.sender import RunCopy
+from .run_copies.targets import RunTarget, TargetWanted
+from .service import service
 
 router = APIRouter()
 
 ONLY_A_PERSON = "A person decides which scripts may call the app, and for how long."
+RUNS_LEAVE = "A person decides whether copies of runs leave the app, and where they go."
 
 
 class AccessWanted(ContractModel):
@@ -94,3 +98,75 @@ def get_reference() -> dict[str, Any]:
     app = host.current().app
     assert app is not None
     return for_scripts(app, registry.get(Api).access().address)
+
+
+# --- copies of runs in MLflow or Weights & Biases ---
+
+
+class TargetSwitch(ContractModel):
+    on: bool
+
+
+@router.get("/projects/{project_id}/run-target", openapi_extra={"x-right": "look"})
+def get_run_target(project_id: Id) -> RunTarget | None:
+    """Return the tool that gets a copy of the runs of this project, and whether it works. Null when there is
+    none."""
+    return service().sender.targets.get(project_id)
+
+
+@router.put(
+    "/projects/{project_id}/run-target",
+    openapi_extra={
+        "x-right": "manage",
+        "x-internal": RUNS_LEAVE,
+        "x-audit": ["api.run_target_saved"],
+    },
+)
+def save_run_target(project_id: Id, body: TargetWanted) -> RunTarget:
+    """Send copies of the runs of this project to MLflow or Weights & Biases."""
+    return service().sender.targets.save(project_id, body)
+
+
+@router.post(
+    "/projects/{project_id}/run-target/switch",
+    openapi_extra={
+        "x-right": "manage",
+        "x-internal": RUNS_LEAVE,
+        "x-audit": ["api.run_target_turned"],
+    },
+)
+def turn_run_target(project_id: Id, body: TargetSwitch) -> RunTarget:
+    """Stop sending for a while, or go on."""
+    return service().sender.targets.turn(project_id, on=body.on)
+
+
+@router.post(
+    "/projects/{project_id}/run-target/try",
+    openapi_extra={
+        "x-right": "build",
+        "x-audit": "Changes nothing that a person decides: the app only tries again now.",
+    },
+)
+def try_run_target(project_id: Id) -> RunTarget:
+    """Ask the tool now whether it is there and takes the key, and do not wait for the next turn."""
+    return service().sender.check(project_id)
+
+
+@router.delete(
+    "/projects/{project_id}/run-target",
+    status_code=204,
+    openapi_extra={
+        "x-right": "manage",
+        "x-internal": RUNS_LEAVE,
+        "x-audit": ["api.run_target_removed"],
+    },
+)
+def remove_run_target(project_id: Id) -> None:
+    """Send nothing more, and forget the key. The copies that are there stay."""
+    service().sender.targets.remove(project_id)
+
+
+@router.get("/projects/{project_id}/run-copies", openapi_extra={"x-right": "look"})
+def list_run_copies(project_id: Id) -> Sequence[RunCopy]:
+    """List the runs that have a copy in the tool, the newest first, with a link to each."""
+    return service().sender.copies(project_id)

@@ -1,4 +1,4 @@
-"""What `api` does: it keeps the keys, and opens and closes the address for scripts."""
+"""What `api` does: it keeps the keys, opens and closes the address for scripts, and sends copies of runs."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from nx_engine.contracts.api import (
     NewApiKey,
     check_new_key,
 )
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import (
     Actor,
     ActorKind,
@@ -42,6 +43,7 @@ from nx_engine.core.types import utc_now
 
 from .door import Door, address_of
 from .models import AccessRow, KeyRow
+from .run_copies.sender import Sender
 
 log = logging.getLogger(__name__)
 
@@ -65,16 +67,21 @@ def create() -> Api:
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
+    here = service()
     if not host.current().is_server:
-        _service().open()
+        here.open()
+    registry.get(Projects).register(here.sender.targets)
+    here.sender.start()
 
 
 def stop() -> None:
     """The engine calls this before the workspace closes."""
-    _service().close()
+    here = service()
+    here.sender.close()
+    here.close()
 
 
-def _service() -> ApiService:
+def service() -> ApiService:
     return cast(ApiService, registry.get(Api))
 
 
@@ -89,6 +96,7 @@ class ApiService:
         """By the digest of the key. A call must not wait for the database."""
         self._keys_lock = threading.Lock()
         self._refusals = Refusals()
+        self.sender = Sender()
 
     # --- the address ---
 

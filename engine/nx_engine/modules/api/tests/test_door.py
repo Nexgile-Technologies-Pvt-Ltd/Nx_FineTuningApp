@@ -257,14 +257,15 @@ def test_a_name_that_points_at_this_computer_is_refused(script: httpx.Client, po
 
 
 def test_a_script_that_is_too_fast_waits(script: httpx.Client, monkeypatch: Any) -> None:
-    monkeypatch.setattr(door, "Bucket", lambda: limits.Bucket(0.5, 3))
+    seconds = 0.0
+    monkeypatch.setattr(door, "Bucket", lambda: limits.Bucket(0.5, 3, now=lambda: seconds))
     answers = [script.get(GREETINGS) for _ in range(4)]
     assert [answer.status_code for answer in answers] == [200, 200, 200, 429]
     assert code_of(answers[-1]) == (429, "api.too_fast")
     wait = int(answers[-1].headers["retry-after"])
-    assert 1 <= wait <= 2
+    assert wait == 2
     assert f"{wait} s" in answers[-1].json()["next_step"]
-    time.sleep(wait)
+    seconds += wait
     assert script.get(GREETINGS).status_code == 200
 
 

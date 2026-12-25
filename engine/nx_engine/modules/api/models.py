@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
+from sqlalchemy import JSON, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -43,3 +45,53 @@ class KeyRow(Base):
     ends_at: Mapped[datetime]
     taken_back_at: Mapped[datetime | None]
     last_used_at: Mapped[datetime | None]
+
+
+class TargetRow(Base):
+    """The tool that gets a copy of the runs of one project."""
+
+    __tablename__ = "api_run_targets"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """New when the tool or the place in it changes, so that no run of the old one is mixed up."""
+    project_id: Mapped[str] = mapped_column(unique=True)
+    kind: Mapped[str]
+    address: Mapped[str]
+    place: Mapped[str]
+    """The name of the experiment, or `<entity>/<project>`."""
+    user_name: Mapped[str | None]
+    has_key: Mapped[bool]
+    settings: Mapped[bool]
+    metrics: Mapped[bool]
+    results: Mapped[bool]
+    links: Mapped[bool]
+    is_on: Mapped[bool]
+    runs_from: Mapped[datetime | None]
+    """Runs that ended before are not sent. None means all."""
+    outside_confirmed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime]
+    tries: Mapped[int]
+    """How often it did not work, one after the other."""
+    next_try_at: Mapped[datetime | None]
+    trouble: Mapped[str | None]
+    trouble_detail: Mapped[str | None]
+    trouble_next_step: Mapped[str | None]
+    trouble_since: Mapped[datetime | None]
+
+
+class RunCopyRow(Base):
+    """The copy of one run in the tool, and how far it is."""
+
+    __tablename__ = "api_run_copies"
+
+    run_id: Mapped[str] = mapped_column(primary_key=True)
+    target_id: Mapped[str] = mapped_column(ForeignKey("api_run_targets.id", ondelete="CASCADE"))
+    project_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str]
+    remote_id: Mapped[str]
+    remote_place: Mapped[str]
+    url: Mapped[str]
+    progress: Mapped[dict[str, Any]] = mapped_column(JSON)
+    is_gone: Mapped[bool]
+    """Somebody deleted it in the tool. The app does not make it again."""
+    changed_at: Mapped[datetime]
