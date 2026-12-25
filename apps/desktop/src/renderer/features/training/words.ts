@@ -7,7 +7,7 @@ import {
   NO_VALUE,
   plural,
 } from '@nexgile/ui';
-import { big, type Event, type StepEvent } from './data';
+import { big, type CandidatePlan, type Event, type StepEvent } from './data';
 
 export const PHASE: Record<Extract<Event, { type: 'phase' }>['phase'], string> = {
   checking: 'Checking the files',
@@ -65,6 +65,16 @@ export function sentence(event: Event): string {
     case 'end':
       return [event.message, event.next_step].filter(Boolean).join(' ');
   }
+}
+
+/** What has to be downloaded before a candidate can start. */
+export function downloadWords(candidate: CandidatePlan): string {
+  const size = big(candidate.download_bytes);
+  const time = candidate.download_seconds;
+  return [
+    size === null ? 'the size is not known' : formatBytes(size),
+    time === null ? 'the time is not known yet' : `about ${formatDuration(time)}`,
+  ].join(', ');
 }
 
 /** "76%, 14.2 GB" for each GPU. The system does not always say it. */

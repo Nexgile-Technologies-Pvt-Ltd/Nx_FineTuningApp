@@ -18,8 +18,10 @@ from pydantic import BaseModel, ConfigDict
 from nx_engine.contracts.catalogue import (
     Catalogue,
     CatalogueError,
+    FetchEstimate,
     ModelEntry,
     ModelKind,
+    ModelNotOnThisComputerError,
     ModelUse,
     Purpose,
 )
@@ -49,6 +51,7 @@ from nx_engine.core.types import BigInt
 
 from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, build_spec
+from .downloads import with_downloads
 from .prepare import check_dataset
 
 _SMALL = 200_000_000
@@ -127,8 +130,12 @@ class CandidatePlan(Answer):
     cost_high_micros: BigInt | None = None
     currency: str | None = None
     cost_basis: str = "unknown"
+    must_download: bool = False
+    """The base model is not on this computer. Its download is the first step of the run."""
     download_bytes: BigInt | None = None
-    """What has to be downloaded first. None when the model is on this computer."""
+    """What is missing. None when nobody knows, or when nothing is missing."""
+    download_seconds: int | None = None
+    """None until this computer has loaded something large."""
 
 
 class BudgetAdvice(Answer):
@@ -206,7 +213,11 @@ class Planner:
             self._candidate(choices, candidate, versions, target)
             for candidate in choices.candidates
         ]
-        ready = [n for n, plan in enumerate(plans) if plan.can_start]
+        # Those that are here do not wait for a download.
+        ready = sorted(
+            (n for n, plan in enumerate(plans) if plan.can_start),
+            key=lambda n: plans[n].must_download,
+        )
         for place, number in enumerate(ready, start=1):
             plans[number] = plans[number].model_copy(update={"order": place})
         lanes = lanes_of(target)
@@ -225,6 +236,17 @@ class Planner:
             )
         if is_apple(target):
             warnings.append(MLX_ADAPTER)
+        unknown = [p.model_name for p in started if p.must_download and p.download_seconds is None]
+        if unknown:
+            warnings.append(
+                f"The time does not contain the download of {' and '.join(unknown)}. The app "
+                "knows how long that takes once this computer has downloaded something large."
+            )
+        low, high = with_downloads(
+            total_time([plan.low_seconds for plan in started], lanes),
+            total_time([plan.high_seconds for plan in started], lanes),
+            [(plan.low_seconds, plan.download_seconds) for plan in started],
+        )
         return LaunchPlan(
             candidates=plans,
             can_start=bool(ready) and may_start.allowed,
@@ -237,8 +259,8 @@ class Planner:
             ),
             target_name=target.name,
             at_the_same_time=min(lanes, max(1, len(ready))),
-            low_seconds=total_time([plan.low_seconds for plan in started], lanes),
-            high_seconds=total_time([plan.high_seconds for plan in started], lanes),
+            low_seconds=low,
+            high_seconds=high,
             budget=self._budget(choices, started, target),
             train_rows=sum(v.rows_by_split.get(Split.TRAIN, 0) for v in versions),
             validation_rows=sum(v.rows_by_split.get(Split.VALIDATION, 0) for v in versions),
@@ -271,13 +293,18 @@ class Planner:
             decision = self._catalogue.licence_check(
                 model.id, Purpose.BASE, project_id=project_id, line_id=line_id
             )
-            folder, _, missing = self._files(model)
+            blocked = None if decision.allowed else decision.reason
+            folder, missing = None, None
+            try:
+                folder, missing = self._files(model)
+            except CatalogueError as error:
+                blocked = blocked or error.detail
             models.append(
                 ModelChoice(
                     model=model,
                     weights=weights_choices(model, target),
                     here=missing is None,
-                    blocked_reason=None if decision.allowed else decision.reason,
+                    blocked_reason=blocked,
                     mlx_reason=mlx_problem(model, folder),
                 )
             )
@@ -340,12 +367,11 @@ class Planner:
         warnings: list[str] = []
         name, model, spec = candidate.model_id, None, None
         estimate: Estimate | None = None
-        download: int | None = None
-        missing: PlanProblem | None = None
+        download: FetchEstimate | None = None
         try:
             model = self._catalogue.get_model(candidate.model_id)
             name = model.name
-            folder, download, missing = self._files(model)
+            folder, download = self._files(model)
             decision = self._catalogue.licence_check(
                 model.id, Purpose.BASE, project_id=choices.project_id, line_id=choices.line_id
             )
@@ -368,8 +394,6 @@ class Planner:
             if found is None:
                 raise
             problems.append(found)
-        if missing is not None:
-            problems.append(missing)
         blocked = estimate is not None and estimate.is_blocked and not candidate.override_reason
         can_override = blocked and not problems
         if blocked and estimate is not None:
@@ -392,18 +416,19 @@ class Planner:
             digest=spec.digest if spec else None,
             weights=weights_choices(model, target),
             weights_bits=bits,
-            download_bytes=download,
+            must_download=download is not None,
+            download_bytes=download.missing_bytes if download else None,
+            download_seconds=_whole(download.seconds) if download else None,
             **(_numbers(estimate) if estimate else {}),
         )
 
-    def _files(self, model: ModelEntry) -> tuple[Path | None, int | None, PlanProblem | None]:
-        """The folder of the model. Or what still has to be loaded, and why the run cannot start
-        before that."""
+    def _files(self, model: ModelEntry) -> tuple[Path | None, FetchEstimate | None]:
+        """The folder of the model, or what still has to be downloaded. Raises when the model
+        lacks something that training needs."""
         try:
-            return self._catalogue.local_files(model.id).folder, None, None
-        except CatalogueError as error:
-            problem = PlanProblem(code=error.code, detail=error.detail, next_step=error.next_step)
-            return None, model.download_bytes.value, problem
+            return self._catalogue.local_files(model.id, to_train=True).folder, None
+        except ModelNotOnThisComputerError:
+            return None, self._catalogue.fetch_estimate(model.id)
 
     def _smaller(
         self,
@@ -530,6 +555,10 @@ def suggest(models: Sequence[ModelChoice], target: ComputeTarget) -> list[str]:
             if not other_publisher or choice.model.publisher.value not in publishers:
                 picked.append(choice)
     return [choice.model.id for choice in picked]
+
+
+def _whole(seconds: float | None) -> int | None:
+    return None if seconds is None else round(seconds)
 
 
 def lanes_of(target: ComputeTarget) -> int:

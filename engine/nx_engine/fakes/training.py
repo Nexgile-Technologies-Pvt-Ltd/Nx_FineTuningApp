@@ -31,7 +31,6 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 from nx_engine.contracts.training import (
@@ -450,8 +449,7 @@ class FakeTraining:
         run = self.get_run(run_id)
         return sample_record(run.spec, run_id, self._visible(run_id))
 
-    def result_files(self, run_id: str) -> Sequence[Any]:
-        # `Any` until the registry uses `ResultFile` of the contract in place of its own.
+    def result_files(self, run_id: str) -> Sequence[ResultFile]:
         if self.get_run(run_id).state is not RunState.SUCCEEDED:
             return ()
         return tuple(

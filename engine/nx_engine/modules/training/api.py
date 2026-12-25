@@ -35,6 +35,7 @@ from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices
 from .compare import CandidateResult, common_cause, result_of
 from .defaults import DEFAULTS
+from .downloads import ModelLoading
 from .forks import KeptCheckpoint
 from .models import LaunchRow, RunRow
 from .plan import LaunchPlan, PlanProblem, WeightsChoice
@@ -71,6 +72,8 @@ class RunView(ContractModel):
     """For a fork: field of the run file to its old and its new value."""
     repeats_run_id: Id | None
     has_result: bool
+    loading: ModelLoading | None
+    """Set while the base model is being downloaded, before the run starts."""
     created_at: UtcDatetime
     started_at: UtcDatetime | None
     ended_at: UtcDatetime | None
@@ -472,6 +475,7 @@ def _run_view(row: RunRow) -> RunView:
         changes=changes_of(row),
         repeats_run_id=row.repeats_run_id,
         has_result=bool(row.result_files),
+        loading=service().loading(row.id),
         created_at=row.created_at,
         started_at=row.started_at,
         ended_at=row.ended_at,

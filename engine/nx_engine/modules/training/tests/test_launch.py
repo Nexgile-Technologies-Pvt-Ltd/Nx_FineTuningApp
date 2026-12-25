@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,7 +15,8 @@ from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.projects import LineAction, Stage, StageState
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
-from nx_engine.core import db, registry
+from nx_engine.core import artifacts, db, registry
+from nx_engine.core.disks import DiskFullError
 from nx_engine.fakes.catalogue import (
     LOCKED_TEACHER_ID,
     OPEN_STUDENT_ID,
@@ -24,7 +27,7 @@ from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFEREN
 from nx_engine.fakes.fit import BLOCKED_LINE_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from ..line import TrainingOfALine
+from ..line import RUN_FILES, TrainingOfALine
 from ..service import service
 from .conftest import Lab
 from .worker_compute import TINIEST_ID, TINY_ID
@@ -155,14 +158,6 @@ def test_the_budget_is_enough_for_two_of_three(lab: Lab, choices: Make) -> None:
     assert refused["next_step"]
 
 
-def test_a_model_that_is_not_here_yet_is_part_of_the_plan(lab: Lab, choices: Make) -> None:
-    lab.catalogue._folders.pop(OTHER_STUDENT_ID)
-    plan = lab.post("/plan", choices())
-    missing = plan["candidates"][1]
-    assert missing["download_bytes"] == str(3_000_000_000 * 2)
-    assert missing["problems"][0]["code"] == "catalogue.model_not_on_this_computer"
-
-
 def test_a_model_that_the_licence_forbids_does_not_start(lab: Lab, choices: Make) -> None:
     plan = lab.post("/plan", choices(LOCKED_TEACHER_ID, TINY_ID))
     assert not plan["candidates"][0]["can_start"]
@@ -282,6 +277,54 @@ def test_a_line_knows_its_training(lab: Lab, choices: Make) -> None:
     line.delete_line(CLAIMS_LINE_ID)
     assert not folder.exists()
     assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == []
+
+
+@pytest.fixture
+def adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in for the worker writes no adapter, so here is a made-up one."""
+    place = tmp_path / "adapter"
+    place.mkdir()
+    (place / "adapter_model.safetensors").write_bytes(b"made-up weights")
+    (place / "adapter_config.json").write_text("{}")
+    monkeypatch.setattr("nx_engine.modules.training.service._result_folder", lambda folder: place)
+
+
+@pytest.mark.usefixtures("adapter")
+def test_the_result_is_kept_where_the_registry_finds_it(lab: Lab, choices: Make) -> None:
+    run = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
+    files = lab.get(f"/runs/{run['id']}/files")
+    assert {"adapter_model.safetensors", "adapter_config.json", "run.yaml"} <= {
+        file["name"] for file in files
+    }
+    for file in files:
+        [user] = artifacts.users(file["digest"].removeprefix("sha256:"))
+        assert (user.object_type, user.object_id) == (RUN_FILES, run["id"])
+        with artifacts.open(file["digest"].removeprefix("sha256:")) as stream:
+            assert len(stream.read()) == file["size_bytes"]
+    line = TrainingOfALine(lambda line_id: service().rows(line_id=line_id), service().folder)
+    line.delete_line(CLAIMS_LINE_ID)
+    assert not artifacts.users(files[0]["digest"].removeprefix("sha256:"))
+
+
+@pytest.mark.usefixtures("adapter")
+def test_a_result_that_the_disk_has_no_room_for_is_stored_later(
+    lab: Lab, choices: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_room(file: Path, kind: str) -> str:
+        raise DiskFullError(file.parent)
+
+    with monkeypatch.context() as full:
+        full.setattr("nx_engine.core.artifacts.put_file", no_room)
+        run_id = start(lab, choices(TINY_ID))["runs"][0]["id"]
+        until = time.monotonic() + 20
+        while "cannot be stored yet" not in (lab.get(f"/runs/{run_id}")["reason"] or ""):
+            assert time.monotonic() < until
+            time.sleep(0.05)
+        now = lab.get(f"/runs/{run_id}")
+        assert now["state"] == "running" and "Free at least" in now["next_step"]
+    run = lab.wait(run_id)
+    assert run["state"] == "succeeded" and "cannot be stored" not in run["reason"]
+    assert run["has_result"]
 
 
 # Run files

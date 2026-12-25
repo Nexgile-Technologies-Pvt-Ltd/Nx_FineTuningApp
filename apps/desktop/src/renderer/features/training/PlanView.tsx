@@ -18,7 +18,7 @@ import {
 import { useState } from 'react';
 import type { Bits, OwnChoices } from './choices';
 import { big, type CandidatePlan, type Plan } from './data';
-import { costRange, timeRange, weightsWords } from './words';
+import { costRange, downloadWords, timeRange, weightsWords } from './words';
 
 /** `compute` says in words where a number comes from. */
 const basis = (words: string) => (words === 'unknown' ? 'nothing to go by yet' : words);
@@ -164,7 +164,7 @@ function Candidate(props: {
           <StatusLabel tone={props.reason ? 'warn' : 'good'}>
             {props.reason
               ? 'Starts in spite of the estimate'
-              : `Starts as number ${candidate.order}`}
+              : `Starts as number ${candidate.order}${candidate.must_download ? ', after its download' : ''}`}
           </StatusLabel>
         ) : (
           <StatusLabel tone="bad" icon="stateOff">
@@ -238,13 +238,8 @@ function Candidate(props: {
             label: 'Cost',
             value: `${costRange(candidate.cost_low_micros, candidate.cost_high_micros, candidate.currency)} (${basis(candidate.cost_basis)})`,
           },
-          ...(candidate.download_bytes
-            ? [
-                {
-                  label: 'Download first',
-                  value: formatBytes(big(candidate.download_bytes)),
-                },
-              ]
+          ...(candidate.must_download
+            ? [{ label: 'Download first', value: downloadWords(candidate) }]
             : []),
         ]}
       />

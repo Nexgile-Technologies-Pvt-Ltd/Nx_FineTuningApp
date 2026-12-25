@@ -29,6 +29,7 @@ import {
   type Run,
   useRefresh,
 } from './data';
+import { ModelDownload } from './ModelDownload';
 import './training.css';
 import { gpuUse, PHASE } from './words';
 
@@ -65,7 +66,7 @@ function Details({ launch }: { launch: LaunchDetail }) {
   const results = new Map(launch.results.map((result) => [result.run_id, result]));
   const candidates = launch.runs.map((run) => ({ run, result: results.get(run.id) }));
   const open = candidates.filter(({ run }) => !ENDED.has(run.state));
-  const waiting = open.filter(({ run }) => run.state === 'queued');
+  const waiting = open.filter(({ run }) => run.state === 'queued' && !run.loading);
   return (
     <div className="nx-stack">
       <PageHeader
@@ -116,7 +117,11 @@ function Live({ candidate, place }: { candidate: Candidate; place: number }) {
       <div>
         <JobStatusLabel state={run.state} />
       </div>
-      {run.state === 'queued' && <p>Waiting for the GPU, number {place} in the queue.</p>}
+      {run.loading ? (
+        <ModelDownload loading={run.loading} />
+      ) : (
+        run.state === 'queued' && <p>Waiting for the GPU, number {place} in the queue.</p>
+      )}
       {run.state !== 'running' && run.reason && <p>{run.reason}</p>}
       {run.state === 'running' && (
         <Progress

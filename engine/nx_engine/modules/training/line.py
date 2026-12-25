@@ -19,12 +19,14 @@ from nx_engine.contracts.projects import (
     StageStatus,
 )
 from nx_engine.contracts.training import RunFolder, RunState
-from nx_engine.core import db
+from nx_engine.core import artifacts, db
 
 from .models import LaunchRow, RunRow
 
 log = logging.getLogger(__name__)
 
+RUN_FILES = "training.run"
+"""Who uses the files of a result in `core.artifacts`."""
 ACTIVE = (RunState.QUEUED, RunState.RUNNING, RunState.PAUSED)
 
 
@@ -107,6 +109,8 @@ class TrainingOfALine:
         with db.session() as session:
             session.execute(sa.delete(RunRow).where(RunRow.line_id == line_id))
             session.execute(sa.delete(LaunchRow).where(LaunchRow.line_id == line_id))
+            for run_id in run_ids:
+                artifacts.release(RUN_FILES, run_id)
         for run_id in run_ids:
             path = self._folder(run_id).path
             shutil.rmtree(path, ignore_errors=True)

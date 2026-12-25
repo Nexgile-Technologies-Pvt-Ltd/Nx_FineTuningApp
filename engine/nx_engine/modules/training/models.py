@@ -16,7 +16,7 @@ class Base(DeclarativeBase):
 
     metadata = db.metadata_for("training")
     type_annotation_map = db.TYPES | {
-        dict[str, Any]: JSON(),
+        dict[str, Any]: JSON(none_as_null=True),
         list[dict[str, Any]]: JSON(),
         list[str]: JSON(),
     }
@@ -65,6 +65,9 @@ class RunRow(Base):
     """For a fork: field name to its old and its new value."""
     repeats_run_id: Mapped[str | None]
     base_weights_digest: Mapped[str | None]
+    start_with: Mapped[dict[str, Any] | None]
+    """What the start needs beside the run file. None once `compute` has the run. A run that
+    still has it when the engine starts is started again."""
     planned_seconds: Mapped[int | None]
     planned_micros: Mapped[int | None]
     """The upper estimate for the whole run. `money.py` uses these."""

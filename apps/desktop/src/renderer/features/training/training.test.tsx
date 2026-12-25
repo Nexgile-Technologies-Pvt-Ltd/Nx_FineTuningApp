@@ -5,6 +5,7 @@ import choicesFile from '../../../../../../fixtures/training/launch-choices.json
 import optionsFile from '../../../../../../fixtures/training/launch-options.json';
 import type { Bridge } from '../../../shared/bridge';
 import type { FeatureRoute } from '../../app/feature';
+import { OpenPathsContext } from '../../app/open-paths';
 import { problemsOf, startValues, toChoices } from './choices';
 import {
   type CandidatePlan,
@@ -82,12 +83,19 @@ function Screen({ route }: { route: FeatureRoute }) {
   return <route.screen params={params} query={query} />;
 }
 
-function open(path: string) {
+function open(path: string, others: readonly string[] = []) {
   const router = createMemoryRouter(
-    feature.routes.map((route) => ({ path: route.path, element: <Screen route={route} /> })),
+    [
+      ...feature.routes.map((route) => ({ path: route.path, element: <Screen route={route} /> })),
+      ...others.map((other) => ({ path: other, element: <p>Another module</p> })),
+    ],
     { initialEntries: [path] },
   );
-  render(<RouterProvider router={router} />);
+  render(
+    <OpenPathsContext value={new Set(others)}>
+      <RouterProvider router={router} />
+    </OpenPathsContext>,
+  );
   return router;
 }
 
@@ -122,7 +130,9 @@ function candidate(values: Partial<CandidatePlan> = {}): CandidatePlan {
     cost_high_micros: '2000000',
     currency: 'USD',
     cost_basis: 'Sample data',
+    must_download: false,
     download_bytes: null,
+    download_seconds: null,
     ...values,
   };
 }
@@ -175,6 +185,7 @@ function run(values: Partial<Run> = {}): Run {
     changes: {},
     repeats_run_id: null,
     has_result: false,
+    loading: null,
     created_at: '2026-12-25T09:00:00Z',
     started_at: '2026-12-25T09:00:01Z',
     ended_at: null,
@@ -317,6 +328,73 @@ it('shows the estimate first, and starts what was confirmed', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Start 2 runs' }));
   await waitFor(() => expect(router.state.location.pathname).toBe(`/training/launches/${LAUNCH}`));
   expect(started.mock.calls[0]?.[0]).toMatchObject({ confirmed: ['sha256:one', 'sha256:two'] });
+});
+
+it('shows a download as part of the plan, and how far it is afterwards', async () => {
+  playEngine({
+    'GET /options': () => [200, options],
+    'POST /plan': () => [
+      200,
+      plan({
+        candidates: [
+          candidate({ must_download: true, download_bytes: '8000000000', download_seconds: 720 }),
+        ],
+      }),
+    ],
+    [`GET /launches/${LAUNCH}`]: () => [
+      200,
+      launch({
+        runs: [
+          run({
+            state: 'queued',
+            code: 'downloading',
+            reason: 'The base model is being downloaded.',
+            loading: { done_bytes: '2000000000', total_bytes: '8000000000', seconds_left: 540 },
+          }),
+        ],
+        results: [],
+      }),
+    ],
+  });
+  const router = open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText('Starts as number 1, after its download')).toBeTruthy();
+  expect(screen.getByText('8 GB, about 12 min')).toBeTruthy();
+  await act(() => router.navigate(`/training/launches/${LAUNCH}`));
+  expect(await screen.findByText('2 GB of 8 GB, 9 min left')).toBeTruthy();
+  expect(screen.getByRole('progressbar', { name: 'Downloading the base model' })).toBeTruthy();
+  expect(screen.queryByText(/number 0 in the queue/)).toBeNull();
+});
+
+it('keeps the checkpoint of a failed run as a version, with a reason', async () => {
+  const kept = vi.fn((_body: unknown): Answer => [200, { id: 'v1' }]);
+  const failed = run({ state: 'failed', reason: 'The disk is full.', has_result: true });
+  playEngine({
+    [`GET /runs/${failed.id}`]: () => [200, failed],
+    [`GET /runs/${failed.id}/events`]: () => [200, { state: 'failed', events: [], more: false }],
+    [`POST /api/v1/registry/runs/${failed.id}/version`]: kept,
+  });
+  const router = open(`/training/runs/${failed.id}`, ['/registry/versions/:id']);
+  fireEvent.click(await screen.findByRole('button', { name: 'Keep this checkpoint as a version' }));
+  const make = screen.getByRole('button', { name: 'Make a version' });
+  fireEvent.click(make);
+  expect(screen.getByText('Write a reason.')).toBeTruthy();
+  type('Reason', 'It was nearly finished.');
+  fireEvent.click(make);
+  await waitFor(() => expect(router.state.location.pathname).toBe('/registry/versions/v1'));
+  expect(kept.mock.calls[0]?.[0]).toEqual({ reason: 'It was nearly finished.' });
+});
+
+it('offers no version when this app has no registry, and no resume when a run never began', async () => {
+  const failed = run({ state: 'failed', reason: 'No.', has_result: true, started_at: null });
+  playEngine({
+    [`GET /runs/${failed.id}`]: () => [200, failed],
+    [`GET /runs/${failed.id}/events`]: () => [200, { state: 'failed', events: [], more: false }],
+  });
+  open(`/training/runs/${failed.id}`);
+  expect(await screen.findByRole('button', { name: 'Repeat run' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /as a version/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Resume run' })).toBeNull();
 });
 
 it('asks for a new plan after a change, so that nobody confirms old numbers', async () => {

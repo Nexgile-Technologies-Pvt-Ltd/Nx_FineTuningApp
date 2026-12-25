@@ -39,6 +39,7 @@ import {
   useRefresh,
   useRunEvents,
 } from './data';
+import { ModelDownload } from './ModelDownload';
 import { RunActions } from './RunActions';
 import './training.css';
 import { fieldName, gpuUse, PHASE, sentence, settingValue } from './words';
@@ -61,6 +62,7 @@ export function RunScreen({ params }: ScreenProps) {
   useEffect(() => {
     if (live.state !== null && state !== null && live.state !== state) reload?.();
   }, [live.state, state, reload]);
+  useRefresh(run.status === 'ready' && run.data.loading !== null, () => reload?.());
 
   return (
     <Load state={run} loadingLabel="Loading the run">
@@ -169,8 +171,9 @@ function Origin({ run }: { run: Run }) {
 
 function Reason({ run }: { run: Run }) {
   if (run.state === 'succeeded' || !run.reason) return null;
+  const tone = run.state === 'failed' ? 'bad' : run.code === 'downloading' ? 'info' : 'warn';
   return (
-    <Notice tone={run.state === 'failed' ? 'bad' : 'warn'} title={run.reason}>
+    <Notice tone={tone} title={run.reason}>
       {run.next_step}
     </Notice>
   );
@@ -195,6 +198,7 @@ function Now(props: { run: Run; live: LiveEvents; stages: readonly StageValues[]
       <div>
         <JobStatusLabel state={run.state} />
       </div>
+      {run.loading && <ModelDownload loading={run.loading} />}
       {run.state === 'running' && (
         <Progress
           label={`${part}${phase ? PHASE[phase.phase] : 'Starting'}`}

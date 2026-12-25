@@ -29,6 +29,8 @@ POST /api/v1/training/launches                         {"choices": …, "confirm
 GET  /api/v1/training/launches/{id}                    the candidates side by side
 GET  /api/v1/training/runs/{id}/events?after=<seq>     what the worker wrote since then
 POST /api/v1/training/runs/{id}/pause, resume, cancel, repeat
+GET  /api/v1/training/runs/{id}/checkpoints            what a fork can begin with, and which settings it can change
+POST /api/v1/training/runs/{id}/fork                   {"stage": 0, "step": 40, "changes": {"stages[0].settings.epochs": 5}}
 POST /api/v1/training/runs/from-file                   start one run from the text of a run file
 ```
 

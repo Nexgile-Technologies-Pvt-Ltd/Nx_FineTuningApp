@@ -1,9 +1,18 @@
-/** Pause, resume, cancel, repeat and fork a run. */
+/** Pause, resume, cancel, repeat and fork a run, and keep what a failed one has learned. */
 import { unwrap } from '@nexgile/api-client';
-import { Button, ConfirmDialog, ErrorState } from '@nexgile/ui';
+import {
+  Button,
+  ConfirmDialog,
+  Dialog,
+  ErrorState,
+  Form,
+  TextAreaField,
+  useForm,
+} from '@nexgile/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
+import { useFirstOpenPath } from '../../app/open-paths';
 import { ENDED, type Run, useAction } from './data';
 
 export function RunActions(props: { run: Run; onChanged: () => void }) {
@@ -11,8 +20,15 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
   const navigate = useNavigate();
   const action = useAction();
   const [asking, setAsking] = useState(false);
+  const [keeping, setKeeping] = useState(false);
+  const firstOpen = useFirstOpenPath();
   const path = { params: { path: { run_id: run.id } } };
-  const canResume = run.state === 'paused' || run.state === 'failed';
+  // A run that never began has nothing to go on from.
+  const canResume = run.state === 'paused' || (run.state === 'failed' && run.started_at !== null);
+  const canKeep =
+    (run.state === 'failed' || run.state === 'cancelled') &&
+    run.has_result &&
+    firstOpen('/registry/versions/:id') !== null;
   return (
     <>
       {action.problem && <ErrorState problem={action.problem} compact />}
@@ -54,6 +70,11 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
           Repeat run
         </Button>
       )}
+      {canKeep && (
+        <Button icon="download" onClick={() => setKeeping(true)}>
+          Keep this checkpoint as a version
+        </Button>
+      )}
       {canResume && (
         <Button
           variant="primary"
@@ -69,6 +90,21 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
           Resume run
         </Button>
       )}
+      <Dialog
+        open={keeping}
+        title={`Keep the best checkpoint of ${run.model_name}`}
+        onClose={() => setKeeping(false)}
+      >
+        <KeepForm
+          onCancel={() => setKeeping(false)}
+          onSubmit={async (reason) => {
+            const version = await unwrap(
+              engine.POST('/api/v1/registry/runs/{run_id}/version', { ...path, body: { reason } }),
+            );
+            await navigate(`/registry/versions/${version.id}`);
+          }}
+        />
+      </Dialog>
       <ConfirmDialog
         open={asking}
         danger
@@ -86,5 +122,27 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
         </p>
       </ConfirmDialog>
     </>
+  );
+}
+
+function KeepForm(props: { onSubmit: (reason: string) => Promise<void>; onCancel: () => void }) {
+  const form = useForm({
+    initial: { reason: '' },
+    validate: ({ reason }) => ({ reason: reason.trim() ? null : 'Write a reason.' }),
+    onSubmit: ({ reason }) => props.onSubmit(reason.trim()),
+  });
+  return (
+    <Form form={form} submitLabel="Make a version" onCancel={props.onCancel}>
+      <p>
+        This run did not finish. The version is made from its best checkpoint so far, and it is
+        marked as the result of a run that did not finish.
+      </p>
+      <TextAreaField
+        label="Reason"
+        hint="One sentence. It is shown on the page of the version, and kept in the activity log."
+        maxLength={2000}
+        {...form.field('reason')}
+      />
+    </Form>
   );
 }

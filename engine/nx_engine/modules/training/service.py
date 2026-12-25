@@ -11,15 +11,20 @@ import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
+from pydantic import BaseModel
 
 from nx_engine import __version__
-from nx_engine.contracts.catalogue import Catalogue, LocalModel, Purpose
+from nx_engine.contracts.catalogue import (
+    Catalogue,
+    LocalModel,
+    ModelNotOnThisComputerError,
+    Purpose,
+)
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     Compute,
@@ -56,17 +61,18 @@ from nx_engine.contracts.training import (
     TrainingError,
     compare_environments,
     dump_run_file,
-    file_digest,
     load_run_file,
     read_checkpoint,
     read_record,
 )
-from nx_engine.core import db, events, registry
+from nx_engine.core import artifacts, db, events, registry
+from nx_engine.core.errors import StorageError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from . import money
 from .choices import LaunchChoices
+from .downloads import LOADING, LOADING_REASON, Download, Downloads, ModelLoading
 from .forks import (
     KeptCheckpoint,
     changed_fields,
@@ -77,7 +83,7 @@ from .forks import (
     require_steps_left,
     with_changes,
 )
-from .line import TrainingOfALine
+from .line import RUN_FILES, TrainingOfALine
 from .models import LaunchRow, RunRow
 from .plan import Planner, check_target, problem_of, upper_amount
 from .prepare import check_dataset, prepare_run_folder
@@ -130,6 +136,9 @@ class TrainingService:
         self._watcher: threading.Thread | None = None
         self._held_here: set[str] = set()
         """Runs whose money was held since this engine started."""
+        self._started_here: set[str] = set()
+        """Runs that this engine starts or has started."""
+        self._downloads = Downloads()
 
     # The other modules. Asked for when they are needed, because they can start later.
 
@@ -176,7 +185,7 @@ class TrainingService:
         """Start one run from a run file."""
         self._check_line(project_id, line_id)
         run_id = self._add_run(run_spec, project_id=project_id, line_id=line_id)
-        problem = self._start(run_id, override=None)
+        problem = self._start(run_id)
         if problem is not None:
             raise problem
         return self.get_run(run_id)
@@ -239,6 +248,11 @@ class TrainingService:
             )
         run_ids = []
         for candidate, planned in chosen:
+            override = (
+                Override(reason=candidate.override_reason, actor=actor)
+                if candidate.override_reason
+                else None
+            )
             run_ids.append(
                 self._add_run(
                     load_run_file(planned.run_file or ""),
@@ -246,15 +260,11 @@ class TrainingService:
                     line_id=choices.line_id,
                     launch_id=launch_id,
                     target_id=choices.target_id,
+                    override=override,
                 )
             )
-            override = (
-                Override(reason=candidate.override_reason, actor=actor)
-                if candidate.override_reason
-                else None
-            )
             # A problem is kept with the run, and the next candidate still starts.
-            self._start(run_ids[-1], override=override)
+            self._start(run_ids[-1])
         return launch_id, [self.get_run(run_id) for run_id in run_ids]
 
     def repeat(self, run_id: str) -> Run:
@@ -265,7 +275,7 @@ class TrainingService:
         new = self._add_run(
             spec, project_id=row.project_id, line_id=row.line_id, repeats_run_id=run_id
         )
-        problem = self._start(new, override=None)
+        problem = self._start(new)
         if problem is not None:
             raise problem
         return self.get_run(new)
@@ -315,15 +325,20 @@ class TrainingService:
             estimate = self._estimate(spec, row.target_id)
             if estimate.is_blocked:
                 raise DoesNotFitError(estimate.headline, estimate=estimate)
-        begin = _Begin(run_id, stage, Parent(run_id=run_id, checkpoint_step=step, changes=changed))
+        begin = _Begin(
+            run_id=run_id,
+            stage=stage,
+            parent=Parent(run_id=run_id, checkpoint_step=step, changes=changed),
+        )
         new = self._add_run(
             spec,
             project_id=row.project_id,
             line_id=row.line_id,
             target_id=row.target_id,
+            override=override,
             begin=begin,
         )
-        problem = self._start(new, override=override, begin=begin)
+        problem = self._start(new)
         if problem is not None:
             raise problem
         return self.get_run(new)
@@ -347,9 +362,11 @@ class TrainingService:
         launch_id: str | None = None,
         target_id: str | None = None,
         repeats_run_id: str | None = None,
+        override: Override | None = None,
         begin: _Begin | None = None,
     ) -> str:
         run_id = new_id()
+        self._started_here.add(run_id)
         try:
             model_name = self._catalogue.get_model(spec.base_model.id).name
         except Exception as error:
@@ -383,6 +400,7 @@ class TrainingService:
                     changes={name: list(pair) for name, pair in begin.parent.changes.items()}
                     if begin
                     else {},
+                    start_with=_StartWith(override=override, begin=begin).model_dump(mode="json"),
                     created_at=utc_now(),
                 )
             )
@@ -407,71 +425,128 @@ class TrainingService:
         self._log_line(line_id, run_id, Outcome.STARTED, f"{summary}.", None)
         return run_id
 
-    def _start(
-        self,
-        run_id: str,
-        *,
-        override: Override | None,
-        begin: _Begin | None = None,
-    ) -> Exception | None:
-        """Checks everything once more, prepares the folder and hands the run to `compute`.
+    def _start(self, run_id: str) -> Exception | None:
+        """Checks everything once more, prepares the folder and hands the run to `compute`. A run
+        whose model is not here waits for the download, in a thread.
         A problem ends the run with its reason, and is returned."""
         row = self.row(run_id)
         spec = load_run_file(row.run_file)
         try:
-            model = self._check_model(row, spec)
-            check_target(spec, self._catalogue.get_model(spec.base_model.id), model.folder)
+            self._check_licence(row, spec)
+            check_target(spec, self._catalogue.get_model(spec.base_model.id), None)
+            # Before a download, so that nobody waits for hours to hear that the budget is empty.
             self._hold_first(row, spec)
-            folder = self.folder(run_id)
-            start = (
-                copy_checkpoint(
-                    self.folder(begin.run_id), folder, begin.stage, begin.parent.checkpoint_step
-                )
-                if begin
-                else None
-            )
-            inputs = prepare_run_folder(
-                folder,
-                spec,
-                self._datasets,
-                code_version=__version__,
-                parent=begin.parent if begin else None,
-                start_checkpoint=start,
-                base_weights_digest=model.weights_digest,
-            )
-            for stage in spec.stages:
-                self._datasets.record_use(
-                    stage.dataset.version_id, user_kind="run", user_id=run_id, user_name=row.name
-                )
-            self._change(
-                run_id,
-                sample=inputs.sample,
-                base_weights_digest=inputs.base_weights_digest,
-            )
-            self._compute.submit(
-                spec.model_dump(mode="json", by_alias=True),
-                row.target_id,
-                run_id=run_id,
-                run_dir=folder.path,
-                model_dir=model.folder,
-                override=override,
-            )
+            try:
+                model = self._files_of(row, spec)
+            except ModelNotOnThisComputerError:
+                self._change(run_id, code=LOADING, reason=LOADING_REASON)
+                self._downloads.begin(run_id, lambda download: self._load(row, spec, download))
+            else:
+                self._hand_over(row, spec, model)
         except Exception as error:
-            problem = problem_of(error)
-            self._end(
-                run_id,
-                RunState.FAILED,
-                code=problem.code if problem else "training.not_started",
-                reason=problem.detail if problem else "The run could not be prepared.",
-                next_step=problem.next_step if problem else "Try again. The app log has details.",
-            )
-            if problem is None:
-                log.exception("run %s could not be started", run_id)
+            self._could_not_start(run_id, error)
             return error
         return None
 
-    def _check_model(self, row: RunRow, spec: RunSpec) -> LocalModel:
-        """The base model may still be used, and its files are those that the run file names."""
+    def _load(self, row: RunRow, spec: RunSpec, download: Download) -> None:
+        """Brings the base model, and starts the run. Works in a thread of its own."""
+        try:
+            try:
+                self._catalogue.fetch(
+                    spec.base_model.id,
+                    project_id=row.project_id,
+                    line_id=row.line_id,
+                    job_id=row.id,
+                    to_train=True,
+                    on_progress=download.report,
+                    is_cancelled=download.stop.is_set,
+                )
+            except Exception:
+                if not download.stop.is_set():
+                    raise
+            if download.stop.is_set():
+                if not self._closing.is_set():
+                    self._end(row.id, RunState.CANCELLED, code="cancelled", reason=None)
+                return  # Without an end, the next engine goes on with it.
+            # Hours have gone by, so everything is asked again.
+            self._check_line(row.project_id, row.line_id)
+            self._check_licence(row, spec)
+            self._hand_over(row, spec, self._files_of(row, spec))
+        except Exception as error:
+            self._could_not_start(row.id, error)
+
+    def _hand_over(self, row: RunRow, spec: RunSpec, model: LocalModel) -> None:
+        """Prepares the folder, and gives the run to `compute`."""
+        check_target(spec, self._catalogue.get_model(spec.base_model.id), model.folder)
+        how = _StartWith.model_validate(row.start_with or {})
+        begin, folder = how.begin, self.folder(row.id)
+        start = (
+            copy_checkpoint(
+                self.folder(begin.run_id), folder, begin.stage, begin.parent.checkpoint_step
+            )
+            if begin
+            else None
+        )
+        inputs = prepare_run_folder(
+            folder,
+            spec,
+            self._datasets,
+            code_version=__version__,
+            parent=begin.parent if begin else None,
+            start_checkpoint=start,
+            base_weights_digest=model.weights_digest,
+        )
+        for stage in spec.stages:
+            self._datasets.record_use(
+                stage.dataset.version_id, user_kind="run", user_id=row.id, user_name=row.name
+            )
+        self._change(
+            row.id,
+            sample=inputs.sample,
+            base_weights_digest=inputs.base_weights_digest,
+            code=None,
+            reason=None,
+        )
+        self._compute.submit(
+            spec.model_dump(mode="json", by_alias=True),
+            row.target_id,
+            run_id=row.id,
+            run_dir=folder.path,
+            model_dir=model.folder,
+            override=how.override,
+        )
+        self._change(row.id, start_with=None)
+
+    def _could_not_start(self, run_id: str, error: Exception) -> None:
+        problem = problem_of(error)
+        if problem is None:
+            log.error("run %s could not be started", run_id, exc_info=error)
+        self._end(
+            run_id,
+            RunState.FAILED,
+            code=problem.code if problem else "training.not_started",
+            reason=problem.detail if problem else "The run could not be prepared.",
+            next_step=problem.next_step if problem else "Try again. The app log has details.",
+        )
+
+    def _start_again(self, row: RunRow) -> None:
+        """The engine ended between the click and the start of the worker, for example during a
+        download. That run goes on from there."""
+        self._started_here.add(row.id)
+        try:
+            self._compute.get_run(row.id)
+        except Exception as error:
+            if problem_of(error) is None:
+                raise
+            self._start(row.id)
+        else:
+            self._change(row.id, start_with=None, code=None, reason=None)
+
+    def loading(self, run_id: str) -> ModelLoading | None:
+        """How far the download of its base model is. None when it waits for none."""
+        return self._downloads.view(run_id)
+
+    def _check_licence(self, row: RunRow, spec: RunSpec) -> None:
         decision = self._catalogue.licence_check(
             spec.base_model.id,
             Purpose.BASE,
@@ -485,7 +560,10 @@ class TrainingService:
                 code=f"catalogue.{decision.code.value}",
                 next_step=decision.next_step,
             )
-        model = self._catalogue.local_files(spec.base_model.id)
+
+    def _files_of(self, row: RunRow, spec: RunSpec) -> LocalModel:
+        """The files on this computer, when they are those that the run file names."""
+        model = self._catalogue.local_files(spec.base_model.id, to_train=True)
         if model.revision != spec.base_model.commit:
             raise TrainingError(
                 f"The files of {row.model_name} on this computer are not of the commit that "
@@ -569,6 +647,7 @@ class TrainingService:
         self._closing.set()
         if self._watcher is not None:
             self._watcher.join()
+        self._downloads.stop_all()
 
     def _watch(self) -> None:
         while not self._closing.wait(LOOK_EVERY_S):
@@ -584,6 +663,9 @@ class TrainingService:
             ids = list(session.scalars(sa.select(RunRow.id).where(RunRow.state.in_(states))))
         for run_id in ids:
             try:
+                row = self.row(run_id)
+                if row.start_with is not None and run_id not in self._started_here:
+                    self._start_again(row)
                 self.refresh(run_id)
                 row = self.row(run_id)
                 if row.state == RunState.RUNNING and row.code != OUT_OF_MONEY:
@@ -651,7 +733,16 @@ class TrainingService:
             return
         state = RunState(now.state.value)
         if state in FINAL:
-            self._end_from(run_id, state, now)
+            try:
+                self._end_from(run_id, state, now)
+            except StorageError as error:
+                # Nothing is lost: the files are in the run folder, and the next look tries again.
+                self._change(
+                    run_id,
+                    reason=f"The run has ended, and its result cannot be stored yet. "
+                    f"{error.detail}",
+                    next_step=error.next_step,
+                )
             return
         changed = state.value != row.state
         if row.code == OUT_OF_MONEY and state in (RunState.RUNNING, RunState.PAUSED):
@@ -729,13 +820,21 @@ class TrainingService:
                 "This run never began, so there is nothing to go on from.",
                 next_step="Start it again from its run file.",
             ) from None
-        self._check_model(row, run.spec)
+        self._check_licence(row, run.spec)
+        self._files_of(row, run.spec)
         for number, stage in enumerate(run.spec.stages):
             check_dataset(stage, number, self._datasets)
         self._hold(row, running=True)
         return self._steer(run_id, "resumed", self._compute.resume, RESUMABLE)
 
     def cancel(self, run_id: str) -> Run:
+        if self._downloads.stop(run_id):
+            row = self.row(run_id)
+            if RunState(row.state) in FINAL:
+                self._security.audit.record(
+                    "training.run_cancelled", "run", run_id, {}, project_id=row.project_id
+                )
+                return to_run(row)
         return self._steer(
             run_id,
             "cancelled",
@@ -758,6 +857,7 @@ class TrainingService:
         now = call(run_id)
         if verb == "resumed":
             # A failed run is open again.
+            artifacts.release(RUN_FILES, run_id)
             self._change(
                 run_id,
                 state=now.state.value if now.state.value not in FINAL else RunState.QUEUED.value,
@@ -827,6 +927,14 @@ class TrainingService:
             row.started_at = started_at or row.started_at
             row.ended_at = ended_at or utc_now()
             row.result_files = files
+            for file in files:
+                artifacts.use(
+                    file["digest"].removeprefix("sha256:"),
+                    RUN_FILES,
+                    run_id,
+                    label=row.name,
+                    file_name=file["name"],
+                )
             self._security.audit.record(
                 "training.run_ended",
                 "run",
@@ -871,7 +979,11 @@ class TrainingService:
         if not any(file.suffix == ".safetensors" for file in files):
             return []
         return [
-            {"name": path.name, "digest": file_digest(path), "size_bytes": path.stat().st_size}
+            {
+                "name": path.name,
+                "digest": f"sha256:{artifacts.put_file(path, 'weights')}",
+                "size_bytes": path.stat().st_size,
+            }
             for path in [*files, folder.run_file]
         ]
 
@@ -909,13 +1021,20 @@ class TrainingService:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _Begin:
+class _Begin(BaseModel):
     """Where a fork begins."""
 
     run_id: str
     stage: int
     parent: Parent
+
+
+class _StartWith(BaseModel):
+    """What the start of a run needs beside its run file. Kept with the run, because the engine
+    can end during a download."""
+
+    override: Override | None = None
+    begin: _Begin | None = None
 
 
 class _EventLog:
