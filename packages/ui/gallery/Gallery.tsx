@@ -10,6 +10,7 @@ import {
 
 import { ChartCorners, ChartKinds } from './Charts';
 import { ComparisonExamples } from './Comparisons';
+import { LayerExamples } from './Layers';
 import { TimelineExample } from './Timeline';
 import { ListScreen } from './examples/ListScreen';
 import { sampleRow, sampleRows, wait, type SampleRow } from './data';
@@ -826,6 +827,12 @@ const SECTIONS: Array<{ id: string; title: string; note: string; Body: () => Rea
     title: 'Precisions, and a student with its teacher',
     note: 'Both compare answers to the same cases, and both refuse other ones.',
     Body: ComparisonExamples,
+  },
+  {
+    id: 'layers',
+    title: 'What an adapter changed',
+    note: 'For experts. The limits of the chart stand below it, and in every export.',
+    Body: LayerExamples,
   },
   {
     id: 'chart-corners',

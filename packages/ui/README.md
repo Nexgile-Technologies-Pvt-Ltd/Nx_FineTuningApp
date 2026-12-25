@@ -85,7 +85,7 @@ const lengthChart = defineChart<Lengths>({
 - **Made-up data:** set `madeUp: true`. The screen and every export then say so.
 - **Evidence pack:** `ChartServicesProvider` with `attach` turns on "Attach to evidence pack".
 
-[`gallery/Charts.tsx`](gallery/Charts.tsx) has a complete example of each kind, and [`gallery/Comparisons.tsx`](gallery/Comparisons.tsx) has the charts for precisions and for a student with its teacher.
+[`gallery/Charts.tsx`](gallery/Charts.tsx) has a complete example of each kind, and [`gallery/Comparisons.tsx`](gallery/Comparisons.tsx) has the charts for precisions and for a student with its teacher. [`gallery/Layers.tsx`](gallery/Layers.tsx) has the charts of what an adapter changed.
 
 `Timeline` shows several measures of one thing below each other on one time axis, with a mark for each thing that changed meanwhile. All panels keep the same edges and the same stretch of time. Describe it with `defineTimeline`. [`gallery/Timeline.tsx`](gallery/Timeline.tsx) has an example. Set `days` on the axis when each mark is a whole day in UTC, and `apart` on a mark that cannot be compared with the one before it, so that no line joins the two.
 

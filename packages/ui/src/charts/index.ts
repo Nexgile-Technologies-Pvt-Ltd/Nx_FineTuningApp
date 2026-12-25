@@ -69,6 +69,21 @@ export {
   whyLeftOut,
 } from './ready/trade-offs';
 export {
+  type AdapterLayers,
+  LAYER_LIMITS,
+  type LayerData,
+  type LayerSize,
+  layerChangesChart,
+  layerRanges,
+  type ModuleSize,
+  type ModuleTotal,
+  modulesOf,
+  moduleChangesChart,
+  mostChanged,
+  type OpenedLayer,
+  type OpenedModule,
+} from './ready/layers';
+export {
   type BuildDifference,
   type BuildScore,
   type BuildSlice,
