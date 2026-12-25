@@ -356,7 +356,12 @@ function OneForm({ totals, onOpen }: { totals: TokenTotals; onOpen: (rowId: stri
 
 const isActive = (count: TokenCount) => count.state === 'queued' || count.state === 'running';
 
-function Totals({ reading, onOpen }: { reading: Reading; onOpen: (rowId: string) => void }) {
+function Totals(props: {
+  reading: Reading;
+  whyNotNow: string | null;
+  onOpen: (rowId: string) => void;
+}) {
+  const { reading, whyNotNow, onOpen } = props;
   const { versionId, modelId, maxLength } = reading;
   const path = { version_id: versionId };
   const count = useRequest(
@@ -388,7 +393,7 @@ function Totals({ reading, onOpen }: { reading: Reading; onOpen: (rowId: string)
       reload();
     });
   const button = (label: string) => (
-    <Button variant="primary" busy={action.busy} onClick={start}>
+    <Button variant="primary" busy={action.busy} blockedReason={whyNotNow} onClick={start}>
       {label}
     </Button>
   );
@@ -454,7 +459,7 @@ const columns: ReadonlyArray<Column<Row>> = [
   { id: 'split', header: 'Used for', cell: (row) => SIDE[row.split] },
 ];
 
-function ForModel({ reading }: { reading: Reading }) {
+function ForModel({ reading, whyNotNow }: { reading: Reading; whyNotNow: string | null }) {
   const [open, setOpen] = useState<string | null>(null);
   const { versionId } = reading;
   const rows = useCursorRows<Row>(
@@ -469,7 +474,7 @@ function ForModel({ reading }: { reading: Reading }) {
   );
   return (
     <>
-      <Totals reading={reading} onOpen={setOpen} />
+      <Totals reading={reading} whyNotNow={whyNotNow} onOpen={setOpen} />
       <DataTable
         label="Rows to look at"
         columns={columns}
@@ -502,6 +507,10 @@ export function TokensTab({ version }: { version: Version }) {
     const timer = setTimeout(() => setMaxLength(wanted), 400);
     return () => clearTimeout(timer);
   }, [isRight, wanted, maxLength]);
+  // Until then a count would use the limit from before.
+  let whyNotNow: string | null = null;
+  if (!isRight) whyNotNow = 'The length limit is not a number that a training takes.';
+  else if (wanted !== maxLength) whyNotNow = 'The page takes over the new length limit.';
   const models = useRequest(
     (signal) =>
       unwrap(
@@ -548,6 +557,7 @@ export function TokensTab({ version }: { version: Version }) {
         <ForModel
           key={`${modelId} ${maxLength}`}
           reading={{ versionId: version.id, modelId, maxLength }}
+          whyNotNow={whyNotNow}
         />
       ) : (
         <EmptyState title="Choose a base model">
