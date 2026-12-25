@@ -6,13 +6,15 @@ import io
 import json
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import httpx
+import sqlalchemy as sa
 from nx_engine.contracts.compute import Machine, ProbeReport
 from nx_engine.contracts.registry import (
     BaseModel,
@@ -21,6 +23,7 @@ from nx_engine.contracts.registry import (
     Version,
     VersionFile,
 )
+from nx_engine.contracts.security import UnderHoldError
 from nx_engine.contracts.serving import Endpoint, Engine
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
@@ -39,6 +42,7 @@ from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.service import SavedProcesses
 from nx_engine.modules.serving.sources import Sources
 from nx_engine.modules.serving.vllm import Vllm
+from sqlalchemy.orm import ORMExecuteState, Session
 
 from .test_conversion import sha
 
@@ -278,3 +282,25 @@ def eventually(check: Callable[[], bool], seconds: float = 10) -> None:
     while not check():
         assert time.monotonic() < until, "it did not happen in time"
         time.sleep(0.01)
+
+
+@contextmanager
+def legal_hold(object_id: str) -> Iterator[None]:
+    """Refuses to delete rows of this version or line, as `security/retention/guard.py` does. A
+    statement that names no version or line could touch them, so it is refused as well."""
+
+    def look(state: ORMExecuteState) -> None:
+        if isinstance(state.statement, sa.Delete):
+            named = {
+                value
+                for name, value in state.statement.compile().params.items()
+                if name.startswith(("version_id", "line_id"))
+            }
+            if not named or object_id in named:
+                raise UnderHoldError("A legal hold protects this, so nobody can delete it.")
+
+    sa.event.listen(Session, "do_orm_execute", look)
+    try:
+        yield
+    finally:
+        sa.event.remove(Session, "do_orm_execute", look)
