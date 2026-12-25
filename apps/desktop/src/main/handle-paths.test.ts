@@ -19,7 +19,9 @@ let folder: string;
 let files: FileHandles;
 
 beforeEach(() => {
-  folder = mkdtempSync(path.join(tmpdir(), 'nx "quoted" ä '));
+  // Windows allows no quotation mark in a name. There, each path has backslashes, which JSON has to escape too.
+  const quoted = process.platform === 'win32' ? "nx 'quoted' ä " : 'nx "quoted" ä ';
+  folder = mkdtempSync(path.join(tmpdir(), quoted));
   files = new FileHandles();
 });
 
