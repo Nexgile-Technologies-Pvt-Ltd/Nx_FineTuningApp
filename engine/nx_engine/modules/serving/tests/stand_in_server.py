@@ -64,6 +64,9 @@ def main() -> int:
             on = [files[one["id"]] for one in body.get("lora", []) if one["scale"]]
             said = " + ".join(words_of(name) for name in on or [options.model]) or "the base"
             with slots:
+                if body.get("ignore_eos"):
+                    self.stream(said, "without end", body["max_tokens"])
+                    return
                 if body.get("stream"):
                     self.stream(said, text, body.get("max_tokens"))
                     return
@@ -98,7 +101,7 @@ def main() -> int:
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            words = said.split() * (1000 if text == "on and on" else 1)
+            words = said.split() * (1000 if text in ("on and on", "without end") else 1)
             # "delay 0.2 0.3": so many seconds before the first word, and before the end.
             first, last = map(float, text.split()[1:]) if text.startswith("delay") else (0, 0)
             time.sleep(first)
@@ -110,6 +113,10 @@ def main() -> int:
             if text.startswith("in small pieces"):
                 bits = [said[at : at + 2] for at in range(0, len(said), 2)]
             pieces = [json.dumps({"choices": [{"delta": {"content": bit}}]}) for bit in bits]
+            if text == "without end":
+                pieces.append(
+                    json.dumps({"choices": [], "usage": {"completion_tokens": len(bits)}})
+                )
             try:
                 for piece in [*pieces, end, "[DONE]"]:
                     if piece == end:

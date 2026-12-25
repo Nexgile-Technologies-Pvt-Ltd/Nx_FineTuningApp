@@ -15,13 +15,14 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from nx_engine.contracts.registry import FileRole, Version
 from nx_engine.contracts.serving import Engine, ModelRef, Purpose, StartFailedError
 from nx_engine.core.db import Database
 from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.registry import sample_new_version
-from nx_engine.modules.serving import vllm
+from nx_engine.modules.serving import health, vllm
 
 from .support import BASE, HERE, World
 from .test_real_server import QUESTION, ask, chances, file, merged, tuned
@@ -98,6 +99,12 @@ def test_the_whole_path(world: World, models: Path) -> None:
     live = world.ready(world.controller.start(ModelRef.version(first.id), Purpose.PRODUCTION))
     base = world.ready(world.controller.start(ModelRef.base(BASE), Purpose.EVALUATION))
     assert ask(world, base)["message"]["content"] != ask(world, live)["message"]["content"]
+
+    speed = health.measure(
+        lambda: httpx.Client(trust_env=False), world.controller.for_own_question(live)
+    )
+    print(f"{speed} tokens per second")
+    assert speed
 
     # An adapter that does not fit is refused, and the server goes on.
     bad = world.controller.start(ModelRef.version(broken(world, models).id), Purpose.TEST_CHAT)

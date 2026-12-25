@@ -43,6 +43,8 @@ class LoadedAdapter:
     path: Path
     size_bytes: int
     rank: int = 0
+    sha256: str | None = None
+    """Of the file that this app made from it, if it made one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +53,10 @@ class LoadedModel:
     size_bytes: int
     reads: Reads | None = None
     """What its server has to make of a short chat."""
+    sha256: str | None = None
+    """Of the file that this app made, if it made one."""
+    made_with: str | None = None
+    """The tool behind that file, with its version."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

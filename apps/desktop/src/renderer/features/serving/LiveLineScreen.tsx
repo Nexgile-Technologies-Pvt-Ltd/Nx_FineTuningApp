@@ -239,9 +239,22 @@ function Now({ line, onChanged }: PartProps) {
                 ),
               },
               { label: 'Since', value: live.since ? formatDateTime(live.since) : 'unknown' },
-              { label: 'Weights', value: live.precision ?? 'unknown' },
+              {
+                label: 'Weights',
+                value: (
+                  <>
+                    {live.precision ?? 'unknown'}.{' '}
+                    <Link to={`/serving/builds/${live.version_id}`}>Look at smaller builds</Link>
+                  </>
+                ),
+              },
             ]}
           />
+          {live.unlike_tests && (
+            <Notice tone="info" title="Something is not as in its tests.">
+              {live.unlike_tests} To be sure, test it again here.
+            </Notice>
+          )}
           {live.state === 'failed' && (
             <Notice
               tone="bad"

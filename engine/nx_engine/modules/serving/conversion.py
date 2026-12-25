@@ -83,6 +83,8 @@ class ModelFile:
     sha256: str
     size_bytes: int
     precision: Precision
+    converter: str
+    """The pack with the tools, and its version."""
     reads: Reads | None = None
 
 
@@ -336,6 +338,7 @@ class Converter:
             sha256=row.sha256,
             size_bytes=row.size_bytes,
             precision=Precision(row.precision),
+            converter=row.converter,
             reads=Reads(text=row.reads["text"], tokens=tuple(row.reads["tokens"]))
             if row.reads
             else None,

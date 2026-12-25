@@ -1,4 +1,5 @@
 import { defineFeature } from '../../app/feature';
+import { BuildsScreen } from './BuildsScreen';
 import { ChatScreen } from './ChatScreen';
 import { GuardrailsScreen } from './GuardrailsScreen';
 import { LiveLineScreen } from './LiveLineScreen';
@@ -18,6 +19,7 @@ export default defineFeature({
     { path: '/serving/live', title: 'Live versions', screen: LiveLinesScreen },
     { path: '/serving/live/:lineId', title: 'Live version', screen: LiveLineScreen },
     { path: '/serving/live/:lineId/guardrails', title: 'Guardrails', screen: GuardrailsScreen },
+    { path: '/serving/builds/:versionId', title: 'Smaller builds', screen: BuildsScreen },
     // `?version=<id>` opens the chat with that version at once.
     { path: '/serving/chat', title: 'Test chat', screen: ChatScreen },
   ],
