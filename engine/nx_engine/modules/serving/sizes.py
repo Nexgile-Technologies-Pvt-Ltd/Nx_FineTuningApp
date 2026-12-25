@@ -51,6 +51,8 @@ class Plan:
     slots: int
     on_gpu: bool
     bytes: int
+    cache_bytes: int
+    """The part of `bytes` for the context of the requests."""
 
 
 def read_shape(config: Mapping[str, object], parameters: int) -> Shape:
@@ -92,8 +94,12 @@ def count_parameters(weights: BinaryIO) -> int:
 def needed(shape: Shape, precision: Precision, context_tokens: int, slots: int) -> int:
     """Weights, the cache with 16-bit numbers, and what the driver and the system keep."""
     weights = shape.parameters * BYTES_PER_WEIGHT[precision]
-    cache = shape.cache_values * 2 * context_tokens * slots
+    cache = cache_bytes(shape, context_tokens, slots)
     return FIXED_BYTES + int((weights + cache) * (1 + SPARE_SHARE))
+
+
+def cache_bytes(shape: Shape, context_tokens: int, slots: int) -> int:
+    return shape.cache_values * 2 * context_tokens * slots
 
 
 def choose(shape: Shape, machine: Machine, gpu: Gpu | None) -> Plan:
@@ -118,6 +124,7 @@ def choose(shape: Shape, machine: Machine, gpu: Gpu | None) -> Plan:
                     slots=SLOTS,
                     on_gpu=on_gpu,
                     bytes=size,
+                    cache_bytes=cache_bytes(shape, tokens, SLOTS),
                 )
     least = needed(shape, Precision.Q4, min(context, CONTEXT_TOKENS // 2), SLOTS)
     raise NotEnoughMemoryError(

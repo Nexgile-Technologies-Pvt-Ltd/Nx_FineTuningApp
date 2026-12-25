@@ -12,12 +12,15 @@ your module before the real one is there:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+
+import psutil
 
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
@@ -451,6 +454,11 @@ class FakeProgram:
         return self.process.poll()
 
     def end(self) -> bool:
+        """With everything that it has started, like the real one."""
+        with contextlib.suppress(psutil.Error):
+            for child in psutil.Process(self.process.pid).children(recursive=True):
+                with contextlib.suppress(psutil.Error):
+                    child.kill()
         self.process.kill()
         self.process.wait(timeout=10)
         return True

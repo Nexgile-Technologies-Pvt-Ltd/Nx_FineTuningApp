@@ -1,6 +1,8 @@
 """Makes a random base model, an adapter for it, and the same model with the adapter merged.
 
-    <pack python> -I make_mini_models.py <folder>
+    <pack python> -I make_mini_models.py <folder> [width]
+
+vLLM on a processor needs a width of 128 or more (attention heads of 32).
 
 Each letter is one token. The models prove that the path works and that both ways of
 serving agree. They say nothing about the quality of any real model."""
@@ -46,13 +48,13 @@ def tokenizer():
     return fast
 
 
-def main(folder: Path) -> None:
+def main(folder: Path, width: int) -> None:
     words = tokenizer()
     torch.manual_seed(0)
     config = LlamaConfig(
         vocab_size=len(words),
-        hidden_size=64,
-        intermediate_size=128,
+        hidden_size=width,
+        intermediate_size=2 * width,
         num_hidden_layers=2,
         num_attention_heads=4,
         num_key_value_heads=2,
@@ -95,4 +97,4 @@ def main(folder: Path) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 64)

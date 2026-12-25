@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
-from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.compute import Compute, PackKind
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import Security
 from nx_engine.contracts.serving import ModelRef, Purpose, Serving
@@ -31,7 +31,8 @@ BASE = "made-up-base"
 @pytest.fixture
 def stand_ins(client: TestClient) -> tuple[FakeCompute, FakeSecurity]:
     """The other modules, also when they are enabled in this version of the app."""
-    compute, security = FakeCompute(), FakeSecurity()
+    packs = {PackKind.MODEL_SERVER: Path("/sample/packs/model_server")}
+    compute, security = FakeCompute(packs=packs), FakeSecurity()
     registry.current().provide(Compute, compute)
     registry.current().provide(Security, security)
     registry.current().provide(Registry, FakeRegistry(samples=False))

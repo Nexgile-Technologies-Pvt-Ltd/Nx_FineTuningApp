@@ -15,10 +15,12 @@ from contextlib import asynccontextmanager
 
 
 class Turns:
-    """Belongs to one event loop."""
+    """Belongs to one event loop. With `mixes`, the server can calculate several adapters
+    together, as vLLM does. The adapters then only take turns with who starts next."""
 
-    def __init__(self, slots: int) -> None:
+    def __init__(self, slots: int, *, mixes: bool = False) -> None:
         self._slots = slots
+        self._mixes = mixes
         self._waiting: OrderedDict[Hashable, deque[asyncio.Future[None]]] = OrderedDict()
         self._on: Hashable = None
         self._running = 0
@@ -64,8 +66,8 @@ class Turns:
         while self._waiting and self._running < self._slots:
             others = any(who != self._on for who in self._waiting)
             mine = self._waiting.get(self._on)
-            if mine is None or (others and self._left <= 0):
-                if self._running:
+            if mine is None or (others and (self._mixes or self._left <= 0)):
+                if self._running and not self._mixes:
                     return  # The next adapter starts when this one has finished.
                 if mine is not None:
                     self._waiting.move_to_end(self._on)

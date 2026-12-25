@@ -1,9 +1,9 @@
 """Starts, watches and ends the model servers. Only this file loads adapters (SRV-3).
 
 All endpoints with the same weights share one server: a base model with several adapters
-(SRV-2). llama.cpp takes adapters only at its start. A new adapter therefore gets a new
-server beside the old one, and when that answers, the door leads everybody there. If the
-new server does not start, the old one was never touched.
+(SRV-2). vLLM takes a new adapter while it runs. llama.cpp takes adapters only at its start.
+There, a new adapter gets a new server beside the old one, and when that answers, the door
+leads everybody there. If the new server does not start, the old one was never touched.
 
 Each group of endpoints has a thread of its own, which does all the slow work.
 """
@@ -18,11 +18,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from nx_engine.contracts.compute import Compute, ComputeError
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu
 from nx_engine.contracts.serving import (
     Endpoint,
     EndpointNotFoundError,
     EndpointState,
+    Engine,
     ModelRef,
     NotEnoughMemoryError,
     Purpose,
@@ -70,6 +71,7 @@ class _Member:
     source: Source
     purpose: Purpose
     entrance: Entrance
+    engine: Engine
     created_at: datetime
     state: EndpointState = EndpointState.STARTING
     step: str | None = "Waiting for its turn"
@@ -91,6 +93,7 @@ class _Member:
 class _Group:
     """The endpoints that share a server."""
 
+    engine: ServerEngine
     plan: sizes.Plan
     members: list[_Member] = field(default_factory=list)
     server: RunningServer | None = None
@@ -110,10 +113,13 @@ class _Group:
         return self.plan.bytes + sum(adapters.values())
 
 
+type ChooseEngine = Callable[[sizes.Plan, Gpu | None], ServerEngine]
+
+
 class Controller:
     def __init__(
         self,
-        engine: ServerEngine,
+        choose_engine: ChooseEngine,
         sources: Sources,
         door: Door,
         compute: Callable[[], Compute],
@@ -122,7 +128,7 @@ class Controller:
         idle: timedelta = IDLE,
         look_every: float = 0.25,
     ) -> None:
-        self._engine = engine
+        self._choose_engine = choose_engine
         self._sources = sources
         self._door = door
         self._compute = compute
@@ -157,18 +163,20 @@ class Controller:
                     if group
                     else sizes.choose(source.shape, report.machine, report.chosen_gpu)
                 )
+                engine = group.engine if group else self._choose_engine(plan, report.chosen_gpu)
                 free = sizes.free(plan, report.machine, report.chosen_gpu)
                 self._check_memory(source, plan, group, free)
                 member = _Member(
                     source=source,
                     purpose=purpose,
                     entrance=Entrance(id=new_id(), model_name=source.name),
+                    engine=engine.engine,
                     created_at=self._clock(),
                 )
                 self._door.open(member.entrance)
                 self._remember(member)
                 if group is None:
-                    group = self._groups[source.weights_digest] = _Group(plan)
+                    group = self._groups[source.weights_digest] = _Group(engine, plan)
                     group.members.append(member)
                     threading.Thread(
                         target=self._look_after,
@@ -273,6 +281,8 @@ class Controller:
         digest = source.adapter.digest if source.adapter else None
         if group and (digest is None or any(m.adapter == digest for m in group.members)):
             return  # It is loaded already, or on its way.
+        if group and group.engine.adds_adapters:
+            return  # That memory is there from the start of the server. See also `_load`.
         loading = sum(g.bytes for g in self._groups.values() if g.server is None and g is not group)
         free = max(0, free - loading)
         size = (group.bytes if group else plan.bytes) + source.adapter_bytes
@@ -314,7 +324,7 @@ class Controller:
             id=member.id,
             model=member.source.ref,
             purpose=member.purpose,
-            engine=self._engine.engine,
+            engine=member.engine,
             state=member.state,
             base_url=self._door.address(member.id),
             model_name=member.entrance.model_name,
@@ -352,13 +362,15 @@ class Controller:
                 server.end()
             if group.server:
                 group.server.end()
+            if group.model:
+                group.engine.let_go(group.model)
             with self._changed:
                 # An endpoint could have come in while the server was ending.
                 late = list(group.members)
                 if self._groups.get(key) is group:
                     del self._groups[key]
                 if late and not self._closing:
-                    self._groups[key] = again = _Group(group.plan, members=late)
+                    self._groups[key] = again = _Group(group.engine, group.plan, members=late)
                     threading.Thread(
                         target=self._look_after, args=(key, again), name="model-server", daemon=True
                     ).start()
@@ -411,19 +423,28 @@ class Controller:
         members = self._prepare(group, members, is_cancelled)
         if not members or group.model is None:
             return
+        if old and self._added(group, old, members):
+            return
         digests = {m.adapter for m in members if m.adapter is not None}
         load = Load(
             model=group.model,
             adapters=tuple(group.adapters[d] for d in sorted(digests)),
             context_tokens=group.plan.context_tokens,
             slots=group.plan.slots,
+            cache_bytes=group.plan.cache_bytes,
             on_gpu=group.plan.on_gpu,
         )
         if old and not self._has_room_beside(group):
+            if any(m.purpose is Purpose.PRODUCTION for m in proven):
+                text = "There is not enough memory for a second model server beside the one "
+                text += "that answers real users. That one keeps running."
+                with self._changed:
+                    self._fail(group, [m for m in members if m in new], NotEnoughMemoryError(text))
+                return
             self._make_room(group, old)
         self._say(members, "Loading the model")
         try:
-            server = self._engine.start(load, is_cancelled)
+            server = group.engine.start(load, is_cancelled)
         except ServingError as error:
             self._could_not_load(group, members, error)
             return
@@ -445,7 +466,7 @@ class Controller:
         self._say(members, "Preparing the model")
         source = members[0].source
         try:
-            group.model = self._engine.prepare_model(
+            group.model = group.engine.prepare_model(
                 source.weights_digest, source.weights, group.plan.precision, is_cancelled
             )
         except ServingError as error:
@@ -457,7 +478,7 @@ class Controller:
             adapter = member.source.adapter
             try:
                 if adapter:
-                    group.adapters[adapter.digest] = self._engine.prepare_adapter(
+                    group.adapters[adapter.digest] = group.engine.prepare_adapter(
                         adapter, source.weights, is_cancelled
                     )
                 good.append(member)
@@ -465,6 +486,19 @@ class Controller:
                 with self._changed:
                     self._fail(group, [member], error)
         return good
+
+    def _added(self, group: _Group, server: RunningServer, members: list[_Member]) -> bool:
+        """True when the server that runs has taken every new adapter, or refused it."""
+        for member in members:
+            if member.adapter is None or member.adapter in server.adapters:
+                continue
+            try:
+                if not server.add(group.adapters[member.adapter]):
+                    return False
+            except ServingError as error:
+                with self._changed:
+                    self._fail(group, [member], error)
+        return True
 
     def _has_room_beside(self, group: _Group) -> bool:
         try:
@@ -476,7 +510,7 @@ class Controller:
 
     def _make_room(self, group: _Group, old: RunningServer) -> None:
         """End the old server first. Requests wait at the door until the new one is there.
-        This never happens to a model that answers real users: `start` has refused it."""
+        This never happens to a model that answers real users."""
         with self._changed:
             for member in group.members:
                 self._door.lead_to(member.entrance, None, None)

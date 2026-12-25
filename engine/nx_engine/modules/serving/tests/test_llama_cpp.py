@@ -17,6 +17,7 @@ LOAD = Load(
     ),
     context_tokens=4096,
     slots=2,
+    cache_bytes=1,
     on_gpu=True,
 )
 

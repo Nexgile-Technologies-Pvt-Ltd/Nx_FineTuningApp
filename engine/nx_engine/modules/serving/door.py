@@ -67,12 +67,14 @@ class Prepare(Protocol):
 class Upstream:
     """A running model server, as the door sees it."""
 
-    def __init__(self, base_url: str, key: str, slots: int, prepare: Prepare) -> None:
+    def __init__(
+        self, base_url: str, key: str, slots: int, prepare: Prepare, *, mixes: bool = False
+    ) -> None:
         self.base_url = base_url
         self.key = key
         self.slots = slots
         self.prepare = prepare
-        self.turns = Turns(slots)
+        self.turns = Turns(slots, mixes=mixes)
 
     @property
     def open_requests(self) -> int:

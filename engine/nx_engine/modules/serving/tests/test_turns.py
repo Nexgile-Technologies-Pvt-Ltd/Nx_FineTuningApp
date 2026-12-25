@@ -107,3 +107,29 @@ def test_a_caller_who_hangs_up_frees_the_place(inside: bool) -> None:
         assert (desk.turns.running, desk.turns.waiting) == (0, 0)
 
     asyncio.run(main())
+
+
+def test_a_server_that_mixes_adapters_starts_them_together() -> None:
+    async def main() -> None:
+        turns = Turns(3, mixes=True)
+        order: list[str] = []
+        gates = [asyncio.Event() for _ in range(7)]
+
+        async def request(number: int, who: str) -> None:
+            async with turns.turn(who):
+                order.append(who)
+                await gates[number].wait()
+
+        asked = enumerate(["a", "a", "b", "a", "a", "a", "c"])
+        tasks = [asyncio.create_task(request(*one)) for one in asked]
+        await settle()
+        assert order == ["a", "a", "b"], "b does not wait until a has finished"
+        for gate in gates[:2]:
+            gate.set()
+            await settle()
+        assert "c" in order[3:], "c does not wait for all of a"
+        for gate in gates:
+            gate.set()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(main())

@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import delete, select
 
 from nx_engine.contracts.catalogue import Catalogue
-from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, GpuVendor, PackKind
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import (
@@ -31,12 +31,14 @@ from nx_engine.contracts.serving import (
 from nx_engine.core import artifacts, db, host, registry
 from nx_engine.core.types import utc_now
 from nx_engine.modules.serving.controller import Controller
-from nx_engine.modules.serving.conversion import Converter, Sessions
+from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.models import ProcessRow
+from nx_engine.modules.serving.sizes import Plan
 from nx_engine.modules.serving.sources import Sources
+from nx_engine.modules.serving.vllm import Vllm
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +61,10 @@ def create() -> ServingService:
     processes = SavedProcesses(database.session, database.read_session, compute)
     converter = Converter(compute, database.session, database.read_session, folder / "models")
     launcher = Launcher(compute, client, processes, folder / "logs", free_port)
+    llama_cpp = LlamaCpp(compute, converter, launcher)
+    vllm = Vllm(compute, client, launcher, folder / "vllm")
     controller = Controller(
-        LlamaCpp(compute, converter, launcher),
+        lambda plan, gpu: vllm if fits_vllm(compute(), plan, gpu) else llama_cpp,
         Sources(
             lambda: registry.get(Catalogue),
             lambda: registry.get(Registry),
@@ -71,7 +75,25 @@ def create() -> ServingService:
         compute,
         utc_now,
     )
-    return ServingService(controller, converter, processes, security)
+
+    def tidy() -> None:
+        converter.clean_up()
+        vllm.clean_up()
+
+    return ServingService(controller, tidy, processes, security)
+
+
+def fits_vllm(compute: Compute, plan: Plan, gpu: Gpu | None) -> bool:
+    """vLLM is used where its pack is installed and the whole model fits into the GPU."""
+    if gpu is None or gpu.vendor is not GpuVendor.NVIDIA or not plan.on_gpu:
+        return False
+    if plan.precision is not Precision.FULL:
+        return False
+    try:
+        compute.require_pack(PackKind.GPU_SERVER)
+    except ComputeError:
+        return False
+    return True
 
 
 def start() -> None:
@@ -122,24 +144,25 @@ class ServingService:
     def __init__(
         self,
         controller: Controller,
-        converter: Converter,
+        clean_up: Callable[[], None],
         processes: SavedProcesses,
         security: Callable[[], Security],
     ) -> None:
         self._controller = controller
-        self._converter = converter
+        self._clean_up = clean_up
         self._processes = processes
         self._security = security
 
     def open(self) -> None:
         keys = self._processes.from_before()  # Read now, before a new one is added.
 
+        self._clean_up()
+
         def tidy() -> None:
             try:
                 self._processes.end_forgotten(keys)
-                self._converter.clean_up()
             except Exception:
-                log.exception("What was left from before could not be removed.")
+                log.exception("A model server from before could not be ended.")
 
         threading.Thread(target=tidy, name="serving-clean-up", daemon=True).start()
 

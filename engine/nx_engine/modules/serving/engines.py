@@ -38,6 +38,7 @@ class LoadedAdapter:
     """Of the weights that the registry has checked. The door chooses it by this."""
     path: Path
     size_bytes: int
+    rank: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,8 @@ class Load:
     """For each request."""
     slots: int
     """Requests that are answered at the same time."""
+    cache_bytes: int
+    """For the context of all these requests together."""
     on_gpu: bool
 
 
@@ -89,9 +92,19 @@ class RunningServer:
         self.adapters = adapters
         self.why = why
         """Why it ended, from its exit code and its log."""
+        self.load_adapter: Callable[[LoadedAdapter], bool] | None = None
+        """See `add`. An engine sets this when its server can do it."""
         self._program = program
         self._client = client
         self._forget = forget
+
+    def add(self, adapter: LoadedAdapter) -> bool:
+        """Load one more adapter while the server runs. False when that needs a new server.
+        Raises ServingError when the adapter does not fit its model."""
+        if self.load_adapter is None or not self.load_adapter(adapter):
+            return False
+        self.adapters |= {adapter.digest}
+        return True
 
     def is_running(self) -> bool:
         return self._program.is_running()
@@ -115,6 +128,8 @@ class ServerEngine(Protocol):
     """The one interface to llama.cpp and vLLM. Each method takes as long as it needs."""
 
     engine: Engine
+    adds_adapters: bool
+    """Its server takes a new adapter while it runs, into memory that it has already."""
 
     def prepare_model(
         self, digest: str, weights: Weights, precision: Precision, is_cancelled: IsCancelled
@@ -123,6 +138,10 @@ class ServerEngine(Protocol):
     def prepare_adapter(
         self, source: AdapterSource, base: Weights, is_cancelled: IsCancelled
     ) -> LoadedAdapter: ...
+
+    def let_go(self, model: LoadedModel) -> None:
+        """No server uses this model any more."""
+        ...
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:
         """Return when it answers. Raises CancelledError, or StartFailedError with a reason."""

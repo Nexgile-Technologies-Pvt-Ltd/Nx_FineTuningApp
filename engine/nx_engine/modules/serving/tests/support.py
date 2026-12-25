@@ -21,7 +21,7 @@ from nx_engine.contracts.registry import (
     Version,
     VersionFile,
 )
-from nx_engine.contracts.serving import Endpoint
+from nx_engine.contracts.serving import Endpoint, Engine
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
@@ -30,10 +30,11 @@ from nx_engine.fakes.registry import FakeRegistry, sample_new_version
 from nx_engine.modules.serving.controller import Controller
 from nx_engine.modules.serving.conversion import Converter
 from nx_engine.modules.serving.door import Door
-from nx_engine.modules.serving.engines import Launcher
+from nx_engine.modules.serving.engines import Launcher, ServerEngine
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.service import SavedProcesses
 from nx_engine.modules.serving.sources import Sources
+from nx_engine.modules.serving.vllm import Vllm
 
 from .test_conversion import sha
 
@@ -63,13 +64,15 @@ class World:
         *,
         idle: float = 1800,
         compute: FakeCompute | None = None,
+        engine: Engine = Engine.LLAMA_CPP,
     ) -> None:
         self.database = database
         self.folder = folder / "Modelle ä"
         tools = [sys.executable, str(HERE / "stand_in_tools.py")]
+        stand_in = [sys.executable, str(HERE / "stand_in_vllm.py")]
         self.compute = compute or FakeCompute(
             commands={
-                "python": tools,
+                "python": stand_in if engine is Engine.VLLM else tools,
                 "llama-quantize": tools,
                 "llama-server": [sys.executable, str(HERE / "stand_in_server.py")],
             }
@@ -96,8 +99,17 @@ class World:
             lambda: self.free_port(),
             look_every=0.02,
         )
+        engines: dict[Engine, ServerEngine] = {
+            Engine.LLAMA_CPP: LlamaCpp(lambda: self.compute, converter, launcher),
+            Engine.VLLM: Vllm(
+                lambda: self.compute,
+                lambda: httpx.Client(trust_env=False),
+                launcher,
+                self.folder / "vllm",
+            ),
+        }
         self.controller = Controller(
-            LlamaCpp(lambda: self.compute, converter, launcher),
+            lambda plan, gpu: engines[engine],
             Sources(
                 lambda: self.catalogue,
                 lambda: self.registry,
@@ -111,6 +123,7 @@ class World:
             look_every=0.02,
         )
         self.http = httpx.Client(trust_env=False, timeout=20)
+        self.patience = timedelta(seconds=20)
         self.add_base("the base")
 
     # --- what is there ---
@@ -172,7 +185,7 @@ class World:
     # --- what it does ---
 
     def ready(self, endpoint: Endpoint) -> Endpoint:
-        return self.controller.wait_until_ready(endpoint.id, timedelta(seconds=20))
+        return self.controller.wait_until_ready(endpoint.id, self.patience)
 
     def ask(self, endpoint: Endpoint, text: str = "Hello") -> httpx.Response:
         now = self.controller.get(endpoint.id)

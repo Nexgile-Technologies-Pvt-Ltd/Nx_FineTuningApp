@@ -48,6 +48,7 @@ class LlamaCpp:
     """Runs on Windows, macOS and Linux, on a GPU or on the processor."""
 
     engine = Engine.LLAMA_CPP
+    adds_adapters = False
 
     def __init__(self, compute: Callable[[], Compute], converter: Converter, launcher: Launcher):
         self._compute = compute
@@ -69,6 +70,9 @@ class LlamaCpp:
         with base() as model:
             made = self._converter.adapter(source, model, is_cancelled=is_cancelled)
         return LoadedAdapter(source.digest, made.path, made.size_bytes)
+
+    def let_go(self, model: LoadedModel) -> None:
+        """Nothing to do. Making a GGUF file takes minutes, so it stays for the next time."""
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:
         device = self._device() if load.on_gpu else "none"

@@ -159,16 +159,7 @@ class Converter:
             # Only the settings of the base are read here. Its weights are checked on their own.
             check_source(base, is_cancelled, also_weights=False)
             folder = work / "adapter"
-            folder.mkdir()
-            digest = hashlib.sha256()
-            weights = folder / "adapter_model.safetensors"
-            with source.open_weights() as stream, weights.open("wb") as target:
-                while block := stream.read(1 << 20):
-                    digest.update(block)
-                    target.write(block)
-            if digest.hexdigest() != source.digest:
-                raise NotTrustedError("The file of this adapter was changed after its training.")
-            (folder / "adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
+            write_adapter(source, config, folder)
             self._run(
                 pack,
                 "python",
@@ -226,7 +217,7 @@ class Converter:
                 target = self._place(key)
                 _patiently(lambda: result.replace(target))
             except OSError as error:
-                raise _disk_error(error) from None
+                raise disk_error(error) from None
             finally:
                 shutil.rmtree(work, ignore_errors=True)
             state = target.stat()
@@ -362,32 +353,53 @@ def check_source(
             )
 
 
-def settings_for_llama_cpp(config: Mapping[str, object]) -> dict[str, object]:
-    """The settings of an adapter as llama.cpp reads them. What it would silently ignore is
-    refused, because the model would then answer differently from the one that was tested."""
+def write_adapter(source: AdapterSource, config: Mapping[str, object], folder: Path) -> int:
+    """Put the checked files of an adapter side by side. Returns the size of its weights."""
+    folder.mkdir()
+    digest = hashlib.sha256()
+    weights = folder / "adapter_model.safetensors"
+    with source.open_weights() as stream, weights.open("wb") as target:
+        while block := stream.read(1 << 20):
+            digest.update(block)
+            target.write(block)
+    if digest.hexdigest() != source.digest:
+        raise NotTrustedError("The file of this adapter was changed after its training.")
+    (folder / "adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
+    return weights.stat().st_size
 
-    def refuse(what: str) -> NotSupportedError:
-        return NotSupportedError(
-            f"The model server cannot load this adapter, because it {what}.",
-            next_step="Merge the adapter into its base model, and serve the merged weights.",
-        )
 
+def _refused(what: str) -> NotSupportedError:
+    return NotSupportedError(
+        f"The model server cannot load this adapter, because it {what}.",
+        next_step="Merge the adapter into its base model, and serve the merged weights.",
+    )
+
+
+def rank_and_alpha(config: Mapping[str, object]) -> tuple[int, float]:
+    """The size and strength of an adapter. Refuses what neither llama.cpp nor vLLM can load."""
     if config.get("peft_type") != "LORA":
-        raise refuse("is not a LoRA adapter")
+        raise _refused("is not a LoRA adapter")
     if config.get("use_dora"):
-        raise refuse("uses DoRA")
+        raise _refused("uses DoRA")
     if config.get("modules_to_save"):
-        raise refuse("replaces whole layers of the model")
-    if config.get("rank_pattern") or config.get("alpha_pattern"):
-        raise refuse("uses another rank for some layers")
+        raise _refused("replaces whole layers of the model")
     if config.get("bias") not in (None, "none"):
-        raise refuse("also changes the bias values")
+        raise _refused("also changes the bias values")
     rank, alpha = config.get("r"), config.get("lora_alpha")
     if not isinstance(rank, int) or not isinstance(alpha, int | float) or rank < 1:
         raise NotSupportedError(
             "The settings of this adapter are not complete.",
             next_step="Train the version again.",
         )
+    return rank, alpha
+
+
+def settings_for_llama_cpp(config: Mapping[str, object]) -> dict[str, object]:
+    """The settings of an adapter as llama.cpp reads them. What it would silently ignore is
+    refused, because the model would then answer differently from the one that was tested."""
+    rank, alpha = rank_and_alpha(config)
+    if config.get("rank_pattern") or config.get("alpha_pattern"):
+        raise _refused("uses another rank for some layers")
     if config.get("use_rslora"):
         # PEFT scales by alpha ÷ √rank here, and llama.cpp always by alpha ÷ rank.
         alpha = alpha * math.sqrt(rank)
@@ -502,7 +514,7 @@ def _full_disk() -> ServingError:
     )
 
 
-def _disk_error(error: OSError) -> ServingError:
+def disk_error(error: OSError) -> ServingError:
     if error.errno == 28 or getattr(error, "winerror", None) in (39, 112):
         return _full_disk()
     return ServingError(
