@@ -15,6 +15,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from nx_gateway.listener import open_socket
 from nx_gateway.runtime import SettingsFile
 
 from .conftest import KEY, SERVICE_KEY, digest, free_port, request, target
@@ -196,6 +197,12 @@ def test_the_control_door_needs_the_token(start: Callable[[], Process]) -> None:
             headers = {b"authorization": given.encode("latin-1")}
             assert gateway.control.request(method, path, headers=headers).status_code == 401
     assert gateway.process.poll() is None
+
+
+def test_small_answers_are_not_held_back() -> None:
+    """The load test found this: every whole answer came 44 ms late."""
+    with open_socket("127.0.0.1", 0) as sock:
+        assert sock.proto == socket.IPPROTO_TCP
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Finds the network address the Linux way")

@@ -74,7 +74,9 @@ def open_socket(host: str, port: int) -> socket.socket:
     """
     if port != 0 and _answers(port):
         raise PortTakenError(f"port {port} is taken")
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # asyncio only turns off the delay for small packets (TCP_NODELAY) when the socket
+    # names its protocol. Without that, each answer can come 40 ms late.
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
         if sys.platform == "win32":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
