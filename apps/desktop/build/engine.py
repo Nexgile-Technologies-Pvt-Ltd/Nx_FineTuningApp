@@ -30,7 +30,7 @@ PYTHON = "3.12.13"
 """The exact version, so that the same commit always gives the same folder."""
 
 PACKAGES = ("nx-engine", "nx-gateway")
-"""Our own packages. The training workers come with the training pack instead (DSK-6)."""
+"""Our own packages. PyTorch and the rest of a training environment come with a pack (DSK-6)."""
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,10 @@ TARGETS = {
     # RHEL 9 has glibc 2.34. Newer systems run the same files.
     "linux-x64": Target("linux-x86_64-gnu", "x86_64-manylinux_2_34", "lib/python3.12"),
 }
+
+WORKERS = {"trainer": "nx_trainer", "mlx": "nx_mlx"}
+"""Our training code. It runs in the Python of a training pack, but has to be of the same version as
+the engine, so the engine carries it and copies it into each run (docs/decisions of #134)."""
 
 UNUSED = (
     "BUILD",
@@ -98,6 +102,7 @@ UNUSED_LIBRARY = (
 
 UNUSED_PACKAGES = (
     "bin",
+    "**/.gitkeep",  # electron-builder leaves files with such names out
     "numpy/**/tests",
     "pyarrow/tests",
     "pyarrow/include",
@@ -143,6 +148,7 @@ def build(target: Target, name: str, out: Path) -> None:
         shutil.rmtree(packages, ignore_errors=True)
         install_packages(target, work, packages)
         remove(packages, UNUSED_PACKAGES)
+        copy_workers(packages / "nx_engine" / "workers")
         compile_all(work, python / target.library)
         write_records(name, new)
         if out.exists():
@@ -185,6 +191,15 @@ def install_packages(target: Target, work: Path, to: Path) -> None:
         uv("build", "--quiet", "--wheel", "--package", name, "--out-dir", str(wheels))
     ours = [str(wheel) for wheel in sorted(wheels.glob("*.whl"))]
     uv("pip", "install", "--quiet", *into, "--link-mode", "copy", "--no-deps", *ours)
+
+
+def copy_workers(to: Path) -> None:
+    for worker, package in WORKERS.items():
+        shutil.copytree(
+            ROOT / "workers" / worker / package,
+            to / worker / package,
+            ignore=shutil.ignore_patterns("__pycache__", ".*"),
+        )
 
 
 def remove(folder: Path, patterns: Iterable[str]) -> None:

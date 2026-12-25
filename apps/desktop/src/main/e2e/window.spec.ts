@@ -295,8 +295,7 @@ test('a screen saves bytes that it made, and gives the engine the path of a fold
     const save = await window.nx.files.chooseSave({ suggestedName: 'x.png' });
     await window.nx.files.write!(save!.id, new Uint8Array([1, 2, 3]));
     const [folder] = await window.nx.files.choose({ kind: 'folder' });
-    const refused = await window.nx.files
-      .write!(folder!.id, new Uint8Array(1))
+    const refused = await window.nx.files.write!(folder!.id, new Uint8Array(1))
       .then(() => 'saved')
       .catch((error: Error) => error.message);
     const echo = await window.nx.api.request({

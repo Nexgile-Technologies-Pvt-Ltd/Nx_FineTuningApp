@@ -15,6 +15,8 @@ const CRASH_WINDOW = 60_000;
 export interface MainWindowOptions {
   preload: string;
   stateFile: string;
+  /** Added to every title, for a build that must not be taken for a release. */
+  titleSuffix: string;
   engineReady(): boolean;
   onCreated(window: BrowserWindow): void;
   onCrash(reason: string): void;
@@ -47,7 +49,7 @@ export class MainWindow {
       ...placeWindow(saved?.bounds ?? null, workAreas()),
       minWidth: MIN_SIZE.width,
       minHeight: MIN_SIZE.height,
-      title: APP_NAME,
+      title: APP_NAME + this.options.titleSuffix,
       show: false,
       backgroundColor: backgroundColor(),
       webPreferences: {
@@ -68,6 +70,10 @@ export class MainWindow {
       },
     });
     this.window = window;
+    window.on('page-title-updated', (event, title) => {
+      event.preventDefault();
+      window.setTitle(title + this.options.titleSuffix);
+    });
     if (saved?.maximized) window.maximize();
     this.options.onCreated(window);
     window.once('ready-to-show', () => window.show());

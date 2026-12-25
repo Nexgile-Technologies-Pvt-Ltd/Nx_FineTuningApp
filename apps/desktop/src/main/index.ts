@@ -1,5 +1,5 @@
 /** The main process: one window, one engine, and the bridge between them. */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +29,7 @@ import { lockContents, lockSession } from './session-lock';
 import { SettingsFile } from './settings';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const QUIT = '--quit';
 
 const dataFolder =
   dataFolderFromArguments(process.argv) ??
@@ -38,9 +39,12 @@ app.setName(APP_NAME);
 app.setPath('userData', path.join(dataFolder, 'desktop'));
 app.setAppUserModelId('com.nexgile.nxfinetuning');
 
+// The AppImage starts the app with this switch when the system forbids a sandbox.
+// Read here, because `enableSandbox` takes the switch away.
+const withoutSandbox = app.commandLine.hasSwitch('no-sandbox');
 // Every page gets the sandbox, also one that is opened by mistake. Chromium has none when
 // it runs as root, as in many containers, so a development build may start without it.
-if (app.isPackaged || !app.commandLine.hasSwitch('no-sandbox')) app.enableSandbox();
+if (app.isPackaged || !withoutSandbox) app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
@@ -48,8 +52,10 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// A second start only brings the first window to the front.
-if (app.requestSingleInstanceLock()) void main();
+// A second start only brings the first window to the front. With `--quit`, which the
+// installer uses, it asks the first one to stop.
+const onlyQuit = process.argv.includes(QUIT);
+if (app.requestSingleInstanceLock() && !onlyQuit) void main();
 else app.quit();
 
 async function main(): Promise<void> {
@@ -61,11 +67,13 @@ async function main(): Promise<void> {
   );
 
   await app.whenReady();
+  if (app.isPackaged && withoutSandbox) return refuseWithoutSandbox(note);
   note(`Started version ${app.getVersion()} on ${process.platform} ${process.arch}.`);
 
   const settings = new SettingsFile(path.join(app.getPath('userData'), 'settings.json'));
   nativeTheme.themeSource = settings.get('theme');
   let capabilities: Capabilities = { notifications: false, tray: false };
+  const testBuild = isTestBuild();
 
   // The window: its files, its locks and its bridge.
   const developmentServer = developmentAddress();
@@ -144,6 +152,7 @@ async function main(): Promise<void> {
   const mainWindow = new MainWindow({
     preload: preloadPath(here),
     stateFile: path.join(app.getPath('userData'), 'window.json'),
+    titleSuffix: testBuild ? ' (unsigned test build)' : '',
     engineReady: () => engine.state().status === 'ready',
     onCreated: (window) => bridge.trust(window.webContents),
     onCrash: (reason) => note(`A screen crashed (${reason}) and was loaded again.`),
@@ -197,6 +206,7 @@ async function main(): Promise<void> {
       platform: process.platform as AppInfo['platform'],
       arch: process.arch,
       packaged: app.isPackaged,
+      testBuild,
       theme: settings.get('theme'),
       capabilities,
     }),
@@ -211,7 +221,10 @@ async function main(): Promise<void> {
     if (state.status === 'failed') mainWindow.reload();
   });
 
-  app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion() });
+  app.setAboutPanelOptions({
+    applicationName: APP_NAME,
+    applicationVersion: app.getVersion() + (testBuild ? ' (unsigned test build)' : ''),
+  });
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
       buildMenu(process.platform, APP_NAME, !app.isPackaged, {
@@ -222,7 +235,10 @@ async function main(): Promise<void> {
     ),
   );
 
-  app.on('second-instance', () => mainWindow.show());
+  app.on('second-instance', (_event, args) => {
+    if (args.includes(QUIT)) app.quit();
+    else mainWindow.show();
+  });
   app.on('activate', () => mainWindow.show());
   app.on('window-all-closed', () => app.quit());
 
@@ -240,6 +256,28 @@ async function main(): Promise<void> {
   if (!attached) supervisor.start();
   mainWindow.show();
   capabilities = await detectCapabilities();
+}
+
+/**
+ * The window shows text from documents that anybody may have written. Without Chromium's
+ * sandbox a mistake in the browser would give such a document the rights of the user.
+ */
+function refuseWithoutSandbox(note: (text: string) => void): void {
+  note('Not started, because the system does not allow a sandbox.');
+  dialog.showErrorBox(
+    `${APP_NAME} cannot protect you on this computer`,
+    'The system does not let the app lock its window away from your files, so it does not start.\n\n' +
+      'Install the DEB or RPM package of the app, which sets this up. ' +
+      'Or ask IT to allow user namespaces for this app.',
+  );
+  app.exit(1);
+}
+
+/** `build/electron-builder.mjs` writes this into the packed `package.json`. */
+function isTestBuild(): boolean {
+  if (!app.isPackaged) return false;
+  const file = path.join(app.getAppPath(), 'package.json');
+  return (JSON.parse(readFileSync(file, 'utf8')) as { testBuild?: boolean }).testBuild !== false;
 }
 
 /** Set by the development server. A packaged app never looks at it. */
