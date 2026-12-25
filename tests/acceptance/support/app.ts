@@ -76,10 +76,10 @@ export const test = base.extend<Acceptance, Shared>({
       if (!WINDOW) return use(null);
       // Chromium refuses to run its sandbox as root, which is what many containers use.
       const sandbox = process.getuid?.() !== 0;
-      // A profile of its own, so that the app does not remember the window of an earlier run.
-      const profile = await mkdtemp(path.join(tmpdir(), 'nx-profile-'));
+      // Settings of its own, so that the app does not remember the window of an earlier run.
+      const settings = await mkdtemp(path.join(tmpdir(), 'nx-window-'));
       const app = await _electron.launch({
-        args: [...(sandbox ? [] : ['--no-sandbox']), `--user-data-dir=${profile}`, APP],
+        args: [...(sandbox ? [] : ['--no-sandbox']), APP, `--data-dir=${settings}`],
         chromiumSandbox: sandbox,
       });
       await use(await app.firstWindow());
@@ -87,7 +87,7 @@ export const test = base.extend<Acceptance, Shared>({
       const ended = app.waitForEvent('close');
       app.process().kill('SIGKILL');
       await ended;
-      await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+      await rm(settings, { recursive: true, force: true, maxRetries: 5 });
     },
     { scope: 'worker' },
   ],

@@ -419,11 +419,15 @@ test('a document changes, and only its pairs are marked', async ({ screens, goTo
   // The new version goes the same way again, and only this document.
   const { asked } = await company.report();
   await goTo(`/curation?tab=privacy&project=${projectId}`);
-  await screens.getByRole('button', { name: 'Check new documents' }).click();
-  await expect(fact(screens, 'Documents checked')).toHaveText(String(readable().length), LONG);
+  await finishes(engine, '/api/v1/curation/privacy/summary', () =>
+    screens.getByRole('button', { name: 'Check new documents' }).click(),
+  );
+  await expect(fact(screens, 'Documents checked')).toHaveText(String(readable().length));
   await goTo(`/curation?tab=categories&project=${projectId}`);
-  await screens.getByRole('button', { name: 'Sort all documents' }).click();
-  await expect(fact(screens, 'With a category')).toHaveText(String(readable().length), LONG);
+  await finishes(engine, '/api/v1/curation/categories', () =>
+    screens.getByRole('button', { name: 'Sort all documents' }).click(),
+  );
+  await expect(fact(screens, 'With a category')).toHaveText(String(readable().length));
   await goTo(`/curation?tab=chunks&project=${projectId}`);
   await expect(fact(screens, 'Documents')).toHaveText(String(inUse().length - 1));
   await screens.getByRole('button', { name: 'Bring up to date' }).click();
@@ -467,6 +471,27 @@ const questionsIn = (file: CompanyFile) =>
     const found = /^The (.+?) is (?:now )?.+\.$/.exec(text);
     return found ? [{ text, page, question: `What is the ${found[1]}?` }] : [];
   });
+
+/**
+ * Does something that starts slow work, and waits until that work has ended. The numbers on the
+ * screen do not say it: they can be the same before and after.
+ */
+async function finishes(
+  engine: EngineClient,
+  path: '/api/v1/curation/privacy/summary' | '/api/v1/curation/categories',
+  start: () => Promise<void>,
+) {
+  const newest = async () =>
+    (await unwrap(engine.GET(path, { params: { query: { project_id: projectId } } }))).run;
+  const before = (await newest())?.id;
+  await start();
+  await expect
+    .poll(async () => {
+      const run = await newest();
+      return run && run.id !== before ? run.state : 'not started';
+    }, LONG)
+    .toBe('succeeded');
+}
 
 async function theSource(engine: EngineClient) {
   const { items } = await unwrap(
