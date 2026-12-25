@@ -769,7 +769,7 @@ def use_answers_so_far(run_id: Id) -> DistilRunView:
 # --- the report --------------------------------------------------------------------------
 
 
-@router.get("/runs/{run_id}/report")
+@router.get("/runs/{run_id}/report", openapi_extra={"x-right": "look"})
 def get_distil_report(run_id: Id) -> DistilReportView:
     """Compare the student with the teacher, the untuned student and an ordinary fine-tune, on
     the same test. Also return what the teacher itself cost."""
@@ -783,7 +783,8 @@ def get_distil_report(run_id: Id) -> DistilReportView:
 
 
 @router.post(
-    "/runs/{run_id}/without-ordinary", openapi_extra={"x-audit": ["distill.ordinary_left_out"]}
+    "/runs/{run_id}/without-ordinary",
+    openapi_extra={"x-audit": ["distill.ordinary_left_out"], "x-right": "build"},
 )
 def do_without_ordinary_run(run_id: Id) -> DistilRunView:
     """Do not wait for the ordinary fine-tune. The report compares the other three."""
