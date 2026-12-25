@@ -22,6 +22,7 @@ BUILD = Path(__file__).resolve().parent
 INSTALLERS = BUILD.parent / "dist" / "installers"
 PORT = "9222"
 NAME = "Nx FineTuningApp"
+ENCRYPTION = "from nx_engine.modules.security.encryption import database; database.check_library()"
 
 
 class Windows:
@@ -29,6 +30,7 @@ class Windows:
     data = Path(os.environ.get("LOCALAPPDATA", "")) / NAME
     folder = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nx-finetuningapp"
     program = folder / f"{NAME}.exe"
+    python = folder / "resources" / "engine" / "python" / "python.exe"
 
     def install(self) -> None:
         run(str(self.installer), "/S")
@@ -61,6 +63,7 @@ class Mac:
     data = Path.home() / "Library" / "Application Support" / NAME
     folder = Path.home() / "Applications" / f"{NAME}.app"
     program = folder / "Contents" / "MacOS" / NAME
+    python = folder / "Contents" / "Resources" / "engine" / "python" / "bin" / "python3.12"
 
     def install(self) -> None:
         # What a person does who opens the DMG and moves the app into their own folder.
@@ -106,6 +109,7 @@ def main() -> None:
     computer.install()
     if options.signed:
         computer.check_signature()
+    run(str(computer.python), "-I", "-c", ENCRYPTION)
     use(computer, options.picture)
     say("Installing it again while it runs ...")
     computer.install()

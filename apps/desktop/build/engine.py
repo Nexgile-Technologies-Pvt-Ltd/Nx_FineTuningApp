@@ -101,6 +101,7 @@ UNUSED_LIBRARY = (
     "config-3.12-*",
     "lib-dynload/_tkinter*",
     "lib-dynload/_test*",
+    "lib-dynload/_dbm*",  # Berkeley DB, under a licence that we do not ship
     "EXTERNALLY-MANAGED",
 )
 """The same, inside the standard library."""
@@ -154,6 +155,7 @@ def build(target: Target, name: str, out: Path) -> None:
         install_packages(target, work, packages)
         remove(packages, UNUSED_PACKAGES)
         copy_workers(packages / "nx_engine" / "workers")
+        write_licences(packages)
         compile_all(work, python / target.library)
         write_records(name, new)
         if out.exists():
@@ -210,6 +212,12 @@ def copy_workers(to: Path) -> None:
             to / worker / package,
             ignore=shutil.ignore_patterns("__pycache__", ".*"),
         )
+
+
+def write_licences(packages: Path) -> None:
+    """The texts that the screen "About" shows, for exactly the packages in this folder."""
+    say("Collecting the licences ...")
+    run(sys.executable, "-m", "nx_engine.modules.security.supply", "licences", str(packages))
 
 
 def remove(folder: Path, patterns: Iterable[str]) -> None:
