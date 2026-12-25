@@ -146,7 +146,14 @@ id = "DAT-5"
 says = "Each kind of data has a time limit. Deletion is proven, and a legal hold stops it."
 soc2 = ["CC6.5", "C1.2"]
 iso = ["A.5.33", "A.8.10"]
-missing = "Not built yet."
+tests = [
+    "engine/nx_engine/modules/security/tests/test_retention.py",
+    "engine/nx_engine/modules/security/tests/test_holds_everywhere.py",
+    "engine/nx_engine/modules/security/tests/test_deleted_for_real.py",
+]
+files = ["docs/decisions/E20.13.md"]
+limits = "Backups keep deleted data until they are replaced. The certificate says until when. Somebody who can change the database file directly is not stopped by a legal hold."
+missing = "Time limits for the passages in Curation, model weights, checkpoints, router logs and traces. Their modules have to say what they keep and how it is deleted."
 issue = 197
 
 [[control]]

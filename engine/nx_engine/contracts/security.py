@@ -22,7 +22,7 @@ This file needs nothing outside the standard library. Times are UTC.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -939,6 +939,116 @@ class Identity(Protocol):
 
 
 # --------------------------------------------------------------------------- #
+# Time limits, legal holds and deletion
+# --------------------------------------------------------------------------- #
+
+
+class DataKind(StrEnum):
+    """The kinds of data that can have a time limit of their own (ADM-10)."""
+
+    DOCUMENT = "document"
+    """The original of a document, with its text, its pictures and its passages."""
+    DATASET = "dataset"
+    """One version of a dataset."""
+    CHECKPOINT = "checkpoint"
+    """What a training run keeps to go on from. Not the finished model."""
+    WEIGHTS = "weights"
+    """The files of one model version."""
+    LOG = "log"
+    """Entries about what happened, without the text of a prompt or a document."""
+    TRACE = "trace"
+    """Prompts and answers from daily use."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StoredItem:
+    """Something that a module stores, and that a time limit can end."""
+
+    kind: DataKind
+    id: str
+    """The ID that the activity log uses for it, too."""
+    name: str
+    """What a person knows it by. It stays in the certificate, so never quote the content."""
+    project_id: str | None
+    since: datetime
+    """When its time began to run. Say in the docs of your module what that is."""
+    digest: str | None = None
+    """SHA-256 of the content, so that whoever has a copy can prove what was deleted."""
+
+
+class UnderHoldError(SecurityError):
+    """Somebody tried to delete what a legal hold protects."""
+
+    code = "security.under_hold_so_not_allowed"
+    next_step = "Ask an admin. The holds are under Security, Time limits."
+
+
+class StillInUseError(SecurityError):
+    """A keeper raises this when something still needs an item, such as a live model. The app then
+    shows it to a person, who decides."""
+
+    code = "security.item_still_in_use"
+    next_step = "Decide under Security, Time limits."
+
+
+@runtime_checkable
+class Keeper(Protocol):
+    """Registered by a module that stores data, so that a time limit can end it.
+
+    `security` knows the rules and the holds, and writes the certificate. The keeper knows its data."""
+
+    @property
+    def module(self) -> str: ...
+
+    @property
+    def kinds(self) -> Sequence[DataKind]: ...
+
+    def older_than(
+        self, kind: DataKind, moment: datetime, *, project_id: str | None
+    ) -> Iterable[StoredItem]:
+        """The items of this project whose `since` is before the moment. None as the project means
+        what belongs to no project. Leave out what is deleted already, and what still changes, such
+        as a run that has not ended.
+
+        Give them one by one, read in pages: the app deletes each one before it asks for the next,
+        and stops early when it only shows what comes."""
+        ...
+
+    def delete(self, item: StoredItem, *, although_in_use: bool = False) -> None:
+        """Delete it for good: rows, files, and what an index has of it. The app may have stopped in
+        the middle, so a second call goes on, and nothing left to delete is not an error.
+
+        Raises StillInUseError when something needs it, before anything is deleted. With
+        `although_in_use`, a person has read that and decided to delete it all the same."""
+        ...
+
+    def left_of(self, item: StoredItem) -> Sequence[str]:
+        """After the deletion: what can still be found of it, in plain sentences, for the certificate.
+        Look again, do not guess. Empty when nothing is left."""
+        ...
+
+
+@runtime_checkable
+class Retention(Protocol):
+    def register(self, keeper: Keeper) -> None:
+        """Call this in `start()` of your `service.py`. A second one from the same module replaces
+        the first."""
+        ...
+
+    def held_projects(self) -> Collection[str]:
+        """The projects in which something is under a legal hold. A clean-up that goes over many
+        projects at once leaves these out."""
+        ...
+
+    def refuse_held(self, *, project_id: str | None = None, object_id: str | None = None) -> None:
+        """Raises UnderHoldError when a legal hold protects this object. With only a project, also when
+        it protects anything in it. Call it before you delete files, because a file does not come back.
+
+        The database refuses to delete documents, datasets, runs and versions under a hold by itself."""
+        ...
+
+
+# --------------------------------------------------------------------------- #
 # The whole module
 # --------------------------------------------------------------------------- #
 
@@ -963,6 +1073,9 @@ class Security(Protocol):
     @property
     def identity(self) -> Identity: ...
 
+    @property
+    def retention(self) -> Retention: ...
+
 
 __all__ = [
     "LOCAL_USER",
@@ -980,6 +1093,7 @@ __all__ = [
     "AuditPage",
     "AuditResult",
     "AuditUnavailableError",
+    "DataKind",
     "DetailValue",
     "Details",
     "Egress",
@@ -995,11 +1109,13 @@ __all__ = [
     "FileScanner",
     "FileWriter",
     "Identity",
+    "Keeper",
     "KeyFileDamagedError",
     "MalwareFoundError",
     "OpenConnection",
     "OwnWorkError",
     "PrivateFolder",
+    "Retention",
     "Right",
     "RightRequiredError",
     "ScanFailedError",
@@ -1018,6 +1134,9 @@ __all__ = [
     "Secrets",
     "Security",
     "SecurityError",
+    "StillInUseError",
+    "StoredItem",
+    "UnderHoldError",
     "WorkspaceDamagedError",
     "WorkspaceFiles",
     "WorkspaceLock",

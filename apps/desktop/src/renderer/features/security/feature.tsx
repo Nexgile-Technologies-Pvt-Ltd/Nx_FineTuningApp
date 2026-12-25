@@ -8,6 +8,7 @@ import { LogExportScreen } from './LogExportScreen';
 import { PeopleScreen } from './PeopleScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SignInScreen } from './SignInScreen';
+import { TimeLimitsScreen } from './TimeLimitsScreen';
 import { WorkspaceLockedScreen } from './WorkspaceKey';
 
 export default defineFeature({
@@ -18,6 +19,7 @@ export default defineFeature({
     { path: '/security/connections', title: 'Outgoing connections', screen: ConnectionsScreen },
     { path: '/security/secrets', title: 'Passwords and keys', screen: SecretsScreen },
     { path: '/security/log-export', title: 'Log export', screen: LogExportScreen },
+    { path: '/security/time-limits', title: 'Time limits', screen: TimeLimitsScreen },
     { path: '/security/console', title: 'Health', screen: ConsoleScreen },
     { path: '/security/sign-in', title: 'Sign-in', screen: SignInScreen },
     { path: '/security/people', title: 'People and roles', screen: PeopleScreen },

@@ -30,7 +30,8 @@ class Base(DeclarativeBase):
 
 
 class AuditRow(Base):
-    """One entry of the activity log. Triggers refuse to change or delete it."""
+    """One entry of the activity log. Triggers refuse to change it, and to delete one from
+    ``AuditHeadRow.first_number`` on."""
 
     __tablename__ = "security_audit_entries"
     __table_args__ = (
@@ -68,6 +69,10 @@ class AuditHeadRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     number: Mapped[int]
     digest: Mapped[str]
+    first_number: Mapped[int] = mapped_column(server_default="1")
+    """The oldest entry that is still there. Those before it went when their time was over."""
+    first_previous: Mapped[str] = mapped_column(server_default="0" * 64)
+    """The digest of the last entry that went. So the rest of the chain can still be checked."""
 
 
 class SecretRow(Base):
@@ -383,3 +388,113 @@ class EmergencyUseRow(Base):
     checked_by: Mapped[str | None]
     """Who has read the report."""
     checked_at: Mapped[datetime | None]
+
+
+# -- time limits, legal holds and deletion (ADM-10) ---------------------------------------------- #
+
+
+class HoldRow(Base):
+    """Stops the deletion of a project, a document, or what a person did."""
+
+    __tablename__ = "security_holds"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    """`project`, `document` or `person`."""
+    object_id: Mapped[str]
+    object_name: Mapped[str]
+    project_id: Mapped[str | None]
+    """The project of a document."""
+    why: Mapped[str]
+    made_at: Mapped[datetime]
+    made_by: Mapped[str]
+    ended_at: Mapped[datetime | None]
+    """It still protects for some days after this."""
+    ended_by: Mapped[str | None]
+    ended_why: Mapped[str | None]
+
+
+class TimeLimitRow(Base):
+    """How long one kind of data stays. A change is a new row, so that the certificate of a deletion
+    can name the rule as it was."""
+
+    __tablename__ = "security_time_limits"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    project_id: Mapped[str | None]
+    """None: for every project."""
+    days: Mapped[int]
+    is_law: Mapped[bool]
+    """A law demands that the data is gone after this time. The other rules say how long it stays."""
+    why: Mapped[str]
+    made_by: Mapped[str]
+    from_at: Mapped[datetime]
+    until_at: Mapped[datetime | None]
+
+
+class DeletionQuestionRow(Base):
+    """What a person has to decide before something is deleted, and what they said."""
+
+    __tablename__ = "security_deletion_questions"
+    __table_args__ = (Index(None, "kind", "project_id"), Index(None, "object_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    about: Mapped[str]
+    """`law`: a rule wants it to stay, and a law wants it gone. `in_use`: something still needs it."""
+    kind: Mapped[str]
+    project_id: Mapped[str | None]
+    object_id: Mapped[str | None]
+    object_name: Mapped[str]
+    reason: Mapped[str]
+    rules: Mapped[str]
+    """The IDs of the two rules. When one of them changes, the question is a new one."""
+    asked_at: Mapped[datetime]
+    choice: Mapped[str | None]
+    """`delete` or `keep`."""
+    why: Mapped[str | None]
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+
+
+class DeletionRow(Base):
+    """One round of the clean-up, and its certificate."""
+
+    __tablename__ = "security_deletions"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None] = mapped_column(index=True)
+    items: Mapped[int]
+    failed: Mapped[int]
+    with_rest: Mapped[int]
+    """Items of which something is left elsewhere in the app."""
+    backups: Mapped[str]
+    """JSON: what stays in backups, and until when."""
+    digest: Mapped[str | None]
+    """SHA-256 of the file of the certificate. The activity log has it too."""
+
+
+class DeletedItemRow(Base):
+    __tablename__ = "security_deleted_items"
+    __table_args__ = (Index(None, "object_id"),)
+
+    deletion_id: Mapped[str] = mapped_column(ForeignKey("security_deletions.id"), primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    module: Mapped[str]
+    kind: Mapped[str]
+    object_id: Mapped[str]
+    name: Mapped[str]
+    project_id: Mapped[str | None]
+    since: Mapped[datetime]
+    content_digest: Mapped[str | None]
+    rule: Mapped[str]
+    """In words, as it was then."""
+    decided: Mapped[str | None]
+    """Who decided to delete it although something needed it, and why."""
+    state: Mapped[str]
+    """`deleting`, `deleted` or `failed`. After a stop in the middle, `deleting` begins again."""
+    at: Mapped[datetime]
+    left: Mapped[str]
+    """JSON: what the app still found of it afterwards."""
+    problem: Mapped[str | None]

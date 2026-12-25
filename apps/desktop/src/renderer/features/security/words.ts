@@ -112,3 +112,23 @@ export const ROLES: Record<Schemas['Role'], { title: string; explains: string }>
     explains: 'Sees dashboards, lists, logs and evidence packs, and reviews answers.',
   },
 };
+
+/** The kinds of data that can have a time limit. */
+export const DATA_KINDS: Record<Schemas['DataKind'], string> = {
+  document: 'Documents',
+  dataset: 'Dataset versions',
+  checkpoint: 'Checkpoints',
+  weights: 'Model versions',
+  log: 'Logs',
+  trace: 'Traces',
+};
+
+/** The day of a moment, where the user is. */
+export function dayOf(moment: string): string {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(moment));
+}
+
+/** The engine wants a reason of three letters or more for everything about deletion. */
+export function whyProblem(why: string): string | null {
+  return why.trim().length >= 3 ? null : 'Say why, in 3 letters or more.';
+}

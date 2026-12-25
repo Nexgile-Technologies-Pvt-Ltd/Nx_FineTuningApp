@@ -35,6 +35,7 @@ from nx_engine.contracts.security import (
     FileDamagedError,
     FileScanner,
     PrivateFolder,
+    Retention,
     Secret,
     SecretNameError,
     SecretNeedsEntryError,
@@ -45,6 +46,7 @@ from nx_engine.contracts.security import (
     SecretStoreUnavailableError,
     SecretTooLongError,
     SecurityError,
+    UnderHoldError,
     UnsafeFileError,
     WorkspaceFiles,
 )
@@ -566,3 +568,42 @@ class FileScannerSuite:
         for number, content in enumerate(files.values()):
             (folder / f"{number}").write_bytes(content)
         return {name: folder / f"{number}" for number, name in enumerate(files)}
+
+
+class RetentionSuite:
+    """Needs the fixtures `retention`, and `hold`, which puts an object of a project under a hold. For the
+    whole project it gets the project twice."""
+
+    CLAIMS = "01900000-0000-7000-8000-000000000001"
+    SERVICE = "01900000-0000-7000-8000-000000000002"
+
+    def test_nothing_is_held_at_first(self, retention: Retention) -> None:
+        assert isinstance(retention, Retention)
+        assert not retention.held_projects()
+        retention.refuse_held(project_id=self.CLAIMS, object_id=new_id())
+
+    def test_a_project_under_a_hold(
+        self, retention: Retention, hold: Callable[[str, str], None]
+    ) -> None:
+        hold(self.CLAIMS, self.CLAIMS)
+        assert set(retention.held_projects()) == {self.CLAIMS}
+        for asked in (
+            {"project_id": self.CLAIMS},
+            {"object_id": self.CLAIMS},
+            {"project_id": self.CLAIMS, "object_id": new_id()},
+        ):
+            with pytest.raises(UnderHoldError) as error:
+                retention.refuse_held(**asked)
+            assert says_what_to_do(error.value)
+        retention.refuse_held(project_id=self.SERVICE)
+
+    def test_a_document_under_a_hold(
+        self, retention: Retention, hold: Callable[[str, str], None]
+    ) -> None:
+        document = new_id()
+        hold(document, self.CLAIMS)
+        assert set(retention.held_projects()) == {self.CLAIMS}
+        for asked in ({"object_id": document}, {"project_id": self.CLAIMS}):
+            with pytest.raises(UnderHoldError):
+                retention.refuse_held(**asked)
+        retention.refuse_held(project_id=self.CLAIMS, object_id=new_id())

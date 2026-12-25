@@ -429,8 +429,8 @@ function AlertsCard() {
         {(found) => (
           <div className="nx-stack">
             <p>
-              An alert goes out when somebody uses emergency access, and before too much of the
-              activity log waits for a SIEM.
+              An alert goes out when somebody uses emergency access or ends a legal hold, and before
+              too much of the activity log waits for a SIEM.
             </p>
             {found.not_arrived > 0 && (
               <Notice tone="warn" title="Not every alert of the last day has arrived.">

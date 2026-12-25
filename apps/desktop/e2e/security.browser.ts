@@ -57,6 +57,47 @@ const EMERGENCY = {
   checked_by: null,
   checked_at: null,
 };
+const LIMIT = {
+  id: ANA,
+  kind: 'document',
+  project_id: LOGIN,
+  days: 400,
+  is_law: false,
+  why: 'Rule 7 of our policy',
+  made_by: 'Ana Diaz',
+  from_at: '2026-01-01T10:00:00Z',
+  until_at: null,
+};
+const COMING = {
+  since: '2025-11-20T10:00:00Z',
+  on: '2026-12-26T10:00:00Z',
+  is_held: false,
+  question_id: null,
+};
+const HOLD = {
+  id: LOGIN,
+  kind: 'project',
+  object_name: 'Letters of 2025',
+  why: 'Case 12 at the court',
+  made_at: '2026-12-01T10:00:00Z',
+  made_by: 'Ana Diaz',
+  ended_at: null,
+  ended_by: null,
+  ended_why: null,
+  protects_until: null,
+};
+const DELETION = {
+  id: ANA,
+  started_at: '2026-12-24T10:00:00Z',
+  finished_at: '2026-12-24T10:01:00Z',
+  items: 1,
+  failed: 0,
+  with_rest: 1,
+  backups:
+    '2 backups of this server can still hold it. The last one goes on 23 January 2027, if a newer complete backup exists then.',
+  backups_until: '2027-01-23T10:00:00Z',
+  digest: 'ab'.repeat(32),
+};
 const PLAYED: Record<string, unknown> = {
   'my-rights': { everywhere: ['look', 'manage'], projects: [], people_sign_in: true },
   people: {
@@ -192,6 +233,72 @@ const PLAYED: Record<string, unknown> = {
     limit_mb: 1000,
   },
   alerts: { place: { host: 'chat.example.com', port: 443 }, not_arrived: 1 },
+  retention: {
+    limits: [
+      LIMIT,
+      { ...LIMIT, id: LOGIN, kind: 'log', project_id: null, days: 365, is_law: true },
+    ],
+    kinds: [
+      { kind: 'document', can_end: true, least_days: 1 },
+      { kind: 'log', can_end: true, least_days: 90 },
+      { kind: 'trace', can_end: false, least_days: 1 },
+    ],
+    questions: [
+      {
+        id: LOGIN,
+        about: 'in_use',
+        kind: 'dataset',
+        project_id: LOGIN,
+        object_name: 'Answers, version 3',
+        reason: 'It is used by run 14. “Claims 3” was trained on it and answers requests now.',
+        is_open: true,
+        choice: null,
+        why: null,
+        decided_by: null,
+        decided_at: null,
+      },
+    ],
+    next_round_at: '2026-12-26T10:00:00Z',
+  },
+  'retention/coming': [
+    {
+      kind: 'document',
+      project_id: LOGIN,
+      project_name: 'Claims',
+      rule: 'Documents of this project: 400 days.',
+      items: [
+        { ...COMING, id: 'a', name: 'Letters/Letter 1.pdf' },
+        { ...COMING, id: 'b', name: 'Letters/Letter 2.pdf', is_held: true },
+      ],
+      there_are_more: true,
+    },
+  ],
+  'retention/holds': [
+    HOLD,
+    {
+      ...HOLD,
+      id: ANA,
+      ended_at: '2026-12-24T10:00:00Z',
+      ended_by: 'Ben Osei',
+      ended_why: 'The case is over',
+      protects_until: '2026-12-31T10:00:00Z',
+    },
+  ],
+  'retention/deletions': [DELETION],
+  [`retention/deletions/${ANA}`]: [
+    {
+      position: 1,
+      kind: 'document',
+      id: 'c',
+      name: 'Letters/Letter 0.pdf',
+      rule: 'Documents of this project: 400 days. Rule 7 of our policy',
+      decided: null,
+      state: 'deleted',
+      at: '2026-12-24T10:00:00Z',
+      left: ['2 rows in version 1 of the dataset “Answers”, which has a time limit of its own.'],
+      problem: null,
+    },
+  ],
 };
 
 /** Answers for a team server come from the list above, and all others from the real engine. */
@@ -246,4 +353,54 @@ test('the pages for log export and emergency access work with a screen reader', 
   await page.getByRole('button', { name: /^Open the report about Ben Osei/ }).press('Enter');
   await expect(page.getByRole('grid', { name: 'What happened, added up' })).toBeVisible();
   await expectAccessible(page);
+});
+
+test('the page for time limits works with a screen reader', async ({ page }) => {
+  await playServer(page);
+  await page.goto('/#/security/time-limits');
+  const parts = ['How long data stays', 'What goes next', 'Legal holds', 'What was deleted'];
+  for (const name of parts) await expect(page.getByRole('grid', { name })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Delete “Answers, version 3”' }).press('Enter');
+  await expect(page.getByLabel('Why?')).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /^Open the certificate of/ }).press('Enter');
+  await expect(page.getByRole('grid', { name: 'What this certificate names' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('a project under a legal hold cannot be deleted, and a time limit can be set', async ({
+  page,
+}) => {
+  const body = { name: 'Letters of 2025', business_unit: 'Claims', owner_name: 'Ana Diaz' };
+  const made = await page.request.post('/api/v1/projects', { data: body });
+  expect(made.ok(), await made.text()).toBe(true);
+  const { id } = await made.json();
+
+  await page.goto('/#/security/time-limits');
+  await expect(page.getByText('Nothing is under a hold')).toBeVisible();
+  await page.getByRole('button', { name: 'Add a legal hold' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Project').selectOption(id);
+  await dialog.getByLabel('Why?').fill('Case 12 at the court');
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Add the hold' }).click();
+  await expect(page.getByRole('grid', { name: 'Legal holds' }).getByText('Protects')).toBeVisible();
+
+  const refused = await page.request.delete(
+    `/api/v1/projects/${id}?confirm_name=${encodeURIComponent(body.name)}`,
+  );
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).detail).toContain('A legal hold protects this project');
+
+  await page.getByRole('button', { name: 'Set a time limit' }).click();
+  await dialog.getByLabel('Data').selectOption('document');
+  await dialog.getByLabel('How long it stays').fill('400');
+  await dialog.getByLabel('Why?').fill('Rule 7 of our policy');
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Set the limit' }).click();
+  const limits = page.getByRole('grid', { name: 'How long data stays' });
+  await expect(limits.getByText('400 days')).toBeVisible();
+  await expect(limits.getByText(/^From /)).toBeVisible(); // after a week
 });

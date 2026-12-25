@@ -59,6 +59,7 @@ from nx_engine.contracts.security import (
     EgressRule,
     EgressState,
     FileDamagedError,
+    Keeper,
     MalwareFoundError,
     OwnWorkError,
     Right,
@@ -72,6 +73,7 @@ from nx_engine.contracts.security import (
     SecretStoreState,
     SecretStoreStatus,
     SecretStoreUnavailableError,
+    UnderHoldError,
     UnsafeFileError,
     check_details,
     check_object,
@@ -706,6 +708,35 @@ class FakeFileScanner:
         return ScanReport(files=len(files), antivirus=self.antivirus)
 
 
+class FakeRetention:
+    """Remembers the keepers, and holds what a test puts into `holds`:
+
+        security.retention.holds["the ID of a document"] = "the ID of its project"
+        security.retention.holds["the ID of a project"] = "the ID of a project"
+
+    To see that your keeper deletes everything, call it as the app does:
+
+        for item in keeper.older_than(DataKind.DATASET, moment, project_id=project_id):
+            keeper.delete(item)
+            assert not keeper.left_of(item)
+    """
+
+    def __init__(self) -> None:
+        self.keepers: dict[str, Keeper] = {}
+        self.holds: dict[str, str] = {}
+
+    def register(self, keeper: Keeper) -> None:
+        self.keepers[keeper.module] = keeper
+
+    def held_projects(self) -> Collection[str]:
+        return frozenset(self.holds.values())
+
+    def refuse_held(self, *, project_id: str | None = None, object_id: str | None = None) -> None:
+        in_project = object_id is None and project_id in self.holds.values()
+        if in_project or project_id in self.holds or object_id in self.holds:
+            raise UnderHoldError("A legal hold protects this, so nobody can delete it.")
+
+
 class FakeSecurity:
     is_fake = True
 
@@ -716,6 +747,7 @@ class FakeSecurity:
         self.egress = FakeEgress()
         self.files = FakeWorkspaceFiles()
         self.scanner = FakeFileScanner()
+        self.retention = FakeRetention()
 
 
 __all__ = [
@@ -726,6 +758,7 @@ __all__ = [
     "FakeFileScanner",
     "FakeIdentity",
     "FakePrivateFolder",
+    "FakeRetention",
     "FakeSecrets",
     "FakeSecurity",
     "FakeWorkspaceFiles",

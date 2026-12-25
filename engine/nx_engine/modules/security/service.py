@@ -10,17 +10,19 @@ from typing import Any
 
 from starlette.types import ASGIApp
 
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import (
     Audit,
     Egress,
     EncryptionMissingError,
     Identity,
+    Retention,
     Secrets,
     Security,
     SecurityError,
     WorkspaceDamagedError,
 )
-from nx_engine.core import artifacts, db, host, jobs, outside, web
+from nx_engine.core import artifacts, db, host, jobs, outside, registry, web
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.modules import all_modules
@@ -37,6 +39,9 @@ from nx_engine.modules.security.identity import gate, job_caller, separation, wh
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.log_export.service import LogExport
 from nx_engine.modules.security.models import Sessions, SettingRow
+from nx_engine.modules.security.retention import guard as hold_guard
+from nx_engine.modules.security.retention.holds import Blocks
+from nx_engine.modules.security.retention.service import RetentionService
 from nx_engine.modules.security.scanner.service import FileScanner
 from nx_engine.modules.security.secret_store.base import OsStore
 from nx_engine.modules.security.secret_store.listed import DatabaseList
@@ -47,6 +52,8 @@ from nx_engine.modules.security.secret_store.service import SecretService
 _log = logging.getLogger(__name__)
 
 WORKSPACE_ID = "workspace.id"
+LOOK_FOR_OLD_DATA = 600.0
+"""Seconds between two looks whether a day has passed since the last round (proposed)."""
 
 _masker = Masker()
 """One for the whole process, because the logs are."""
@@ -81,6 +88,9 @@ class SecurityService:
             sessions, self.audit, self.secrets, self.egress, self.alerts
         )
         self.log_export = LogExport(sessions, self.audit, self.secrets, self.egress, self.alerts)
+        self.retention = RetentionService(
+            sessions, self.audit, self.alerts, self.log_export.safe_to_remove
+        )
         self._files = files
         self.scanner = FileScanner(self.audit)
 
@@ -108,8 +118,7 @@ REQUIRED = True
 
 
 def create(contract: type[Any] = Security) -> Any:
-    """Return the implementation of `contract`: `Security`, `Audit`, `Secrets`, `Egress` or
-    `Identity`.
+    """Return the implementation of `contract`: `Security`, or one of its parts.
 
     All of them belong to one service, because a secret "for this session" lives in it."""
     service = for_workspace()
@@ -118,6 +127,7 @@ def create(contract: type[Any] = Security) -> Any:
         Secrets: service.secrets,
         Egress: service.egress,
         Identity: service.identity,
+        Retention: service.retention,
     }
     return parts.get(contract, service)
 
@@ -165,6 +175,7 @@ def for_workspace() -> SecurityService:
             # The note of the last entry is outside the folder of the workspace, so that a
             # restored folder does not bring its own.
             folder = host.workspace().folder
+            hold_guard.protect(database.engine)
             unlocked = _keeper.unlocked if _keeper and _keeper.folder == folder else None
             service = SecurityService(
                 database,
@@ -199,6 +210,8 @@ def start() -> None:
         service.audit.record(_keeper.news[0], "workspace", service.workspace_id)
         del _keeper.news[0]
     console.start()
+    retention = service.retention
+    registry.get(Projects).register(Blocks(retention.holds, retention.forget_project))
     _start_couriers(service)
 
 
@@ -206,6 +219,8 @@ def stop() -> None:
     """Call this before the workspace closes."""
     global _open, _keeper
     console.forget()
+    if _open:
+        _open[1].retention.stop()
     while _couriers:
         _couriers.pop().stop()
     artifacts.use_cipher(None)
@@ -218,8 +233,8 @@ def stop() -> None:
 
 
 def _start_couriers(service: SecurityService) -> None:
-    """One sends the alerts and ends the emergency access, the other sends the activity log. So a SIEM
-    that hangs does not hold up an alert."""
+    """One sends the alerts and ends the emergency access, one sends the activity log, and one deletes what
+    is too old. So a SIEM that hangs does not hold up an alert."""
     emergency, alerts, log_export = service.identity.emergency, service.alerts, service.log_export
 
     def look_after_people() -> bool:
@@ -228,8 +243,9 @@ def _start_couriers(service: SecurityService) -> None:
 
     people = Courier("security-alerts", look_after_people)
     entries = Courier("security-log-export", log_export.send_all)
+    old_data = Courier("security-time-limits", service.retention.work, every=LOOK_FOR_OLD_DATA)
     alerts.wake, log_export.wake = people.wake, entries.wake
-    for courier in (people, entries):
+    for courier in (people, entries, old_data):
         courier.start()
         _couriers.append(courier)
 

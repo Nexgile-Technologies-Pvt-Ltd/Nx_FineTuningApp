@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
@@ -213,9 +214,18 @@ class AuditService:
         return row is not None and row.digest == head.digest
 
     def verify(self, expected: AuditHead | None = None) -> AuditCheck:
-        number, previous = 0, FIRST_PREVIOUS
         damage: tuple[int, str] | None = None
         with self._sessions.read_session() as session:
+            kept = session.get(AuditHeadRow, 1)
+            first = kept.first_number if kept else 1
+            number, previous = first - 1, kept.first_previous if kept else FIRST_PREVIOUS
+            if expected and expected.number < first:
+                raise InvalidError(
+                    f"The log begins with entry {first:,}. Entry {expected.number:,} was deleted "
+                    "when its time was over, so the app cannot compare it.",
+                    next_step="Compare with a later export.",
+                    code="security.entry_deleted_by_time_limit",
+                )
             # One transaction, so entries that are added meanwhile do not matter.
             rows = session.execute(
                 sa.select(_entries).order_by(_entries.c.number).execution_options(yield_per=_BATCH)
@@ -229,13 +239,53 @@ class AuditService:
                     break
             rows.close()
             if damage is None:
-                damage = _damage_at_end(session.get(AuditHeadRow, 1), number, previous, expected)
-        head = AuditHead(number=number, digest=previous) if number else None
-        if damage is None:
-            return AuditCheck(intact=True, checked=number, head=head)
-        return AuditCheck(
-            intact=False, checked=number, head=head, first_damaged=damage[0], reason=damage[1]
+                damage = _damage_at_end(kept, number, previous, expected)
+        head, checked = (
+            AuditHead(number=number, digest=previous) if number else None,
+            number - first + 1,
         )
+        if damage is None:
+            return AuditCheck(intact=True, checked=checked, head=head)
+        return AuditCheck(
+            intact=False, checked=checked, head=head, first_damaged=damage[0], reason=damage[1]
+        )
+
+    # -- the oldest entries go ----------------------------------------------------- #
+
+    def first_number(self) -> int:
+        with self._sessions.read_session() as session:
+            return session.get_one(AuditHeadRow, 1).first_number
+
+    def last_before(self, moment: datetime) -> AuditEntry | None:
+        """The entry in front of the first one that is not older than this. The entries before it are
+        all older. The newest entry of the log never counts."""
+        with self._sessions.read_session() as session:
+            newest = sa.select(_head.c.number).where(_head.c.id == 1).scalar_subquery()
+            stays = (
+                sa.select(AuditRow.number)
+                .where(AuditRow.at >= moment)
+                .order_by(AuditRow.number)
+                .limit(1)
+            )
+            until = min(
+                session.scalar(stays) or sys.maxsize, session.scalars(sa.select(newest)).one()
+            )
+            row = session.get(AuditRow, until - 1)
+            return _entry(row) if row else None
+
+    def remove_until(self, number: int, *, at_once: int = 5_000) -> None:
+        """Delete the oldest entries, up to this one. The digest of the last one stays, so that the rest
+        of the chain can still be checked. After a stop in the middle, a second call goes on."""
+        while True:
+            with self._sessions.session() as session:
+                head = session.get_one(AuditHeadRow, 1, with_for_update=True)
+                until = min(number, head.first_number + at_once - 1, head.number - 1)
+                if until < head.first_number:
+                    return
+                head.first_previous = session.get_one(AuditRow, until).digest
+                head.first_number = until + 1
+                session.flush()
+                session.execute(sa.delete(AuditRow).where(AuditRow.number <= until))
 
 
 def digest_of(entry: Any, number: int, previous: str) -> str:

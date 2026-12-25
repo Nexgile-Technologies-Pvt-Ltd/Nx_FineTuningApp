@@ -22,6 +22,7 @@ from nx_engine.fakes.security import (
     FakeAudit,
     FakeEgress,
     FakeFileScanner,
+    FakeRetention,
     FakeSecrets,
     FakeSecurity,
     FakeWorkspaceFiles,
@@ -30,6 +31,7 @@ from nx_engine.modules.security.tests.contract_suite import (
     AuditSuite,
     EgressSuite,
     FileScannerSuite,
+    RetentionSuite,
     SecretsSuite,
     WorkspaceFilesSuite,
 )
@@ -138,3 +140,13 @@ class TestFakeFileScanner(FileScannerSuite):
     @pytest.fixture
     def scanner(self) -> FakeFileScanner:
         return FakeFileScanner()
+
+
+class TestFakeRetention(RetentionSuite):
+    @pytest.fixture
+    def retention(self) -> FakeRetention:
+        return FakeRetention()
+
+    @pytest.fixture
+    def hold(self, retention: FakeRetention) -> Callable[[str, str], None]:
+        return retention.holds.__setitem__

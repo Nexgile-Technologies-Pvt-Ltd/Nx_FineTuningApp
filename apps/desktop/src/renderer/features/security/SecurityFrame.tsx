@@ -9,6 +9,7 @@ const TABS = [
   { id: '/security/connections', label: 'Outgoing connections', needs: 'look' },
   { id: '/security/secrets', label: 'Passwords and keys', needs: 'manage' },
   { id: '/security/log-export', label: 'Log export', needs: 'manage' },
+  { id: '/security/time-limits', label: 'Time limits', needs: 'manage' },
   { id: '/security/console', label: 'Health', needs: 'manage' },
   { id: '/security/sign-in', label: 'Sign-in', needs: 'manage' },
   { id: '/security/people', label: 'People and roles', needs: 'manage' },
@@ -44,7 +45,7 @@ export function SecurityFrame(props: {
     <div className="nx-stack">
       <PageHeader title="Security" actions={props.actions}>
         What happened in this workspace, what leaves this computer, which passwords the app keeps,
-        and how its parts are.
+        how long data stays, and how its parts are.
       </PageHeader>
       <Tabs label="Parts of Security" tabs={tabs} active={props.active} onChange={navigate}>
         <div className="nx-stack">{props.children}</div>
