@@ -552,6 +552,22 @@ def test_two_servers_stay_apart(client: TestClient, team: Played, other: Played)
     assert names(client, second) is not None
 
 
+def test_an_authority_that_was_added_later_counts_at_once(
+    client: TestClient, team: Played, other: Played
+) -> None:
+    trust(client, team.certificate_file)
+    first = add(client, team)
+    sign_in(client, team, first, "ana")
+    names(client, first)
+    trust(client, other.certificate_file)
+    second = add(client, other)
+    client.post(f"{BASE}/{second}/key", json={"key": KEY})
+    body = {"name": "Added", "business_unit": "Sample unit", "owner_name": "Sample Owner"}
+    page = f"{BASE}/{second}/api/v1/projects"
+    assert client.post(page, json=body).status_code == 201
+    assert "Added" in names(client, second)
+
+
 def test_a_client_for_jobs(client: TestClient, team: Played) -> None:
     server_id = add(client, team)
     servers = registry.get(Desktop).servers

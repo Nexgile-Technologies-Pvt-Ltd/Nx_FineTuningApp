@@ -2,7 +2,7 @@
 import { unwrap } from '@nexgile/api-client';
 import { ConfirmDialog, formatDateTime, formatNumber, Load, plural, useRequest } from '@nexgile/ui';
 import type { UpdateState } from '../../../../preload/contract';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 import { isKnown, listWorkspaces } from '../workspaces/requests';
 
 interface Loss {

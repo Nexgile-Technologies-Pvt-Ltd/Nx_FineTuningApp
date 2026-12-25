@@ -127,7 +127,7 @@ export async function createFirst(page: Page, name: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
   await page.getByRole('button', { name: 'Create workspace' }).click();
   await page.getByRole('button', { name: 'Start working' }).click();
-  await expect(page.getByRole('link', { name: `Workspace: ${name}` })).toBeVisible();
+  await expect(page.getByRole('link', { name: `This computer: ${name}` })).toBeVisible();
 }
 
 /** Stands in for the file choosers of the system. */

@@ -16,6 +16,7 @@ import {
   type EventBatch,
   type EventStreamState,
   type NxBridge,
+  type ServersState,
 } from './contract';
 import { REQUEST_CHANNEL } from '../shared/bridge';
 
@@ -126,6 +127,22 @@ const bridge: NxBridge = {
     collect: () => ipcRenderer.invoke(CHANNELS.diagnosticsCollect),
     lines: (section, from) => ipcRenderer.invoke(CHANNELS.diagnosticsLines, { section, from }),
     save: (sections) => ipcRenderer.invoke(CHANNELS.diagnosticsSave, sections),
+  },
+  servers: {
+    state: () => ipcRenderer.invoke(CHANNELS.serversState),
+    onState: (listener) => listen<ServersState>(CHANNELS.serversStateChanged, listener),
+    look: (address, internal) => ipcRenderer.invoke(CHANNELS.serversLook, { address, internal }),
+    add: (server) => ipcRenderer.invoke(CHANNELS.serversAdd, server),
+    remove: (id) => ipcRenderer.invoke(CHANNELS.serversRemove, id),
+    use: (id) => ipcRenderer.invoke(CHANNELS.serversUse, id),
+    signIn: (id, how = {}) => ipcRenderer.invoke(CHANNELS.serversSignIn, { id, ...how }),
+    giveCode: (code) => ipcRenderer.invoke(CHANNELS.serversCode, code),
+    giveKey: (id, key, sessionOnly) =>
+      ipcRenderer.invoke(CHANNELS.serversKey, { id, key, sessionOnly }),
+    enterInEmergency: (id, entry) =>
+      ipcRenderer.invoke(CHANNELS.serversEmergency, { id, ...entry }),
+    cancelSignIn: () => ipcRenderer.invoke(CHANNELS.serversCancel),
+    signOut: (id) => ipcRenderer.invoke(CHANNELS.serversSignOut, id),
   },
 };
 

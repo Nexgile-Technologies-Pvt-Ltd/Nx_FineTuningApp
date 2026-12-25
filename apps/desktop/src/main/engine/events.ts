@@ -71,6 +71,11 @@ export interface StreamListener {
   onState(state: EventStreamState): void;
 }
 
+export interface StreamPlace {
+  path?: string;
+  headers?: Record<string, string>;
+}
+
 /** One subscription of one screen. */
 export class EventStream {
   private lastEventId: string | null;
@@ -86,6 +91,8 @@ export class EventStream {
     private readonly link: EngineLink,
     private readonly filter: EventFilter,
     private readonly listener: StreamListener,
+    /** Where the events come from, when not from the engine itself. */
+    private readonly place: StreamPlace = {},
   ) {
     this.lastEventId = filter.lastEventId ?? null;
     this.stopWatching = link.onState((state) => {
@@ -124,8 +131,9 @@ export class EventStream {
       agent,
       host: '127.0.0.1',
       port: address.port,
-      path: EVENTS_PATH + query,
+      path: (this.place.path ?? EVENTS_PATH) + query,
       headers: {
+        ...this.place.headers,
         accept: 'text/event-stream',
         authorization: `Bearer ${address.token}`,
         ...(this.lastEventId === null ? {} : { 'last-event-id': this.lastEventId }),

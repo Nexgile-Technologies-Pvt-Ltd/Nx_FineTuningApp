@@ -3,7 +3,7 @@ import { type Schemas, unwrap } from '@nexgile/api-client';
 import { Button, ErrorState, formatBytes, type Loadable, useRequest } from '@nexgile/ui';
 import { useEffect, useState } from 'react';
 import type { FileHandle } from '../../../../preload/contract';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 import { chooseFolder, placeOf } from './requests';
 
 export interface FolderCheck {

@@ -18,7 +18,7 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import { engine } from '../../../app/engine';
+import { engine } from '../here';
 import { RestoreButton } from '../backup/Restore';
 import { forgetFolder, MoveForm, openFolder } from './NoWorkspace';
 import { NewWorkspaceForm } from './NewWorkspaceForm';
@@ -33,6 +33,8 @@ import {
   type Workspace,
 } from './requests';
 import { useAction } from './useAction';
+import { ServersCard } from '../servers/ServersCard';
+import { currentOf, servers, useServers } from '../servers/servers';
 
 type Task =
   | { kind: 'create' }
@@ -49,6 +51,7 @@ export function WorkspacesScreen() {
   const list = useRequest(listWorkspaces, []);
   const [task, setTask] = useState<Task | null>(null);
   const opening = useAction(startAgain);
+  const isOnServer = currentOf(useServers()) !== null;
   const close = () => setTask(null);
   const changed = () => {
     close();
@@ -62,7 +65,8 @@ export function WorkspacesScreen() {
       minWidth: 12,
       cell: (one) => (
         <span dir="auto">
-          {one.name ?? 'Not found'} {one.is_open && <StatusLabel tone="good">Open now</StatusLabel>}
+          {one.name ?? 'Not found'}{' '}
+          {one.is_open && !isOnServer && <StatusLabel tone="good">Open now</StatusLabel>}
           {!isKnown(one) && <StatusLabel tone="warn">Folder is missing</StatusLabel>}
         </span>
       ),
@@ -87,11 +91,16 @@ export function WorkspacesScreen() {
       cell: (one) => (
         <div className="nx-row">
           {isKnown(one) ? (
-            !one.is_open && (
+            (!one.is_open || isOnServer) && (
               <Button
                 size="small"
                 busy={opening.busy === one.id}
-                onClick={() => void opening.run(one.id, () => openWorkspace(one.id))}
+                onClick={() =>
+                  // The app loads the window again by itself when it comes back from a server.
+                  one.is_open
+                    ? void servers()?.use(null)
+                    : void opening.run(one.id, () => openWorkspace(one.id))
+                }
               >
                 Open
               </Button>
@@ -184,6 +193,7 @@ export function WorkspacesScreen() {
           />
         )}
       </Load>
+      <ServersCard />
       <Dialog open={task?.kind === 'create'} title="New workspace" onClose={close}>
         <NewWorkspaceForm submitLabel="Create and open" onCreated={startAgain} onCancel={close} />
       </Dialog>

@@ -374,5 +374,9 @@ it('stands in for the simple screens of the frame', () => {
     'core.no_workspace',
     'core.workspace_not_found',
     'core.unsafe_folder',
+    'desktop.server_signed_out',
+    'desktop.server_away',
+    'desktop.server_setup',
+    'desktop.app_too_old',
   ]);
 });

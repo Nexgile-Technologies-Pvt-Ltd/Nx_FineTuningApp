@@ -144,7 +144,7 @@ test('asks where a workspace is whose folder was renamed by hand', async ({ laun
   await expect(page.getByRole('heading', { name: /There is no workspace in/ })).toBeVisible();
   await chooseNext(app, renamed);
   await page.getByRole('button', { name: 'Choose the folder' }).click();
-  await expect(page.getByRole('link', { name: 'Workspace: Claims' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'This computer: Claims' })).toBeVisible();
   await openList(page);
   await expect(page.getByText('Folder is missing')).toHaveCount(0);
 });
@@ -187,7 +187,7 @@ test('switches between two workspaces, and each keeps its own data', async ({ la
   await page.getByRole('button', { name: 'Create workspace' }).click();
   await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Legal');
   await page.getByRole('button', { name: 'Create and open' }).click();
-  await expect(page.getByRole('link', { name: 'Workspace: Legal' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'This computer: Legal' })).toBeVisible();
   await page.goto('nx-app://app/#/hello');
   await expect(page.getByText('No greetings yet')).toBeVisible();
 
@@ -196,7 +196,7 @@ test('switches between two workspaces, and each keeps its own data', async ({ la
     .getByRole('row', { name: /Claims/ })
     .getByRole('button', { name: 'Open' })
     .click();
-  await expect(page.getByRole('link', { name: 'Workspace: Claims' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'This computer: Claims' })).toBeVisible();
   await page.goto('nx-app://app/#/hello');
   await expect(page.getByText('Hello, Ada.')).toBeVisible();
 });

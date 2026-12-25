@@ -49,7 +49,7 @@ export interface EngineFacts {
   /** The code of the reason that no workspace is open. */
   workspaceProblem: string | null;
   /** They must not appear anywhere. */
-  workspaceNames: string[];
+  names: string[];
 }
 
 export interface JobFacts {
@@ -78,7 +78,7 @@ export async function engineFacts(client: FactClient): Promise<EngineFacts> {
       return { missing: { not_available: `status_${answer.status}` } };
     }
   };
-  const [status, workspaces, storage, packs, jobs, network, hardware] = await Promise.all([
+  const [status, workspaces, storage, packs, jobs, network, hardware, teams] = await Promise.all([
     ask<Schemas['CoreStatus']>('/api/v1/core/status'),
     ask<Schemas['WorkspaceInfo'][]>('/api/v1/core/workspaces'),
     ask<Schemas['Storage']>('/api/v1/core/storage'),
@@ -86,8 +86,10 @@ export async function engineFacts(client: FactClient): Promise<EngineFacts> {
     ask<Schemas['Page_JobInfo_']>('/api/v1/core/jobs', { limit: JOBS }),
     ask<Schemas['NetworkSettings']>('/api/v1/security/network-settings'),
     ask<Schemas['SupportCopy']>('/api/v1/compute/probe/support-copy'),
+    ask<Schemas['TeamServerList']>('/api/v1/desktop/team-servers'),
   ]);
   const known = 'value' in workspaces ? list(workspaces.value) : [];
+  const servers = 'value' in teams ? list(teams.value.items) : [];
   const open = 'value' in status ? status.value.workspace : null;
   const problem = 'value' in status ? status.value.workspace_problem : null;
   return {
@@ -107,6 +109,13 @@ export async function engineFacts(client: FactClient): Promise<EngineFacts> {
       workspaces: 'value' in workspaces ? known.length : null,
       workspace_open: open !== null,
       workspace_problem: code(problem?.code),
+      team_servers: of(teams, () =>
+        servers.map((one) => ({
+          version: version(one.version),
+          sign_in: code(one.sign_in),
+          is_signed_in: Boolean(one.is_signed_in),
+        })),
+      ),
       storage: of(storage, (value) => ({
         database_bytes: number(value.database_bytes),
         log_bytes: number(value.log_bytes),
@@ -123,7 +132,7 @@ export async function engineFacts(client: FactClient): Promise<EngineFacts> {
     },
     jobs: of(jobs, ({ items }) => list(items).map(jobFacts)),
     workspaceProblem: code(problem?.code),
-    workspaceNames: [open?.name, ...known.map(({ name }) => name)].filter(
+    names: [open?.name, ...[...known, ...servers].map(({ name }) => name)].filter(
       (name): name is string => typeof name === 'string',
     ),
   };

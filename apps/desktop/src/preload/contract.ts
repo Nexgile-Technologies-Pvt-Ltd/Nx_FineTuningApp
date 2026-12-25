@@ -67,6 +67,18 @@ export const CHANNELS = {
   diagnosticsCollect: 'nx:diagnostics:collect',
   diagnosticsLines: 'nx:diagnostics:lines',
   diagnosticsSave: 'nx:diagnostics:save',
+  serversState: 'nx:servers:state',
+  serversStateChanged: 'nx:servers:state-changed',
+  serversLook: 'nx:servers:look',
+  serversAdd: 'nx:servers:add',
+  serversRemove: 'nx:servers:remove',
+  serversUse: 'nx:servers:use',
+  serversSignIn: 'nx:servers:sign-in',
+  serversCode: 'nx:servers:code',
+  serversKey: 'nx:servers:key',
+  serversEmergency: 'nx:servers:emergency',
+  serversCancel: 'nx:servers:cancel',
+  serversSignOut: 'nx:servers:sign-out',
 } as const;
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -112,6 +124,14 @@ export const ALLOWED_REQUEST_HEADERS = [
   'if-none-match',
   'range',
 ] as const;
+
+/**
+ * While the user works on a team server, every request goes there. With this header (any value), it goes to
+ * the engine on this computer all the same, for example for the list of the workspaces.
+ */
+export const ON_THIS_COMPUTER = 'x-nx-on-this-computer';
+/** The team server did not answer. This is what it said at the time in this header. */
+export const COPY_OF = 'x-nx-copy-of';
 
 /**
  * A file or folder that the user chose. The window never learns where it is: `id`
@@ -427,6 +447,63 @@ export interface DiagnosticsDraft {
 export type DiagnosticsSaved =
   { saved: true; problem: null } | { saved: false; problem: Problem | null };
 
+/** A team server that the user has added to the open workspace. */
+export interface TeamServer {
+  id: string;
+  name: string;
+  address: string;
+  version: string;
+  /** `key`: the server has one key for all who use it. */
+  signIn: 'people' | 'key';
+  isSignedIn: boolean;
+  /** Who is signed in. Null for a server with one key. */
+  person: string | null;
+  /** When the session ends at the latest, as an ISO date. */
+  endsAt: string | null;
+}
+
+/** What a server says about itself before it is added. */
+export interface ServerFound {
+  address: string;
+  version: string;
+  signIn: 'people' | 'key';
+  /** Nobody has signed in there as an admin yet. */
+  needsSetup: boolean;
+}
+
+export interface ServerSignIn {
+  /** The ID of the server. */
+  server: string;
+  /**
+   * - `ended`: the session is over while the user works. The app waits for them to begin.
+   * - `asking`: the app asks the server, or gives it the answer of the browser.
+   * - `choose`: the server knows several login services, or none yet.
+   * - `browser`: the user signs in there, and the browser comes back by itself.
+   * - `code`: the browser shows a code, which the user enters here.
+   * - `key`: the user enters the key of the server.
+   * - `failed`: see `problem`.
+   */
+  step: 'ended' | 'asking' | 'choose' | 'browser' | 'code' | 'key' | 'failed';
+  logins: { id: string; name: string }[];
+  needsSetup: boolean;
+  /** The page for the browser, for somebody who has to open it by hand. */
+  url: string | null;
+  /** With `failed`. */
+  problem: Problem | null;
+}
+
+export interface ServersState {
+  /** Where the screens work: the ID of a server, or null for this computer. */
+  current: string | null;
+  servers: readonly TeamServer[];
+  signIn: ServerSignIn | null;
+  /** The server does not answer, and the screens show what they loaded at this time. An ISO date. */
+  copyOf: string | null;
+}
+
+/** Either the value, or why there is none. */
+export type Answered<T> = { value: T; problem: null } | { value: null; problem: Problem };
+
 export type Unsubscribe = () => void;
 
 /** `request` of the shared bridge carries text only. `api` also carries files, bytes and cancelling. */
@@ -541,5 +618,42 @@ export interface NxBridge extends Bridge {
     lines(section: string, from: number): Promise<string[]>;
     /** Asks the user where, and saves only these sections. */
     save(sections: readonly string[]): Promise<DiagnosticsSaved>;
+  };
+  /** The team servers of the open workspace. The app keeps their keys, so no screen ever sees one again. */
+  servers: {
+    state(): Promise<ServersState>;
+    onState(listener: (state: ServersState) => void): Unsubscribe;
+    /** Checks the certificate and the version. `internal`: the user says yes to an address inside the network. */
+    look(address: string, internal: boolean): Promise<Answered<ServerFound>>;
+    add(server: {
+      address: string;
+      name: string;
+      internal: boolean;
+    }): Promise<Answered<TeamServer>>;
+    /** Signs out there too. */
+    remove(id: string): Promise<Answered<null>>;
+    /** Works on this server from now on, or on this computer with null. The window starts again. */
+    use(id: string | null): Promise<void>;
+    /**
+     * Begins to sign in, or begins again. Follow it in the state. A sign-in to another server than the
+     * current one opens that server at the end.
+     */
+    signIn(
+      id: string,
+      how?: { login?: string; byCode?: boolean; sessionOnly?: boolean },
+    ): Promise<void>;
+    /** The code that the browser has shown. Like the next two, it resolves to a problem that belongs to the form. */
+    giveCode(code: string): Promise<Answered<null>>;
+    /** The key of a server with one key, or the code for the first setup. */
+    giveKey(id: string, key: string, sessionOnly: boolean): Promise<Answered<null>>;
+    /** When the login service of the company does not work. */
+    enterInEmergency(
+      id: string,
+      entry: { code: string; name: string; why: string },
+    ): Promise<Answered<null>>;
+    /** Whatever waited for the sign-in fails now. */
+    cancelSignIn(): Promise<void>;
+    /** `endedThere` is false when the server did not answer. */
+    signOut(id: string): Promise<Answered<{ endedThere: boolean }>>;
   };
 }

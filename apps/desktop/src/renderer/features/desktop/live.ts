@@ -8,7 +8,7 @@ interface Live<T> {
 }
 
 /** A part of the app. Null in a browser (`nx dev --web`), which has none of it. */
-export const partOf = <K extends 'updates' | 'backups' | 'diagnostics'>(
+export const partOf = <K extends 'updates' | 'backups' | 'diagnostics' | 'servers'>(
   name: K,
 ): NxBridge[K] | null => (window.nx as Partial<NxBridge> | undefined)?.[name] ?? null;
 

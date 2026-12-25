@@ -168,7 +168,7 @@ test('a workspace goes to a new computer while a job works', async ({ launch }) 
   await expect(news).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: test.info().outputPath('restored.png') });
   await news.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('link', { name: 'Workspace: Claims' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'This computer: Claims' })).toBeVisible();
 
   expect(await tell(page, version)).toEqual(before);
   const files = digests(dataFolder, 0);
@@ -187,7 +187,7 @@ test('a workspace goes to a new computer while a job works', async ({ launch }) 
   // The new computer keeps the key, so the workspace opens there again.
   await app.close();
   const again = await launch(computer('new', false));
-  await expect(again.page.getByRole('link', { name: 'Workspace: Claims' })).toBeVisible();
+  await expect(again.page.getByRole('link', { name: 'This computer: Claims' })).toBeVisible();
 });
 
 interface Facts {
@@ -232,7 +232,7 @@ test('a restore beside the workspace that is there, and a damaged file', async (
   await dialog.getByRole('button', { name: 'Restore as a new workspace' }).click();
   const news = page.getByRole('dialog', { name: 'The backup was restored' });
   await news.getByRole('button', { name: 'Continue' }).click({ timeout: 30_000 });
-  await expect(page.getByRole('link', { name: 'Workspace: Claims (restored)' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'This computer: Claims (restored)' })).toBeVisible();
   expect(await tell(page, version)).toEqual(before);
   expect(digests(dataFolder, 1)).toMatchObject(digests(dataFolder, 0));
 

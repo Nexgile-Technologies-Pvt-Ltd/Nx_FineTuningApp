@@ -51,6 +51,8 @@ import { LiveAlerts } from './live-alerts';
 import { jobRoute, lowBattery, pluggedIn } from './jobs/words';
 import { APP_NAME, dataFolderFromArguments, defaultDataFolder } from './folders';
 import { Bridge } from './ipc';
+import { ScreenRequests } from './servers/screens';
+import { TeamServers } from './servers/servers';
 import { computerFacts } from './diagnostics/computer';
 import { Diagnostics } from './diagnostics/diagnostics';
 import { DiagnosticsWindow } from './diagnostics/window';
@@ -76,6 +78,8 @@ import { Workspaces } from './updates/workspaces';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const QUIT = '--quit';
+/** Milliseconds after a key or the mouse. What the screens ask for later, they ask by themselves. */
+const IN_USE_FOR = 60_000;
 
 const dataFolder =
   dataFolderFromArguments(process.argv) ??
@@ -206,11 +210,22 @@ async function main(): Promise<void> {
   const mainWindow = new MainWindow({
     preload: preloadPath(here),
     stateFile: path.join(app.getPath('userData'), 'window.json'),
-    titleSuffix: testBuild ? ' (unsigned test build)' : '',
+    titleSuffix: () => {
+      const server = servers.currentName;
+      const place = server === null ? '' : ` - Team server ${server}`;
+      return place + (testBuild ? ' (unsigned test build)' : '');
+    },
     engineReady: () => engine.state().status === 'ready',
     onCreated: (window) => {
       bridge.trust(window.webContents);
       endWithSession(window);
+      window.webContents.on('input-event', () => {
+        lastInput = Date.now();
+        servers.noteInput();
+      });
+      window.webContents.on('did-start-navigation', (event) => {
+        if (event.isMainFrame && !event.isSameDocument) servers.windowStarts();
+      });
       background.windowOpened();
     },
     onClosed: () => {
@@ -228,23 +243,63 @@ async function main(): Promise<void> {
     // A new window opens on the screen by itself.
     if (open) window.webContents.send(CHANNELS.appCommand, value);
   };
-  const notify = async (request: NotificationRequest): Promise<boolean> => {
+  /** Opens a screen on a team server, or on this computer with null, wherever the window is now. */
+  const openAt = async (server: string | null, route: string): Promise<void> => {
+    if (server === servers.current) return command({ command: 'navigate', route });
+    const window = mainWindow.current;
+    if (window) {
+      mainWindow.show();
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question',
+        message: `This belongs to ${servers.nameOf(server)}. Go there now?`,
+        detail: `You are on ${servers.nameOf(servers.current)}. What you have not saved there is lost.`,
+        buttons: ['Stay here', 'Go there'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (answer.response !== 1) return;
+    }
+    servers.use(server, route);
+    if (!window) mainWindow.show(screenAddress(route));
+  };
+  /** `server` says where the screen of the notification is. Left out, it is the same everywhere. */
+  const notify = async (request: NotificationRequest, server?: string | null): Promise<boolean> => {
     if (!capabilities.notifications) return false;
     const { route } = request;
     return showNotification(request, () => {
-      if (route) command({ command: 'navigate', route });
-      else mainWindow.show();
+      if (!route) mainWindow.show();
+      else if (server === undefined) command({ command: 'navigate', route });
+      else void openAt(server, route);
     });
   };
 
   // Work without a window
   const client = new EngineClient(engine);
+  let lastInput = 0;
+  const servers = new TeamServers({
+    client,
+    chosen: {
+      get: () => settings.get('teamServer') || null,
+      set: (id) => settings.set('teamServer', id ?? ''),
+    },
+    openExternal: (url) => shell.openExternal(url),
+    changed: (state) => {
+      mainWindow.current?.webContents.send(CHANNELS.serversStateChanged, state);
+    },
+    startAgain: (route) => mainWindow.startAgain(screenAddress(route)),
+    toFront: () => {
+      if (mainWindow.current) mainWindow.show();
+    },
+  });
+  const screens = new ScreenRequests(client, servers, () => Date.now() - lastInput < IN_USE_FOR);
   const jobs = new JobWatcher(engine, client);
   const alerts = new LiveAlerts(engine, client, {
-    hasWindow: () => mainWindow.current !== null,
-    notify,
+    // The screens of a team server know nothing about the models of this computer.
+    hasWindow: () => mainWindow.current !== null && servers.current === null,
+    notify: (request) => notify(request, null),
   });
-  const openJob = (job: Job): void => command({ command: 'navigate', route: jobRoute(job) });
+  const openJob = (job: Job): void => void openAt(null, jobRoute(job));
   const tray = new AppTray({ open: () => mainWindow.show(), openJob, quit: () => app.quit() });
   const smallWindow = new SmallWindow({
     preload: preloadPath(here),
@@ -252,7 +307,7 @@ async function main(): Promise<void> {
       bridge.trust(window.webContents);
       endWithSession(window);
     },
-    onOpen: (route) => mainWindow.show(route),
+    onOpen: (route) => void openAt(null, route),
     onQuit: () => app.quit(),
   });
   const background = new Background({
@@ -287,7 +342,7 @@ async function main(): Promise<void> {
     },
     showWaiting: () => mainWindow.showClosing(),
     notify: (title, body, job) =>
-      void notify({ title, body, ...(job ? { route: jobRoute(job) } : {}) }),
+      void notify({ title, body, ...(job ? { route: jobRoute(job) } : {}) }, null),
   });
   const power = new PowerGuard({
     keepAwake: () => settings.get('keepAwake'),
@@ -432,6 +487,7 @@ async function main(): Promise<void> {
         theme: settings.get('theme'),
         keep_awake: settings.get('keepAwake'),
         start_at_login: settings.get('startAtLogin'),
+        works_on_team_server: servers.current !== null,
         updates: {
           mode,
           address: address === '' ? 'none' : address === updateAddress ? 'usual' : 'own address',
@@ -466,7 +522,8 @@ async function main(): Promise<void> {
   const files = new FileHandles();
   connectBridge(bridge, {
     link: engine,
-    client,
+    screens,
+    servers,
     files,
     chooseFiles: async (options) => {
       const window = mainWindow.current;
@@ -493,7 +550,7 @@ async function main(): Promise<void> {
       });
       return answer.canceled || !answer.filePath ? null : answer.filePath;
     },
-    notify,
+    notify: (request) => notify(request, servers.current),
     openLink,
     info: (): AppInfo => ({
       name: APP_NAME,

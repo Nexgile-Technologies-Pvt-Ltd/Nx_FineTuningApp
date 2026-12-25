@@ -15,6 +15,7 @@ import {
   type BackupState,
   type BackgroundJob,
   type EndedRun,
+  type EngineEvent,
   type BackgroundSettings,
   type ChooseOptions,
   type ChooseSaveOptions,
@@ -30,13 +31,22 @@ import {
   type UpdateState,
 } from '../preload/contract';
 import { type EngineResponse, REQUEST_CHANNEL } from '../shared/bridge';
-import { isForTheApp, problemResponse, type EngineClient } from './engine/client';
-import { EventStream } from './engine/events';
+import { isForTheApp, problemResponse } from './engine/client';
+import { EVENTS_PATH, EventStream, type StreamPlace } from './engine/events';
 import type { EngineLink } from './engine/link';
 import type { FileHandles } from './file-handles';
-import { folderName, putPaths, putPathsInText, UnknownHandle } from './handle-paths';
+import {
+  folderName,
+  NO_FILES,
+  PathForServer,
+  putPaths,
+  putPathsInText,
+  UnknownHandle,
+} from './handle-paths';
 import type { Bridge } from './ipc';
 import { diskProblem, saveWhole } from './save-file';
+import { BACKGROUND, type ScreenRequests } from './servers/screens';
+import { onServer, type TeamServers } from './servers/servers';
 import { safeRoute } from './shell/pages';
 import { isVersion } from './updates/release';
 import { checkUpdateAddress } from './updates/source';
@@ -73,6 +83,12 @@ const query = record<ReturnType<typeof queryValue> | ReturnType<typeof queryValu
 const headers = record(string(4000, { empty: true }), ALLOWED_REQUEST_HEADERS.length * 2);
 const apiPath = string(4000);
 const id = string(100);
+/** It becomes a part of an address. */
+const uuid: Check<string> = (value, where) => {
+  const text = id(value, where);
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(text)) return text;
+  throw new InvalidMessage(where, 'the ID of a server');
+};
 
 const body: Check<string | Uint8Array> = (value, where) =>
   typeof value === 'string' ? value : bytes(value, where);
@@ -120,7 +136,8 @@ const filters = optional(list(object({ name: string(100), extensions: list(strin
 
 export interface HandlerParts {
   link: EngineLink;
-  client: EngineClient;
+  screens: ScreenRequests;
+  servers: TeamServers;
   files: FileHandles;
   chooseFiles(options: ChooseOptions): Promise<string[]>;
   chooseSave(options: ChooseSaveOptions): Promise<string | null>;
@@ -175,6 +192,15 @@ function fileGone(): ApiResponse {
   });
 }
 
+function pathForServer(): ApiResponse {
+  return problemResponse({
+    status: 400,
+    code: 'desktop.path_for_server',
+    detail: 'A team server cannot reach files and folders of this computer.',
+    next_step: 'Upload the files instead, or do this in a workspace on this computer.',
+  });
+}
+
 function notForScreens(): ApiResponse {
   return problemResponse({
     status: 404,
@@ -189,26 +215,31 @@ function readQuery(text: string): Record<string, string[]> {
   return Object.fromEntries([...params.keys()].map((name) => [name, params.getAll(name)]));
 }
 
+/** `events.missed` of the engine: every screen loads its content again. */
+const MISSED: EngineEvent = { id: '', topic: 'events.missed', data: {} };
+
 export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
-  const { client, files, link } = parts;
+  const { files, link, screens, servers } = parts;
 
   /** Sends a request after its handles became paths. */
   const send = async (request: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> => {
     const { json, body: raw, ...rest } = request;
     if (isForTheApp(rest.path)) return notForScreens();
+    const known = screens.serverFor(rest.headers) === null ? files : NO_FILES;
     try {
-      return await client.request(
+      return await screens.request(
         {
           ...rest,
-          ...(json === undefined ? {} : { json: putPaths(json, files) }),
+          ...(json === undefined ? {} : { json: putPaths(json, known) }),
           ...(raw === undefined
             ? {}
-            : { body: typeof raw === 'string' ? putPathsInText(raw, files) : raw }),
+            : { body: typeof raw === 'string' ? putPathsInText(raw, known) : raw }),
         },
         signal,
       );
     } catch (error) {
       if (error instanceof UnknownHandle) return fileGone();
+      if (error instanceof PathForServer) return pathForServer();
       throw error;
     }
   };
@@ -263,7 +294,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
         if (file === null) return fileGone();
         chosen.push({ field, file });
       }
-      return client.upload(request.path, chosen, request.fields ?? {}, request.headers);
+      return screens.upload(request.path, chosen, request.fields ?? {}, request.headers);
     },
   );
   bridge.handle(
@@ -272,7 +303,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
     async (request) => {
       if (isForTheApp(request.path)) return notForScreens();
       const target = files.resolve(request.to, 'save');
-      return target === null ? fileGone() : client.download(request.path, request.query, target);
+      return target === null ? fileGone() : screens.download(request.path, request.query, target);
     },
   );
 
@@ -318,12 +349,26 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
     const send = (batch: Omit<EventBatch, 'subscription'>): void => {
       if (!from.isDestroyed()) from.send(CHANNELS.eventsMessage, { subscription: name, ...batch });
     };
+    const server = servers.current;
+    const place: StreamPlace =
+      server === null ? {} : { path: onServer(server, EVENTS_PATH), headers: BACKGROUND };
+    let wasLost = false;
     mine.set(
       name,
-      new EventStream(link, filter, {
-        onEvents: (events) => send({ events }),
-        onState: (state) => send({ state }),
-      }),
+      new EventStream(
+        link,
+        filter,
+        {
+          onEvents: (events) => send({ events }),
+          onState: (state) => {
+            // The screens may show copies from before that, so everything is loaded again.
+            if (server !== null && state === 'open' && wasLost) send({ events: [MISSED] });
+            wasLost = state === 'reconnecting';
+            send({ state });
+          },
+        },
+        place,
+      ),
     );
   });
   bridge.on(CHANNELS.eventsUnsubscribe, list(id, 1), ([name], from) => {
@@ -466,6 +511,45 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   );
   bridge.handle(CHANNELS.backupsCancel, nothing, () => backups.cancel());
   bridge.handle(CHANNELS.backupsForget, nothing, () => backups.forget());
+
+  // Team servers
+  const words = string(2000);
+  bridge.handle(CHANNELS.serversState, nothing, () => servers.state());
+  bridge.handle(
+    CHANNELS.serversLook,
+    object({ address: words, internal: boolean }),
+    ({ address, internal }) => servers.look(address, internal),
+  );
+  bridge.handle(
+    CHANNELS.serversAdd,
+    object({ address: words, name: string(200, { empty: true }), internal: boolean }),
+    (server) => servers.add(server),
+  );
+  bridge.handle(CHANNELS.serversRemove, uuid, (server) => servers.remove(server));
+  bridge.handle(CHANNELS.serversUse, orNull(uuid), (server) => servers.use(server));
+  bridge.handle(
+    CHANNELS.serversSignIn,
+    object({
+      id: uuid,
+      login: optional(id),
+      byCode: optional(boolean),
+      sessionOnly: optional(boolean),
+    }),
+    ({ id: server, ...how }) => servers.signIn(server, how),
+  );
+  bridge.handle(CHANNELS.serversCode, words, (code) => servers.giveCode(code));
+  bridge.handle(
+    CHANNELS.serversKey,
+    object({ id: uuid, key: string(4000), sessionOnly: boolean }),
+    ({ id: server, key, sessionOnly }) => servers.giveKey(server, key, sessionOnly),
+  );
+  bridge.handle(
+    CHANNELS.serversEmergency,
+    object({ id: uuid, code: words, name: words, why: words }),
+    ({ id: server, ...entry }) => servers.enterInEmergency(server, entry),
+  );
+  bridge.handle(CHANNELS.serversCancel, nothing, () => servers.cancelSignIn());
+  bridge.handle(CHANNELS.serversSignOut, uuid, (server) => servers.signOut(server));
 
   // The file for support
   const { diagnostics } = parts;
