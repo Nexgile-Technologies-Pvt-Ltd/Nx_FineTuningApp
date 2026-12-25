@@ -20,6 +20,7 @@ const project = (id: string, name: string, archived_at: string | null = null): P
   cost_centre: null,
   budget: null,
   data_folder: null,
+  is_sample: false,
   created_at: '2026-12-25T09:00:00Z',
   updated_at: '2026-12-25T09:00:00Z',
   archived_at,

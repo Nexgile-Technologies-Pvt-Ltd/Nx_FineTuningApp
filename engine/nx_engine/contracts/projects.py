@@ -155,6 +155,9 @@ class Project:
     created_at: datetime
     updated_at: datetime
     archived_at: datetime | None = None
+    is_sample: bool = False
+    """True for the practice project of the guide. Everything in it is made up: say so on your
+    screens, leave it out of sums over all projects, and let nothing of it go live."""
 
     @property
     def is_archived(self) -> bool:

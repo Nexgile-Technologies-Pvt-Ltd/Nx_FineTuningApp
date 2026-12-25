@@ -31,6 +31,8 @@ class ProjectRow(Base):
     budget_micros: Mapped[int | None]
     budget_currency: Mapped[str | None]
     data_folder: Mapped[str | None]
+    is_sample: Mapped[bool] = mapped_column(server_default=sa.false(), default=False)
+    """The practice project. Set when it is made, and never changed."""
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
     archived_at: Mapped[datetime | None]
@@ -50,6 +52,23 @@ class LineRow(Base):
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
     archived_at: Mapped[datetime | None]
+
+
+class GuideRow(Base):
+    """What the guide cannot see by itself for one model line."""
+
+    __tablename__ = "projects_guides"
+
+    line_id: Mapped[str] = mapped_column(
+        sa.ForeignKey(LineRow.id, ondelete="CASCADE"), primary_key=True
+    )
+    starts_from: Mapped[str | None]
+    """What the user has: documents or examples. Empty until they say it."""
+    is_open: Mapped[bool]
+    said: Mapped[dict[str, str]] = mapped_column(sa.JSON)
+    """The steps that the user called done, with the time. Only those that the app cannot see."""
+    started_at: Mapped[datetime]
+    opened_at: Mapped[datetime]
 
 
 class LogRow(Base):

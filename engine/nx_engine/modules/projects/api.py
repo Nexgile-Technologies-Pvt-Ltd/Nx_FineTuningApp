@@ -22,7 +22,7 @@ from nx_engine.contracts.projects import (
 from nx_engine.core.types import ContractModel, Id, Money, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
-from . import api_data, api_home
+from . import api_data, api_guide, api_home
 from .models import RunRow
 from .names import MAX_LENGTH
 from .pipeline import StageReport
@@ -34,6 +34,7 @@ router = APIRouter()
 # First, because `/{project_id}` below would take these paths too.
 router.include_router(api_home.router)
 router.include_router(api_data.router)
+router.include_router(api_guide.router)
 
 Archived = Annotated[bool, Query(description="List archived ones too.")]
 Name = Annotated[str, Field(description=f"At most {MAX_LENGTH} characters, in any language.")]
@@ -60,6 +61,8 @@ class ProjectView(ContractModel):
     cost_centre: str | None
     budget: Money | None
     data_folder: str | None
+    is_sample: bool
+    """True for the practice project. Everything in it is made up."""
     created_at: UtcDatetime
     updated_at: UtcDatetime
     archived_at: UtcDatetime | None
@@ -364,6 +367,7 @@ def _project(project: Project) -> ProjectView:
         cost_centre=project.cost_centre,
         budget=budget,
         data_folder=project.data_folder,
+        is_sample=project.is_sample,
         created_at=project.created_at,
         updated_at=project.updated_at,
         archived_at=project.archived_at,

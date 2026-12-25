@@ -189,6 +189,8 @@ def _wanted(
     step: Annotated[date | None, Query(description="Only the day or week with this day.")] = None,
 ) -> Wanted:
     zone = read_zone(time_zone)
+    # Someone who opens the practice project sees its figures. The others never do.
+    practice = home.practice() if project_id is None and line_id is None else home.NO_PRACTICE
     return Wanted(
         period=Period.of(period, day or datetime.now(zone).date(), zone),
         settings=home.read_settings(),
@@ -196,6 +198,8 @@ def _wanted(
         line_id=line_id,
         include_tests=include_tests,
         step=step,
+        without_projects=practice.projects,
+        without_lines=practice.lines,
     )
 
 

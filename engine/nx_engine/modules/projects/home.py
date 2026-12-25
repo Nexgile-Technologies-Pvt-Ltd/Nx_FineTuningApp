@@ -142,6 +142,28 @@ def _check(wanted: ValueSettings) -> None:
 # --- What the period was worth ---------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Practice:
+    """What belongs to the practice project."""
+
+    projects: frozenset[str] = frozenset()
+    lines: frozenset[str] = frozenset()
+
+
+NO_PRACTICE = Practice()
+
+
+def practice() -> Practice:
+    with db.read_session() as session:
+        projects = select(ProjectRow.id).where(ProjectRow.is_sample)
+        return Practice(
+            projects=frozenset(session.scalars(projects)),
+            lines=frozenset(
+                session.scalars(select(LineRow.id).where(LineRow.project_id.in_(projects)))
+            ),
+        )
+
+
 class _NoTraffic:
     """Stands in for a router that this version of the app does not have."""
 
@@ -243,6 +265,8 @@ def lines(service: ProjectsService, page: PageRequest, project_id: str | None) -
     )
     if project_id is not None:
         query = query.where(LineRow.project_id == project_id)
+    else:
+        query = query.where(ProjectRow.is_sample.is_(False))
     with db.read_session() as session:
         rows = db.paginate(session, query, page, key=LineRow.id, newest_first=True)
         found = [

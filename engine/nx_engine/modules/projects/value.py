@@ -212,6 +212,10 @@ class Wanted:
     include_tests: bool = False
     step: date | None = None
     """Only the step with this day, for the rows behind one mark of the chart."""
+    without_projects: frozenset[str] = frozenset()
+    """What is only practice. It never counts in a sum over all projects."""
+    without_lines: frozenset[str] = frozenset()
+    """The model lines of those projects. The ledger knows the hours of a GPU by the line."""
 
 
 def work_out(wanted: Wanted, router: Traffic, cost: Cost, pricing: Pricing, now: datetime) -> Value:
@@ -228,6 +232,8 @@ def work_out(wanted: Wanted, router: Traffic, cost: Cost, pricing: Pricing, now:
         if days.start < now:
             for span in _cut(spans, days.start, days.end):
                 for use in router.usage(_where(wanted, span.start, span.end), by=_BY):
+                    if use.keys[UsageGroup.PROJECT] in wanted.without_projects:
+                        continue
                     sums = _of_requests(use, span.price, settings, currency)
                     here.add(sums)
                     rows.setdefault(_key(use), Sums()).add(sums)
@@ -379,7 +385,7 @@ def _gpus(wanted: Wanted, cost: Cost, days: Days) -> Iterator[tuple[RowKey, Tota
     if cost.totals(GroupBy.NOTHING, base).total.gpu_seconds == 0:
         return
     for line in cost.totals(GroupBy.LINE, base).rows:
-        if line.gpu_seconds == 0:
+        if line.gpu_seconds == 0 or line.key in wanted.without_lines:
             continue
         # An empty text asks the ledger for what belongs to no line.
         of_line = CostFilter(

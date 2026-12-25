@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -205,14 +206,18 @@ class ProjectsService:
             rows = db.paginate(session, query, page, key=ProjectRow.id, newest_first=True)
         return Page(items=[_project(row) for row in rows.items], next_cursor=rows.next_cursor)
 
-    def create_project(self, draft: ProjectDraft) -> Project:
+    def create_project(self, draft: ProjectDraft, *, is_sample: bool = False) -> Project:
         now = utc_now()
         values = _project_values(draft)
         with db.session() as session:
             _refuse_project_name(session, values["name"])
-            row = ProjectRow(id=new_id(), created_at=now, updated_at=now, **values)
+            row = ProjectRow(
+                id=new_id(), is_sample=is_sample, created_at=now, updated_at=now, **values
+            )
             session.add(row)
-            self._record(session, "project_created", row, {"name": row.name})
+            self._record(
+                session, "project_created", row, {"name": row.name, "is_sample": is_sample}
+            )
             return _project(row)
 
     def change_project(self, project_id: str, draft: ProjectDraft) -> Project:
@@ -421,10 +426,12 @@ class ProjectsService:
 
     # --- How far a line is ---------------------------------------------------------------------
 
-    def pipeline(self, line_id: str) -> list[pipeline.StageReport]:
-        """The eight stages, as their modules see them now."""
+    def pipeline(
+        self, line_id: str, said: Mapping[Stage, datetime] | None = None
+    ) -> list[pipeline.StageReport]:
+        """The eight stages, as their modules see them now. `said` is for the guide."""
         self.get_line(line_id)
-        return pipeline.report(line_id, self._of_lines())
+        return pipeline.report(line_id, self._of_lines(), said)
 
     def row_steps(self, line_id: str, version_id: str | None) -> losses.Funnel:
         """The way from documents to approved rows, as the modules count it now."""
@@ -522,6 +529,7 @@ def _project(row: ProjectRow) -> Project:
         created_at=row.created_at,
         updated_at=row.updated_at,
         archived_at=row.archived_at,
+        is_sample=row.is_sample,
     )
 
 

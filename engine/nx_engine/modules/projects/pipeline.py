@@ -6,8 +6,10 @@ Nothing here is stored. So the diagram and the module can never disagree.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
+from enum import StrEnum
 
 from nx_engine.contracts.projects import LineParticipant, Stage, StageState, StageStatus
 from nx_engine.core import registry
@@ -51,6 +53,16 @@ _MOST_URGENT_FIRST = (
 )
 
 
+class Answer(StrEnum):
+    """Who says how far a stage is."""
+
+    MODULE = "module"
+    NOBODY = "nobody"
+    """The module is there, but does not answer for its stage yet."""
+    ABSENT = "absent"
+    """The module is not in this version of the app."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StageReport:
     """One stage as the screens show it."""
@@ -59,14 +71,26 @@ class StageReport:
     status: StageStatus
     reported: StageState
     """What the module itself says. It differs from `status` only for "out of date"."""
+    answer: Answer = Answer.MODULE
 
 
-def report(line_id: str, participants: Sequence[LineParticipant]) -> list[StageReport]:
-    """Ask each module about its stages, now."""
-    said = [_ask(line_id, stage, participants) for stage in Stage]
+def report(
+    line_id: str,
+    participants: Sequence[LineParticipant],
+    said: Mapping[Stage, datetime] | None = None,
+) -> list[StageReport]:
+    """Ask each module about its stages, now.
+
+    `said` holds the stages that the user called done. It counts only where the module is there and
+    does not answer yet.
+    """
     reports: list[StageReport] = []
     newest: StageStatus | None = None
-    for status in said:
+    for stage in Stage:
+        answer = _who_answers(stage, participants)
+        status = _ask(line_id, stage, participants)
+        if answer is Answer.NOBODY and said and stage in said:
+            status = _done_because_said(stage, said[stage])
         shown = status
         if (
             newest is not None
@@ -81,12 +105,29 @@ def report(line_id: str, participants: Sequence[LineParticipant]) -> list[StageR
                 reason=f"“{TITLES[newest.stage]}” has changed since this was done.",
                 next_step="Do this step again, so that it uses the newest result.",
             )
-        reports.append(StageReport(title=TITLES[status.stage], status=shown, reported=status.state))
+        reports.append(
+            StageReport(
+                title=TITLES[status.stage], status=shown, reported=status.state, answer=answer
+            )
+        )
         if status.changed_at is not None and (
             newest is None or newest.changed_at is None or status.changed_at > newest.changed_at
         ):
             newest = status
     return reports
+
+
+def _who_answers(stage: Stage, participants: Sequence[LineParticipant]) -> Answer:
+    if any(stage in one.stages for one in participants):
+        return Answer.MODULE
+    is_there = registry.current().source(OWNERS[stage]) == "real"
+    return Answer.NOBODY if is_there else Answer.ABSENT
+
+
+def _done_because_said(stage: Stage, at: datetime) -> StageStatus:
+    return StageStatus(
+        stage=stage, state=StageState.DONE, reason="You said that this is done.", changed_at=at
+    )
 
 
 def _ask(line_id: str, stage: Stage, participants: Sequence[LineParticipant]) -> StageStatus:
@@ -120,7 +161,7 @@ def _ask(line_id: str, stage: Stage, participants: Sequence[LineParticipant]) ->
 
 def _not_available(stage: Stage) -> StageStatus:
     owner = OWNERS[stage]
-    if registry.current().source(owner) == "real":
+    if _who_answers(stage, ()) is Answer.NOBODY:
         reason = f"The part “{title_of(owner)}” does not say yet how far it is."
     else:
         reason = f"The part “{title_of(owner)}” is not in this version of the app yet."

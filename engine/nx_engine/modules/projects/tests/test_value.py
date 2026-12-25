@@ -597,3 +597,33 @@ def test_each_line_says_where_it_is_and_what_needs_attention(screen: TestClient)
     assert [one["state"] for one in found[1]["attention"]] == ["failed", "needs_attention"]
     service.archive_line(other.id)
     assert len(home.lines(service, PageRequest(), project.id).items) == 1
+
+
+def test_the_practice_project_counts_only_on_its_own_page(screen: TestClient, world: World) -> None:
+    practice = screen.post("/api/v1/projects/sample").json()
+    of_practice = {"project_id": practice["project_id"], "line_id": practice["line_id"]}
+    world.request("2026-12-02T10:00:00+01:00")
+    world.request("2026-12-02T11:00:00+01:00", **of_practice)
+    world.request("2026-12-02T12:00:00+01:00", **of_practice)
+    world.cost.record(
+        CostEntry(
+            key="practice",
+            occurred_at=datetime(2026, 12, 2, 12, tzinfo=UTC),
+            scope=CostScope(activity=Activity.SERVING, **of_practice),
+            source=CostSource(SourceKind.JOB, "sample-server"),
+            item=SAMPLE_GPU,
+            path=SAMPLE_OWN_GPU,
+            usage=GpuUsage(1, 3_600),
+        )
+    )
+
+    def total(**more: str) -> tuple[int, int]:
+        found = screen.get(f"{HOME}/value", params=WEEK_QUERY | more).json()["total"]
+        return found["requests"], int(found["gpu_seconds"])
+
+    assert total() == (1, 0)
+    assert total(project_id=practice["project_id"]) == (2, 3_600)
+    everywhere = screen.get(f"{HOME}/lines").json()["items"]
+    assert practice["line_id"] not in [one["line_id"] for one in everywhere]
+    own = screen.get(f"{HOME}/lines", params={"project_id": practice["project_id"]}).json()
+    assert [one["line_id"] for one in own["items"]] == [practice["line_id"]]
