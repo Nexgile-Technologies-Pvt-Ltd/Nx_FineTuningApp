@@ -63,6 +63,9 @@ class ConnectionOut(ContractModel):
     address_allowed: bool
     """Whether the app may send questions to this address."""
 
+    address_internal: bool
+    """Whether it was allowed as an address inside the network or on this computer."""
+
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -80,7 +83,9 @@ class ConnectionIn(ContractModel):
     """Left out, the key stays as it is. No route ever returns it."""
 
     session_only: bool = False
-    allow_address: bool = False
+    allow_address: bool | None = None
+    """No closes the address again. Left out, it stays as it is."""
+
     internal: bool = False
 
     def to_draft(self) -> ConnectionDraft:
@@ -197,6 +202,7 @@ def clear_kept_answers() -> KeptAnswersOut:
 
 def _connection(connection: Connection) -> ConnectionOut:
     connections = _service().connections
+    permission = connections.permission(connection)
     return ConnectionOut(
         id=connection.id,
         name=connection.name,
@@ -206,7 +212,8 @@ def _connection(connection: Connection) -> ConnectionOut:
         max_parallel=connection.max_parallel,
         models=_models(connection.models),
         has_key=connections.has_key(connection),
-        address_allowed=connections.is_allowed(connection),
+        address_allowed=permission is not None,
+        address_internal=permission is not None and permission.internal,
         created_at=connection.created_at,
         updated_at=connection.updated_at,
     )

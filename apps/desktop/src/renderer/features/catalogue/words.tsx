@@ -28,6 +28,13 @@ export type RuleField = Rule['field'];
 export type ScopeKind = Rule['scope_kind'];
 export type NewRule = Body<paths['/api/v1/catalogue/rules']['post']>;
 export type RuleChange = Answer<paths['/api/v1/catalogue/rules/preview']['post']>;
+type Connections = Answer<paths['/api/v1/llm/connections']['get']>;
+export type Connection = Connections['connections'][number];
+export type ConnectionKind = Connections['kinds'][number];
+export type NewConnection = Body<paths['/api/v1/llm/connections']['post']>;
+export type ConnectionCheck = Answer<
+  paths['/api/v1/llm/connections/{connection_id}/check']['post']
+>;
 type RunsHere = ModelRow['runs_here']['result'];
 
 export const PURPOSES: Record<Purpose, { title: string; hint: string }> = {

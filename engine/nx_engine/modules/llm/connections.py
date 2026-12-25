@@ -20,6 +20,7 @@ from nx_engine.contracts.security import (
     Egress,
     EgressPurpose,
     EgressRefusedError,
+    EgressRule,
     SecretNeedsEntryError,
     SecretNotFoundError,
     Secrets,
@@ -101,8 +102,8 @@ class ConnectionDraft:
     session_only: bool = False
     """The user agreed to enter the key again after a restart, because there is no safe store."""
 
-    allow_address: bool = False
-    """The user said yes: the app may send questions to this address."""
+    allow_address: bool | None = None
+    """Yes: the app may send questions to this address. No: it may not. None changes nothing."""
 
     internal: bool = False
     """The user knows that this address is inside the network or on this computer."""
@@ -190,15 +191,14 @@ class Connections:
             purpose=EgressPurpose.MODEL_CALL,
         )
 
-    def is_allowed(self, connection: Connection) -> bool:
-        """Whether the app may send questions to this address."""
+    def permission(self, connection: Connection) -> EgressRule | None:
+        """The rule that lets the app send questions to this address, if there is one."""
         host, port = _host(connection)
-        return any(
-            rule.port == port
-            and rule.purpose is EgressPurpose.MODEL_CALL
-            and (rule.host == host or (rule.host[:2] == "*." and host.endswith(rule.host[1:])))
-            for rule in self._egress.rules()
-        )
+        for rule in self._egress.rules():
+            covers = rule.host == host or (rule.host[:2] == "*." and host.endswith(rule.host[1:]))
+            if covers and rule.port == port and rule.purpose is EgressPurpose.MODEL_CALL:
+                return rule
+        return None
 
     # --- changing --------------------------------------------------------------
 
@@ -240,7 +240,8 @@ class Connections:
         with self._session() as session:
             _fill(_row(session, connection_id), connection)
             self._record("llm.connection_changed", connection, session)
-        self._take_back(old)
+        if draft.allow_address is False or _host(old) != _host(connection):
+            self._take_back(old)
         return connection
 
     def remove(self, connection_id: str) -> None:
@@ -251,7 +252,8 @@ class Connections:
             session.delete(row)
             self._record("llm.connection_removed", connection, session)
         self._secrets.delete(connection.secret_name)
-        self._take_back(connection)
+        if not any(_host(other) == _host(connection) for other in self.list()):
+            self._take_back(connection)
 
     def check(self, connection_id: str) -> ConnectionCheck:
         """Ask the service for its list of models. That costs nothing and sends no text."""
@@ -274,12 +276,12 @@ class Connections:
         if missing:
             return ConnectionCheck(
                 works=True,
-                detail=f"The key works, but {len(missing)} of the models are not in the list of "
+                detail=f"The service answers, but {len(missing)} of the models are not in the list of "
                 "the service.",
                 next_step="Check their names, or whether your account may use them.",
                 missing=missing,
             )
-        return ConnectionCheck(works=True, detail="The key works, and every model is there.")
+        return ConnectionCheck(works=True, detail="The service answers, and it has every model.")
 
     # --- rules -----------------------------------------------------------------
 
@@ -352,10 +354,8 @@ class Connections:
             )
 
     def _take_back(self, old: Connection) -> None:
-        """Close the address that a connection had opened, unless another one still uses it."""
+        """Close the address that a connection had opened."""
         place = _host(old)
-        if any(_host(connection) == place for connection in self.list()):
-            return
         for rule in self._egress.rules():
             same = (rule.host, rule.port) == place and rule.purpose is EgressPurpose.MODEL_CALL
             if same and not rule.managed and rule.note.startswith(_NOTE):

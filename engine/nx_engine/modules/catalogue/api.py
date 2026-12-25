@@ -102,6 +102,7 @@ class ModelRow(ContractModel):
     name: str
     kind: ModelKind
     use: ModelUse
+    provider: str | None = Field(description="The service of a hosted model, for example “openai”.")
     publisher: str | None
     origin_country: str | None
     parameters: int | None
@@ -481,6 +482,7 @@ def _row(entry: ModelEntry, reason: str | None, answer: Answer) -> ModelRow:
         name=entry.name,
         kind=entry.kind,
         use=entry.use,
+        provider=entry.provider,
         publisher=entry.publisher.value,
         origin_country=entry.origin_country.value,
         parameters=entry.parameters.value,

@@ -147,7 +147,12 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
     <div className="nx-stack">
       <PageHeader
         title="Model catalogue"
-        actions={<Button onClick={() => navigate('/catalogue/rules')}>Rules for models</Button>}
+        actions={
+          <>
+            <Button onClick={() => navigate('/catalogue/connections')}>Connections</Button>
+            <Button onClick={() => navigate('/catalogue/rules')}>Rules for models</Button>
+          </>
+        }
       >
         The models you can tune, distil from or use as a judge, and what their terms allow.
       </PageHeader>

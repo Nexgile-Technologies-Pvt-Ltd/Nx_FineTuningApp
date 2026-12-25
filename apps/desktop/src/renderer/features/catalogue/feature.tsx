@@ -1,5 +1,6 @@
 import { defineFeature } from '../../app/feature';
 import { CatalogueScreen } from './CatalogueScreen';
+import { ConnectionsScreen } from './ConnectionsScreen';
 import { ModelScreen } from './ModelScreen';
 import { RulesScreen } from './RulesScreen';
 
@@ -11,6 +12,11 @@ export default defineFeature({
   routes: [
     { path: '/catalogue', title: 'Model catalogue', screen: CatalogueScreen },
     { path: '/catalogue/rules', title: 'Rules for models', screen: RulesScreen },
+    {
+      path: '/catalogue/connections',
+      title: 'Connections to model services',
+      screen: ConnectionsScreen,
+    },
     { path: '/catalogue/models/:id', title: 'Model', screen: ModelScreen },
   ],
 });

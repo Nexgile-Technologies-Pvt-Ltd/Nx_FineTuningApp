@@ -24,3 +24,17 @@ test('the page of a hosted model names the terms that lock it as a teacher', asy
   await expect(teacher.getByRole('link')).toHaveAttribute('href', /anthropic\.com/);
   await expect(page.getByText('It is not legal advice')).toBeVisible();
 });
+
+test('a connection to a model service stays off until its address is allowed', async ({ page }) => {
+  await page.goto('/#/catalogue');
+  await page.getByRole('button', { name: 'Connections' }).press('Enter');
+  await expect(page.getByText('No connections yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Add connection' }).first().press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name', { exact: true }).fill('Sample connection');
+  await dialog.getByLabel('Key', { exact: true }).fill('sample-key-0001');
+  await dialog.getByLabel('Keep the key only until the app closes').press('Space');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Address not allowed yet')).toBeVisible();
+  await expect(page.getByText('sample-key-0001')).toHaveCount(0);
+});

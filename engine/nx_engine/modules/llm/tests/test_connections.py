@@ -64,14 +64,26 @@ def test_every_known_service_has_models_in_the_catalogue() -> None:
 
 def test_the_address_opens_only_when_the_user_says_so(world: World) -> None:
     closed = world.connections.add(DRAFT)
-    assert not world.connections.is_allowed(closed)
+    assert world.connections.permission(closed) is None
     with pytest.raises(EgressRefusedError):
         world.llm.generate(ask(CLAUDE), JUDGE)
     opened = world.connections.change(closed.id, draft_of(closed, allow_address=True))
-    assert world.connections.is_allowed(opened)
     (rule,) = world.egress.rules()
+    assert world.connections.permission(opened) == rule
     assert (rule.host, rule.port, rule.internal) == ("api.anthropic.com", 443, False)
-    world.connections.remove(opened.id)
+    world.connections.change(opened.id, draft_of(opened, name="Another name"))
+    assert world.egress.rules() == [rule]
+    world.connections.change(opened.id, draft_of(opened, allow_address=False))
+    assert world.egress.rules() == []
+
+
+def test_removing_or_moving_a_connection_closes_its_address(world: World) -> None:
+    connection = world.connections.add(replace(DRAFT, allow_address=True))
+    elsewhere = {"base_url": "https://other.example.com", "key": "another-key-02"}
+    draft = draft_of(connection, allow_address=True, **elsewhere)
+    world.connections.change(connection.id, draft)
+    assert [rule.host for rule in world.egress.rules()] == ["other.example.com"]
+    world.connections.remove(connection.id)
     assert world.egress.rules() == []
 
 
@@ -79,7 +91,7 @@ def test_an_address_stays_open_while_another_connection_uses_it(world: World) ->
     first = world.connections.add(replace(DRAFT, allow_address=True))
     second = world.connections.add(replace(DRAFT, name="Second"))
     world.connections.remove(first.id)
-    assert world.connections.is_allowed(second)
+    assert world.connections.permission(second)
 
 
 def test_removing_takes_the_key_along(world: World) -> None:
