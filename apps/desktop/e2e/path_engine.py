@@ -26,7 +26,8 @@ def main() -> None:
         patch.dict(os.environ, NX_TEST_SECRET_STORE=f"file:{Path(folder) / 'secrets.json'}"),
         live.running(Path(folder)) as engine,
     ):
-        print(json.dumps({"url": engine.url, "token": engine.token}), flush=True)
+        sys.stdout.write(json.dumps({"url": engine.url, "token": engine.token}) + "\n")
+        sys.stdout.flush()
         sys.stdin.read()
 
 
