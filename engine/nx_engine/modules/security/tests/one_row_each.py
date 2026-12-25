@@ -20,8 +20,12 @@ SEPARATED = sorted(name for name, rule in RULES.items() if rule.shared is None)
 THEIRS = {*SEPARATED, "datasets_passage"}
 """Whose content no route shows. Passages have no rule, but are found only through a row."""
 MARK = "belongs-to-payments"
-REAL = {("registry_keys", "state"): "trusted"}
-"""Where a made-up text would stop a route before it shows anything."""
+REAL = {
+    ("registry_keys", "state"): "trusted",
+    ("traces_trace", "keep_until"): datetime(2100, 1, 1, tzinfo=UTC),
+}
+"""Where a made-up text would stop a route before it shows anything, or where a module tidies up a row whose
+time is over while a test still looks at it."""
 
 
 class Filler:
