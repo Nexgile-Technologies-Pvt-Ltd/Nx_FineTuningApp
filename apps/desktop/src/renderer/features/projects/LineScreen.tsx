@@ -23,6 +23,7 @@ import { useRights } from '../../app/rights';
 
 import { LineForm } from './forms';
 import { guidePath } from './guide/words';
+import { LineCompare } from './compare/LineCompare';
 import { LineData } from './LineData';
 import { PipelineDiagram, StageTracker, usePipeline } from './Pipeline';
 import { LineParts } from './parts';
@@ -37,6 +38,7 @@ const VIEWS = [
   { id: 'pipeline', label: 'Pipeline' },
   { id: 'data', label: 'Data' },
   { id: 'time', label: 'Over time' },
+  { id: 'compare', label: 'Compare' },
   { id: 'log', label: 'Run log' },
 ] as const;
 type View = (typeof VIEWS)[number]['id'];
@@ -193,6 +195,7 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
         {view === 'pipeline' && <PipelineDiagram pipeline={pipeline} />}
         {view === 'data' && <LineData line={line} />}
         {view === 'time' && <LineOverTime line={line} />}
+        {view === 'compare' && <LineCompare line={line} />}
         {view === 'log' && <RunLog line={line} />}
       </Tabs>
 

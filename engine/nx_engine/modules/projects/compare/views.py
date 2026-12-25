@@ -58,9 +58,9 @@ class BuildSlice(ContractModel):
     score: Share
     enough_cases: bool
     change: float | None = Field(
-        default=None, description="Its rate minus that of the original. Empty for the original."
+        description="Its rate minus that of the original. Empty for the original."
     )
-    difference: Difference | None = None
+    difference: Difference | None
 
 
 class BuildSpeed(ContractModel):
