@@ -131,7 +131,9 @@ def test_the_build_writes_what_the_installed_app_reads(
     number, part = in_app(found)["sample_part"]
     assert (part.version, part.licence) == ("1.2", "MIT")
     assert found.text_of(number) == "Sample text\nof the part\n\n\nSample text inside it"
-    assert found.text_of(in_app(found)["Python"][0]) == "Sample licence of Python"
+    number, python = in_app(found)["Python"]
+    assert found.text_of(number) == "Sample licence of Python"
+    assert python.version == next(parts.bundled_python(parts.ROOT)).version.removeprefix("v")
     assert {"react", "Electron"} <= in_app(found).keys()
     assert not {"nx-engine", "fastapi"} & in_app(found).keys(), "only what is in the folder"
 

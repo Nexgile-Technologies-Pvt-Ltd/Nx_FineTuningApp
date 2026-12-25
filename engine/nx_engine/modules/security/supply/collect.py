@@ -45,7 +45,7 @@ def notices(root: Path = ROOT, packages: Path | None = None) -> Notices:
     """
     texts = _Texts()
     found = [
-        *_python(packages, texts),
+        *_python(root, packages, texts),
         *_python_packages(root, packages, texts),
         *_npm_packages(root, packages is not None, texts),
         *_electron(root, packages is not None, texts),
@@ -74,18 +74,20 @@ class _Texts:
         return tuple(dict.fromkeys(self.add(text) for text in read if text.strip()))
 
 
-def _python(packages: Path | None, texts: _Texts) -> Iterator[Notice]:
+def _python(root: Path, packages: Path | None, texts: _Texts) -> Iterator[Notice]:
     # On Windows, the text is beside the program. On the others, it is in the standard library.
     if packages is None:
         places = [Path(sysconfig.get_path("stdlib")), Path(sys.base_prefix)]
+        version = ".".join(map(str, sys.version_info[:3]))
     else:
         places = [packages.parent, packages.parents[1]]
+        version = next(parts.bundled_python(root)).version.removeprefix("v")
     file = next((it / "LICENSE.txt" for it in places if (it / "LICENSE.txt").is_file()), None)
     if file is None and packages is not None:
         raise CollectError(f"There is no licence of Python near {packages}.")
     yield Notice(
         name="Python",
-        version=".".join(map(str, sys.version_info[:3])) if packages is None else "",
+        version=version,
         licence="PSF-2.0",
         found_in=APP,
         url="https://www.python.org/",
