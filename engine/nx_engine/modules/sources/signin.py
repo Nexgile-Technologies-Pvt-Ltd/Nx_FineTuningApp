@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from nx_engine.contracts.security import EgressRefusedError, SecurityError
-from nx_engine.modules.sources.connect import SIGN_IN, SharePointSettings, secret_name
+from nx_engine.modules.sources.connect import SIGN_IN, microsoft_app, secret_name
 from nx_engine.modules.sources.connectors.base import ConnectionProblemError
 from nx_engine.modules.sources.connectors.microsoft import (
-    SCOPES,
+    MicrosoftApp,
     MsalHttp,
     authority,
     explain,
@@ -79,8 +79,8 @@ class SignIns:
 
     def start(self, source: SourceRow, *, session_only: bool = False) -> SignIn:
         """Opens the door and returns the address for the browser."""
-        settings = SharePointSettings.model_validate(source.settings)
-        attempt = _Attempt(self._security, source, settings, session_only)
+        app = microsoft_app(source.kind, source.settings)
+        attempt = _Attempt(self._security, source, app, session_only)
         with self._lock:
             earlier = self._attempts.pop(source.id, None)
             self._attempts[source.id] = attempt
@@ -109,13 +109,13 @@ class _Attempt:
         self,
         security: Security,
         source: SourceRow,
-        settings: SharePointSettings,
+        app: MicrosoftApp,
         session_only: bool,
     ) -> None:
         self._security = security
         self._source_id = source.id
         self._source_name = source.name
-        self._settings = settings
+        self._app = app
         self._session_only = session_only
         self._http = MsalHttp(security)
         self._receiver: Any = None
@@ -129,8 +129,8 @@ class _Attempt:
 
         try:
             app = msal.PublicClientApplication(
-                self._settings.client_id,
-                authority=authority(self._settings.tenant),
+                self._app.client_id,
+                authority=authority(self._app.tenant),
                 token_cache=msal.SerializableTokenCache(),
                 http_client=self._http,
             )
@@ -139,10 +139,10 @@ class _Attempt:
         except httpx.TransportError as error:
             raise _no_answer() from error
         except ValueError as error:
-            raise unknown_company(self._settings.tenant) from error
+            raise unknown_company(self._app.tenant) from error
         self._receiver = AuthCodeReceiver(port=0)
         flow = app.initiate_auth_code_flow(
-            list(SCOPES),
+            list(self._app.scopes),
             redirect_uri=f"http://localhost:{self._receiver.get_port()}",
             prompt="select_account",
             response_mode="form_post",
@@ -196,7 +196,7 @@ class _Attempt:
                 "Start the sign-in again.",
             ) from error
         if "access_token" not in token:
-            raise explain(token, self._settings.client_id, self._security)
+            raise explain(token, self._app, self._security)
         self._security.secrets.put(
             secret_name(self._source_id, SIGN_IN),
             app.token_cache.serialize(),

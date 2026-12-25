@@ -1,4 +1,4 @@
-"""Tokens for Microsoft Graph, with MSAL, the library that Microsoft makes for this.
+"""Tokens for the services of Microsoft, with MSAL, the library that Microsoft makes for this.
 
 There are two ways. An app registration signs in as itself with a client secret, so a schedule
 works without a person. Or a user signs in with their own account, and the app sees what that
@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
@@ -30,12 +31,22 @@ if TYPE_CHECKING:
 
 LOGIN_HOST = "login.microsoftonline.com"
 GRAPH_HOST = "graph.microsoft.com"
-#: Everything that the administrator has allowed for this app, and nothing by name.
-SCOPES = (f"https://{GRAPH_HOST}/.default",)
 
 GUIDE = "The guide for your administrator is in the app, under “Change” of this source."
 _TIMEOUT_SECONDS = 30.0
 _CODE = re.compile(r"AADSTS(\d+)")
+
+
+@dataclass(frozen=True, slots=True)
+class MicrosoftApp:
+    """An app registration, and what it is for."""
+
+    tenant: str
+    client_id: str
+    scopes: tuple[str, ...]
+    """Everything that the administrator has allowed for one service, and nothing by name."""
+    not_allowed: Callable[[str], ConnectionProblemError]
+    """What to ask the administrator for, when consent is missing. Gets the client ID."""
 
 
 class SignInNeededError(ConnectionProblemError):
@@ -53,16 +64,14 @@ class Tokens:
     def __init__(
         self,
         security: Security,
+        app: MicrosoftApp,
         *,
-        tenant: str,
-        client_id: str,
         secret_name: str | None,
         cache_name: str | None,
     ) -> None:
         """Either ``secret_name``, for the app itself, or ``cache_name``, for a user."""
         self._security = security
-        self._tenant = tenant
-        self._client_id = client_id
+        self._registered = app
         self._secret_name = secret_name
         self._cache_name = cache_name
         self._http = MsalHttp(security)
@@ -84,9 +93,9 @@ class Tokens:
                 ) from error
             except ValueError as error:
                 # MSAL looks the company up first, and says it this way when there is none.
-                raise unknown_company(self._tenant) from error
+                raise unknown_company(self._registered.tenant) from error
         if "access_token" not in answer:
-            raise explain(answer, self._client_id, self._security)
+            raise explain(answer, self._registered, self._security)
         return str(answer["access_token"])
 
     def close(self) -> None:
@@ -106,12 +115,15 @@ class Tokens:
                     code="secret_needed",
                 ) from None
             self._app = msal.ConfidentialClientApplication(
-                self._client_id, secret, authority(self._tenant), http_client=self._http
+                self._registered.client_id,
+                secret,
+                authority(self._registered.tenant),
+                http_client=self._http,
             )
         app = cast("msal.ConfidentialClientApplication", self._app)
         if renew:
             app.remove_tokens_for_client()
-        return dict(app.acquire_token_for_client(list(SCOPES)) or {})
+        return dict(app.acquire_token_for_client(list(self._registered.scopes)) or {})
 
     def _for_user(self, renew: bool) -> Mapping[str, Any]:
         import msal
@@ -120,8 +132,8 @@ class Tokens:
         if self._app is None:
             cache = open_cache(self._security, self._cache_name)
             self._app = msal.PublicClientApplication(
-                self._client_id,
-                authority=authority(self._tenant),
+                self._registered.client_id,
+                authority=authority(self._registered.tenant),
                 token_cache=cache,
                 http_client=self._http,
             )
@@ -129,7 +141,7 @@ class Tokens:
         if not accounts:
             raise SignInNeededError("Nobody is signed in to Microsoft for this source.")
         answer = self._app.acquire_token_silent_with_error(
-            list(SCOPES), accounts[0], force_refresh=renew
+            list(self._registered.scopes), accounts[0], force_refresh=renew
         )
         keep_cache(self._security, self._cache_name, self._app.token_cache)
         if answer is None:
@@ -138,15 +150,17 @@ class Tokens:
 
 
 class BearerAuth(httpx.Auth):
-    """Puts the token on requests to Graph, and only there."""
+    """Puts the token on requests to one service, and only there."""
 
-    def __init__(self, tokens: Tokens) -> None:
+    def __init__(self, tokens: Tokens, *, host: str, service: str) -> None:
         self._tokens = tokens
+        self._host = host
+        self._service = service
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
-        if request.url.host != GRAPH_HOST or request.url.scheme != "https":
+        if request.url.host != self._host or request.url.scheme != "https":
             raise ConnectionProblemError(
-                "Microsoft Graph sent the app to an address that is not its own.",
+                f"{self._service} sent the app to an address that is not its own.",
                 "Check whether a proxy of your network changes the answers.",
                 code="answer_not_understood",
             )
@@ -209,15 +223,16 @@ def keep_cache(security: Security, name: str, cache: Any) -> None:
 
 
 def explain(
-    answer: Mapping[str, Any], client_id: str, security: Security
+    answer: Mapping[str, Any], app: MicrosoftApp, security: Security
 ) -> ConnectionProblemError:
     """Microsoft says what is wrong with a number. The numbers are explained at
     https://learn.microsoft.com/entra/identity-platform/reference-error-codes"""
     text = str(answer.get("error_description") or answer.get("error") or "")
     found = _CODE.search(text)
     code = found.group(1) if found else ""
+    client_id = app.client_id
     if code in {"65001", "90094"}:
-        return not_allowed(client_id)
+        return app.not_allowed(client_id)
     if code in {"7000215", "7000222"}:
         state = "is not valid" if code == "7000215" else "has expired"
         return ConnectionProblemError(
@@ -262,18 +277,6 @@ def explain(
     return ConnectionProblemError(
         f"Microsoft did not let the app sign in{number}. It says: {first or 'nothing more'}",
         "Show this message to your administrator.",
-        code="not_allowed",
-    )
-
-
-def not_allowed(client_id: str, site: str | None = None) -> ConnectionProblemError:
-    """Says exactly what to ask for, because the user cannot give it."""
-    place = f" {site}" if site else ""
-    return ConnectionProblemError(
-        f"Your administrator has not allowed the app to read this site{place}.",
-        f"Ask for two things for the app registration {client_id}: the Microsoft Graph "
-        "permission “Sites.Selected” with admin consent, and the role “read” on the site"
-        f"{place}. {GUIDE}",
         code="not_allowed",
     )
 

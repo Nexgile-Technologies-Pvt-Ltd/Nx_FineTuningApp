@@ -44,12 +44,10 @@ from nx_engine.modules.sources import filetypes
 from nx_engine.modules.sources.approval import question
 from nx_engine.modules.sources.archives import clean_path
 from nx_engine.modules.sources.connect import (
-    SIGN_IN,
     UPLOADS,
     InvalidInputError,
     addresses,
     check_settings,
-    find_kind,
 )
 from nx_engine.modules.sources.connections import Connections
 from nx_engine.modules.sources.connectors.base import (
@@ -438,8 +436,6 @@ class SourcesService:
     def start_sign_in(self, source_id: str, *, session_only: bool = False) -> SignIn:
         """The user signs in in the browser. The app waits for that some minutes."""
         source = self.get_source(source_id)
-        if SIGN_IN not in find_kind(source.kind).hidden_secrets:
-            raise InvalidInputError("This source needs no sign-in.", "Go on without it.")
         started = self.connections.sign_ins.start(source, session_only=session_only)
         with self._ports.session() as session:
             self._audit(session, "sources.sign_in_started", source, LOCAL_USER)

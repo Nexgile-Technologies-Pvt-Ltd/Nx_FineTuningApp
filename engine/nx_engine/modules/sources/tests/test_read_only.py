@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from nx_engine.modules.sources.connectors.azure_blob import AzureBlobConnector
 from nx_engine.modules.sources.connectors.base import (
     ALLOWED_METHODS,
     ALLOWED_WITH_PLACES,
@@ -18,6 +19,7 @@ from nx_engine.modules.sources.connectors.base import (
     ReadStream,
 )
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
+from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
 from nx_engine.modules.sources.connectors.uploads import UploadsConnector
 from nx_engine.modules.sources.connectors.web import Web
@@ -25,7 +27,13 @@ from nx_engine.modules.sources.sync import Syncer
 from nx_engine.modules.sources.tests import samples
 from nx_engine.modules.sources.tests.standins import World
 
-CONNECTORS: list[type[Any]] = [LocalFolderConnector, UploadsConnector, SharePointConnector]
+CONNECTORS: list[type[Any]] = [
+    LocalFolderConnector,
+    UploadsConnector,
+    SharePointConnector,
+    S3Connector,
+    AzureBlobConnector,
+]
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _CHANGING_CALLS = (
@@ -75,8 +83,8 @@ def test_what_a_connector_asks_over_the_internet_only_reads() -> None:
     for path in folder.glob("*.py"):
         text = path.read_text(encoding="utf-8")
         ways_out = text.count("egress.client(")
-        # ``microsoft.py`` asks the sign-in service for a token, and never a source.
-        assert ways_out == (1 if path.stem in {"web", "microsoft"} else 0), path.name
+        # The other two ask the services for signing in, and never a source.
+        assert ways_out == (1 if path.stem in {"web", "microsoft", "aws"} else 0), path.name
     assert inspect.getsource(Web).count("build_request(") == 1
     assert 'build_request("GET"' in inspect.getsource(Web)
 

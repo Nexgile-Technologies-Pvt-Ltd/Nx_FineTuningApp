@@ -8,7 +8,9 @@ failure into words with a next step.
 from __future__ import annotations
 
 import json
+import logging
 import random
+import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -30,6 +32,31 @@ _BLOCK_BYTES = 256 * 1024
 _TIMEOUT = httpx.Timeout(60.0, connect=20.0)
 
 
+_here = threading.local()
+
+
+def _without_names(record: logging.LogRecord) -> bool:
+    """httpx writes each address into the log. Behind the “?” can be a key to the files, as in a
+    shared access signature, or in the download address that SharePoint gives out. And for a
+    source, the path names the documents of the company."""
+    if isinstance(record.args, tuple):
+        reads_a_source = getattr(_here, "reads_a_source", False)
+        record.args = tuple(
+            _shorter(arg, reads_a_source) if isinstance(arg, httpx.URL) else arg
+            for arg in record.args
+        )
+    return True
+
+
+def _shorter(url: httpx.URL, reads_a_source: bool) -> object:
+    if reads_a_source:
+        return f"{url.scheme}://{url.netloc.decode()}/…"
+    return url.copy_with(query=None)
+
+
+logging.getLogger("httpx").addFilter(_without_names)
+
+
 class Web:
     def __init__(
         self,
@@ -38,6 +65,7 @@ class Web:
         service: str,
         auth: httpx.Auth,
         headers: Mapping[str, str] | None = None,
+        follow_redirects: bool = False,
     ) -> None:
         self._access = access
         self._service = service
@@ -46,13 +74,18 @@ class Web:
             EgressPurpose.SOURCE_SYNC,
             timeout=_TIMEOUT,
             headers=dict(headers or {}),
-            follow_redirects=True,
+            follow_redirects=follow_redirects,
         )
 
-    def get(self, url: str, params: Mapping[str, str] | None = None) -> httpx.Response:
+    def get(
+        self,
+        url: str,
+        params: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
         """The whole answer, whatever its status is."""
         for _ in range(TRIES):
-            with self.stream(url, params) as response:
+            with self.stream(url, params, headers) as response:
                 try:
                     response.read()
                 except httpx.TransportError:
@@ -61,9 +94,14 @@ class Web:
         raise self._no_answer()
 
     @contextmanager
-    def stream(self, url: str, params: Mapping[str, str] | None = None) -> Iterator[httpx.Response]:
+    def stream(
+        self,
+        url: str,
+        params: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Iterator[httpx.Response]:
         """The answer without its body. A broken body raises ``httpx.TransportError``."""
-        response = self._ask(url, params)
+        response = self._ask(url, params, headers)
         try:
             yield response
         finally:
@@ -72,15 +110,16 @@ class Web:
     def close(self) -> None:
         self._http.close()
 
-    def _ask(self, url: str, params: Mapping[str, str] | None) -> httpx.Response:
+    def _ask(
+        self, url: str, params: Mapping[str, str] | None, headers: Mapping[str, str] | None
+    ) -> httpx.Response:
         waited = 0.0
         failures = 0
         while True:
             self._access.stop_if_asked()
             pause: float | None = None
             try:
-                request = self._http.build_request("GET", url, params=params)
-                response = self._http.send(request, auth=self._auth, stream=True)
+                response = self._send(url, params, headers)
             except EgressRefusedError as error:
                 raise refused(error) from None
             except (httpx.TransportError, httpx.TooManyRedirects) as error:
@@ -108,6 +147,16 @@ class Web:
                 )
             waited += pause
             self._access.wait(pause)
+
+    def _send(
+        self, url: str, params: Mapping[str, str] | None, headers: Mapping[str, str] | None
+    ) -> httpx.Response:
+        request = self._http.build_request("GET", url, params=params, headers=headers)
+        _here.reads_a_source = True
+        try:
+            return self._http.send(request, auth=self._auth, stream=True)
+        finally:
+            _here.reads_a_source = False
 
     def _no_answer(self) -> ConnectionProblemError:
         return ConnectionProblemError(

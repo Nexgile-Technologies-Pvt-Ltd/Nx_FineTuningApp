@@ -79,11 +79,11 @@ def locked() -> Problem:
     )
 
 
-def no_permission(what: str = "read this file") -> Problem:
+def no_permission(what: str = "read this file", ask_for: str = "read access") -> Problem:
     return Problem(
         ProblemCode.NO_PERMISSION,
         f"The app is not allowed to {what}.",
-        "Ask the owner for read access. The next sync tries again.",
+        f"Ask the owner for {ask_for}. The next sync tries again.",
     )
 
 
@@ -116,6 +116,14 @@ def unsupported(what: str, next_step: str | None = None) -> Problem:
         ProblemCode.UNSUPPORTED,
         f"The app cannot read this type of file: {what}.",
         next_step or "Save it as PDF or Word (.docx), or exclude the file.",
+    )
+
+
+def strange_name() -> Problem:
+    return Problem(
+        ProblemCode.UNSUPPORTED,
+        "The name of the file has a part that is only “.” or “..”, so the app cannot ask for it.",
+        "Give the file another name at the source, or exclude it.",
     )
 
 

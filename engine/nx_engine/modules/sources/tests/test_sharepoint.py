@@ -11,14 +11,15 @@ from typing import Any
 import httpx
 import pytest
 
-from nx_engine.contracts.sources import DocumentFilter, DocumentState
+from nx_engine.contracts.sources import DocumentState
 from nx_engine.modules.sources.connect import CLIENT_SECRET, SettingsError
-from nx_engine.modules.sources.connectors import base, web
+from nx_engine.modules.sources.connectors import web
 from nx_engine.modules.sources.connectors.base import ConnectionProblemError, PlaceKind
-from nx_engine.modules.sources.models import SourceRow, SyncRow
+from nx_engine.modules.sources.models import SourceRow
 from nx_engine.modules.sources.problems import ProblemCode
 from nx_engine.modules.sources.sync import SyncState
 from nx_engine.modules.sources.tests import samples
+from nx_engine.modules.sources.tests.company import Company, note_waits
 from nx_engine.modules.sources.tests.standin_sharepoint import (
     CLIENT,
     DRIVE,
@@ -32,7 +33,6 @@ from nx_engine.modules.sources.tests.standin_sharepoint import (
     StandInSharePoint,
     Trouble,
 )
-from nx_engine.modules.sources.tests.standins import World
 
 SETTINGS: dict[str, Any] = {
     "site": SITE,
@@ -43,65 +43,21 @@ SETTINGS: dict[str, Any] = {
 
 
 @dataclass
-class Office:
+class Office(Company):
     """A made-up company with one library, and the app connected to it."""
 
-    world: World = field(default_factory=World)
     remote: StandInSharePoint = field(default_factory=StandInSharePoint)
-    waits: list[float] = field(default_factory=list)
 
     def connect(self, **settings: Any) -> SourceRow:
-        self.world.security.egress.respond = self.remote.answer
-        return self.world.service.create_source(
-            "project-1",
-            "Claims",
-            "sharepoint",
-            {**SETTINGS, **settings},
-            secrets={CLIENT_SECRET: SECRET},
-            allow_addresses=True,
+        return self.connect_to(
+            self.remote.answer, "sharepoint", {**SETTINGS, **settings}, {CLIENT_SECRET: SECRET}
         )
-
-    def sync(self, source: SourceRow) -> SyncRow:
-        self.world.gates.approve_all()
-        service = self.world.service
-        try:
-            service.start_sync(source.id)
-        except Exception:
-            self.world.gates.approve_all()
-            service.start_sync(source.id)
-        waiting, self.world.jobs.waiting = self.world.jobs.waiting[:1], []
-        sync_id = service.run_sync(waiting[0][1])
-        self.world.jobs.waiting.clear()
-        self.world.jobs.active.clear()
-        return service.get_sync(sync_id)
-
-    def paths(self, *states: DocumentState) -> list[str]:
-        wanted = DocumentFilter(states=states)
-        found: list[str] = []
-        cursor = None
-        while True:
-            page = self.world.service.list_documents(wanted, cursor=cursor, limit=200)
-            found += [document.path for document in page.items]
-            cursor = page.next_cursor
-            if cursor is None:
-                return sorted(found)
-
-    def document(self, path: str) -> Any:
-        everything = self.world.service.list_documents(DocumentFilter(states=()), limit=200).items
-        found = {document.path: document for document in everything}
-        assert path in found, sorted(found)
-        return found[path]
 
 
 @pytest.fixture
 def office(monkeypatch: pytest.MonkeyPatch) -> Iterator[Office]:
     office = Office()
-    real = base.Access
-
-    def access(*args: Any, **values: Any) -> base.Access:
-        return real(*args, **{**values, "sleep": office.waits.append})
-
-    monkeypatch.setattr("nx_engine.modules.sources.connections.Access", access)
+    note_waits(office, monkeypatch)
     yield office
 
 

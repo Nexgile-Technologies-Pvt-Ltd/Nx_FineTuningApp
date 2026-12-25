@@ -33,15 +33,16 @@ from nx_engine.modules.sources.connectors.base import (
 )
 from nx_engine.modules.sources.connectors.microsoft import (
     GRAPH_HOST,
+    GUIDE,
     BearerAuth,
     Tokens,
-    not_allowed,
 )
 from nx_engine.modules.sources.connectors.web import Body, Web, read_json
 from nx_engine.modules.sources.problems import Problem
 
 GRAPH = f"https://{GRAPH_HOST}/v1.0"
 SERVICE = "Microsoft Graph"
+GRAPH_SCOPES = (f"https://{GRAPH_HOST}/.default",)
 #: Microsoft asks each app to say who made it, so that its administrators see who reads. See
 #: https://learn.microsoft.com/sharepoint/dev/general-development/how-to-avoid-getting-throttled-or-blocked-in-sharepoint-online
 USER_AGENT = "ISV|Nexgile|NxFineTuningApp/1.0"
@@ -90,8 +91,10 @@ class SharePointConnector:
         self._web = Web(
             access,
             service=SERVICE,
-            auth=BearerAuth(tokens),
+            auth=BearerAuth(tokens, host=GRAPH_HOST, service=SERVICE),
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            # The content of a file is at another address, and Graph only says where.
+            follow_redirects=True,
         )
         self._looked_at: dict[str, str | None] = {}
         """Files that were asked for by themselves. The value is the older version to read,
@@ -478,6 +481,18 @@ def _problem(value: Mapping[str, Any], path: str, size: int | None, level: str) 
     if level.casefold() == "checkout":
         return problems.checked_out()
     return problems.empty() if size == 0 else None
+
+
+def not_allowed(client_id: str, site: str | None = None) -> ConnectionProblemError:
+    """Says exactly what to ask for, because the user cannot give it."""
+    place = f" {site}" if site else ""
+    return ConnectionProblemError(
+        f"Your administrator has not allowed the app to read this site{place}.",
+        f"Ask for two things for the app registration {client_id}: the Microsoft Graph "
+        "permission “Sites.Selected” with admin consent, and the role “read” on the site"
+        f"{place}. {GUIDE}",
+        code="not_allowed",
+    )
 
 
 def _problem_of(response: httpx.Response) -> Problem:

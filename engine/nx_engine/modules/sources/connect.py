@@ -2,26 +2,54 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+import httpx
+from pydantic import ValidationError
 
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.sources import SourcesError
+from nx_engine.modules.sources.connectors import azure_blob, sharepoint
+from nx_engine.modules.sources.connectors.aws import AwsSignIn, endpoint, sign_in_hosts
+from nx_engine.modules.sources.connectors.azure_blob import AzureBlobConnector
 from nx_engine.modules.sources.connectors.base import Access, Connector
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
-from nx_engine.modules.sources.connectors.microsoft import GRAPH_HOST, LOGIN_HOST, Tokens
+from nx_engine.modules.sources.connectors.microsoft import (
+    GRAPH_HOST,
+    LOGIN_HOST,
+    BearerAuth,
+    MicrosoftApp,
+    Tokens,
+)
+from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
+from nx_engine.modules.sources.settings import (
+    AzureBlobSettings,
+    AzureSignIn,
+    LocalFolderSettings,
+    S3Settings,
+    S3SignIn,
+    Settings,
+    SharePointSettings,
+    SignInWith,
+    StoreAt,
+    UploadsSettings,
+)
 
 UPLOADS = "uploads"
 CLIENT_SECRET = "client_secret"
 SIGN_IN = "sign_in"
 """What Microsoft gives after a user signed in. The user never types it."""
+SECRET_KEY = "secret_key"
+"""The secret access key of S3."""
+ACCOUNT_KEY = "account_key"
+SIGNATURE = "signature"
+"""The shared access signature of Azure Storage."""
 _HTTPS = 443
+_HTTP = 80
 
 
 class SettingsError(SourcesError):
@@ -32,63 +60,6 @@ class SettingsError(SourcesError):
 class InvalidInputError(SourcesError):
     code = "sources.input_not_valid"
     status = 422
-
-
-class Settings(BaseModel):
-    """What a source needs to know. Passwords and tokens are never in here."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class LocalFolderSettings(Settings):
-    folder: str = Field(min_length=1, max_length=32_000)
-    download_online_files: bool = False
-    """The user said yes to downloading files that are only in OneDrive or iCloud."""
-
-
-class UploadsSettings(Settings):
-    pass
-
-
-class SignInWith(StrEnum):
-    APP = "app"
-    """The app registration signs in by itself, with a client secret."""
-    USER = "user"
-    """A person signs in, and the app sees what that person may see."""
-
-
-class SharePointSettings(Settings):
-    site: str = Field(max_length=2000)
-    """The address of the site, for example https://contoso.sharepoint.com/sites/Claims."""
-    tenant: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]{1,252}$")
-    """The tenant ID, or a domain of the company."""
-    client_id: str = Field(
-        pattern=r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$",
-    )
-    sign_in: SignInWith = SignInWith.APP
-    library: str | None = Field(default=None, max_length=500)
-    folder: str | None = Field(default=None, max_length=500)
-    place: str = Field(default="", max_length=2000)
-    """The names of the library and the folder, for people to read."""
-
-    @field_validator("tenant", "client_id", "site", mode="before")
-    @classmethod
-    def _without_spaces(cls, value: Any) -> Any:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("site")
-    @classmethod
-    def _is_sharepoint(cls, value: str) -> str:
-        address = value if "://" in value else f"https://{value}"
-        parts = urlsplit(address)
-        host = parts.hostname or ""
-        if parts.scheme != "https" or not host.endswith(".sharepoint.com") or parts.username:
-            raise ValueError("not a site of SharePoint Online")
-        return address
-
-    @property
-    def host(self) -> str:
-        return urlsplit(self.site).hostname or ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +84,8 @@ class SourceKind:
     """What it connects to. The user has to allow each of them."""
     hidden_secrets: tuple[str, ...] = ()
     """Secrets that the app gets by itself, so nobody enters them."""
+    microsoft: Callable[[Any], MicrosoftApp | None] = lambda _: None
+    """The app registration that a person signs in with, if one does."""
     is_local: bool = True
     """Works without a connection to another computer, as far as the app can know."""
 
@@ -123,18 +96,26 @@ def _open_local(settings: LocalFolderSettings, _: Access) -> Connector:
     )
 
 
-def _open_sharepoint(settings: SharePointSettings, access: Access) -> Connector:
-    by_user = settings.sign_in is SignInWith.USER
-    tokens = Tokens(
+def _tokens(access: Access, app: MicrosoftApp, *, by_user: bool) -> Tokens:
+    return Tokens(
         access.security,
-        tenant=settings.tenant,
-        client_id=settings.client_id,
+        app,
         secret_name=None if by_user else secret_name(access.source_id, CLIENT_SECRET),
         cache_name=secret_name(access.source_id, SIGN_IN) if by_user else None,
     )
+
+
+def _sharepoint_app(settings: SharePointSettings) -> MicrosoftApp:
+    return MicrosoftApp(
+        settings.tenant, settings.client_id, sharepoint.GRAPH_SCOPES, sharepoint.not_allowed
+    )
+
+
+def _open_sharepoint(settings: SharePointSettings, access: Access) -> Connector:
+    by_user = settings.sign_in is SignInWith.USER
     return SharePointConnector(
         access,
-        tokens,
+        _tokens(access, _sharepoint_app(settings), by_user=by_user),
         client_id=settings.client_id,
         site=settings.site,
         library=settings.library,
@@ -144,6 +125,82 @@ def _open_sharepoint(settings: SharePointSettings, access: Access) -> Connector:
 
 def _sharepoint_addresses(settings: SharePointSettings) -> tuple[Address, ...]:
     hosts = (settings.host, GRAPH_HOST, LOGIN_HOST)
+    return tuple(Address(host, _HTTPS) for host in hosts)
+
+
+def _open_s3(settings: S3Settings, access: Access) -> Connector:
+    by_profile = settings.sign_in is S3SignIn.PROFILE
+    sign_in = AwsSignIn(
+        access.security,
+        region=settings.region,
+        key_id=None if by_profile else settings.key_id,
+        secret_name=None if by_profile else secret_name(access.source_id, SECRET_KEY),
+        profile=settings.profile if by_profile else None,
+        role=settings.role,
+        external_id=settings.external_id,
+    )
+    return S3Connector(
+        access,
+        sign_in,
+        region=settings.region,
+        address=settings.other_address,
+        bucket=settings.bucket,
+        prefix=settings.prefix,
+    )
+
+
+def _s3_addresses(settings: S3Settings) -> tuple[Address, ...]:
+    other = settings.other_address
+    if other is None:
+        store = Address(endpoint("s3", settings.region).host, _HTTPS)
+    else:
+        parts = urlsplit(other)
+        port = parts.port or (_HTTPS if parts.scheme == "https" else _HTTP)
+        store = Address(parts.hostname or "", port, internal=settings.store is StoreAt.INSIDE)
+    profile = settings.profile if settings.sign_in is S3SignIn.PROFILE else None
+    hosts = sign_in_hosts(settings.region, profile, settings.role)
+    return (store, *(Address(host, _HTTPS) for host in hosts))
+
+
+def _azure_app(settings: AzureBlobSettings) -> MicrosoftApp | None:
+    if settings.sign_in not in {AzureSignIn.APP, AzureSignIn.USER}:
+        return None
+    assert settings.tenant is not None and settings.client_id is not None
+    return MicrosoftApp(
+        settings.tenant, settings.client_id, azure_blob.STORAGE_SCOPES, azure_blob.not_allowed
+    )
+
+
+def _open_azure(settings: AzureBlobSettings, access: Access) -> Connector:
+    app = _azure_app(settings)
+    tokens: Tokens | None = None
+    auth: httpx.Auth
+    if app is not None:
+        tokens = _tokens(access, app, by_user=settings.sign_in is AzureSignIn.USER)
+        auth = BearerAuth(tokens, host=settings.host, service=azure_blob.SERVICE)
+    elif settings.sign_in is AzureSignIn.KEY:
+        key = secret_name(access.source_id, ACCOUNT_KEY)
+        auth = azure_blob.SharedKeyAuth(
+            settings.account_name, azure_blob.secret_reader(access.security, key, "access key")
+        )
+    else:
+        signature = secret_name(access.source_id, SIGNATURE)
+        auth = azure_blob.SignatureAuth(
+            azure_blob.secret_reader(access.security, signature, "shared access signature")
+        )
+    return AzureBlobConnector(
+        access,
+        auth,
+        address=settings.account,
+        container=settings.container,
+        prefix=settings.prefix,
+        uses_role=app is not None,
+        close=tokens.close if tokens is not None else lambda: None,
+    )
+
+
+def _azure_addresses(settings: AzureBlobSettings) -> tuple[Address, ...]:
+    hosts = [settings.host, *([LOGIN_HOST] if _azure_app(settings) else [])]
     return tuple(Address(host, _HTTPS) for host in hosts)
 
 
@@ -159,6 +216,25 @@ KINDS: Mapping[str, SourceKind] = {
         _open_sharepoint,
         _sharepoint_addresses,
         hidden_secrets=(SIGN_IN,),
+        microsoft=_sharepoint_app,
+        is_local=False,
+    ),
+    S3Connector.kind: SourceKind(
+        "Amazon S3",
+        S3Settings,
+        (SECRET_KEY,),
+        _open_s3,
+        _s3_addresses,
+        is_local=False,
+    ),
+    AzureBlobConnector.kind: SourceKind(
+        "Azure Blob Storage",
+        AzureBlobSettings,
+        (ACCOUNT_KEY, SIGNATURE, CLIENT_SECRET),
+        _open_azure,
+        _azure_addresses,
+        hidden_secrets=(SIGN_IN,),
+        microsoft=_azure_app,
         is_local=False,
     ),
 }
@@ -176,14 +252,22 @@ def find_kind(kind: str) -> SourceKind:
 
 def check_settings(kind: str, values: Mapping[str, Any]) -> Settings:
     try:
-        return find_kind(kind).settings.model_validate(dict(values))
+        checked = find_kind(kind).settings.model_validate(dict(values))
     except ValidationError as error:
         # The text of the error holds the values, which can be a secret in the wrong field.
-        fields = sorted({".".join(str(part) for part in e["loc"]) for e in error.errors()})
-        raise SettingsError(
-            f"These settings are missing or not valid: {', '.join(fields)}.",
-            "Correct them and save again.",
+        raise _wrong_settings(
+            {".".join(str(part) for part in e["loc"]) for e in error.errors()}
         ) from None
+    if checked.missing():
+        raise _wrong_settings(checked.missing())
+    return checked
+
+
+def _wrong_settings(fields: Iterable[str]) -> SettingsError:
+    return SettingsError(
+        f"These settings are missing or not valid: {', '.join(sorted(fields))}.",
+        "Correct them and save again.",
+    )
 
 
 def open_connector(kind: str, settings: Mapping[str, Any], access: Access) -> Connector:
@@ -195,6 +279,13 @@ def open_connector(kind: str, settings: Mapping[str, Any], access: Access) -> Co
 
 def addresses(kind: str, settings: Mapping[str, Any]) -> tuple[Address, ...]:
     return find_kind(kind).addresses(check_settings(kind, settings))
+
+
+def microsoft_app(kind: str, settings: Mapping[str, Any]) -> MicrosoftApp:
+    app = find_kind(kind).microsoft(check_settings(kind, settings))
+    if app is None:
+        raise InvalidInputError("This source needs no sign-in.", "Go on without it.")
+    return app
 
 
 def is_allowed(address: Address, security: Security) -> bool:
