@@ -1,0 +1,546 @@
+"""What the ``router`` module offers the other modules.
+
+Agents call one address on this computer. The gateway, a process of its own,
+answers there and decides which model gets each request. This contract is the
+engine's side of it: the address, the list of models that can answer, the
+decision log and the steps in which traffic moves.
+
+Import this file, never ``nx_engine.modules.router``. Everything here is plain
+data plus one interface, with no dependency outside the standard library.
+
+Who needs what:
+
+* ``serving`` calls ``register_target`` when a model server is ready or has a new
+  port, ``move_line`` to send a line's traffic to another version, ``in_flight``
+  to wait until the old one is no longer used, and ``remove_target`` at the end.
+* The home screen, ``cost`` and ``monitoring`` read ``usage``, ``latency`` and
+  ``list_decisions``.
+
+Rules a caller can rely on:
+
+* A decision never holds the text of a request or an answer.
+* Hard limits come first, then passed tests, then price. A model that has not
+  passed the tests for a task never gets this task.
+* A missing price, token count or time is ``None``, never zero.
+* Times are UTC. Money is whole millionths of the currency unit.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol, runtime_checkable
+
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200
+
+#: Topics published on ``core.events``. The data holds IDs and counts only.
+TOPIC_GATEWAY_CHANGED = "router.gateway.changed"
+TOPIC_DECISIONS_LOGGED = "router.decisions.logged"
+TOPIC_POLICY_ACTIVATED = "router.policy.activated"
+TOPIC_ROLLOUT_CHANGED = "router.rollout.changed"
+
+
+# --- The gateway -------------------------------------------------------------
+
+
+class GatewayState(StrEnum):
+    STOPPED = "stopped"
+    STARTING = "starting"
+    RUNNING = "running"
+    PORT_TAKEN = "port_taken"
+    """Another program uses the port. The gateway never moves to another port by
+    itself, because the agents have the address stored."""
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GatewayStatus:
+    state: GatewayState
+    address: str
+    """Where the gateway listens, for example ``http://127.0.0.1:17860``. Known
+    also while it is stopped. Agents use ``agent_address`` instead."""
+    reason: str
+    """Why it is in this state, in one sentence."""
+    next_step: str | None = None
+    network_access: bool = False
+    """False: only programs on this computer can reach it."""
+    added_ms_p50: float | None = None
+    added_ms_p95: float | None = None
+    """The time the gateway itself adds, without the time of the model."""
+    measured_requests: int = 0
+    """How many requests the two times above were measured on."""
+    waiting_entries: int = 0
+    """Log entries that the engine has not stored yet."""
+    lost_entries: int = 0
+    """Log entries that could not be kept. More than zero needs the user's attention."""
+
+
+# --- Models that can answer --------------------------------------------------
+
+
+class ModelKind(StrEnum):
+    TUNED = "tuned"
+    """A version of one of our own model lines."""
+    OPEN = "open"
+    """A general model with open weights."""
+    FRONTIER = "frontier"
+    """A large model behind a provider's service."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TargetSpec:
+    """One way to reach one model: an address, a region and a way to pay."""
+
+    name: str
+    """What the user sees, for example "Claims triage v3 on this computer"."""
+    kind: ModelKind
+    base_url: str
+    """The OpenAI-compatible address of the model server, up to and with ``/v1``."""
+    upstream_model: str
+    """The model name that this server expects in the request."""
+    model_id: str | None = None
+    """The model's ID in ``catalogue``. For a tuned version, the base model."""
+    line_id: str | None = None
+    """Set for a tuned model, together with ``version_id``."""
+    version_id: str | None = None
+    region: str | None = None
+    """Where the data is processed. None means unknown, and then a request with a
+    region limit never goes there. A server on this computer is ``local``."""
+    price_path: str | None = None
+    """The way to pay, as ``pricing`` knows it. None means that the price is unknown."""
+    secret_name: str | None = None
+    """The name of the key in ``security.secrets``. Never the key itself."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Target:
+    id: str
+    spec: TargetSpec
+    created_at: datetime
+    updated_at: datetime
+    ready: bool = True
+    """False while its circuit breaker is open, so requests go to the next model."""
+    not_ready_reason: str | None = None
+
+
+LOCAL_REGION = "local"
+
+
+# --- One decision ------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RouteRequest:
+    """What a decision depends on. It never holds the text of the request."""
+
+    agent_id: str
+    task: str | None = None
+    """The task that the agent names. The rule for its key decides if it may."""
+    data_class: str | None = None
+    region: str | None = None
+    user_group: str | None = None
+    conversation_id: str | None = None
+    """Keeps a conversation on one version while traffic moves in steps."""
+    input_tokens: int | None = None
+    max_output_tokens: int | None = None
+
+
+class Verdict(StrEnum):
+    CHOSEN = "chosen"
+    NOT_NEEDED = "not_needed"
+    """It was allowed, but another model came first."""
+    REFUSED = "refused"
+    FAILED = "failed"
+    """It was tried and gave no answer, so the next model was used."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Evidence:
+    """The proof that a version may get a task: a passed gate."""
+
+    task: str
+    passed: bool
+    evaluation_id: str | None = None
+    decided_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Candidate:
+    target_id: str
+    target_name: str
+    kind: ModelKind
+    verdict: Verdict
+    reason_code: str
+    """Stable, for example ``router.region_not_allowed``."""
+    reason: str
+    """The same in one plain sentence."""
+    version_id: str | None = None
+    evidence: Evidence | None = None
+    estimated_cost_micros: int | None = None
+    currency: str | None = None
+    price_id: str | None = None
+
+
+class Result(StrEnum):
+    ANSWERED = "answered"
+    ANSWERED_BY_FALLBACK = "answered_by_fallback"
+    REFUSED = "refused"
+    """No model was allowed, or the key or a limit did not permit the request."""
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+    """The model stopped in the middle of its answer."""
+    CANCELLED = "cancelled"
+    """The caller hung up. This is not an error of the model."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Decision:
+    """Why one request went to one model. It answers the question weeks later."""
+
+    policy_version_id: str
+    policy_number: int
+    agent_id: str
+    task: str | None
+    """None when the task was not recognised and the default route was used."""
+    rule_ids: Sequence[str]
+    """Every rule that fitted, in the written order. The first one decided."""
+    candidates: Sequence[Candidate]
+    reason: str
+    target_id: str | None
+    """The chosen model, or None when the request was refused."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DecisionEntry:
+    """One line of the decision log: the decision, and what came of it."""
+
+    id: str
+    at: datetime
+    """When the request arrived."""
+    decision: Decision
+    result: Result
+    project_id: str
+    line_id: str | None = None
+    version_id: str | None = None
+    kind: ModelKind | None = None
+    error_code: str | None = None
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    """Part of ``input_tokens``, if the service reports it."""
+    output_tokens: int | None = None
+    cost_micros: int | None = None
+    """None when no price is known. Show how many are missing."""
+    currency: str | None = None
+    first_token_ms: float | None = None
+    total_ms: float | None = None
+    added_ms: float | None = None
+    """The part of ``total_ms`` that the gateway itself added."""
+    streamed: bool = False
+    is_test: bool = False
+    """Sent from a test field or a load test. Left out unless asked for."""
+    rollout_id: str | None = None
+
+
+# --- Reading the log ---------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DecisionFilter:
+    since: datetime | None = None
+    """Included."""
+    until: datetime | None = None
+    """Not included, so that two periods side by side never count a request twice."""
+    project_id: str | None = None
+    agent_id: str | None = None
+    task: str | None = None
+    line_id: str | None = None
+    version_id: str | None = None
+    target_id: str | None = None
+    results: frozenset[Result] = frozenset()
+    """Empty means every result."""
+    include_tests: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DecisionPage:
+    items: Sequence[DecisionEntry]
+    """The newest first."""
+    next_cursor: str | None = None
+
+
+class UsageGroup(StrEnum):
+    PROJECT = "project"
+    AGENT = "agent"
+    TASK = "task"
+    LINE = "line"
+    VERSION = "version"
+    TARGET = "target"
+    KIND = "kind"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UsageRow:
+    """Sums over the log. Two currencies give two rows, and are never added up."""
+
+    keys: Mapping[UsageGroup, str | None]
+    currency: str | None
+    """None for requests without a known price."""
+    requests: int
+    failed: int
+    cancelled: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    requests_without_tokens: int
+    """Requests whose token count is unknown. They are not in the sums above."""
+    cost_micros: int
+    requests_without_price: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LatencySummary:
+    """Calculated from the raw values of the period. None means no requests."""
+
+    requests: int
+    first_token_ms_p50: float | None = None
+    first_token_ms_p95: float | None = None
+    total_ms_p50: float | None = None
+    total_ms_p95: float | None = None
+    added_ms_p50: float | None = None
+    added_ms_p95: float | None = None
+
+
+# --- Moving traffic ----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RolloutStep:
+    percent: int
+    min_minutes: int = 0
+    min_requests: int = 0
+
+
+#: Proposed starting plan: 10%, 50% and 100%.
+DEFAULT_STEPS = (
+    RolloutStep(percent=10, min_minutes=60, min_requests=100),
+    RolloutStep(percent=50, min_minutes=60, min_requests=500),
+    RolloutStep(percent=100),
+)
+
+
+class RolloutState(StrEnum):
+    RUNNING = "running"
+    HELD = "held"
+    FINISHED = "finished"
+    TAKEN_BACK = "taken_back"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Rollout:
+    """One task on its way from one version to another."""
+
+    id: str
+    task: str
+    from_target_id: str
+    to_target_id: str
+    steps: Sequence[RolloutStep]
+    step_index: int
+    percent: int
+    """The share that the new version gets now."""
+    state: RolloutState
+    state_reason: str
+    requests: int
+    """Requests in this step, for the new version."""
+    errors: int
+    missing_requests: int
+    """How many are still needed before the next step is suggested."""
+    started_at: datetime
+    step_started_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MoveResult:
+    """The answer to ``move_line``. The gateway already uses it when it arrives."""
+
+    policy_version_id: str
+    policy_number: int
+    tasks: Sequence[str]
+    """The tasks whose traffic moved. Empty when no rule used this line."""
+    previous_policy_version_id: str
+    """Pass this to ``return_to`` to go back in one action."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Agent:
+    id: str
+    name: str
+    project_id: str
+    address: str
+    """The base address for an OpenAI client. It never changes, also not when the
+    agent gets another name or another model."""
+    created_at: datetime
+    archived_at: datetime | None = None
+    details: Mapping[str, str] = field(default_factory=dict)
+
+
+# --- Errors ------------------------------------------------------------------
+
+
+class RouterError(Exception):
+    """Every error names a stable code, a plain sentence and a next step."""
+
+    code = "router.error"
+    next_step = "Try again. If it happens again, open the router screen."
+
+    def __init__(self, detail: str, *, next_step: str | None = None) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        if next_step is not None:
+            self.next_step = next_step
+
+
+class RouterNotFoundError(RouterError):
+    code = "router.not_found"
+    next_step = "Open the router screen and choose one that is there."
+
+
+class TargetNotAllowedError(RouterError):
+    """The version has not passed its tests, or its details do not fit together."""
+
+    code = "router.target_not_allowed"
+    next_step = "Run the tests for this version first, then try again."
+
+
+class TargetInUseError(RouterError):
+    """The active policy or an open request still uses this model."""
+
+    code = "router.target_in_use"
+    next_step = "Move the traffic to another model first, then try again."
+
+
+class RolloutConflictError(RouterError):
+    """This task already moves, or the state does not permit the action."""
+
+    code = "router.rollout_conflict"
+    next_step = "Finish the running move or take it back, then start the new one."
+
+
+class GatewayNotRunningError(RouterError):
+    code = "router.gateway_not_running"
+    next_step = "Open the router screen to see why, and start the gateway."
+
+
+# --- The interface -----------------------------------------------------------
+
+
+@runtime_checkable
+class Router(Protocol):
+    def status(self) -> GatewayStatus: ...
+
+    # Agents
+
+    def get_agent(self, agent_id: str) -> Agent:
+        """Raises RouterNotFoundError."""
+        ...
+
+    def list_agents(self, project_id: str | None = None) -> Sequence[Agent]:
+        """The agents of one project, or all of them. Archived ones are left out."""
+        ...
+
+    # Models that can answer
+
+    def register_target(self, spec: TargetSpec) -> Target:
+        """Add a model, or change its address. A tuned version has one target, so a
+        second call with the same ``version_id`` updates it and keeps the ID. The
+        gateway uses the new address before this returns. A new target gets no
+        traffic by itself. Raises TargetNotAllowedError."""
+        ...
+
+    def get_target(self, target_id: str) -> Target:
+        """Raises RouterNotFoundError."""
+        ...
+
+    def list_targets(self, *, line_id: str | None = None) -> Sequence[Target]: ...
+
+    def remove_target(self, target_id: str) -> None:
+        """Raises TargetInUseError while the active policy or a request uses it."""
+        ...
+
+    def in_flight(self, target_id: str) -> int:
+        """Requests that this model is answering now, streams included. Wait for
+        zero before you stop its server. Raises RouterNotFoundError."""
+        ...
+
+    # Decisions
+
+    def decide(self, request: RouteRequest) -> Decision:
+        """What would happen to this request now. Nothing is sent and nothing is
+        logged. The same request and policy always give the same decision."""
+        ...
+
+    def list_decisions(
+        self,
+        where: DecisionFilter | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> DecisionPage: ...
+
+    def get_decision(self, entry_id: str) -> DecisionEntry:
+        """Raises RouterNotFoundError."""
+        ...
+
+    def usage(
+        self, where: DecisionFilter | None = None, *, by: Sequence[UsageGroup] = ()
+    ) -> Sequence[UsageRow]:
+        """Sums for one period. No rows means that there was no traffic, which is not
+        the same as zero. Each sum equals the entries that the same filter lists."""
+        ...
+
+    def latency(self, where: DecisionFilter | None = None) -> LatencySummary: ...
+
+    # Moving traffic
+
+    def move_line(self, line_id: str, version_id: str, *, reason: str) -> MoveResult:
+        """Send all traffic of this line to another version at once. This makes and
+        activates a new policy version. Open streams end where they began. Raises
+        TargetNotAllowedError when the version has no target or has not passed, and
+        RolloutConflictError while a task of this line moves in steps."""
+        ...
+
+    def return_to(self, policy_version_id: str, *, reason: str) -> MoveResult:
+        """Make an earlier policy version active again, as a new version."""
+        ...
+
+    def start_rollout(
+        self,
+        task: str,
+        to_target_id: str,
+        *,
+        reason: str,
+        steps: Sequence[RolloutStep] = DEFAULT_STEPS,
+    ) -> Rollout:
+        """Raises RolloutConflictError when this task already moves."""
+        ...
+
+    def get_rollout(self, rollout_id: str) -> Rollout:
+        """Raises RouterNotFoundError."""
+        ...
+
+    def list_rollouts(self, *, active_only: bool = True) -> Sequence[Rollout]: ...
+
+    def next_step(
+        self, rollout_id: str, *, reason: str | None = None, percent: int | None = None
+    ) -> Rollout:
+        """Go one step on. A jump with ``percent``, or a step before its minimum time
+        and requests, needs a reason. Raises RolloutConflictError."""
+        ...
+
+    def hold(self, rollout_id: str, *, reason: str) -> Rollout: ...
+
+    def take_back(self, rollout_id: str, *, reason: str) -> Rollout:
+        """All traffic of this task returns to the old version at once."""
+        ...
