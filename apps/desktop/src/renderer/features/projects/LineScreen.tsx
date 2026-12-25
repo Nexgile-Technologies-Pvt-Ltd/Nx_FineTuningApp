@@ -28,6 +28,7 @@ import { PipelineDiagram, StageTracker, usePipeline } from './Pipeline';
 import { LineParts } from './parts';
 import { type Removal, RemoveDialog } from './RemoveDialog';
 import { RunLog } from './RunLog';
+import { LineOverTime } from './timeline/LineOverTime';
 import { type Line, linePath, projectPath, stageLabel } from './words';
 import './projects.css';
 
@@ -35,6 +36,7 @@ const VIEWS = [
   { id: 'overview', label: 'Overview' },
   { id: 'pipeline', label: 'Pipeline' },
   { id: 'data', label: 'Data' },
+  { id: 'time', label: 'Over time' },
   { id: 'log', label: 'Run log' },
 ] as const;
 type View = (typeof VIEWS)[number]['id'];
@@ -190,6 +192,7 @@ function OpenLine({ line, onChanged }: { line: Line; onChanged: () => void }) {
         {view === 'overview' && <Overview line={line} />}
         {view === 'pipeline' && <PipelineDiagram pipeline={pipeline} />}
         {view === 'data' && <LineData line={line} />}
+        {view === 'time' && <LineOverTime line={line} />}
         {view === 'log' && <RunLog line={line} />}
       </Tabs>
 

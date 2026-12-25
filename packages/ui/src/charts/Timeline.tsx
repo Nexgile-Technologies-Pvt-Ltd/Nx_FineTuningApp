@@ -82,8 +82,11 @@ export function Timeline<Data>(props: TimelineProps<Data>) {
   const { from, to } = fitSpan(props.span ?? own ?? whole, whole);
   const span = useMemo(() => ({ from, to }), [from, to]);
   const source = useMemo(() => {
-    const seen = { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
-    return { ...chart.source(data, { from, to }), timeRange: seen };
+    const given = chart.source(data, { from, to });
+    // The last day may not be over yet.
+    const end = given.timeRange ? Math.min(to, Date.parse(given.timeRange.to)) : to;
+    const timeRange = { from: new Date(from).toISOString(), to: new Date(end).toISOString() };
+    return { ...given, timeRange };
   }, [chart, data, from, to]);
   const [view, setView] = useState<ChartView>('chart');
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());

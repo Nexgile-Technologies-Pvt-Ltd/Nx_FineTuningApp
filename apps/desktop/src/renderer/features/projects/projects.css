@@ -498,3 +498,38 @@
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
   gap: var(--nx-4);
 }
+
+/* Over time -------------------------------------------------------------------- */
+
+.projects-periods {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
+  gap: var(--nx-3) var(--nx-5);
+}
+
+.projects-period {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: var(--nx-3);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.projects-period > legend {
+  font-weight: 600;
+}
+
+.projects-changed {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+}
+
+.projects-change-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nx-2) var(--nx-4);
+}
