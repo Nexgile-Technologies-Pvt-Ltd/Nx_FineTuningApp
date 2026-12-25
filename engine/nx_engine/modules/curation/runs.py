@@ -30,6 +30,8 @@ class RunKind(StrEnum):
     SUGGEST = "suggest"
     #: Look for copies.
     DUPLICATES = "duplicates"
+    #: Read dates, areas and version numbers.
+    VERSIONS = "versions"
     #: Cut documents into chunks.
     CHUNKS = "chunks"
     #: Delete the originals of documents that are cut.
@@ -47,6 +49,7 @@ TITLES: Mapping[RunKind, tuple[str, str]] = {
     RunKind.CLASSIFY: ("Sort documents into categories", "categories"),
     RunKind.SUGGEST: ("Suggest a list of categories", "categories"),
     RunKind.DUPLICATES: ("Look for duplicates", "duplicates"),
+    RunKind.VERSIONS: ("Look for old versions", "versions"),
     RunKind.CHUNKS: ("Cut documents into chunks", "chunks"),
     RunKind.ORIGINALS: ("Delete originals after redaction", "privacy"),
 }

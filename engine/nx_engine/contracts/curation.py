@@ -8,9 +8,10 @@ Promises that a user of this contract can rely on:
 
 * ``Chunk.text`` is already redacted. The original text never crosses this contract.
 * Only chunks that may be used for training are listed. Documents that wait for a
-  person, removed duplicates and documents on hold because of personal data have
-  no chunks here. Neither have documents that changed, moved to another category or
-  were cleaned with older rules, until somebody cuts them again.
+  person, removed duplicates, documents on hold because of personal data and documents
+  that a newer version has replaced have no chunks here. Neither have documents that
+  changed, moved to another category or were cleaned with older rules, until somebody
+  cuts them again.
 * A chunk never changes. New settings make a new chunk set. New rules, another
   category or a new document version make new chunks with new IDs in the same set.
   Old chunks leave the list and stay readable by ID.
@@ -57,7 +58,8 @@ class StaleReason(StrEnum):
     CATEGORY_CHANGED = "category_changed"
     #: The document has a newer version at the source.
     DOCUMENT_CHANGED = "document_changed"
-    #: The document may no longer be used: held back, removed as a copy or deleted.
+    #: The document may no longer be used: held back, removed as a copy, replaced by a
+    #: newer version, or deleted.
     DOCUMENT_WITHDRAWN = "document_withdrawn"
 
 

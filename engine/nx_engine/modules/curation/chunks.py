@@ -59,6 +59,7 @@ from .chunking.cut import ChunkSettings, ChunkSettingsError, CutMethod, CutResul
 from .classification import Classification
 from .duplicates import Duplicates
 from .models import Base, ChunkRow, ChunkSetRow, CutRow, DatasetChunkRow, DatasetUseRow
+from .old_versions import OldVersions
 from .runs import Progress
 from .screening import CleanDocument, DocumentHeldError, Screening
 
@@ -75,6 +76,8 @@ class Waiting(StrEnum):
     HELD = "held"
     NOT_SORTED = "not_sorted"
     COPY = "copy"
+    #: The owner confirmed that a newer version applies now.
+    RETIRED = "retired"
     #: It is ready, but its text cannot be read now.
     NOT_READABLE = "not_readable"
     #: The text is empty.
@@ -86,6 +89,7 @@ class Waiting(StrEnum):
 WAITING_TITLES: Mapping[Waiting, str] = {
     Waiting.HELD: "On hold because of personal data",
     Waiting.COPY: "Removed as a duplicate",
+    Waiting.RETIRED: "Replaced by a newer version",
     Waiting.ORIGINAL_DELETED: "Original deleted, so it cannot be cut again",
     Waiting.NOT_SORTED: "Without a category",
     Waiting.NOT_READABLE: "Text cannot be read now",
@@ -197,6 +201,15 @@ class AffectedDataset:
     stale: Mapping[StaleReason, int]
 
 
+@dataclass(frozen=True, slots=True)
+class DatasetWithDocument:
+    """A dataset version, and how many of its chunks come from one document."""
+
+    dataset_version_id: str
+    name: str
+    chunks: int
+
+
 def read_settings(value: Mapping[str, Any]) -> ChunkSettings:
     """Settings from a form or from the database, checked."""
     try:
@@ -217,11 +230,13 @@ class Chunks:
         categories: Categories,
         classification: Classification,
         duplicates: Duplicates,
+        old_versions: OldVersions,
     ) -> None:
         self._screening = screening
         self._categories = categories
         self._classification = classification
         self._duplicates = duplicates
+        self._old_versions = old_versions
 
     # ---- Settings and sets -------------------------------------------------------------
 
@@ -295,6 +310,7 @@ class Chunks:
         redaction = self._screening.redaction_version(project_id)
         names = {row.id: row.name for row in self._categories.active(project_id)}
         removed = self._duplicates.removed(project_id)
+        retired = self._old_versions.retired(project_id)
         sources = registry.get(Sources)
         if document_ids is None:
             documents = list(iter_documents(sources, DocumentFilter(project_id=project_id)))
@@ -322,6 +338,7 @@ class Chunks:
                 reasons = {
                     Waiting.HELD: document.id in held,
                     Waiting.COPY: document.id in removed,
+                    Waiting.RETIRED: document.id in retired,
                     Waiting.ORIGINAL_DELETED: document.id in without_text,
                     Waiting.NOT_SORTED: category_name is None,
                 }
@@ -729,6 +746,39 @@ class Chunks:
                 session=session,
             )
 
+    def used_in(self, document_ids: Iterable[str]) -> dict[str, list[DatasetWithDocument]]:
+        """The dataset versions that were made from these documents, the newest first."""
+        found: defaultdict[str, list[DatasetWithDocument]] = defaultdict(list)
+        with db.read_session() as session:
+            for some in batched(dict.fromkeys(document_ids), 500):
+                rows = session.execute(
+                    sa.select(
+                        CutRow.document_id,
+                        DatasetUseRow.dataset_version_id,
+                        DatasetUseRow.dataset_name,
+                        sa.func.count(),
+                    )
+                    .join(ChunkRow, ChunkRow.cut_id == CutRow.id)
+                    .join(DatasetChunkRow, DatasetChunkRow.chunk_id == ChunkRow.id)
+                    .join(
+                        DatasetUseRow,
+                        DatasetUseRow.dataset_version_id == DatasetChunkRow.dataset_version_id,
+                    )
+                    .where(CutRow.document_id.in_(some))
+                    .group_by(
+                        CutRow.document_id,
+                        DatasetUseRow.dataset_version_id,
+                        DatasetUseRow.dataset_name,
+                        DatasetUseRow.created_at,
+                    )
+                    .order_by(
+                        DatasetUseRow.created_at.desc(), DatasetUseRow.dataset_version_id.desc()
+                    )
+                )
+                for document_id, version_id, name, count in rows:
+                    found[document_id].append(DatasetWithDocument(version_id, name, count))
+        return dict(found)
+
     def datasets(self, project_id: str) -> list[AffectedDataset]:
         """Every dataset version made from chunks, with what is out of date in it."""
         with db.read_session() as session:
@@ -776,12 +826,16 @@ class Chunks:
 # ---- Parts --------------------------------------------------------------------------------
 
 
+#: Not even the chunks that are there may be used.
+_WITHDRAWN = frozenset({Waiting.HELD, Waiting.COPY, Waiting.RETIRED})
+
+
 def _reasons(row: CutRow, now: Standing | None) -> tuple[StaleReason, ...]:
     """Every reason why these chunks are not what a run would make now."""
     if now is None:
         return (StaleReason.DOCUMENT_WITHDRAWN,)
     found = []
-    if Waiting.HELD in now.reasons or Waiting.COPY in now.reasons:
+    if _WITHDRAWN.intersection(now.reasons):
         found.append(StaleReason.DOCUMENT_WITHDRAWN)
     if now.version != row.document_version:
         found.append(StaleReason.DOCUMENT_CHANGED)

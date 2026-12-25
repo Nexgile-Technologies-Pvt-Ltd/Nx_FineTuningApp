@@ -5,7 +5,7 @@ No table holds a found value. Finds are stored as positions in the original text
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import sqlalchemy as sa
@@ -434,6 +434,96 @@ class ChunkRow(Base):
     #: The flags `redaction_harms_text` and `personal_data_not_checked`.
     harmed: Mapped[bool]
     unchecked: Mapped[bool]
+
+
+class VersionFactsRow(Base):
+    """What a document says about itself: from when, where, and which version it is."""
+
+    __tablename__ = "curation_version_facts"
+    __table_args__ = (
+        sa.Index(None, "project_id", "name_digest"),
+        sa.Index(None, "project_id", "title_digest"),
+    )
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: What was read. When one of these three is different now, it is read again.
+    document_version: Mapped[int]
+    redaction_version: Mapped[str]
+    reader: Mapped[int]
+    #: Documents with the same digest are versions of one document, see `versions/reading.py`.
+    name_digest: Mapped[str | None]
+    title_digest: Mapped[str | None]
+    text_digest: Mapped[str]
+    effective_from: Mapped[date | None]
+    #: `missing`, `several` or `unclear`, when there is no date.
+    date_problem: Mapped[str | None]
+    #: The words of the document, redacted: the cue and the date, and nothing else.
+    date_quotes: Mapped[list[str]] = mapped_column(sa.JSON)
+    version: Mapped[str | None]
+    version_quote: Mapped[str | None]
+    regions: Mapped[list[str]] = mapped_column(sa.JSON)
+    region_quotes: Mapped[list[str]] = mapped_column(sa.JSON)
+
+
+class VersionAnswerRow(Base):
+    """What a person said about one version of a document. It counts before what was read."""
+
+    __tablename__ = "curation_version_answers"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    #: A new version of the file needs a new answer.
+    document_version: Mapped[int]
+    #: Each of them is empty when the person left it as it was read.
+    effective_from: Mapped[date | None]
+    version: Mapped[str | None]
+    regions: Mapped[list[str] | None] = mapped_column(sa.JSON(none_as_null=True))
+    answered_by: Mapped[str]
+    answered_at: Mapped[datetime]
+
+
+class VersionLinkRow(Base):
+    """A person said that these two are versions of one document."""
+
+    __tablename__ = "curation_version_links"
+    __table_args__ = (sa.Index(None, "project_id"),)
+
+    #: The smaller ID first.
+    one_id: Mapped[str] = mapped_column(primary_key=True)
+    two_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class VersionDecisionRow(Base):
+    """An owner retired a document, kept it, or brought it back. The newest one counts.
+
+    Rows never change, so together they are the history.
+    """
+
+    __tablename__ = "curation_version_decisions"
+    __table_args__ = (sa.Index(None, "project_id"), sa.Index(None, "document_id"))
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    document_id: Mapped[str]
+    document_version: Mapped[int]
+    #: `retired`, `kept` or `brought_back`.
+    kind: Mapped[str]
+    #: The version that takes its place.
+    successor_id: Mapped[str | None]
+    successor_version: Mapped[int | None]
+    #: The first day on which it is not used any more, when it was retired.
+    retired_from: Mapped[date | None]
+    #: What the person saw about both documents, see `OldVersions.evidence`.
+    evidence: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    reason: Mapped[str]
+    #: The owner of the document, as typed, and who typed it.
+    owner_name: Mapped[str]
+    entered_by: Mapped[str]
+    decided_at: Mapped[datetime]
 
 
 class DeletedOriginalRow(Base):

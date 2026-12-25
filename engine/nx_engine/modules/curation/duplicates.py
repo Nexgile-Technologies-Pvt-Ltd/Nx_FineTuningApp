@@ -81,6 +81,7 @@ from .models import (
 )
 from .runs import Progress
 from .screening import CleanDocument, DocumentHeldError, Screening
+from .versions.reading import names_differ
 
 STEP = "duplicates"
 REPORT = "duplicates_report"
@@ -113,6 +114,8 @@ class LookReason(StrEnum):
 
     NUMBERS = "numbers"
     NEGATIONS = "negations"
+    #: The names have another version number or date. See `old_versions.py`.
+    VERSIONS = "versions"
     MEANING_ONLY = "meaning_only"
     INDIRECT = "indirect"
 
@@ -1258,6 +1261,8 @@ def _look(
         return LookReason.NUMBERS
     if one.negations_digest != two.negations_digest:
         return LookReason.NEGATIONS
+    if names_differ(known.candidates[kept].name, known.candidates[document_id].name):
+        return LookReason.VERSIONS
     return None if near else LookReason.MEANING_ONLY
 
 

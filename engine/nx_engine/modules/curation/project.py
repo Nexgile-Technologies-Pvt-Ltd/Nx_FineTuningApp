@@ -32,6 +32,7 @@ from .models import (
     DatasetUseRow,
     RemovalRow,
     SampleRow,
+    VersionDecisionRow,
 )
 from .screening import stand_in_key_name
 
@@ -66,6 +67,7 @@ class CurationOfAProject:
             "chunks": chunks,
             "categories": _count(CategoryRow, project_id),
             "removed copies": _count(RemovalRow, project_id).where(RemovalRow.undone_at.is_(None)),
+            "decisions about old versions": _count(VersionDecisionRow, project_id),
             "marked samples": _count(SampleRow, project_id),
         }
         with db.read_session() as session:
@@ -169,7 +171,12 @@ def _lost(today: Today) -> dict[str, list[str]]:
 
 def _screen(project_id: str, document_id: str, loss_id: str) -> str:
     """Where a person can do something about it."""
-    tabs = {Waiting.COPY: "duplicates", Waiting.NOT_SORTED: "categories", NOT_CUT: "chunks"}
+    tabs = {
+        Waiting.COPY: "duplicates",
+        Waiting.RETIRED: "versions",
+        Waiting.NOT_SORTED: "categories",
+        NOT_CUT: "chunks",
+    }
     if tab := tabs.get(loss_id):
         return f"/curation?project={project_id}&tab={tab}"
     return f"/curation/privacy/documents/{document_id}?project={project_id}"
