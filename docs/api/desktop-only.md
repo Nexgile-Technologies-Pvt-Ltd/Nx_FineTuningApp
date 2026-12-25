@@ -26,3 +26,12 @@ Everything that changes your data has a route in the API. The window of the app 
 | `background.change` | Changes these settings | Set it in the app. `POST /api/v1/core/jobs/{job_id}/pause` pauses one job |
 | `background.away` | Says since when no window was open while jobs worked | `GET /api/v1/core/jobs` has the times |
 | `background.seen` | Remembers that you have seen what happened in that time | Not needed |
+| `updates.state` | Shows whether the app looks for updates, and what it found | See it in the app |
+| `updates.onState` | Hears when that changes | Not needed |
+| `updates.change` | Changes the settings for updates | Set it in the app |
+| `updates.look` | Asks the update address now | Do it in the app |
+| `updates.load` | Loads and checks the version that was found | Do it in the app |
+| `updates.install` | Installs it and starts the app again | Do it in the app |
+| `updates.fromFile` | Installs a version from a file | Run the installer yourself |
+| `updates.goBack` | Goes back to the version before | Do it in the app |
+| `updates.seen` | Remembers that you have seen the news about a version | Not needed |

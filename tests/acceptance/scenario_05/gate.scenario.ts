@@ -44,6 +44,13 @@ const gateOf = async (engine: EngineClient, version_id: string) =>
     )
   ).gate;
 
+const share = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 });
+/** What the chart with the gate line says about a category. */
+const IN_CHART: Partial<Record<Schemas['RuleStatus'], string>> = {
+  passed: 'passes',
+  not_enough_cases: 'undecided, because there are not enough cases',
+};
+
 /** The rules that stop a release. */
 const notMet = (gate: Schemas['GateResult']) =>
   (gate.rules ?? []).filter((rule) => rule.status !== 'passed' && rule.status !== 'skipped');
@@ -100,13 +107,7 @@ test('each report names the rule, the value and the limit', async ({ screens, go
   expect(await reasons(found.limit)).toEqual([MARGIN]);
 });
 
-test('the chart, the report and the decision say the same', async ({
-  screens,
-  goTo,
-  engine,
-  evidence,
-}) => {
-  evidence.note('The chart is the one on the page of the version. The one of #54 is not built yet');
+test('the chart, the report and the decision say the same', async ({ screens, goTo, engine }) => {
   for (const [name, { version, run }] of Object.entries(found)) {
     const gate = await gateOf(engine, version);
     const said = (text: string) => screens.getByText(text, { exact: true }).first();
@@ -115,12 +116,23 @@ test('the chart, the report and the decision say the same', async ({
     await goTo(`/evaluation/runs/${run}`);
     await expect(said(gate.summary)).toBeVisible();
     const truth = screens.locator('.ev-number').first();
-    const share = await truth.locator('strong').innerText();
+    const right = await truth.locator('strong').innerText();
     const cases = Number(/of (\d+) passed/.exec(await truth.innerText())?.[1]);
 
-    // The chart with the same share, and the page that says why the version cannot be used.
+    // The chart with the gate line. Every category has the value and the result of its rule.
+    const gateChart = screens.getByRole('figure', { name: gate.summary });
+    await gateChart.getByRole('button', { name: 'Show as table' }).click();
+    const floors = (gate.rules ?? []).filter((rule) => rule.rule === 'slice_floor');
+    expect(floors).toHaveLength(3);
+    for (const rule of floors) {
+      const row = gateChart.getByRole('row').filter({ hasText: rule.slice ?? '' });
+      await expect(row).toContainText(share.format(rule.value ?? 0));
+      await expect(row).toContainText(IN_CHART[rule.status] ?? '');
+    }
+
+    // The chart of the version with the same share, and the page that says why the version cannot be used.
     await goTo(`/registry/versions/${version}`);
-    const chart = screens.getByText(`${share} of ${cases} cases are right.`);
+    const chart = screens.getByText(`${right} of ${cases} cases are right.`);
     await expect(chart.first()).toBeVisible();
     for (const rule of notMet(gate)) {
       await expect(screens.getByText(`${rule.title}: ${rule.detail}`)).toBeVisible();

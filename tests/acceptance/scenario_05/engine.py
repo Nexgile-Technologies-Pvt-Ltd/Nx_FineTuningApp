@@ -10,6 +10,7 @@ It prints one line with its address, and stops when its standard input ends.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -25,7 +26,7 @@ from nx_engine.contracts.registry import Registry, RegistryError
 from nx_engine.core import registry
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
-import live
+live = importlib.import_module("live")
 
 PLAN = json.loads(Path(__file__).with_name("results.json").read_text("utf-8"))
 """What the versions of a model line get wrong, by the names of the line and of the version."""
