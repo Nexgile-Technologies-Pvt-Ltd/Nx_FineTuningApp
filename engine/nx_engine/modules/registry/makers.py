@@ -38,6 +38,10 @@ _CHANGES_NO_ROWS = frozenset(
         "check_judged",
     )
 )
+#: Whoever put a model into the catalogue did not choose it as a teacher, and whoever trained a
+#: version did not choose its share of the requests. The one who did asked for the decision, and
+#: is named for that.
+_ONLY_WHO_ASKED = frozenset({"model", "routing_move", "routing_agent"})
 _NO_WORK = frozenset({AuditCategory.DATA_READ, AuditCategory.APPROVAL, AuditCategory.SECURITY})
 
 
@@ -48,6 +52,9 @@ class Look:
     did: str
     where: AuditFilter
     counts: Callable[[AuditEntry], bool]
+    is_before_it: Callable[[AuditEntry], bool] = lambda entry: False
+    """The first such entry, going back in time, ends the look. It and what is older are about
+    something else that had the same name."""
 
 
 class Makers:
@@ -61,9 +68,9 @@ class Makers:
         for subject in request.subjects:
             if subject.type == "dataset_version":
                 looks += self.dataset(subject.id, "changed this dataset")
-            elif subject.type != "model":
-                # Whoever put a model into the catalogue did not choose it as a teacher. The
-                # one who did asked for the decision.
+            elif subject.type == "routing_policy":
+                looks.append(_WROTE_THE_POLICY)
+            elif subject.type not in _ONLY_WHO_ASKED:
                 looks.append(_about(subject.type, subject.id))
         return self.find(looks)
 
@@ -90,6 +97,8 @@ class Makers:
         found: dict[Actor, list[str]] = {}
         for look in looks:
             for entry in self._entries(look.where):
+                if look.is_before_it(entry):
+                    break
                 if entry.actor.kind is ActorKind.USER and look.counts(entry):
                     did = found.setdefault(entry.actor, [])
                     if look.did not in did:
@@ -133,6 +142,23 @@ def tests(test_set_id: str) -> Look:
         where=AuditFilter(object_type="test_set", object_id=test_set_id),
         counts=lambda entry: entry.action.startswith("evaluation.test_set_"),
     )
+
+
+def _is_the_end_of_a_draft(entry: AuditEntry) -> bool:
+    """The app itself changes the active policy at the end of a move in steps. The draft that a
+    person has open stays."""
+    return entry.action == "router.policy_draft_discarded" or (
+        entry.action == "router.policy_activated" and entry.actor.kind is not ActorKind.SYSTEM
+    )
+
+
+#: There is one draft at a time, and each has the same ID in the log.
+_WROTE_THE_POLICY = Look(
+    did="wrote this policy",
+    where=AuditFilter(object_type="policy"),
+    counts=lambda entry: entry.action == "router.policy_draft_saved",
+    is_before_it=_is_the_end_of_a_draft,
+)
 
 
 def _about(type: str, id: str) -> Look:
