@@ -44,6 +44,8 @@ MODEL_PORT = 17863
 """Where the engine takes requests for its model servers."""
 LOOK_SECONDS = 1.0
 CALL_SECONDS = 5.0
+MODEL_SECONDS = 7500.0
+"""The gateway has the time limit of the policy. This one only counts when it hangs."""
 LOOPBACK = ("127.0.0.1", "localhost")
 MAX_BODY = 64 * 1024 * 1024
 
@@ -220,6 +222,11 @@ class Gateways:
     def _entries_of(self, pod: _Pod, asked: Mapping[str, str]) -> dict[str, Any] | None:
         try:
             _, answer = self._ask(pod, "GET", f"/control/entries?{urlencode(asked)}")
+            stored = self._stored.get(str(answer["instance"]), 0)
+            if answer["entries"] and int(answer["entries"][0]["number"]) <= stored:
+                # It was asked about another gateway, so it does not know yet what the engine has of its own.
+                asked = {**asked, "instance": answer["instance"], "after": str(stored)}
+                _, answer = self._ask(pod, "GET", f"/control/entries?{urlencode(asked)}")
         except NoGatewayError:
             return None
         return answer
@@ -326,20 +333,34 @@ class Gateways:
     def _ask(
         self, pod: _Pod, method: str, path: str, body: Any = None
     ) -> tuple[int, dict[str, Any]]:
+        content = json.dumps(body).encode() if body else None
+        status, answer = self._send(pod, method, path, content, within=CALL_SECONDS)
+        if status not in (200, 422):
+            raise NoGatewayError
+        return status, answer
+
+    def pass_on(self, method: str, path: str, body: bytes) -> tuple[int, dict[str, Any]]:
+        """Any other question goes to the one that has the requests. It can take as long as a model."""
+        running = (it for it in self._look() if it.status and it.status.get("state") == "running")
+        if (pod := next(running, None)) is None:
+            raise NoGatewayError
+        return self._send(pod, method, path, body, within=MODEL_SECONDS)
+
+    def _send(
+        self, pod: _Pod, method: str, path: str, body: bytes | None, *, within: float
+    ) -> tuple[int, dict[str, Any]]:
         connection = pipes.Connection(
-            pod.address, CONTROL_PORT, self._context, "control", within=CALL_SECONDS
+            pod.address, CONTROL_PORT, self._context, "control", within=within
         )
         headers = {"Authorization": f"Bearer {self._key.token}"}
         try:
-            connection.request(method, path, json.dumps(body) if body else None, headers)
+            connection.request(method, path, body, headers)
             answer = connection.getresponse()
             content = json.loads(answer.read() or b"{}")
         except (OSError, http.client.HTTPException, ValueError) as error:
             raise NoGatewayError from error
         finally:
             connection.close()
-        if answer.status not in (200, 422):
-            raise NoGatewayError
         return answer.status, content
 
 
@@ -389,10 +410,10 @@ class _Handler(BaseHTTPRequestHandler):
                 case "GET", "/control/entries":
                     query = {key: values[-1] for key, values in parse_qs(parts.query).items()}
                     self._say(200, gateways.entries(query))
-                case "POST", "/control/stop":
+                case "POST", "/control/stop" | "/control/leave":
                     self._say(200, {"stopping": False})
                 case _:
-                    self._say(404, {"code": "gateway.not_found"})
+                    self._say(*gateways.pass_on(self.command, self.path, body))
         except RefusedError as error:
             self._say(422, {"code": "gateway.settings_refused", "detail": str(error)})
         except (NoGatewayError, RuntimeError):

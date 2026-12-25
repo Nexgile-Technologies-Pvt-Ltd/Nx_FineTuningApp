@@ -274,6 +274,41 @@ def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Cl
     assert [(entry["id"], entry["number"]) for entry in batch["entries"]] == [("b3", 1)]
 
 
+def test_any_other_question_goes_to_the_gateway_that_has_the_requests(
+    pods: Pods, door: httpx.Client
+) -> None:
+    assert door.post("/control/ask", content=b"nothing").status_code == 503  # Nobody is there.
+    pods.add(ONE)
+    new = pods.add(TWO)
+    new.runtime.settings = SimpleNamespace(agents=["agent-1"], revision=1)  # type: ignore[assignment]
+    # The answer of the gateway itself, which found no question in it.
+    asked = door.post("/control/ask", content=b"nothing")
+    assert (asked.status_code, asked.json()["code"]) == (400, "gateway.query_not_valid")
+
+
+def test_what_the_engine_has_is_not_read_again(pods: Pods, door: httpx.Client) -> None:
+    """A gateway that starts again to hand over its log finds old entries in it, and between them some are missing."""
+
+    def read(position: dict[str, Any]) -> tuple[list[tuple[str, int]], dict[str, Any]]:
+        batch = door.get("/control/entries", params=position).json()
+        entries = [(entry["id"], entry["number"]) for entry in batch["entries"]]
+        return entries, {"instance": batch["instance"], "after": batch["last"]}
+
+    old = pods.add(ONE)
+    old.answered("a1", "a2")
+    entries, position = read({"instance": "", "after": 0})
+    assert entries == [("a1", 1), ("a2", 2)]
+    # It does not hear that they are stored, because it starts again right now. Another one goes on.
+    pods.now = []
+    door.get("/control/entries", params=position)
+    pods.add(TWO).answered("b1")
+    entries, position = read(position)
+    assert entries == [("b1", 1)]
+    pods.now.append(old)
+    old.answered("a3")
+    assert read(position)[0] == [("a3", 1)]
+
+
 def test_a_real_gap_in_the_entries_keeps_its_size(pods: Pods) -> None:
     pod = pods.add(ONE)
     pod.runtime.log._max_waiting = 2
@@ -435,7 +470,7 @@ def test_the_pod_is_ready_without_settings_when_this_version_has_no_router(
     engine.start()
     eventually(is_ready)
     engine.stop()
-    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    engine = gateways.Gateways(KEY, "made-up", public_port=free_port(), address=ENGINE)
     engine.start()
     # A later version has one, and from then on the pod needs its settings.
     eventually(lambda: _taken(engine, settings()))
