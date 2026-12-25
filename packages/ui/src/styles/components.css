@@ -931,13 +931,22 @@ input[type='radio'] {
 }
 
 .nx-load {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--nx-3);
 }
 
-.nx-load[aria-busy='true'] > * {
-  opacity: 0.65;
+/* A line above what is loaded again. The old data stays readable, so it is not made pale. The line
+   comes only when it takes a moment, or it would blink with every live change. */
+.nx-load[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  inset-block-start: calc(-1 * var(--nx-1));
+  inset-inline: 0;
+  block-size: 2px;
+  background: var(--nx-accent);
+  animation: nx-appear 200ms 400ms both;
 }
 
 .nx-tabs {
