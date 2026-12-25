@@ -519,6 +519,9 @@ class GateResult:
     test_set_id: str | None = None
     test_set_version: int | None = None
     policy_version: int | None = None
+    policy_change_reason: str | None = None
+    """Why this version of the policy was made. None for the one that every line starts with."""
+    safety_run_id: str | None = None
     earlier: Sequence[EarlierGate] = ()
 
     @property
@@ -539,6 +542,9 @@ class Assessment:
     summary: str
     rules: Sequence[RuleResult]
     policy_version: int
+    is_current: bool = True
+    """False when the run used another test set, or another version of it, than the one that
+    decides about releases now. Anyone who sends traffic by this result has to look at it."""
 
     @property
     def passed(self) -> bool:

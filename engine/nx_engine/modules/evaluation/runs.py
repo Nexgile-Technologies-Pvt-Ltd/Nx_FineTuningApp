@@ -243,14 +243,29 @@ class Runs:
         result = self.row(run_id).result
         return None if result is None else MEAN.validate_python(result["mean_score"])
 
-    def safety(self, run_id: str) -> SafetyReport | None:
+    def subject_cases(self, run_id: str) -> Sequence[results.RunCase]:
+        """What the tested model did on every case, the blind ones too."""
+        return [run_case(row) for row in self._subject_rows(run_id)]
+
+    def subject_answers(self, run_id: str) -> Sequence[str]:
+        return [answer for row in self._subject_rows(run_id) for answer in row.answers]
+
+    def _subject_rows(self, run_id: str) -> Sequence[RunCaseRow]:
+        with self._read() as db:
+            return db.scalars(
+                select(RunCaseRow)
+                .where(RunCaseRow.run_id == run_id, RunCaseRow.side == SideName.SUBJECT.value)
+                .order_by(RunCaseRow.position)
+            ).all()
+
+    def safety(self, run_id: str, floors: Mapping[str, float]) -> SafetyReport | None:
         """Only for a finished run with a safety set."""
         row = self.row(run_id)
         kind = self._test_sets.get(row.test_set_id, row.test_set_version).kind
         if row.result is None or kind is not TestSetKind.SAFETY:
             return None
         pairs = {name: Pairs(**found) for name, found in row.result.get("pairs", {}).items()}
-        return safety.report(self._run(row), pairs)
+        return safety.report(self._run(row), pairs, floors)
 
     def _run(self, row: RunRow) -> EvaluationRun:
         if row.result is not None:

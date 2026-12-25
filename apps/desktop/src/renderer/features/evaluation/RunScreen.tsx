@@ -8,7 +8,6 @@ import {
   DataTable,
   ErrorState,
   formatDateTime,
-  formatDuration,
   formatMoney,
   formatNumber,
   formatShare,
@@ -44,7 +43,9 @@ import {
   type SliceResult,
   SUBJECT_WORDS,
 } from './run-words';
+import { milliseconds } from './release-words';
 import { RunCases } from './RunCases';
+import { RunRelease } from './RunRelease';
 import { SafetyGroups, SafetyVerdict } from './SafetyResults';
 import { useRun } from './useRun';
 
@@ -196,6 +197,7 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
           </>
         )}
       </div>
+      <RunRelease run={run} isSafety={safety != null} />
       <Tabs<TabId>
         label="Parts of the result"
         active={tab}
@@ -438,11 +440,11 @@ function Details({ report }: { report: RunReport }) {
           items={[
             {
               label: 'Half of the answers took at most',
-              value: milliseconds(performance.latency_p50_ms) ?? notMeasured,
+              value: timeWords(performance.latency_p50_ms) ?? notMeasured,
             },
             {
               label: '95 of 100 answers took at most',
-              value: milliseconds(performance.latency_p95_ms) ?? notMeasured,
+              value: timeWords(performance.latency_p95_ms) ?? notMeasured,
             },
             {
               label: 'Cost of all answers',
@@ -491,8 +493,7 @@ function Details({ report }: { report: RunReport }) {
 
 type Measured = number | null | undefined;
 
-const milliseconds = (value: Measured) =>
-  value == null ? null : value < 1000 ? `${formatNumber(value)} ms` : formatDuration(value / 1000);
+const timeWords = (value: Measured) => (value == null ? null : milliseconds(value));
 
 const money = (micros: Measured, currency: string | null | undefined) =>
   micros == null || !currency ? null : formatMoney(micros, currency);

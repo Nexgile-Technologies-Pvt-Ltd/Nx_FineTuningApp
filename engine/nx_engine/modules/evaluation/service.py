@@ -4,18 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
+from types import EllipsisType
 from typing import cast
 
 from nx_engine.contracts.catalogue import Catalogue, ModelEntry, ModelKind, ModelUse
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import (
+    RUN_FINISHED_TOPIC,
     Assessment,
     Evaluation,
     EvaluationError,
     EvaluationRun,
     GateNotPassedError,
     GateResult,
-    GateStatus,
     PassageProvider,
     Subject,
     TestSet,
@@ -23,15 +24,15 @@ from nx_engine.contracts.evaluation import (
 )
 from nx_engine.contracts.llm import CallContext, Llm
 from nx_engine.contracts.projects import Projects, ProjectsError
-from nx_engine.contracts.registry import Registry, Version
+from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry, RegistryError, Version
 from nx_engine.contracts.security import Audit
 from nx_engine.contracts.serving import Serving
-from nx_engine.core import db, registry
-from nx_engine.core.ids import new_id
+from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
 from nx_engine.modules.evaluation import importing, safety
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
+from nx_engine.modules.evaluation.gates import Gates
 from nx_engine.modules.evaluation.graders import (
     CombinedGrade,
     GraderInput,
@@ -51,6 +52,12 @@ from nx_engine.modules.evaluation.labels import (
 )
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
+from nx_engine.modules.evaluation.policy import (
+    Policies,
+    PolicyNotValidError,
+    ReleasePolicy,
+    ReleasePolicyVersion,
+)
 from nx_engine.modules.evaluation.reports import (
     CaseOrder,
     CaseView,
@@ -60,11 +67,13 @@ from nx_engine.modules.evaluation.reports import (
     names_of,
 )
 from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
-from nx_engine.modules.evaluation.runs import RunNotFinishedError, Runs
+from nx_engine.modules.evaluation.runs import Publish, RunNotFinishedError, Runs
+from nx_engine.modules.evaluation.safety import SafetyReport
 from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.servers import Servers
 from nx_engine.modules.evaluation.testsets import (
     DEFAULT_GRADERS,
+    CaseChange,
     CaseFilter,
     CasePage,
     SessionFactory,
@@ -72,6 +81,8 @@ from nx_engine.modules.evaluation.testsets import (
     workspace_sealer,
 )
 from nx_engine.modules.evaluation.worker import Worker
+
+type Listen = Callable[[Sequence[str], events.Listener], Callable[[], None]]
 
 
 class GraderNotFoundError(EvaluationError):
@@ -97,6 +108,8 @@ class EvaluationService:
         serving: Serving,
         registry: Registry,
         sandbox: Sandbox,
+        publish: Publish = lambda _topic, _data: None,
+        listen: Listen = lambda _topics, _listener: lambda: None,
         clock: Callable[[], datetime] = utc_now,
         wait_seconds: float = WAIT_SECONDS,
     ) -> None:
@@ -123,9 +136,10 @@ class EvaluationService:
             answers=self.answers,
             clock=clock,
         )
+        self.policies = Policies(session, audit, read=read, projects=projects, clock=clock)
         servers = Servers(catalogue, serving)
         self.worker = Worker("nx-evaluation", lambda run_id: self.runs.work(run_id))
-        self.checker = Worker("nx-judges", lambda check_id: self.judges.work(check_id))
+        self.checker = Worker("nx-judges", self._check_judge)
         self.counter = Worker("nx-labels", lambda run_id: self.runs.count_again(run_id))
         self.judges = Judges(
             session=session,
@@ -163,21 +177,52 @@ class EvaluationService:
             audit=audit,
             providers=self._providers,
             submit=self.worker.submit,
+            publish=publish,
+            clock=clock,
+        )
+
+        self.gatekeeper = Worker("nx-gates", lambda line_id: self.gates.refresh(line_id))
+        self._listen = listen
+        self._stop_listening: Callable[[], None] = lambda: None
+        self.gates = Gates(
+            session=session,
+            read=read,
+            policies=self.policies,
+            test_sets=self.test_sets,
+            runs=self.runs,
+            answers=self.answers,
+            judges=self.judges,
+            registry=registry,
+            audit=audit,
+            publish=publish,
             clock=clock,
         )
 
     def start(self) -> None:
         """Go on with the runs that the end of the app interrupted, and take new ones."""
+        self.gatekeeper.start()
+        self._stop_listening = self._listen(
+            [RUN_FINISHED_TOPIC, TOPIC_STATUS_CHANGED],
+            lambda group: self.decide_again(*(event.data.get("line_id") for event in group)),
+        )
         self.worker.start(self.runs.unfinished())
         self.checker.start(self.judges.unfinished())
         self.counter.start(self.runs.to_count_again())
 
     def stop(self) -> None:
+        self._stop_listening()
         self.runs.stop_all()
         self.judges.stop_all()
-        for worker in (self.worker, self.checker, self.counter):
+        for worker in (self.worker, self.checker, self.counter, self.gatekeeper):
             worker.stop()
         self._sandbox.close()
+
+    def decide_again(self, *line_ids: object) -> None:
+        """Something changed that a decision may rest on. `gate` would notice it anyway. This
+        tells those who listen, without waiting until somebody asks."""
+        for line_id in dict.fromkeys(line_ids):
+            if isinstance(line_id, str):
+                self.gatekeeper.submit(line_id)
 
     # --- The contract ---
 
@@ -212,16 +257,7 @@ class EvaluationService:
         return self.runs.cancel(run_id)
 
     def gate(self, version_id: str) -> GateResult:
-        # The policy arrives with #151. Until then no version passes.
-        return GateResult(
-            id=new_id(),
-            version_id=version_id,
-            line_id=None,
-            status=GateStatus.NOT_MEASURED,
-            summary="Not measured: the rules for a release are not ready yet.",
-            next_step="Wait for the promotion policy.",
-            decided_at=self._clock(),
-        )
+        return self.gates.gate(version_id)
 
     def require_passed(self, version_id: str) -> GateResult:
         result = self.gate(version_id)
@@ -230,6 +266,7 @@ class EvaluationService:
         return result
 
     def assess(self, run_id: str) -> Assessment:
+        # Switched on as soon as a test of `fit` expects it (asked for on #6).
         run = self.runs.get(run_id)
         raise RunNotFinishedError(f"The rules for a release are not ready yet ({run.id}).")
 
@@ -250,6 +287,13 @@ class EvaluationService:
         try:
             return self._projects.get_line(line_id).name
         except ProjectsError:
+            return None
+
+    def version_name(self, version_id: str) -> str | None:
+        """None when the registry does not know the version."""
+        try:
+            return self._registry.get(version_id).name
+        except RegistryError:
             return None
 
     # --- Test sets ---
@@ -280,6 +324,65 @@ class EvaluationService:
         self.test_sets.check_overlap(made.id, made.version)
         return made
 
+    def change_test_set(
+        self,
+        test_set_id: str,
+        *,
+        base_version: int,
+        reason: str,
+        add: Sequence[NewCase],
+        update: Sequence[CaseChange],
+        remove: Sequence[str],
+        allow: Sequence[str],
+        drop_blind: bool,
+        graders: Sequence[GraderConfig] | None,
+        grader_rule: GraderRule | None,
+        system_prompt: str | EllipsisType | None,
+        put_in_use: bool,
+    ) -> TestSet:
+        made = self.test_sets.change(
+            test_set_id,
+            base_version=base_version,
+            reason=reason,
+            add=add,
+            update=update,
+            remove=remove,
+            allow=allow,
+            drop_blind=drop_blind,
+            graders=graders,
+            grader_rule=grader_rule,
+            system_prompt=system_prompt,
+            put_in_use=put_in_use,
+        )
+        self.decide_again(made.line_id)
+        return made
+
+    def use_test_set(self, test_set_id: str, version: int) -> TestSet:
+        used = self.test_sets.put_in_use(test_set_id, version)
+        self.decide_again(used.line_id)
+        return used
+
+    def open_blind(self, test_set_id: str, version: int, reason: str) -> TestSet:
+        opened = self.test_sets.open_blind(test_set_id, version, reason=reason)
+        self.decide_again(opened.line_id)
+        return opened
+
+    def change_policy(
+        self, line_id: str, policy: ReleasePolicy, *, base_version: int, reason: str
+    ) -> ReleasePolicyVersion:
+        wanted = policy.test_set_id
+        if wanted is not None and not any(
+            one.id == wanted and one.kind is TestSetKind.QUALITY
+            for one in self.test_sets.for_line(line_id)
+        ):
+            raise PolicyNotValidError(
+                "This test set cannot decide about a release of this model line.",
+                next_step="Choose a test set of this line that is not about safety.",
+            )
+        made = self.policies.change(line_id, policy, base_version=base_version, reason=reason)
+        self.decide_again(line_id)
+        return made
+
     def add_safety_set(self, line_id: str) -> TestSet:
         """The public safety cases for a model line. A line has one such set, so a second
         call returns the first one."""
@@ -296,6 +399,11 @@ class EvaluationService:
         )
         self.test_sets.check_overlap(made.id, made.version)
         return made
+
+    def safety_report(self, run: EvaluationRun) -> SafetyReport | None:
+        """With the floors that the rules of the line set now."""
+        floors = self.policies.current(run.line_id).policy.safety_floors
+        return self.runs.safety(run.id, floors)
 
     @staticmethod
     def read_file(name: str, content: bytes) -> importing.Imported:
@@ -377,7 +485,9 @@ class EvaluationService:
     def choose_frontier(self, settings: LineSettings) -> LineSettings:
         if settings.frontier_model_id is not None:
             self._catalogue.get_model(settings.frontier_model_id)  # Raises when it is unknown.
-        return self.runs.set_line_settings(settings)
+        chosen = self.runs.set_line_settings(settings)
+        self.decide_again(settings.line_id)
+        return chosen
 
     def _read(
         self, object_type: str, object_id: str, cases: int, *, action: str = "data.read"
@@ -449,7 +559,12 @@ class EvaluationService:
             change.test_set_id, change.task.case_id, change.answer_id
         ):
             self.counter.submit(run_id)
+        self.decide_again(self.test_sets.get(change.test_set_id).line_id)
         return change.task
+
+    def _check_judge(self, check_id: str) -> None:
+        self.judges.work(check_id)
+        self.decide_again(self.judges.line_of(check_id))
 
     # --- Graders ---
 
@@ -481,6 +596,8 @@ def create() -> EvaluationService:
         serving=registry.get(Serving),
         registry=registry.get(Registry),
         sandbox=Sandbox(),
+        publish=events.publish,
+        listen=events.subscribe,
     )
 
 

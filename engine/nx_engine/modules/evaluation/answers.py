@@ -273,6 +273,39 @@ class Answers:
         with self._read() as db:
             return {row.grader_key: str(row.judge_version) for row in db.execute(query)}
 
+    def judges_used(
+        self, answer_ids: Sequence[str], *, run_id: str, until: datetime
+    ) -> dict[str, set[str]]:
+        """By judge: the versions whose grades count in a run. Many of those can be from an
+        earlier run."""
+        newest: dict[tuple[str, str], tuple[str, str]] = {}
+        with self._read() as db:
+            for ids in batches(answer_ids):
+                query = (
+                    select(
+                        GradeRow.answer_id,
+                        GradeRow.grader_key,
+                        GradeRow.judge_key,
+                        GradeRow.judge_version,
+                    )
+                    .where(
+                        GradeRow.answer_id.in_(ids),
+                        GradeRow.judge_key.is_not(None),
+                        or_(GradeRow.status.not_in(_NOT_FINAL), GradeRow.run_id == run_id),
+                        or_(GradeRow.graded_at <= until, GradeRow.run_id == run_id),
+                    )
+                    .order_by(GradeRow.id)
+                )
+                for row in db.execute(query):
+                    newest[row.answer_id, row.grader_key] = (
+                        str(row.judge_key),
+                        row.judge_version or "",
+                    )
+        found: dict[str, set[str]] = {}
+        for judge, version in newest.values():
+            found.setdefault(judge, set()).add(version)
+        return found
+
     def judge_changed(self, run_id: str) -> bool:
         """True when one judge of this run answered with more than one version."""
         versions = func.count(GradeRow.judge_version.distinct())

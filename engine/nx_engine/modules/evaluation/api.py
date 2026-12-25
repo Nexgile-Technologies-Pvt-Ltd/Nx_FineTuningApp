@@ -18,8 +18,10 @@ from pydantic import Field, field_validator
 from nx_engine.contracts.catalogue import ModelKind
 from nx_engine.contracts.evaluation import (
     AnswerSettings,
+    Assessment,
     Evaluation,
     EvaluationRun,
+    GateResult,
     Interval,
     Subject,
     SubjectNotUsableError,
@@ -50,6 +52,7 @@ from nx_engine.modules.evaluation.judges import JudgeCheckWork, JudgeMistake, Ju
 from nx_engine.modules.evaluation.labels import Labelling, LabelPage, LabelTask
 from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
 from nx_engine.modules.evaluation.plan import LineSettings
+from nx_engine.modules.evaluation.policy import ReleasePolicy, ReleasePolicyVersion
 from nx_engine.modules.evaluation.reports import CaseOrder, CaseView, RunCaseDetail, RunCasePage
 from nx_engine.modules.evaluation.safety import SafetyReport, SuiteSource
 from nx_engine.modules.evaluation.service import EvaluationService
@@ -68,6 +71,7 @@ router = APIRouter()
 type GraderId = Annotated[str, Path(min_length=1, max_length=100)]
 
 MAX_TEXT = 200_000
+MAX_REASON = 2_000
 MAX_FILE = 70_000_000
 """Characters of base64, which is about 50 MB."""
 
@@ -224,7 +228,7 @@ class TestSetChangeBody(ContractModel):
     """Makes a new version. What is left out stays as it is."""
 
     base_version: int = Field(ge=1)
-    reason: str = Field(max_length=2000)
+    reason: str = Field(max_length=MAX_REASON)
     add: list[CaseBody] = Field(default_factory=list, max_length=2000)
     add_file: CaseFile | None = None
     update: list[CaseChangeBody] = Field(default_factory=list, max_length=2000)
@@ -245,7 +249,7 @@ class VersionBody(ContractModel):
 
 
 class OpenBlindBody(VersionBody):
-    reason: str = Field(max_length=2000)
+    reason: str = Field(max_length=MAX_REASON)
 
 
 class SampleAnswer(ContractModel):
@@ -308,6 +312,32 @@ class FrontierBody(ContractModel):
     model_id: str | None = Field(default=None, max_length=300)
     """None means that runs of this line have no frontier reference."""
     prompt: str | None = Field(default=None, max_length=MAX_TEXT)
+
+
+class PolicyBody(ContractModel):
+    """The rules for a release. A number that is None does not limit anything."""
+
+    test_set_id: Id | None = None
+    """The test set that decides. None is the first one of the model line."""
+    floor: float
+    slice_floors: dict[str, float] = Field(default_factory=dict, max_length=500)
+    """Another floor for some categories. 0 means that the category does not decide."""
+    margin: float | None
+    blind: bool
+    safety_floors: dict[str, float] = Field(default_factory=dict, max_length=50)
+    latency_p95_ms: int | None = None
+    cost_per_1000_cases_micros: int | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+
+    def policy(self) -> ReleasePolicy:
+        return ReleasePolicy(**self.model_dump())
+
+
+class PolicyChangeBody(ContractModel):
+    base_version: int = Field(ge=1)
+    """The version that was open. When somebody else changed it since, nothing is saved."""
+    reason: str = Field(max_length=MAX_REASON)
+    policy: PolicyBody
 
 
 class NoteBody(ContractModel):
@@ -433,6 +463,28 @@ class AllowedCaseList(ContractModel):
     items: list[AllowedCase]
 
 
+class ReleaseRules(ContractModel):
+    current: ReleasePolicyVersion
+    versions: list[ReleasePolicyVersion]
+    """The newest first, each with the reason for the change."""
+    test_set: TestSet | None
+    """The one that decides now."""
+    safety_set: TestSet | None
+
+
+class GateReport(ContractModel):
+    gate: GateResult
+    version_name: str | None
+    test_set_name: str | None
+    currency: str | None
+    """The one of the limit for the cost."""
+
+
+class RunAssessment(ContractModel):
+    assessment: Assessment
+    currency: str | None
+
+
 class NoteList(ContractModel):
     items: list[CaseNote]
 
@@ -531,7 +583,7 @@ def change_test_set(test_set_id: Id, body: TestSetChangeBody) -> TestSet:
             service.read_file(body.add_file.file_name, body.add_file.content()), False, None
         )
     prompt = None if body.clear_system_prompt else (body.system_prompt or ...)
-    return service.test_sets.change(
+    return service.change_test_set(
         test_set_id,
         base_version=body.base_version,
         reason=body.reason,
@@ -552,7 +604,7 @@ def change_test_set(test_set_id: Id, body: TestSetChangeBody) -> TestSet:
 @router.post("/test-sets/{test_set_id}/use")
 def use_test_set_version(test_set_id: Id, body: VersionBody) -> TestSet:
     """From now on the gate counts results with this version, and no others."""
-    return _service().test_sets.put_in_use(test_set_id, body.version)
+    return _service().use_test_set(test_set_id, body.version)
 
 
 # --- Cases ----------------------------------------------------------------
@@ -647,7 +699,7 @@ def list_blind_uses(test_set_id: Id) -> BlindUseList:
 @router.post("/test-sets/{test_set_id}/open-blind")
 def open_blind_set(test_set_id: Id, body: OpenBlindBody) -> TestSet:
     """Show the blind cases of a version. This cannot be taken back."""
-    return _service().test_sets.open_blind(test_set_id, body.version, reason=body.reason)
+    return _service().open_blind(test_set_id, body.version, body.reason)
 
 
 # --- Runs -----------------------------------------------------------------
@@ -701,7 +753,7 @@ def get_run(run_id: Id) -> RunReport:
         line_name=info.line_name,
         mean_score=None if mean is None else MeanScore(value=mean[0], interval=mean[1]),
         grader_names=service.grader_names(info.run),
-        safety=service.runs.safety(run_id),
+        safety=service.safety_report(info.run),
     )
 
 
@@ -894,6 +946,67 @@ def choose_frontier(line_id: Id, body: FrontierBody) -> LineSettings:
 
 
 # --- Graders --------------------------------------------------------------
+
+
+# --- The release ----------------------------------------------------------
+
+
+@router.get("/lines/{line_id}/release-rules")
+def read_release_rules(line_id: Id) -> ReleaseRules:
+    """The rules that decide about a release of this model line, with every older version."""
+    return _release_rules(line_id)
+
+
+@router.put(
+    "/lines/{line_id}/release-rules",
+    openapi_extra={"x-audit": ["evaluation.policy_changed"]},
+)
+def change_release_rules(line_id: Id, body: PolicyChangeBody) -> ReleaseRules:
+    """Make a new version of the rules. Every version of the model is decided about again."""
+    _service().change_policy(
+        line_id, body.policy.policy(), base_version=body.base_version, reason=body.reason
+    )
+    return _release_rules(line_id)
+
+
+def _release_rules(line_id: str) -> ReleaseRules:
+    service = _service()
+    versions = service.policies.history(line_id)
+    test_set, safety_set = service.gates.deciding(line_id, versions[0])
+    return ReleaseRules(
+        current=versions[0], versions=list(versions), test_set=test_set, safety_set=safety_set
+    )
+
+
+@router.get("/versions/{version_id}/gate")
+def read_gate(version_id: Id) -> GateReport:
+    """May this version be released? With a result for each rule (EVL-7, EVL-8)."""
+    service = _service()
+    gate = service.gate(version_id)
+    test_set = None
+    if gate.test_set_id is not None:
+        test_set = service.get_test_set(gate.test_set_id, version=gate.test_set_version)
+    return GateReport(
+        gate=gate,
+        version_name=service.version_name(version_id),
+        test_set_name=test_set.name if test_set is not None else None,
+        currency=_currency(gate.line_id),
+    )
+
+
+@router.get("/runs/{run_id}/assessment")
+def read_assessment(run_id: Id) -> RunAssessment:
+    """The same rules for one run, for example of a model that nobody tuned."""
+    service = _service()
+    return RunAssessment(
+        assessment=service.gates.assess(run_id), currency=_currency(service.get_run(run_id).line_id)
+    )
+
+
+def _currency(line_id: str | None) -> str | None:
+    if line_id is None:
+        return None
+    return _service().policies.current(line_id).policy.currency
 
 
 @router.get("/graders")

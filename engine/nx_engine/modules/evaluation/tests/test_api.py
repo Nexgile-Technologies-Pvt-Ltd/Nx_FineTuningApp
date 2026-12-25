@@ -18,6 +18,7 @@ from nx_engine.core.settings import Settings
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID
+from nx_engine.fakes.registry import PASSED_VERSION_ID
 from nx_engine.modules.evaluation.tests.helpers import MARKER
 
 BASE = "/api/v1/evaluation"
@@ -102,6 +103,7 @@ def test_blind_text_is_in_no_answer_of_any_route(
         "line_id": CLAIMS_LINE_ID,
         "grader_id": "person",
         "label_id": drawn.json()["next"]["id"],
+        "version_id": PASSED_VERSION_ID,
     }
     called = 0
     shown = drawn.text
@@ -498,3 +500,36 @@ def test_an_own_safety_case_is_typed(client: TestClient) -> None:
     made = client.post(path, json=change | {"add": [case | {"check": {"expect": "refuse"}}]})
     assert made.status_code == 201, made.text
     assert made.json()["open_cases"] == test_set["open_cases"] + 1
+
+
+def test_the_rules_for_a_release_are_changed_with_a_reason(client: TestClient) -> None:
+    test_set = make(client)
+    path = f"{BASE}/lines/{CLAIMS_LINE_ID}/release-rules"
+    first = client.get(path).json()
+    assert first["current"]["number"] == 1
+    assert first["test_set"]["id"] == test_set["id"]
+    assert first["safety_set"] is None
+    policy = first["current"]["policy"] | {"floor": 0.9, "slice_floors": {"Motor": 0.95}}
+    body = {"base_version": 1, "reason": "", "policy": policy}
+    assert client.put(path, json=body).status_code == 422
+    body["reason"] = "A sample customer asked for it"
+    changed = client.put(path, json=body)
+    assert changed.status_code == 200, changed.text
+    assert [version["number"] for version in changed.json()["versions"]] == [2, 1]
+    assert changed.json()["current"]["policy"]["slice_floors"] == {"Motor": 0.95}
+    again = client.put(path, json=body)
+    assert (again.status_code, again.json()["code"]) == (409, "evaluation.policy_changed")
+    wrong = client.put(path, json=body | {"base_version": 2, "policy": policy | {"floor": 1.0}})
+    assert (wrong.status_code, wrong.json()["code"]) == (422, "evaluation.policy_not_valid")
+
+
+def test_the_gate_and_the_assessment_can_be_read(client: TestClient) -> None:
+    test_set = make(client)
+    gate = client.get(f"{BASE}/versions/{PASSED_VERSION_ID}/gate").json()["gate"]
+    assert (gate["status"], gate["rules"]) == ("not_measured", [])
+    assert gate["next_step"]
+    run = finished_run(client, test_set["id"])["run"]
+    found = client.get(f"{BASE}/runs/{run['id']}/assessment").json()["assessment"]
+    assert found["status"] == "not_passed"
+    assert found["is_current"] is True
+    assert {"rule", "title", "detail", "value", "limit", "distance"} <= found["rules"][0].keys()

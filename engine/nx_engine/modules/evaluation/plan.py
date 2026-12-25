@@ -36,6 +36,12 @@ class SideName(StrEnum):
     BASE = "base"
 
 
+ITSELF = {
+    SideName.FRONTIER: "The tested model is the frontier reference itself.",
+    SideName.LIVE: "The tested version is the live one.",
+}
+"""Why there is nothing to compare with, although nothing is missing."""
+
 REFERENCES = {
     ReferenceKind.FRONTIER: SideName.FRONTIER,
     ReferenceKind.LIVE: SideName.LIVE,
@@ -124,10 +130,7 @@ class Planner:
             if isinstance(found, str):
                 missing[name] = found
             elif found.asked_key == tested.asked_key:
-                missing[name] = {
-                    SideName.FRONTIER: "The tested model is the frontier reference itself.",
-                    SideName.LIVE: "The tested version is the live one.",
-                }[name]
+                missing[name] = ITSELF[name]
             else:
                 sides.append(found)
         return subject, Plan(project_id=project_id, sides=tuple(sides), missing=missing)

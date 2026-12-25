@@ -37,7 +37,7 @@ from nx_engine.modules.evaluation import stats
 from nx_engine.modules.evaluation.cases import GraderConfig
 from nx_engine.modules.evaluation.graders import Grade, GraderInput, GradeStatus
 from nx_engine.modules.evaluation.graders.judge import PROMPT_VERSION, JudgeGrader
-from nx_engine.modules.evaluation.labels import Labels, LabelTask, rule_of
+from nx_engine.modules.evaluation.labels import Labels, LabelTask, rule_key, rule_of
 from nx_engine.modules.evaluation.models import GradeRow, JudgeCheckRow, LabelRow, VerdictRow
 from nx_engine.modules.evaluation.runner import GRADING_AT_ONCE, TRIES, StoppedError, item_of
 from nx_engine.modules.evaluation.servers import PauseError, Servers
@@ -266,7 +266,7 @@ class Judges:
         at: datetime | None = None,
     ) -> JudgeReport:
         """How good a judge is now. With `version` and `at`, how good it was in a run."""
-        key = self._key(config)
+        key = self.key(config)
         labels = self._labels.labelled(test_set_id, rule_of(config))
         asked = self._newest_version(key) if version is None else version
         pairs = self._pairs(labels, key, asked)
@@ -314,10 +314,30 @@ class Judges:
             work=self._last_work(test_set_id, key),
         )
 
+    def stamp(self, test_set_id: str, config: GraderConfig) -> list[str | int | None]:
+        """Changes whenever `report` could say something else. It is quick to read."""
+        key = self.key(config)
+        labels = (LabelRow.test_set_id == test_set_id, LabelRow.rule == rule_key(rule_of(config)))
+        with self._read() as db:
+            labelled = db.execute(
+                select(func.count(LabelRow.passed), func.max(LabelRow.labelled_at)).where(*labels)
+            ).one()
+            compared = db.execute(
+                select(func.count(), func.max(VerdictRow.at))
+                .join(LabelRow, LabelRow.id == VerdictRow.label_id)
+                .where(VerdictRow.judge_key == key, *labels)
+            ).one()
+        return [key, labelled[0], str(labelled[1]), compared[0], str(compared[1])]
+
+    def line_of(self, check_id: str) -> str | None:
+        with self._read() as db:
+            row = db.get(JudgeCheckRow, check_id)
+        return row.line_id if row is not None else None
+
     def mistakes(self, test_set_id: str, config: GraderConfig) -> Sequence[JudgeMistake]:
         """Where the judge and people disagree. The false passes come first, because a wrong
         answer that counts as right is the dangerous mistake."""
-        key = self._key(config)
+        key = self.key(config)
         labels = self._labels.labelled(test_set_id, rule_of(config))
         pairs = self._pairs(labels, key, self._newest_version(key))
         wrong = [pair for pair in pairs if pair.judge != pair.human]
@@ -329,7 +349,7 @@ class Judges:
             for pair in wrong
         ]
 
-    def _key(self, config: GraderConfig) -> str:
+    def key(self, config: GraderConfig) -> str:
         if config.kind != "judge":
             raise NotAJudgeError(f"“{config.name or config.kind}” is not an AI judge.")
         return JudgeGrader(config.settings, self._llm).identity.key
@@ -398,7 +418,7 @@ class Judges:
 
     def start(self, test_set_id: str, config: GraderConfig, context: CallContext) -> JudgeCheckWork:
         """Let the judge go through all labelled answers. One that runs already is returned."""
-        key = self._key(config)
+        key = self.key(config)
         last = self._last_work(test_set_id, key)
         if last is not None and last.state.value in UNFINISHED:
             return last

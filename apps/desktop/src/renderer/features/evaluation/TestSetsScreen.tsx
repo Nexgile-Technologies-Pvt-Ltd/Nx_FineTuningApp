@@ -130,6 +130,8 @@ export function TestSetsScreen({ query }: ScreenProps) {
           <>
             {', or '}
             <Link to={`/evaluation/runs?line=${line}`}>see all runs of this line</Link>
+            {', or '}
+            <Link to={`/evaluation/lines/${line}/rules`}>the rules for a release</Link>
           </>
         )}
       </PageHeader>

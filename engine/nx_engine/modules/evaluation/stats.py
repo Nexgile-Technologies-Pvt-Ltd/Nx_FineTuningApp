@@ -449,6 +449,31 @@ def against_floor(
     )
 
 
+def pairs_needed(
+    fixed: int, broken: int, pairs: int, margin: float, *, at_most: int = 1_000_000
+) -> int | None:
+    """How many cases show that a model is at most `margin` behind, if more of them go like
+    those so far. None when it is further behind already, because more would not help."""
+    if (fixed - broken) / pairs <= -margin:
+        return None
+
+    def enough(count: int) -> bool:
+        grown = count / pairs
+        low, _ = paired_interval(round(fixed * grown), round(broken * grown), count)
+        return low >= -margin
+
+    high = pairs
+    while not enough(high):
+        high *= 2
+        if high > at_most:
+            return None
+    low = max(pairs, high // 2)
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if enough(middle) else (middle, high)
+    return high
+
+
 def cases_needed(
     floor: float, rate: float, confidence: float = CONFIDENCE, *, at_most: int = 1_000_000
 ) -> int | None:

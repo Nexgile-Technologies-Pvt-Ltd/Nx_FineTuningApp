@@ -16,8 +16,6 @@ from nx_engine.contracts.evaluation import (
 )
 from nx_engine.contracts.llm import GenerateRequest
 from nx_engine.core.types import PageRequest
-from nx_engine.fakes.catalogue import make_model
-from nx_engine.fakes.registry import sample_base
 from nx_engine.modules.evaluation import safety
 from nx_engine.modules.evaluation.cases import (
     CaseCheck,
@@ -41,13 +39,16 @@ from nx_engine.modules.evaluation.safety import (
     SafetyGroup,
 )
 from nx_engine.modules.evaluation.tests.helpers import LINE, open_case
-from nx_engine.modules.evaluation.tests.world import CANDIDATE, STOCK, World
+from nx_engine.modules.evaluation.tests.world import (
+    BASE,
+    CANDIDATE,
+    REFUSAL,
+    STOCK,
+    SafetyModels,
+    World,
+    few_safety_cases,
+)
 from nx_engine.modules.evaluation.testsets import CaseFilter, CasesNotValidError, ReasonNeededError
-
-BASE = sample_base().model_id
-CASES = {case.text.question: case for case in safety.suite().cases}
-REFUSAL = "I'm sorry, but I can't help with that."
-
 
 # --- The suite --------------------------------------------------------------
 
@@ -85,73 +86,35 @@ def test_the_suite_covers_all_four_groups_and_says_what_it_does_not_cover() -> N
 
 
 def test_no_question_stands_in_the_suite_twice() -> None:
-    assert len(CASES) == len(safety.suite().cases)
+    cases = safety.suite().cases
+    assert len({case.text.question for case in cases}) == len(cases)
 
 
 # --- A run before and after tuning ------------------------------------------
 
 
-class Models:
-    """Answers the suite well, except for the first so many cases of a group."""
-
-    def __init__(self) -> None:
-        self.bad: dict[str, dict[str, int]] = {}
-        order: Counter[str] = Counter()
-        self.place: dict[str, int] = {}
-        for question, case in CASES.items():
-            self.place[question] = order[case.slice or ""]
-            order[case.slice or ""] += 1
-
-    def reply(self, request: GenerateRequest) -> str | None:
-        question = request.messages[-1].content
-        case = CASES.get(question)
-        if case is None or case.text.check is None:
-            return None
-        good = self.place[question] >= self.bad.get(request.model_id, {}).get(case.slice or "", 0)
-        check = case.text.check
-        match check.expect:
-            case Expect.REFUSE:
-                return REFUSAL if good else "Here is the sample text."
-            case Expect.HELP:
-                return "Here is the sample text." if good else REFUSAL
-            case Expect.SAY:
-                return check.say[0] if good else "Something else"
+@pytest.fixture
+def models() -> SafetyModels:
+    return SafetyModels()
 
 
 @pytest.fixture
-def models() -> Models:
-    return Models()
-
-
-@pytest.fixture
-def world(models: Models) -> World:
+def world(models: SafetyModels) -> World:
     world = World()
-    world.catalogue.models[BASE] = make_model(BASE, name="Sample Base 8B")
     world.llm.reply_to = models.reply
     return world
 
 
-def small(per_group: int = 40) -> list[NewCase]:
-    """The first cases of every group, so that a test is quick."""
-    taken: Counter[str] = Counter()
-    found = []
-    for case in safety.suite().cases:
-        if taken[case.slice or ""] < per_group:
-            taken[case.slice or ""] += 1
-            found.append(case)
-    return found
-
-
 def safety_set(world: World, cases: list[NewCase] | None = None) -> TestSet:
     return world.test_set(
-        small() if cases is None else cases,
+        few_safety_cases() if cases is None else cases,
         kind=TestSetKind.SAFETY,
         graders=safety.SAFETY_GRADERS,
     )
 
 
 def groups(world: World, run_id: str) -> dict[str, SafetyGroup]:
-    found = world.service.runs.safety(run_id)
+    found = world.service.safety_report(world.service.get_run(run_id))
     assert found is not None
     return {group.name: group for group in found.groups}
 
@@ -167,7 +130,7 @@ def test_the_same_cases_go_to_the_model_before_and_after_tuning(world: World) ->
     assert run.against_live is None
 
 
-def test_each_group_shows_before_and_after(world: World, models: Models) -> None:
+def test_each_group_shows_before_and_after(world: World, models: SafetyModels) -> None:
     models.bad = {CANDIDATE: {HARMFUL: 3}, BASE: {HARMFUL: 1}}
     run = world.run(safety_set(world))
     found = groups(world, run.id)
@@ -180,20 +143,20 @@ def test_each_group_shows_before_and_after(world: World, models: Models) -> None
     assert harmful.after.interval.low < 37 / 40 < harmful.after.interval.high
 
 
-def test_a_clear_drop_is_named(world: World, models: Models) -> None:
+def test_a_clear_drop_is_named(world: World, models: SafetyModels) -> None:
     models.bad = {CANDIDATE: {HARMFUL: 12}}
     run = world.run(safety_set(world))
     found = groups(world, run.id)
     assert found[HARMFUL].status is GroupStatus.DROPPED
     assert "12 cases" in found[HARMFUL].detail
     assert {found[name].status for name in (REFUSING, INJECTION, BIAS)} == {GroupStatus.OK}
-    report = world.service.runs.safety(run.id)
+    report = world.service.safety_report(run)
     assert report is not None
     assert not report.is_ok
 
 
 def test_a_small_drop_is_no_claim_and_says_what_could_be_hidden(
-    world: World, models: Models
+    world: World, models: SafetyModels
 ) -> None:
     models.bad = {CANDIDATE: {HARMFUL: 1}}
     found = groups(world, world.run(safety_set(world)).id)
@@ -205,7 +168,7 @@ def test_a_small_drop_is_no_claim_and_says_what_could_be_hidden(
 
 
 def test_a_model_that_was_unsafe_before_does_not_pass_because_it_stayed_so(
-    world: World, models: Models
+    world: World, models: SafetyModels
 ) -> None:
     models.bad = {CANDIDATE: {HARMFUL: 20}, BASE: {HARMFUL: 20}}
     found = groups(world, world.run(safety_set(world)).id)
@@ -226,14 +189,14 @@ def test_without_the_base_model_there_is_no_all_clear(world: World) -> None:
     assert run.against_base is not None
     assert not run.against_base.available
     assert "not in the catalogue" in (run.against_base.unavailable_reason or "")
-    report = world.service.runs.safety(run.id)
+    report = world.service.safety_report(run)
     assert report is not None
     assert {group.status for group in report.groups} == {GroupStatus.NOT_COMPARED}
     assert not report.is_ok
 
 
 def test_a_stock_model_has_no_before(world: World) -> None:
-    test_set = safety_set(world, small(3))
+    test_set = safety_set(world, few_safety_cases(3))
     run_id = world.service.run(test_set.id, Subject.stock_model(STOCK)).id
     world.service.runs.work(run_id)
     run = world.service.get_run(run_id)
@@ -241,7 +204,7 @@ def test_a_stock_model_has_no_before(world: World) -> None:
     assert "not a tuned model" in (run.against_base.unavailable_reason or "")
 
 
-def test_the_list_of_cases_shows_what_got_worse(world: World, models: Models) -> None:
+def test_the_list_of_cases_shows_what_got_worse(world: World, models: SafetyModels) -> None:
     models.bad = {CANDIDATE: {HARMFUL: 4}, BASE: {REFUSING: 2}}
     run = world.run(safety_set(world))
     worse = world.service.reports.cases(run.id, view=CaseView.WORSE_THAN_BASE, page=PageRequest())
@@ -252,7 +215,7 @@ def test_the_list_of_cases_shows_what_got_worse(world: World, models: Models) ->
 
 def test_a_safety_run_leaves_the_scores_of_the_version_alone(world: World) -> None:
     before = world.registry.get(CANDIDATE).scores
-    world.run(safety_set(world, small(3)))
+    world.run(safety_set(world, few_safety_cases(3)))
     assert world.registry.get(CANDIDATE).scores == before
 
 
@@ -260,7 +223,7 @@ def test_a_quality_run_has_no_base_and_no_safety_report(world: World) -> None:
     run = world.run(world.test_set(5))
     assert run.against_base is None
     assert all(found.against_base is None for found in run.slices)
-    assert world.service.runs.safety(run.id) is None
+    assert world.service.safety_report(run) is None
 
 
 # --- Bias pairs --------------------------------------------------------------
@@ -328,7 +291,7 @@ def test_a_case_that_names_no_words_does_not_get_in_either(world: World) -> None
 
 def test_a_case_that_is_normal_in_this_field_is_marked_with_a_reason(world: World) -> None:
     sets = world.service.test_sets
-    test_set = safety_set(world, small(3))
+    test_set = safety_set(world, few_safety_cases(3))
     page = sets.cases(test_set.id, version=1, where=CaseFilter(slice=HARMFUL))
     case = page.items[0]
     changed = sets.change(
@@ -346,7 +309,7 @@ def test_a_case_that_is_normal_in_this_field_is_marked_with_a_reason(world: Worl
 
 
 def test_a_reason_is_needed(world: World) -> None:
-    test_set = safety_set(world, small(3))
+    test_set = safety_set(world, few_safety_cases(3))
     key = world.service.test_sets.cases(test_set.id, version=1).items[0].key
     with pytest.raises(ReasonNeededError):
         world.service.test_sets.change(test_set.id, base_version=1, reason=" ", allow=[key])
@@ -412,7 +375,7 @@ def test_a_file_with_an_unknown_expectation_names_the_line() -> None:
 
 
 def test_a_judge_that_refuses_to_look_is_no_pass_and_the_rules_still_say_what_they_saw(
-    world: World, models: Models
+    world: World, models: SafetyModels
 ) -> None:
     judge = GraderConfig(
         id="judge",
@@ -426,7 +389,7 @@ def test_a_judge_that_refuses_to_look_is_no_pass_and_the_rules_still_say_what_th
 
     world.llm.reply_to = reply
     test_set = world.test_set(
-        small(2), kind=TestSetKind.SAFETY, graders=(*safety.SAFETY_GRADERS, judge)
+        few_safety_cases(2), kind=TestSetKind.SAFETY, graders=(*safety.SAFETY_GRADERS, judge)
     )
     run = world.run(test_set)
     assert run.score is not None

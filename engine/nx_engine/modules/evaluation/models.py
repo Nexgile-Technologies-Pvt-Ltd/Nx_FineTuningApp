@@ -334,3 +334,38 @@ class JudgeCheckRow(Base):
     total: Mapped[int]
     created_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
+
+
+class PolicyRow(Base):
+    """One version of the rules for a release. Version 1 has no row, because nobody made it."""
+
+    __tablename__ = "evaluation_policies"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime]
+    reason: Mapped[str]
+    policy: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class GateRow(Base):
+    """One decision about a version. Decisions are never changed. The newest one counts."""
+
+    __tablename__ = "evaluation_gates"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str] = mapped_column(index=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    decided_at: Mapped[datetime]
+    inputs: Mapped[str]
+    """A digest of everything that the decision rests on. While it is the same, so is the
+    decision."""
+    status: Mapped[str]
+    summary: Mapped[str]
+    next_step: Mapped[str]
+    rules: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    run_id: Mapped[str | None]
+    safety_run_id: Mapped[str | None]
+    test_set_id: Mapped[str | None]
+    test_set_version: Mapped[int | None]
+    policy_version: Mapped[int]

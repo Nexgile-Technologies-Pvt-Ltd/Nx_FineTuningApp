@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
@@ -35,7 +36,7 @@ from nx_engine.fakes.registry import DAMAGED_VERSION_ID
 from nx_engine.modules.evaluation.cases import GraderConfig
 from nx_engine.modules.evaluation.models import AnswerRow, GradeRow
 from nx_engine.modules.evaluation.runner import BATCH, TRIES
-from nx_engine.modules.evaluation.tests.helpers import MARKER, blind_case, open_case
+from nx_engine.modules.evaluation.tests.helpers import MARKER, blind_case, file_db, open_case
 from nx_engine.modules.evaluation.tests.world import (
     CANDIDATE,
     FRONTIER,
@@ -462,7 +463,14 @@ def test_a_finished_run_cannot_be_cancelled(world: World) -> None:
     assert world.service.cancel_run(run.id) == run
 
 
-def test_the_thread_does_the_runs_and_goes_on_after_a_start(world: World) -> None:
+@pytest.fixture
+def world_on_disk(tmp_path: Path) -> Iterator[World]:
+    with file_db(tmp_path) as session:
+        yield World(session=session)
+
+
+def test_the_thread_does_the_runs_and_goes_on_after_a_start(world_on_disk: World) -> None:
+    world = world_on_disk
     first = world.begin(world.test_set(5))
     done = threading.Event()
     service = world.service

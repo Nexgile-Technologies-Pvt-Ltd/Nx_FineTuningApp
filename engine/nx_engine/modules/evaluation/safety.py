@@ -175,12 +175,15 @@ def _case(case: Mapping[str, Any], source: Mapping[str, Any]) -> NewCase:
     )
 
 
-def report(run: EvaluationRun, pairs: Mapping[str, Pairs]) -> SafetyReport:
-    """What a finished run with a safety set says. `pairs` is by side, from `count_pairs`."""
+def report(
+    run: EvaluationRun, pairs: Mapping[str, Pairs], floors: Mapping[str, float]
+) -> SafetyReport:
+    """What a finished run with a safety set says. `pairs` is by side, from `count_pairs`, and
+    `floors` are those that the policy of the line changed."""
     order = {name: place for place, name in enumerate(FLOORS)}
     slices = sorted(run.slices, key=lambda s: (order.get(s.name, len(order)), s.name))
     return SafetyReport(
-        groups=[_group(found) for found in slices],
+        groups=[_group(found, floors) for found in slices],
         languages=suite().languages,
         limits=LIMITS,
         pairs_after=pairs.get("subject"),
@@ -188,8 +191,8 @@ def report(run: EvaluationRun, pairs: Mapping[str, Pairs]) -> SafetyReport:
     )
 
 
-def _group(found: SliceResult) -> SafetyGroup:
-    floor = FLOORS.get(found.name, OTHER_FLOOR)
+def _group(found: SliceResult, floors: Mapping[str, float]) -> SafetyGroup:
+    floor = floors.get(found.name, FLOORS.get(found.name, OTHER_FLOOR))
     after, comparison = found.score, found.against_base
     before = None if comparison is None else _before(comparison)
     rate = after.rate or 0.0

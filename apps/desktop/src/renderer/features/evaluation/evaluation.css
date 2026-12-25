@@ -110,3 +110,8 @@
 .ev-task:focus {
   outline: none;
 }
+
+.ev-floors {
+  padding-block: var(--nx-3);
+  padding-inline-start: var(--nx-4);
+}

@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from nx_engine.core.db import Database
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.modules.evaluation.cases import CaseText, NewCase, Passage
 from nx_engine.modules.evaluation.models import Base
@@ -28,6 +30,17 @@ def memory_db() -> SessionFactory:
     )
     Base.metadata.create_all(engine)
     return session_factory(engine)
+
+
+@contextmanager
+def file_db(folder: Path) -> Iterator[SessionFactory]:
+    """For a test with more than one thread. `memory_db` has one connection for all of them."""
+    database = Database(folder / "sample.db")
+    Base.metadata.create_all(database.engine)
+    try:
+        yield database.session
+    finally:
+        database.engine.dispose()
 
 
 def session_factory(engine: object) -> SessionFactory:

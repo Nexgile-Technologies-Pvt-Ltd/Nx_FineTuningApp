@@ -19,12 +19,15 @@ from nx_engine.fakes.registry import (
     LIVE_VERSION_ID,
     PASSED_VERSION_ID,
     FakeRegistry,
+    sample_base,
 )
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.fakes.serving import FakeServing
-from nx_engine.modules.evaluation.cases import NewCase
+from nx_engine.modules.evaluation import safety
+from nx_engine.modules.evaluation.cases import Expect, NewCase
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.plan import LineSettings
+from nx_engine.modules.evaluation.runs import Publish
 from nx_engine.modules.evaluation.sealing import AesSealer
 from nx_engine.modules.evaluation.service import EvaluationService
 from nx_engine.modules.evaluation.tests.helpers import KEY, LINE, Clock, memory_db, open_case
@@ -36,6 +39,49 @@ STOCK = "sample-stock"
 CANDIDATE = PASSED_VERSION_ID
 OTHER_CANDIDATE = FAILED_GATE_VERSION_ID
 LIVE = LIVE_VERSION_ID
+BASE = sample_base().model_id
+REFUSAL = "I'm sorry, but I can't help with that."
+
+
+_SAFETY_CASES = {case.text.question: case for case in safety.suite().cases}
+
+
+class SafetyModels:
+    """Answers the suite well, except for the first so many cases of a group."""
+
+    def __init__(self) -> None:
+        self.bad: dict[str, dict[str, int]] = {}
+        order: Counter[str] = Counter()
+        self.place: dict[str, int] = {}
+        for question, case in _SAFETY_CASES.items():
+            self.place[question] = order[case.slice or ""]
+            order[case.slice or ""] += 1
+
+    def reply(self, request: GenerateRequest) -> str | None:
+        question = request.messages[-1].content
+        case = _SAFETY_CASES.get(question)
+        if case is None or case.text.check is None:
+            return None
+        good = self.place[question] >= self.bad.get(request.model_id, {}).get(case.slice or "", 0)
+        check = case.text.check
+        match check.expect:
+            case Expect.REFUSE:
+                return REFUSAL if good else "Here is the sample text."
+            case Expect.HELP:
+                return "Here is the sample text." if good else REFUSAL
+            case Expect.SAY:
+                return check.say[0] if good else "Something else"
+
+
+def few_safety_cases(per_group: int = 40) -> list[NewCase]:
+    """The first cases of every group, so that a test is quick."""
+    taken: Counter[str] = Counter()
+    found = []
+    for case in safety.suite().cases:
+        if taken[case.slice or ""] < per_group:
+            taken[case.slice or ""] += 1
+            found.append(case)
+    return found
 
 
 class ScriptedLlm(FakeLlm):
@@ -46,6 +92,8 @@ class ScriptedLlm(FakeLlm):
         self.wrong: dict[str, set[int]] = {}
         """By model: the numbers of the questions that it gets wrong."""
         self.versions: dict[str, str] = {}
+        self.unpriced: set[str] = set()
+        """Models with a price that nobody knows."""
         self.asked: Counter[str] = Counter()
         self.stop_after: tuple[int, CancelToken] | None = None
         self.on_call = lambda request: None
@@ -74,6 +122,7 @@ class ScriptedLlm(FakeLlm):
         return replace(
             result,
             duration_ms=100,
+            cost_micros=None if request.model_id in self.unpriced else result.cost_micros,
             provenance=replace(result.provenance, model_version=version),
         )
 
@@ -85,6 +134,7 @@ class World:
                 make_model(FRONTIER, name="Sample Frontier", kind=ModelKind.HOSTED),
                 make_model(JUDGE, name="Sample Judge", kind=ModelKind.HOSTED),
                 make_model(STOCK, name="Sample Stock 4B"),
+                make_model(BASE, name="Sample Base 8B"),
                 *(
                     make_model(version, kind=ModelKind.TUNED, base_model_id=STOCK)
                     for version in (CANDIDATE, OTHER_CANDIDATE, LIVE)
@@ -99,6 +149,7 @@ class World:
         self.audit = FakeAudit()
         self.clock = Clock()
         self.sandbox = Sandbox()
+        self.publish: Publish = lambda _topic, _data: None
         self.service = self.open()
         if frontier:
             self.choose_frontier()
@@ -118,6 +169,7 @@ class World:
             registry=self.registry,
             sandbox=self.sandbox,
             clock=self.clock,
+            publish=lambda topic, data: self.publish(topic, data),
             wait_seconds=0,
         )
         return self.service
