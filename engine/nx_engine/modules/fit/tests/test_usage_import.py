@@ -7,16 +7,17 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.security import AuditFilter, EncryptionMissingError, Security
 from nx_engine.core import db, host, registry
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
-from nx_engine.fakes.security import FakeSecurity
+from nx_engine.fakes.security import FakeSecurity, FakeWorkspaceFiles
 from nx_engine.modules.fit.models import Base, UsageImportRow, UsageMappingRow
 from nx_engine.modules.fit.service import FitService
 from nx_engine.modules.fit.usage import interpret, reading
@@ -619,7 +620,11 @@ def test_a_column_that_numbers_the_requests_is_refused(usage: Usage, tmp_path: P
     assert usage.ranking()["items"] == []
 
 
-def test_a_browser_sends_the_file_itself(usage: Usage) -> None:
+def test_a_browser_sends_the_file_itself(usage: Usage, monkeypatch: pytest.MonkeyPatch) -> None:
+    if db.current().file is None:
+        # Tests on PostgreSQL run without the key of a team server, so a stand-in keeps the copies.
+        kept = FakeWorkspaceFiles()
+        monkeypatch.setattr(cast(FitService, registry.get(Fit)).usage, "_kept", lambda: kept)
     copies = host.workspace().folder / "fit-usage-copies"
     answer = usage.client.put(
         f"{URL}/files/content", params={"name": "days.csv"}, content=DAYS.read_bytes()
@@ -651,7 +656,7 @@ def test_a_browser_sends_the_file_itself(usage: Usage) -> None:
 def test_without_encryption_no_copy_is_kept_and_the_rest_works(
     usage: Usage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A team server cannot encrypt files before E20.8 (#192). No plain copy takes its place."""
+    """Such as a team server without the file `encryption-key`. No plain copy takes its place."""
 
     class WithoutEncryption(FakeSecurity):
         files = property(lambda _: refuse())  # type: ignore[assignment]
