@@ -34,7 +34,7 @@ CROSS JOIN LATERAL (SELECT mod(t.task * 5 + CASE WHEN mod(n, 10) = 0 THEN 1 ELSE
 """
 """Request n. Each agent has three tasks, and each task has one model and a second one for a tenth of the requests."""
 AT = "now() - interval '30 days' * (1 - n::float / :count)"
-ID = "lpad(n::text, 36, '0')"
+ID = "lpad(to_hex(n), 8, '0') || '-0000-7000-8000-000000000000'"
 PROJECT = "(CAST(:projects AS text[]))[CASE WHEN a.agent < 36 THEN 1 ELSE 2 END]"
 AGENT = "'sample-agent-' || a.agent"
 TARGET = "'sample-target-' || g.target"
@@ -265,6 +265,13 @@ def requests(server: Running, client: httpx.Client, project_ids: list[str], coun
             sa.text("INSERT INTO router_explanations (digest, content) VALUES (:digest, :content)"),
             {"digest": "sample-explanation", "content": explanation},
         )
+        # First of all, or the router starts to send these costs to the ledger too.
+        connection.execute(
+            sa.text(
+                "UPDATE router_gateway SET ledger_position = :count, ledger_sequence = :count, ledger_cursor = :cursor"
+            ),
+            {"count": count, "cursor": str(count)},
+        )
         for first in range(1, count + 1, 500_000):
             numbers = {"first": first, "last": min(count, first + 499_999), "count": count}
             for table, values in (("router_decisions", LOG), ("cost_entries", LEDGER)):
@@ -274,19 +281,22 @@ def requests(server: Running, client: httpx.Client, project_ids: list[str], coun
                 )
                 connection.execute(sa.text(question), {**numbers, "projects": project_ids})
         connection.execute(
-            sa.text(
-                "UPDATE router_gateway SET ledger_position = :count, ledger_sequence = :count, ledger_cursor = :cursor"
-            ),
-            {"count": count, "cursor": str(count)},
-        )
-        connection.execute(
             sa.text("SELECT setval(pg_get_serial_sequence('cost_entries', 'sequence'), :count)"),
             {"count": count},
         )
         # The newest requests are in no sum yet, so this ends before the last one.
-        while _summed(connection) <= count - 10_000:
+        while (summed := _summed(connection)) is not None and summed <= count - 10_000:
             time.sleep(1)
     engine.dispose()
+
+
+def change_a_row(client: httpx.Client, version: str) -> None:
+    """Leave one row out, and wait for the checks that a very large dataset runs in the background."""
+    place = f"/datasets/versions/{version}"
+    [row, *_] = done(client.get(f"{place}/rows"))["items"]
+    done(client.post(f"{place}/rows/leave-out", json={"row_ids": [row["row_id"]]}))
+    while done(client.get(place))["overlap"]["out_of_date"]:
+        time.sleep(2)
 
 
 def has_no_requests(database: str) -> bool:
@@ -298,7 +308,11 @@ def has_no_requests(database: str) -> bool:
     return found is None
 
 
-def _summed(connection: sa.Connection) -> int:
+def _summed(connection: sa.Connection) -> int | None:
+    """How far the router has added up its log. None: this version of it keeps no sums."""
+    names = {it["name"] for it in sa.inspect(connection).get_columns("router_gateway")}
+    if "summed_position" not in names:
+        return None
     return int(connection.scalar(sa.text("SELECT summed_position FROM router_gateway")) or 0)
 
 

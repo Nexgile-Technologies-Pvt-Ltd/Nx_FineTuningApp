@@ -44,6 +44,12 @@ class Running:
     log: Path
     process: int
 
+    def most_memory(self) -> int:
+        """The largest use of memory since the start, in bytes. Linux only."""
+        status = Path(f"/proc/{self.process}/status").read_text(encoding="ascii")
+        [line] = [it for it in status.splitlines() if it.startswith("VmHWM:")]
+        return int(line.split()[1]) * 1024
+
     def client(self) -> httpx.Client:
         """Ask it as the desktop app does."""
         return httpx.Client(  # egress: a tool of the developers

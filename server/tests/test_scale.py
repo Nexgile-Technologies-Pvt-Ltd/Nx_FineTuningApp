@@ -15,7 +15,5 @@ from server.scale import fill
 def test_every_column_that_needs_a_value_has_one(table: Any, values: dict[str, str]) -> None:
     columns = {it.name: it for it in table.__table__.columns}
     assert values.keys() <= columns.keys()
-    needed = {
-        name for name, it in columns.items() if not it.nullable and it.server_default is None
-    }
+    needed = {name for name, it in columns.items() if not it.nullable and it.server_default is None}
     assert needed <= values.keys()

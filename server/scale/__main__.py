@@ -19,7 +19,7 @@ import platform
 import shutil
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -46,6 +46,13 @@ def main() -> None:
     arguments.add_argument("--storage", required=True, help="the address of an S3 server")
     arguments.add_argument("--log", type=Path, help="keep the log of the server here")
     arguments.add_argument("--keep", type=Path, help="a folder: fill it, or measure again")
+    arguments.add_argument(
+        "--skip",
+        nargs="*",
+        choices=("change", "export"),
+        default=(),
+        help="the long steps: change a row of the large dataset, and export it",
+    )
     given = arguments.parse_args()
     storage = Storage(
         given.storage,
@@ -68,7 +75,7 @@ def main() -> None:
             fill.put_documents(storage, fill.SMALL_DOCUMENTS)
     with running(storage, MODULES, keep=given.keep) as server, server.client() as client:
         try:
-            _measure(server, client, storage, times, (documents, pairs, requests))
+            _measure(server, client, storage, times, (documents, pairs, requests), given.skip)
         finally:
             if given.log:
                 shutil.copy(server.log, given.log)
@@ -80,6 +87,7 @@ def _measure(
     storage: Storage,
     times: fill.Times,
     sizes: tuple[int, int, int],
+    skip: Sequence[str],
 ) -> None:
     documents, pairs, requests = sizes
     tables: list[tuple[str, list[lists.Took]]] = []
@@ -102,12 +110,24 @@ def _measure(
     now.append(("The small project, beside the large one", lists.measure(client, small)))
     for name, found in now + tables:
         print(f"\n## {name}\n\n{lists.table(found)}", flush=True)
-    with _beside(client, small) as beside, times.of("export all pairs"):
-        fill.done(
-            client.post(f"/datasets/versions/{large.version}/exports", json={"format": "rows"})
-        )
-    print("\n## The small project, while the large one was exported\n")
-    print(lists.table(beside))
+    with times.of("find a text of the last pair, until the end of the dataset"):
+        rows = _find(client, large.version, f"question {pairs - 1}")
+    if rows != 1:
+        raise RuntimeError(f"the text of the last pair was found {rows} times")
+    if "change" not in skip:
+        with (
+            _beside(client, small) as beside,
+            times.of("change one row of the large dataset, until its checks are done"),
+        ):
+            fill.change_a_row(client, large.version)
+        print(f"\n## The small project, while the large one was checked\n\n{lists.table(beside)}")
+    if "export" not in skip:
+        with _beside(client, small) as beside, times.of("export all pairs"):
+            fill.done(
+                client.post(f"/datasets/versions/{large.version}/exports", json={"format": "rows"})
+            )
+        print(f"\n## The small project, while the large one was exported\n\n{lists.table(beside)}")
+    print(f"\nThe engine needed at most {server.most_memory() / 1e9:.1f} GB of memory.")
     print("\n## Slow questions to the database\n")
     report = fill.done(client.get("/core/storage/slow-queries"))
     for it in report["slow"][:15]:
@@ -118,6 +138,22 @@ def _measure(
         )
     print(f"\nMissing indexes: {report['missing_indexes'] or 'none'}")
     print(f"\n{json.dumps(times.steps, indent=1)}")
+
+
+def _find(client: httpx.Client, version: str, text: str) -> int:
+    """What the screen does: a page of a search in a very large dataset can be empty, and go on."""
+    found, cursor = 0, None
+    while True:
+        page = fill.done(
+            client.get(
+                f"/datasets/versions/{version}/rows",
+                params={"text": text} | ({} if cursor is None else {"cursor": cursor}),
+            )
+        )
+        found += len(page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return found
 
 
 SMALL, LARGE = "Sample: small", "Sample: large"
