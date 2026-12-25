@@ -271,6 +271,9 @@ class DatasetRow:
     review: ReviewState = ReviewState.UNREVIEWED
     # Only for a preference row.
     preference: Preference | None = None
+    # The stored request of an agent that the row was made from. See `contracts/traces.py`. It
+    # stays when a person edits the row, and the digest does not cover it.
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -292,6 +295,7 @@ class NewRow:
     written_by: str | None = None
     # Only for a preference row. Say in it why the better answer is better.
     preference: Preference | None = None
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -448,6 +452,15 @@ class DocumentUse:
     dataset_name: str
     number: int
     row_count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TraceUse:
+    """One row in one version that was made from a stored request."""
+
+    trace_id: str
+    version_id: str
+    row_id: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -674,6 +687,14 @@ class Datasets(Protocol):
 
     def document_uses(self, document_id: str) -> tuple[DocumentUse, ...]:
         """Return every version with rows made from this document (REG-3)."""
+        ...
+
+    def trace_uses(self, trace_ids: Collection[str]) -> tuple[TraceUse, ...]:
+        """Return every row that was made from one of these stored requests (TRC-3).
+
+        A row that a version left out is not among them. `create_draft` with `without_rows`
+        makes a version without the rows.
+        """
         ...
 
     def check_overlap(

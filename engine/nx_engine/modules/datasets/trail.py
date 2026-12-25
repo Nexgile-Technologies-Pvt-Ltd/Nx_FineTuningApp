@@ -89,7 +89,8 @@ class Trails:
             row=row,
             left_out=found.left_out,
             original=original,
-            written=self._written(row, file),
+            written=self._written(row, file)
+            + ("" if row.trace_id is None else ". It was made from a stored request of an agent"),
             steps=self._steps(row),
             support=support,
             review=review,

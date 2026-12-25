@@ -57,6 +57,7 @@ from nx_engine.contracts.datasets import (
     SupportCounts,
     TeacherRecord,
     TestCase,
+    TraceUse,
     VersionFrozenError,
     VersionInUseError,
     VersionNotFoundError,
@@ -471,6 +472,7 @@ class FakeDatasets:
                     preference=(new.preference or Preference())
                     if new.kind is RowKind.PREFERENCE
                     else None,
+                    trace_id=new.trace_id,
                 )
             )
         self._recount(version_id)
@@ -537,6 +539,14 @@ class FakeDatasets:
                     )
                 )
         return tuple(found)
+
+    def trace_uses(self, trace_ids: Collection[str]) -> tuple[TraceUse, ...]:
+        return tuple(
+            TraceUse(trace_id=row.trace_id, version_id=version.id, row_id=row.row_id)
+            for version in self.list_versions()
+            for row in self.rows[version.id]
+            if row.trace_id is not None and row.trace_id in trace_ids
+        )
 
     def forget_test_set(self, test_set_id: str) -> None:
         self._cases.pop(test_set_id, None)

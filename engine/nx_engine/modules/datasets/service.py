@@ -54,6 +54,7 @@ from nx_engine.contracts.datasets import (
     SupportCounts,
     TeacherRecord,
     TestCase,
+    TraceUse,
     VersionFrozenError,
     VersionInUseError,
     VersionNotFoundError,
@@ -1432,6 +1433,7 @@ class DatasetsService:
             teacher=row.teacher,
             written_by=self.user(),
             preference=said,
+            trace_id=row.trace_id,
         )
         require_valid(changed)
         same_text = (changed.messages, changed.chosen, changed.rejected) == (
@@ -1578,6 +1580,29 @@ class DatasetsService:
             DocumentUse(version_id=i, dataset_name=name, number=number, row_count=count)
             for i, name, number, count in found
         )
+
+    def trace_uses(self, trace_ids: Collection[str]) -> tuple[TraceUse, ...]:
+        m, r, v = MemberRecord, RowRecord, VersionRecord
+        found: list[TraceUse] = []
+        asked = sorted(set(trace_ids))
+        with self.reading() as session:
+            for start in range(0, len(asked), store.BATCH):
+                found += (
+                    TraceUse(trace_id=trace_id, version_id=version_id, row_id=row_id)
+                    for trace_id, version_id, row_id in session.execute(
+                        select(r.trace_id, v.id, r.row_id)
+                        .join(m, m.rev == r.rev)
+                        .join(v, v.key == m.version_key)
+                        .where(
+                            r.trace_id.in_(asked[start : start + store.BATCH]),
+                            v.state != DELETED,
+                            m.left_out.is_(None),
+                        )
+                        .order_by(v.key.desc(), m.position)
+                    )
+                    if trace_id is not None
+                )
+        return tuple(found)
 
     # What other modules ask
 

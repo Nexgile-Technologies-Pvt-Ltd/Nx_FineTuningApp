@@ -364,4 +364,5 @@ def pair_of(row: DatasetRow, rejected_teacher: Any) -> NewRow:
         written_by=row.written_by,
         tools=row.tools,
         preference=Preference(rejected_teacher=rejected_teacher),
+        trace_id=row.trace_id,
     )

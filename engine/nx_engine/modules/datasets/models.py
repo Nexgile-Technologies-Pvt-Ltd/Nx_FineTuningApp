@@ -31,6 +31,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -152,6 +153,18 @@ class RowRecord(Base):
     # The file that the row came from.
     import_key: Mapped[int | None] = mapped_column(ForeignKey("datasets_import.key"))
     created_at: Mapped[datetime]
+    # The stored request of an agent that the row was made from.
+    trace_id: Mapped[str | None]
+
+    # Most rows have none, so the index holds only the others.
+    __table_args__ = (
+        Index(
+            "ix_datasets_row_trace_id",
+            "trace_id",
+            sqlite_where=text("trace_id IS NOT NULL"),
+            postgresql_where=text("trace_id IS NOT NULL"),
+        ),
+    )
 
 
 class ImportRecord(Base):

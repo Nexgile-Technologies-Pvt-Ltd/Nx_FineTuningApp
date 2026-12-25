@@ -38,7 +38,7 @@ from nx_engine.core import artifacts, registry
 from nx_engine.fakes.curation import SAMPLE_PROJECT_ID
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeIdentity
-from nx_engine.modules.datasets.digest import version_digest
+from nx_engine.modules.datasets.digest import content_digest, version_digest
 from nx_engine.modules.datasets.documents import PassageState
 from nx_engine.modules.datasets.models import MemberRecord, RowRecord, VersionRecord
 from nx_engine.modules.datasets.service import LeftOutReason, RowFilter
@@ -350,6 +350,20 @@ def test_an_edit_keeps_the_original_and_starts_the_check_again(world: World) -> 
     assert details.written == (
         f"Written by the model sample/teacher, edited by Local user on {today}"
     )
+
+
+def test_an_edited_row_still_names_the_stored_request_that_it_was_made_from(world: World) -> None:
+    version_id = draft(world, replace(chat(), trace_id="trace-a"))
+    (row_id,) = row_ids(world, version_id)
+    before = world.service.trails.details(version_id, row_id)
+    assert before.written.endswith(". It was made from a stored request of an agent")
+    # The digest of a frozen version speaks of what a model learns, and not of this.
+    assert before.row.content_digest == content_digest(chat())
+    world.service.edit_row(version_id, row_id, category="Sample claims")
+    (use,) = world.service.trace_uses(["trace-a"])
+    assert (use.version_id, use.row_id) == (version_id, row_id)
+    world.service.delete_version(version_id)
+    assert world.service.trace_uses(["trace-a"]) == ()
 
 
 def test_an_edit_that_changes_nothing_writes_nothing(world: World) -> None:
