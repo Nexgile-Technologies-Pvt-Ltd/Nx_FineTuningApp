@@ -596,6 +596,7 @@ class RegistryService:
         *,
         project_id: str | None = None,
         line_id: str | None = None,
+        run_id: str | None = None,
         statuses: Sequence[VersionStatus] = (),
     ) -> Page[Version]:
         """The versions of all lines, newest first, for the screens."""
@@ -604,6 +605,8 @@ class RegistryService:
             query = query.where(VersionRow.project_id == project_id)
         if line_id is not None:
             query = query.where(VersionRow.line_id == line_id)
+        if run_id is not None:
+            query = query.where(VersionRow.run_id == run_id)
         if statuses:
             query = query.where(VersionRow.status.in_(list(statuses)))
         with self._read() as session:

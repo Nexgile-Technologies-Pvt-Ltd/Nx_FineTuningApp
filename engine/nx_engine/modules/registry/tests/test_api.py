@@ -129,6 +129,13 @@ def test_the_list_can_be_filtered(
     assert len(client.get(V, params={"project_id": version.project_id}).json()["items"]) == 1
 
 
+def test_the_version_that_a_run_made_is_found(client: TestClient, service: RegistryService) -> None:
+    first, _ = [service.register(sample_new_version(new_id())) for _ in range(2)]
+    found = client.get(V, params={"run_id": first.run_id}).json()["items"]
+    assert [v["id"] for v in found] == [first.id]
+    assert client.get(V, params={"run_id": new_id()}).json()["items"] == []
+
+
 def test_lines_with_a_version_are_offered_as_a_filter(client: TestClient, version: Version) -> None:
     assert client.get("/api/v1/registry/lines").json() == [
         {"id": version.line_id, "name": "Sample: Claims triage"}

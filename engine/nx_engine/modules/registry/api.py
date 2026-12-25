@@ -59,11 +59,12 @@ def list_versions(
     page: PageQuery,
     project_id: Id | None = None,
     line_id: Id | None = None,
+    run_id: Id | None = None,
     status: Annotated[list[VersionStatus] | None, Query()] = None,
 ) -> Page[views.VersionSummary]:
-    """List the versions of all model lines, newest first."""
+    """List the versions of all model lines, newest first. A training run has one or none."""
     found = _service().find_versions(
-        page, project_id=project_id, line_id=line_id, statuses=status or ()
+        page, project_id=project_id, line_id=line_id, run_id=run_id, statuses=status or ()
     )
     line_name, is_practice = views.line_names(), views.practice_projects()
     return Page(
