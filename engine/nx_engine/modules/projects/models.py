@@ -139,3 +139,17 @@ class TokenCountRow(Base):
     lengths: Mapped[bytes]
     """See `lengths.Lengths`."""
     counted_at: Mapped[datetime]
+
+
+class HomeRow(Base):
+    """How this workspace measures what its models are worth. There is one row, and none at first."""
+
+    __tablename__ = "projects_home"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    baseline_model: Mapped[str | None]
+    baseline_path: Mapped[str | None]
+    currency: Mapped[str | None]
+    rates: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    """By currency: the rate as text, and the day on which a person read it."""
+    changed_at: Mapped[datetime]

@@ -22,7 +22,7 @@ from nx_engine.contracts.projects import (
 from nx_engine.core.types import ContractModel, Id, Money, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
-from . import api_data
+from . import api_data, api_home
 from .models import RunRow
 from .names import MAX_LENGTH
 from .pipeline import StageReport
@@ -32,6 +32,7 @@ from .service import current as _service
 
 router = APIRouter()
 # First, because `/{project_id}` below would take these paths too.
+router.include_router(api_home.router)
 router.include_router(api_data.router)
 
 Archived = Annotated[bool, Query(description="List archived ones too.")]
