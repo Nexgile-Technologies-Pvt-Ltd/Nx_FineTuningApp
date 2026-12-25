@@ -325,6 +325,16 @@ class Packs:
         self._endings.pop(kind, None)
         return self.status(kind)
 
+    def close(self, seconds: float = 5.0) -> None:
+        """Stop what is being installed, before the engine ends."""
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.stop.set()
+        until = time.monotonic() + seconds
+        for task in tasks:
+            if task.thread:
+                task.thread.join(max(until - time.monotonic(), 0.0))
+
     def wait(self, kind: PackKind, seconds: float | None = None) -> PackStatus:
         """Wait for the end of an installation. For tests and scripts."""
         task = self._tasks.get(kind)
@@ -387,9 +397,12 @@ class Packs:
 
 
 def _hosts(signed: SignedManifest) -> tuple[str, ...]:
-    return tuple(sorted({urlsplit(part.url).hostname or "" for part in signed.manifest.parts}))
+    parts = signed.manifest.parts
+    return tuple(
+        sorted({host for p in parts for host in (urlsplit(p.url).hostname or "", *p.passes_on_to)})
+    )
 
 
 def _licences(signed: SignedManifest) -> tuple[str, ...]:
-    names = {part.licence for part in signed.manifest.parts} - {"unknown"}
+    names = {part.licence for part in signed.manifest.parts}
     return tuple(sorted(names, key=lambda name: ("proprietary" not in name.lower(), name)))

@@ -84,8 +84,20 @@ function Unavailable({ packs }: { packs: readonly Pack[] }) {
   );
 }
 
-/** What NVIDIA asks everybody who uses its libraries to accept. */
-const NVIDIA_TERMS = 'https://docs.nvidia.com/cuda/eula/';
+/** Parts that are not open source. Their owners ask everybody who uses them to accept their terms. */
+const OWNERS = [
+  { owner: 'NVIDIA', terms: 'https://docs.nvidia.com/cuda/eula/' },
+  {
+    owner: 'Microsoft',
+    terms: 'https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution',
+  },
+];
+
+function ownersOf(pack: Pack) {
+  return OWNERS.filter(({ owner }) =>
+    pack.licences.some((licence) => licence.includes(owner) && /proprietary/i.test(licence)),
+  );
+}
 
 type Question =
   { ask: 'install' } | { ask: 'file' } | { ask: 'save' } | { ask: 'remove'; version: string };
@@ -246,12 +258,12 @@ function PackCard({ pack, onChanged }: { pack: Pack; onChanged: () => void }) {
           The app may then connect to these addresses to load add-on packs. It checks every file
           against a signed list. Your own Python and GPU software stay as they are.
         </p>
-        {pack.licences?.some((licence) => /nvidia/i.test(licence)) && (
-          <p>
-            Parts of this pack belong to NVIDIA and come under its own licence. By installing the
-            pack you accept it. Read it here: {NVIDIA_TERMS}
+        {ownersOf(pack).map(({ owner, terms }) => (
+          <p key={owner}>
+            Parts of this pack belong to {owner} and come under its own licence. By installing the
+            pack you accept it. Read it here: {terms}
           </p>
-        )}
+        ))}
       </ConfirmDialog>
       {(question?.ask === 'file' || question?.ask === 'save') && (
         <FileQuestion

@@ -329,9 +329,14 @@ class Runs:
                     self._follow(run.id)
         self._start_waiting()
 
-    def close(self) -> None:
+    def close(self, seconds: float = 5.0) -> None:
         """Stop watching. The workers go on."""
         self._closing.set()
+        with self._lock:
+            threads = [f.thread for f in self._followed.values() if f.thread is not None]
+        until = time.monotonic() + seconds
+        for thread in threads:
+            thread.join(max(until - time.monotonic(), 0.0))
 
     def join(self, run_id: str, seconds: float = 60.0) -> ComputeRun:
         """Wait until nobody works on this run. For tests and scripts."""

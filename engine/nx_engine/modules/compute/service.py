@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from nx_engine.contracts.compute import (
     InstalledPack,
     Override,
     PackKind,
+    PackProgram,
     PackStatus,
     ProbeReport,
     RunEvent,
@@ -35,6 +36,7 @@ from nx_engine.modules.compute.packs.lists import PackLists
 from nx_engine.modules.compute.packs.manager import Packs
 from nx_engine.modules.compute.packs.store import PackStore
 from nx_engine.modules.compute.probe import Probe, for_support
+from nx_engine.modules.compute.programs import Programs
 from nx_engine.modules.compute.runs.manager import Runs
 from nx_engine.modules.compute.runs.places import ThisComputer
 from nx_engine.modules.compute.settings import SavedSettings
@@ -82,29 +84,58 @@ def create() -> ComputeService:
         lists,
         probe.report,
         security,
-        used_by=lambda kind, version: runs.users_of(kind, version),
+        used_by=lambda kind, version: [
+            *runs.users_of(kind, version),
+            *programs.users_of(kind, version),
+        ],
     )
-    here = ThisComputer(
-        packs.require,
-        lambda: security().egress.worker_environment(),
-        lambda: probe.report().chosen_gpu,
-    )
+
+    def environment() -> Mapping[str, str]:
+        return security().egress.worker_environment()
+
+    programs = Programs(packs.require, environment)
+    here = ThisComputer(packs.require, environment, lambda: probe.report().chosen_gpu)
     runs = Runs(database.session, database.read_session, lambda target_id: here, security)
-    runs.pick_up()
-    return ComputeService(probe, packs, runs, security)
+    return ComputeService(probe, packs, programs, runs, security)
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    service().start()
+
+
+def stop() -> None:
+    """The engine calls this before the workspace closes."""
+    service().stop()
 
 
 class ComputeService:
     """The parts of this module behind one contract."""
 
     def __init__(
-        self, probe: Probe, packs: Packs, runs: Runs, security: Callable[[], Security]
+        self,
+        probe: Probe,
+        packs: Packs,
+        programs: Programs,
+        runs: Runs,
+        security: Callable[[], Security],
     ) -> None:
         self._probe = probe
         self._packs = packs
+        self._programs = programs
         self._runs = runs
         self._security = security
-        threading.Thread(target=packs.store.clean_up, name="pack-clean-up", daemon=True).start()
+
+    def start(self) -> None:
+        """Clean up what a cut-off installation left, and follow the runs that went on."""
+        clean_up = self._packs.store.clean_up
+        threading.Thread(target=clean_up, name="pack-clean-up", daemon=True).start()
+        self._runs.pick_up()
+
+    def stop(self) -> None:
+        """Workers go on without the engine. An installation goes on at the next start."""
+        self._packs.close()
+        self._runs.close()
 
     # --- this computer ---
 
@@ -145,6 +176,30 @@ class ComputeService:
 
     def require_pack(self, kind: PackKind, version: str | None = None) -> InstalledPack:
         return self._packs.require(kind, version)
+
+    def start_program(
+        self,
+        kind: PackKind,
+        program: str,
+        arguments: Sequence[str],
+        *,
+        folder: Path,
+        log: Path,
+        used_by: str,
+        environment: Mapping[str, str] | None = None,
+    ) -> PackProgram:
+        return self._programs.start(
+            kind,
+            program,
+            arguments,
+            folder=folder,
+            log=log,
+            used_by=used_by,
+            environment=environment,
+        )
+
+    def find_program(self, key: str) -> PackProgram | None:
+        return self._programs.find(key)
 
     # --- estimates: E15.4 (#136) ---
 

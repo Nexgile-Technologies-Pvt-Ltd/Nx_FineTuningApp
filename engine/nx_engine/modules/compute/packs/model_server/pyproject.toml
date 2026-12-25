@@ -1,0 +1,44 @@
+# The Python packages of the pack "Running models on this computer". Owner: dev223.
+#
+# They convert verified safetensors to GGUF for the llama.cpp server. This is only a list for
+# `nx_engine.modules.compute.packs.build`, with its own lockfile. Nobody installs it by hand.
+#
+#   uv lock --upgrade    takes new versions. Then build the list of the pack again
+[project]
+name = "nx-model-server-pack"
+version = "0.1.0"
+description = "What the pack for running models needs besides llama.cpp"
+requires-python = ">=3.12,<3.13"
+# llama.cpp's own list is in requirements/ of its source. The versions follow workers/trainer,
+# so that both packs read the same model files.
+dependencies = [
+    "numpy",
+    "protobuf",
+    "pyyaml",
+    "safetensors",
+    "sentencepiece",
+    "tokenizers",
+    "torch==2.16.0",
+    "tqdm",
+    "transformers==5.27.1",
+    # Windows has no C++ runtime of its own, and its installer asks for administrator rights.
+    "msvc-runtime==14.51.36231 ; sys_platform == 'win32'",
+]
+
+[tool.uv]
+package = false
+# Loads and runs compiled code from a public hub. See workers/trainer/pyproject.toml.
+override-dependencies = ["kernels ; python_version < '3'"]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

@@ -448,6 +448,26 @@ class InstalledPack:
     """Full paths by name, for example "python" or "llama-server"."""
 
 
+class PackProgram(Protocol):
+    """A program of a pack that was started. It outlives the app until `end`."""
+
+    @property
+    def key(self) -> str:
+        """Store it, and pass it to `find_program` after a restart of the app."""
+        ...
+
+    def is_running(self) -> bool: ...
+
+    @property
+    def exit_code(self) -> int | None:
+        """None while it runs, and when it was started before the app was."""
+        ...
+
+    def end(self) -> bool:
+        """Stop it at once, with all that it has started. True when all of it is gone."""
+        ...
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PackProgress:
     step: str
@@ -556,4 +576,27 @@ class Compute(Protocol):
     def require_pack(self, kind: PackKind, version: str | None = None) -> InstalledPack:
         """The newest installed version, or exactly `version`, after a check that
         it is complete. Raises PackMissingError."""
+        ...
+
+    def start_program(
+        self,
+        kind: PackKind,
+        program: str,
+        arguments: Sequence[str],
+        *,
+        folder: Path,
+        log: Path,
+        used_by: str,
+        environment: Mapping[str, str] | None = None,
+    ) -> PackProgram:
+        """Start a program of the newest version of a pack, by its name in
+        `InstalledPack.programs`. It runs in `folder` and writes to `log`.
+
+        It sees neither the user's keys nor their own Python and GPU libraries, and it
+        cannot use the internet by accident. While it runs, the pack cannot be removed:
+        `used_by` says in words why not. Raises PackMissingError and PackError."""
+        ...
+
+    def find_program(self, key: str) -> PackProgram | None:
+        """The program that is still running from before, or None."""
         ...

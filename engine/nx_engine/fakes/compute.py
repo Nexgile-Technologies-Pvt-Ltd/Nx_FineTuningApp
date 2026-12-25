@@ -12,7 +12,9 @@ your module before the real one is there:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +35,7 @@ from nx_engine.contracts.compute import (
     Method,
     OperatingSystem,
     Override,
+    PackError,
     PackKind,
     PackMissingError,
     PackState,
@@ -115,7 +118,8 @@ def sample_events() -> list[dict[str, object]]:
 
 
 class FakeCompute:
-    """Keeps everything in memory. It starts no process and opens no connection."""
+    """Keeps everything in memory. It opens no connection, and starts a process only for the
+    `commands` that a test gives."""
 
     is_fake = True
 
@@ -126,10 +130,14 @@ class FakeCompute:
         finish_runs: bool = True,
         fit: FitResult | None = None,
         packs: Mapping[PackKind, Path] | None = None,
+        commands: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         """`fit` forces the result of every estimate. `packs` maps the kinds that
         are installed to their folders; by default all are, in a folder that does
-        not exist."""
+        not exist. `commands` says what to start in place of a program of a pack, for
+        example {"llama-server": [sys.executable, "stand_in.py"]}."""
+        self.commands = dict(commands or {})
+        self.programs: dict[str, FakeProgram] = {}
         self.machine = workstation() if machine is None else machine
         self.finish_runs = finish_runs
         self.forced_fit = fit
@@ -387,3 +395,58 @@ class FakeCompute:
         return InstalledPack(
             kind=kind, version=_VERSION, root=root, programs={"python": root / "bin" / "python"}
         )
+
+    def start_program(
+        self,
+        kind: PackKind,
+        program: str,
+        arguments: Sequence[str],
+        *,
+        folder: Path,
+        log: Path,
+        used_by: str,
+        environment: Mapping[str, str] | None = None,
+    ) -> FakeProgram:
+        self.require_pack(kind)
+        if program not in self.commands:
+            raise PackError(f"Sample: there is no command for “{program}”.")
+        with log.open("ab") as output:
+            process = subprocess.Popen(
+                [*self.commands[program], *arguments],
+                cwd=folder,
+                env={**os.environ, **(environment or {})},
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        started = FakeProgram(process, used_by)
+        self.programs[started.key] = started
+        return started
+
+    def find_program(self, key: str) -> FakeProgram | None:
+        found = self.programs.get(key)
+        return found if found and found.is_running() else None
+
+
+class FakeProgram:
+    """A real process that a test asked for. It does not outlive the test."""
+
+    def __init__(self, process: subprocess.Popen[bytes], used_by: str) -> None:
+        self.process = process
+        self.used_by = used_by
+
+    @property
+    def key(self) -> str:
+        return f"sample:{self.process.pid}"
+
+    def is_running(self) -> bool:
+        return self.process.poll() is None
+
+    @property
+    def exit_code(self) -> int | None:
+        return self.process.poll()
+
+    def end(self) -> bool:
+        self.process.kill()
+        self.process.wait(timeout=10)
+        return True

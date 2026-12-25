@@ -40,6 +40,17 @@ def clean_environment(
     return kept | dict(extra)
 
 
+def system_path(first: Path) -> list[str]:
+    """The folder of the pack first, then only the system's own folders. The user's own
+    Python and GPU tools must not be found by chance."""
+    if os.name == "nt":
+        root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        system = [rf"{root}\System32", root]
+    else:
+        system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    return [str(first), *system]
+
+
 class Worker:
     """One process with its children. `key` finds it again after a restart of the app."""
 

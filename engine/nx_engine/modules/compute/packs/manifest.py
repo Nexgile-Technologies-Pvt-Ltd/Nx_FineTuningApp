@@ -107,6 +107,8 @@ class Part(_Part):
     """How many leading folders of the archive to leave out."""
     only: tuple[Relative, ...] = ()
     """Unpack only what lies below these paths. Empty means everything."""
+    passes_on_to: tuple[str, ...] = ()
+    """Other servers that the address leads to. The user sees and allows them too."""
     licence: str
     homepage: str = ""
 

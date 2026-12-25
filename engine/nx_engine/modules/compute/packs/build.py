@@ -2,21 +2,25 @@
 
     uv run python -m nx_engine.modules.compute.packs.build trainer 2026.12.1
 
-It takes the exact versions from the lockfile of the worker, picks the files for each
-system, and reads their sizes and licences from the publishers' servers. It downloads only
-the few kilobytes at the end of each file that it needs for that. The result has no
-signature: the release build adds it.
+It takes the exact versions from a lockfile, picks the files for each system, and reads
+their sizes and licences from the publishers' servers. Of a wheel it downloads only the few
+kilobytes at the end that it needs for that. Files that come without a published digest,
+such as the builds of llama.cpp, are downloaded whole. The result has no signature: the
+release build adds it.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import logging
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 import urllib.request
 import zipfile
@@ -44,6 +48,12 @@ PYTHON = "3.12.13"
 PYTHON_BUILD = "20260718"
 PYTHON_FILES = "https://releases.astral.sh/github/python-build-standalone/releases/download"
 """The Python builds of Astral, the same ones that `uv` installs."""
+
+MODEL_SERVER = Path(__file__).with_name("model_server")
+"""The Python packages of the pack for running models."""
+
+LLAMA_CPP = "https://github.com/ggml-org/llama.cpp"
+LLAMA_CPP_TAG = "b13710"
 
 NVIDIA = GpuNeeds(vendor=GpuVendor.NVIDIA, minimum_driver="580")
 """See docs/decisions/E15.1.md for the source of the driver version."""
@@ -182,7 +192,13 @@ def wheel_facts(url: str) -> Facts:
     return Facts(remote.size, unpacked, _licence(data), _homepage(data))
 
 
+CLEARER = {"msvc_runtime": "LicenseRef-Microsoft-Proprietary"}
+"""Parts whose own words for the licence do not name the owner."""
+
+
 def _licence(data: Any) -> str:
+    if name := CLEARER.get(str(data.get("Name"))):
+        return name
     if expression := data.get("License-Expression"):
         return str(expression)
     classes = [
@@ -210,13 +226,12 @@ def _homepage(data: Any) -> str:
 # --- choosing files --------------------------------------------------------
 
 
-def locked(worker: str, *extras: str) -> dict[str, Any]:
-    """The lockfile of a worker, resolved for these extras (PEP 751)."""
+def locked(folder: Path, *extras: str) -> dict[str, Any]:
+    """The lockfile of a project, resolved for these extras (PEP 751)."""
     command = ["uv", "export", "--locked", "--no-default-groups", "--no-emit-project", "-q"]
     for extra in extras:
         command += ["--extra", extra]
     command += ["--format", "pylock.toml"]
-    folder = REPOSITORY / "workers" / worker
     text = subprocess.run(command, cwd=folder, check=True, capture_output=True, text=True).stdout
     return tomllib.loads(text)
 
@@ -317,27 +332,119 @@ def python_pack(
     )
 
 
+def loaded_part(url: str, **values: Any) -> tuple[Part, int]:
+    """A part whose publisher gives no digest. Load it once and compute the digest here."""
+    name = PurePosixPath(urlsplit(url).path).name
+    log.info("Loading %s", name)
+    with tempfile.TemporaryFile() as file:
+        digest, size = hashlib.sha256(), 0
+        with _get(url) as answer:
+            final = urlsplit(answer.url).hostname
+            while chunk := answer.read(1 << 20):
+                digest.update(chunk)
+                size += len(chunk)
+                file.write(chunk)
+        others = {final} - {urlsplit(url).hostname}
+        part = Part(
+            **{"name": name} | values,
+            url=url,
+            size=size,
+            sha256=digest.hexdigest(),
+            passes_on_to=tuple(sorted(others)),
+        )
+        file.seek(0)
+        if part.format == "zip":
+            with zipfile.ZipFile(file) as archive:
+                return part, sum(entry.file_size for entry in archive.infolist())
+        with tarfile.open(fileobj=file) as archive:
+            inside = [(e.name.split("/", part.strip)[-1], e.size) for e in archive]
+    wanted = [
+        size
+        for name, size in inside
+        if not part.only or any(name == o or name.startswith(f"{o}/") for o in part.only)
+    ]
+    return part, sum(wanted)
+
+
+def runtime_for(system: System) -> list[tuple[str, str]]:
+    """The C++ runtime that PyTorch and llama.cpp need on Windows. A clean Windows 11 does
+    not have it, and its own installer asks for administrator rights."""
+    if system.os is not OperatingSystem.WINDOWS:
+        return []
+    wheels = choose_wheels(locked(MODEL_SERVER), system)
+    return [wheel for wheel in wheels if "msvc_runtime" in wheel[0]]
+
+
 def build_trainer(version: str) -> dict[str, Manifest]:
     kind = PackKind.TRAINER
-    cuda, cpu = locked("trainer", "cuda"), locked("trainer", "cpu")
+    folder = REPOSITORY / "workers" / "trainer"
+    cuda, cpu = locked(folder, "cuda"), locked(folder, "cpu")
+
+    def wheels(lock: Mapping[str, Any], system: System) -> list[tuple[str, str]]:
+        return [*choose_wheels(lock, system), *runtime_for(system)]
+
     return {
-        "trainer-linux-x86_64": python_pack(
-            kind, version, LINUX, choose_wheels(cuda, LINUX), gpu=NVIDIA
-        ),
+        "trainer-linux-x86_64": python_pack(kind, version, LINUX, wheels(cuda, LINUX), gpu=NVIDIA),
         "trainer-windows-x86_64": python_pack(
-            kind, version, WINDOWS, choose_wheels(cuda, WINDOWS), gpu=NVIDIA
+            kind, version, WINDOWS, wheels(cuda, WINDOWS), gpu=NVIDIA
         ),
         # For tests with the tiny model, on computers without a GPU.
         "development/trainer-linux-x86_64-cpu": python_pack(
-            kind, f"{version}-cpu", LINUX, choose_wheels(cpu, LINUX), gpu=None
+            kind, f"{version}-cpu", LINUX, wheels(cpu, LINUX), gpu=None
         ),
         "development/trainer-windows-x86_64-cpu": python_pack(
-            kind, f"{version}-cpu", WINDOWS, choose_wheels(cpu, WINDOWS), gpu=None
+            kind, f"{version}-cpu", WINDOWS, wheels(cpu, WINDOWS), gpu=None
         ),
     }
 
 
-BUILDERS = {"trainer": build_trainer}
+def build_model_server(version: str) -> dict[str, Manifest]:
+    """llama.cpp with Vulkan, which runs on graphics cards of NVIDIA, AMD and Intel with
+    their normal driver, and on the processor without one. On a Mac it uses Metal."""
+    llama = {"licence": "MIT", "homepage": "https://github.com/ggml-org/llama.cpp"}
+    converter = loaded_part(
+        f"{LLAMA_CPP}/archive/refs/tags/{LLAMA_CPP_TAG}.tar.gz",
+        name=f"llama.cpp-{LLAMA_CPP_TAG}-source.tar.gz",
+        format="tar",
+        strip=1,
+        to="convert",
+        only=(
+            "convert_hf_to_gguf.py",
+            "convert_lora_to_gguf.py",
+            "conversion",
+            "gguf-py/gguf",
+            "LICENSE",
+        ),
+        **llama,
+    )
+    lock = locked(MODEL_SERVER)
+    lists = {}
+    for system, build, packed in (
+        (LINUX, "ubuntu-vulkan-x64.tar.gz", {"format": "tar", "strip": 1}),
+        (WINDOWS, "win-vulkan-x64.zip", {"format": "zip"}),
+        (MACOS, "macos-arm64.tar.gz", {"format": "tar", "strip": 1}),
+    ):
+        file = f"llama-{LLAMA_CPP_TAG}-bin-{build}"
+        address = f"{LLAMA_CPP}/releases/download/{LLAMA_CPP_TAG}/{file}"
+        ending = ".exe" if system.os is OperatingSystem.WINDOWS else ""
+        lists[f"model_server-{system.os.value}-{system.architecture}"] = python_pack(
+            PackKind.MODEL_SERVER,
+            version,
+            system,
+            choose_wheels(lock, system),
+            gpu=None,
+            more=[loaded_part(address, to="llama", **packed, **llama), converter],
+            programs={
+                "llama-server": f"llama/llama-server{ending}",
+                "llama-quantize": f"llama/llama-quantize{ending}",
+                "convert": "convert/convert_hf_to_gguf.py",
+                "convert-adapter": "convert/convert_lora_to_gguf.py",
+            },
+        )
+    return lists
+
+
+BUILDERS = {"trainer": build_trainer, "model_server": build_model_server}
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

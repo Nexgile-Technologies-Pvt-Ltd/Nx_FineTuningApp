@@ -32,7 +32,7 @@ def test_the_check_of_this_computer(client: TestClient) -> None:
     assert again.json()["checked_at"] > first["checked_at"]
 
 
-def test_the_user_can_choose_another_gpu_and_it_is_kept(client: TestClient, two_gpus: None) -> None:
+def test_the_user_can_choose_another_gpu_and_it_is_kept(two_gpus: None, client: TestClient) -> None:
     report = client.get(f"{API}/probe").json()
     strong = report["chosen_gpu_id"]
     weak = next(gpu["id"] for gpu in report["machine"]["gpus"] if gpu["id"] != strong)
@@ -45,14 +45,14 @@ def test_the_user_can_choose_another_gpu_and_it_is_kept(client: TestClient, two_
     assert security.audit.actions() == ["compute.gpu_chosen"] * 2
 
 
-def test_a_gpu_that_is_not_there(client: TestClient, two_gpus: None) -> None:
+def test_a_gpu_that_is_not_there(two_gpus: None, client: TestClient) -> None:
     answer = client.put(f"{API}/probe/gpu", json={"gpu_id": "GPU-gone"})
     assert answer.status_code == 404
     assert answer.json()["code"] == "compute.gpu_not_found"
     assert answer.json()["next_step"]
 
 
-def test_the_copy_for_support_holds_no_device_numbers(client: TestClient, two_gpus: None) -> None:
+def test_the_copy_for_support_holds_no_device_numbers(two_gpus: None, client: TestClient) -> None:
     report = client.get(f"{API}/probe").json()
     copy = client.get(f"{API}/probe/support-copy").json()
     assert copy["file_name"].endswith(".json")

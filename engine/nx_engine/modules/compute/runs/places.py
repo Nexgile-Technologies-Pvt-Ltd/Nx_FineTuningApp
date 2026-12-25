@@ -10,7 +10,7 @@ from typing import Protocol
 
 from nx_engine.contracts.compute import ComputeError, Gpu, GpuVendor, InstalledPack, PackKind
 from nx_engine.modules.compute.runs.code import worker_code
-from nx_engine.modules.compute.runs.processes import Worker, clean_environment
+from nx_engine.modules.compute.runs.processes import Worker, clean_environment, system_path
 
 LOG = "worker.log"
 CODE = "worker.pyz"
@@ -91,7 +91,7 @@ class ThisComputer:
             "HF_HOME": str(cache),
             "TORCH_HOME": str(cache),
             "XDG_CACHE_HOME": str(cache),
-            "PATH": os.pathsep.join(_system_path(pack)),
+            "PATH": os.pathsep.join(system_path(pack.programs["python"].parent)),
         }
         gpu = self._gpu()
         if gpu and gpu.vendor is GpuVendor.NVIDIA:
@@ -121,13 +121,3 @@ def _command(pack: InstalledPack, job: Job) -> Sequence[str]:
         *("--run-dir", str(job.run_dir)),
         *("--model-dir", str(job.model_dir)),
     ]
-
-
-def _system_path(pack: InstalledPack) -> list[str]:
-    """The pack first. The user's own Python and GPU tools must not be found by chance."""
-    if os.name == "nt":
-        root = os.environ.get("SYSTEMROOT", r"C:\Windows")
-        system = [rf"{root}\System32", root]
-    else:
-        system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-    return [str(pack.programs["python"].parent), *system]
