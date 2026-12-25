@@ -296,6 +296,8 @@ def _method(number: int, part: Part, begin: Begin | None) -> MethodAdvice:
                 "the better answer and the difference in one go"
                 + (f".{goes_on}" if goes_on else ", without a first part.")
             )
+        case Method.DISTIL_ON_POLICY:
+            raise ValueError("On-policy distillation has a screen of its own.")
     return MethodAdvice(
         method=part.method,
         dataset_version_id=data.version_id,

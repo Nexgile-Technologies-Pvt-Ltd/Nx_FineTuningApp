@@ -1,7 +1,8 @@
 """Which rows of a dataset version each method learns from, and in which form the worker gets them.
 
 A dataset has two kinds of rows, conversations and pairs of answers. A conversation that is one
-text of the assistant, without any question, is plain text. docs/decisions/E14.9.md says why.
+text of the assistant, without any question, is plain text. One that only asks is for on-policy
+distillation. docs/decisions/E14.9.md says why.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from nx_engine.contracts.datasets import (
     DatasetVersion,
     Message,
     RowKind,
+    RowPurpose,
     Split,
 )
 from nx_engine.contracts.training import Method
@@ -34,11 +36,14 @@ class Form(StrEnum):
     CONVERSATION = "conversation"
     TEXT = "text"
     PAIR = "pair"
+    QUESTION = "question"
 
 
 def form_of(row: DatasetRow) -> Form:
     if row.kind is RowKind.PREFERENCE:
         return Form.PAIR
+    if row.purpose is RowPurpose.QUESTION:
+        return Form.QUESTION
     if len(row.messages) == 1 and row.messages[0].role == "assistant":
         message = row.messages[0]
         if (message.content or "").strip() and not message.tool_calls:
@@ -94,10 +99,23 @@ def lines_of(method: Method, row: DatasetRow) -> Iterator[dict[str, Any]]:
         case Method.KTO if form is Form.PAIR:
             yield head | {"prompt": messages, "answer": chosen, "good": True} | tools
             yield head | {"prompt": messages, "answer": rejected, "good": False} | tools
+        case Method.DISTIL_ON_POLICY if question := _question_of(row):
+            yield head | {"prompt": [message_json(message) for message in question]} | tools
         case Method.KTO if _ends_with_an_answer(row):
             yield head | {"prompt": messages[:-1], "answer": messages[-1:], "good": True} | tools
         case _:
             return
+
+
+def _question_of(row: DatasetRow) -> list[Message]:
+    """What the model answers itself in on-policy distillation. An answer that the row has at its
+    end is left out. Empty when nobody asks anything."""
+    if form_of(row) not in (Form.CONVERSATION, Form.QUESTION):
+        return []
+    messages = list(row.messages)
+    if messages[-1].role == "assistant":
+        messages.pop()
+    return messages if messages and messages[-1].role in ("user", "tool") else []
 
 
 def _ends_with_an_answer(row: DatasetRow) -> bool:
@@ -160,6 +178,7 @@ _LINES: dict[Method, dict[Form, int]] = {
     Method.DPO: {Form.PAIR: 1},
     Method.ORPO: {Form.PAIR: 1},
     Method.KTO: {Form.CONVERSATION: 1, Form.PAIR: 2},
+    Method.DISTIL_ON_POLICY: {Form.CONVERSATION: 1, Form.QUESTION: 1},
 }
 
 _known: dict[str, Contents] = {}

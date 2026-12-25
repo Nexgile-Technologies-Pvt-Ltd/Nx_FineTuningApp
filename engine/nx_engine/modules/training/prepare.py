@@ -35,6 +35,7 @@ _NEEDS: Mapping[Method, tuple[RowKind, str]] = {
     Method.CONTINUED_PRETRAINING: (RowKind.CHAT, "plain text without a question"),
     Method.DPO: (RowKind.PREFERENCE, "pairs of a better and a worse answer"),
     Method.ORPO: (RowKind.PREFERENCE, "pairs of a better and a worse answer"),
+    Method.DISTIL_ON_POLICY: (RowKind.CHAT, "conversations with a question"),
 }
 
 
@@ -111,6 +112,7 @@ def prepare_run_folder(
     code_version: str,
     parent: Parent | None = None,
     start_adapter: str | None = None,
+    teacher_adapters: Mapping[int, str] | None = None,
     start_checkpoint: str | None = None,
     base_weights_digest: str | None = None,
     max_seconds: float | None = None,
@@ -118,7 +120,8 @@ def prepare_run_folder(
     """Check the datasets, then write the rows, `run.yaml` and `inputs.json`.
 
     `inputs.json` comes last. A folder without it is not ready, so a crash in between can
-    never start a run with half of the rows.
+    never start a run with half of the rows. `teacher_adapters` has the folder of a teacher's
+    adapter for each stage that names one.
     """
     for number, stage in enumerate(spec.stages):
         check_dataset(stage, number, datasets)
@@ -141,7 +144,8 @@ def prepare_run_folder(
                 next_step="Choose a dataset version with training rows.",
             )
         validation = _write_rows(folder, f"stage-{number}/validation.jsonl", rows(Split.VALIDATION))
-        stages.append(StageInputs(train=train, validation=validation))
+        teacher = (teacher_adapters or {}).get(number)
+        stages.append(StageInputs(train=train, validation=validation, teacher_adapter=teacher))
     inputs = RunInputs(
         run_id=folder.path.name,
         run_file_digest=spec.digest,

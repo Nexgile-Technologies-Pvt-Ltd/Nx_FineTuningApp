@@ -24,6 +24,7 @@ export const METHOD: Record<string, string> = {
   kto: 'Learn from good and bad answers (KTO)',
   orpo: 'Learn answers and preferences together (ORPO)',
   continued_pretraining: 'Continue the pretraining',
+  distil_on_policy: 'Learn from a teacher while answering',
 };
 
 /** As the engine names it: LoRA, QLoRA, DoRA, QDoRA or Full tuning. */

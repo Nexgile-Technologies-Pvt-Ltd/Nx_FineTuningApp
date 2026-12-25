@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +16,12 @@ from nx_engine.contracts.datasets import (
     OverlapOpenError,
     RowKind,
     RowOrigin,
+    RowPurpose,
     Split,
     VersionNotReadyError,
 )
 from nx_engine.contracts.training import (
+    BaseModelRef,
     DatasetChangedError,
     DatasetRef,
     Method,
@@ -27,6 +30,7 @@ from nx_engine.contracts.training import (
     RunSpec,
     Settings,
     Stage,
+    Teacher,
     TrainingError,
     file_digest,
     load_run_file,
@@ -173,7 +177,9 @@ def version_of(datasets: FakeDatasets, *rows: NewRow) -> DatasetVersion:
 def lines_for(method: Method, version: DatasetVersion, datasets: FakeDatasets, place: Path) -> Any:
     settings = Settings(beta=0.1 if method.compares else None)
     dataset = DatasetRef(version_id=version.id, digest=version.digest or "")
-    stage = Stage(method=method, dataset=dataset, settings=settings)
+    model = BaseModelRef(id="sample/teacher", commit="0" * 40)
+    teacher = Teacher(model=model) if method is Method.DISTIL_ON_POLICY else None
+    stage = Stage(method=method, dataset=dataset, settings=settings, teacher=teacher)
     spec = sample_spec().model_copy(update={"stages": (stage,)})
     folder = RunFolder(place / f"{method.value} {version.id}")
     inputs = prepare_run_folder(folder, spec, datasets, code_version="t")
@@ -201,10 +207,26 @@ def test_each_method_gets_the_rows_that_it_can_use(tmp_path: Path) -> None:
     assert (first["prompt"], first["answer"], first["good"]) == ([question], good, True)
     assert (second["prompt"], second["answer"], second["good"]) == ([question], bad, False)
     assert first["row_id"] == second["row_id"]
+    [asked] = rows[Method.DISTIL_ON_POLICY]
+    assert asked["prompt"] == talk["prompt"], "the model writes the last answer itself"
+    assert set(asked) == {"row_id", "prompt"}
     contents = contents_of(mixed, datasets)
     assert {method: contents.rows_for(method) for method in Method} == {
         method: len(lines) for method, lines in rows.items()
     }
+
+
+def test_a_row_that_only_asks_is_for_on_policy_distillation(tmp_path: Path) -> None:
+    datasets = FakeDatasets()
+    asks = replace(new_row(QUESTION), purpose=RowPurpose.QUESTION)
+    version = version_of(datasets, *[asks] * 3)
+    lines = lines_for(Method.DISTIL_ON_POLICY, version, datasets, tmp_path)
+    assert [line["prompt"] for line in lines] == [
+        [{"role": "user", "content": QUESTION.content}]
+    ] * 3
+    with pytest.raises(TrainingError) as caught:
+        lines_for(Method.SFT, version, datasets, tmp_path)
+    assert caught.value.code == "training.dataset_wrong_kind"
 
 
 def test_data_that_does_not_fit_a_method_is_refused(tmp_path: Path) -> None:
@@ -216,6 +238,7 @@ def test_data_that_does_not_fit_a_method_is_refused(tmp_path: Path) -> None:
         (Method.CONTINUED_PRETRAINING, only_good, "training.dataset_wrong_kind"),
         (Method.ORPO, only_good, "training.dataset_wrong_kind"),
         (Method.SFT, only_text, "training.dataset_wrong_kind"),
+        (Method.DISTIL_ON_POLICY, only_text, "training.dataset_wrong_kind"),
         (Method.ORPO, version_of(datasets, *[PAIR] * 9), "training.too_few_pairs"),
     ]
     for method, version, code in cases:

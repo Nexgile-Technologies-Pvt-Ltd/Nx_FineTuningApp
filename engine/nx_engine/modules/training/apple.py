@@ -38,14 +38,16 @@ DPO = Limit(
 )
 """`dpo` stays the name for programs, so that older screens still find it."""
 
+ON_POLICY = Limit(
+    choice="on_policy_distillation",
+    name="On-policy distillation",
+    reason="The teacher scores each token while the student answers, and the software for that "
+    "is made for NVIDIA GPUs. It needs a GPU server.",
+)
+
 ON_A_MAC = (
     DPO,
-    Limit(
-        choice="on_policy_distillation",
-        name="On-policy distillation",
-        reason="The teacher scores each token while the student answers, and the software for that "
-        "is made for NVIDIA GPUs. It needs a GPU server.",
-    ),
+    ON_POLICY,
     Limit(
         choice="bitsandbytes",
         name="Loading weights with bitsandbytes",

@@ -59,7 +59,7 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.types import BigInt
 
-from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
+from .apple import DPO, MLX_ADAPTER, ON_POLICY, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .data import contents_of, name_of
 from .downloads import with_downloads
@@ -695,6 +695,12 @@ def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
             f"{listed(comparing)} does not work on a Mac. {DPO.reason}",
             code="training.dpo_needs_gpu_server",
             next_step="Choose a GPU server as the target, or train only the supervised part here.",
+        )
+    if spec.teachers:
+        raise TrainingError(
+            f"{ON_POLICY.name} does not work on a Mac. {ON_POLICY.reason}",
+            code="training.on_policy_needs_gpu_server",
+            next_step="Choose a GPU server as the target, or learn from written answers here.",
         )
     problem = mlx_problem(model, folder)
     if problem is not None:
