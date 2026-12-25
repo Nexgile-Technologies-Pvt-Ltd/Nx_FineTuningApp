@@ -30,7 +30,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from nx_engine.contracts.llm import CancelToken, Message
+from nx_engine.contracts.catalogue import Purpose
+from nx_engine.contracts.llm import CallContext, CancelToken, Message
 
 RUN_FINISHED_TOPIC = "evaluation.run.finished"
 """Data: `run_id`, `test_set_id`, `line_id`, `state`."""
@@ -577,11 +578,7 @@ class Assessment:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AnswerToGrade:
-    """An answer that belongs to no test case.
-
-    The module grades it with `grade_answers`, and `judge_models` names the models that this
-    asks. Both calls join `Evaluation` below when the tests of the fit check no longer expect
-    that the fake has no graders (#6)."""
+    """An answer that belongs to no test case."""
 
     question: str
     answer: str
@@ -715,6 +712,33 @@ class Evaluation(Protocol):
         export left out are missing. Nothing is made when a line cannot be read.
         Raises EvaluationError.
         """
+        ...
+
+    def judge_models(self, test_set_id: str, *, version: int | None = None) -> Sequence[str]:
+        """The IDs of the models that `grade_answers` would ask, for an estimate of the cost.
+        Empty when no grader asks a model. Raises like `grade_answers`, and sends nothing."""
+        ...
+
+    def grade_answers(
+        self,
+        test_set_id: str,
+        answers: Sequence[AnswerToGrade],
+        *,
+        version: int | None = None,
+        purpose: Purpose = Purpose.JUDGE_REPORTING,
+        context: CallContext | None = None,
+        cancel: CancelToken | None = None,
+    ) -> Sequence[AnswerGrade]:
+        """Grade answers with the graders of a test set: one grade for each, in the same order.
+
+        Nothing is stored. The licence of a judge is checked for `purpose`: take
+        `JUDGE_SHAPING` when anybody changes training data with the result (CAT-5). A judge
+        costs money, booked on `context`. One that runs on this computer is started for this
+        and stopped afterwards. After a cancel the rest of the grades is None.
+
+        Raises TestSetNotFoundError, and AnswersNotGradedError when a grader needs a person or
+        a test case, when nobody compared a judge with people (EVL-5), and when a judge cannot
+        be asked."""
         ...
 
     def live_scorer(self, line_id: str) -> LiveScorer:

@@ -34,7 +34,7 @@ from nx_engine.contracts.security import Audit
 from nx_engine.contracts.serving import Serving
 from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
-from nx_engine.modules.evaluation import importing, results, safety
+from nx_engine.modules.evaluation import importing, results, safety, tasks
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
 from nx_engine.modules.evaluation.gates import Gates
@@ -123,7 +123,10 @@ class EvaluationService:
         listen: Listen = lambda _topics, _listener: lambda: None,
         clock: Callable[[], datetime] = utc_now,
         wait_seconds: float = WAIT_SECONDS,
+        with_jobs: bool = False,
     ) -> None:
+        """`with_jobs`: each run is also a job of the app, see `tasks.py`."""
+        self._with_jobs = with_jobs
         self._projects = projects
         self._registry = registry
         self._catalogue = catalogue
@@ -187,7 +190,8 @@ class EvaluationService:
             labels=self.labels,
             audit=audit,
             providers=self._providers,
-            submit=self.worker.submit,
+            submit=self._hand_over,
+            work_on=self.worker.submit,
             publish=publish,
             clock=clock,
         )
@@ -234,9 +238,22 @@ class EvaluationService:
             [RUN_FINISHED_TOPIC, TOPIC_STATUS_CHANGED],
             lambda group: self.decide_again(*(event.data.get("line_id") for event in group)),
         )
-        self.worker.start(self.runs.unfinished())
+        self.worker.start()
+        for run_id in self.runs.unfinished():
+            self._hand_over(run_id, go_on=False)
         self.checker.start(self.judges.unfinished())
         self.counter.start(self.runs.to_count_again())
+
+    def _hand_over(self, run_id: str, *, go_on: bool = True) -> None:
+        """A run waits. `go_on` is False for one that waited already when the app started: its
+        job may be paused, and then it stays so."""
+        if not self._with_jobs:
+            self.runs.go_on(run_id)
+            return
+        row = self.runs.row(run_id)
+        project_id = self._projects.get_line(row.line_id).project_id
+        label = str(row.subject["label"])
+        tasks.hand_over(run_id, project_id=project_id, label=label, go_on=go_on)
 
     def stop(self) -> None:
         self._stop_listening()
@@ -704,6 +721,7 @@ def create() -> EvaluationService:
         sandbox=Sandbox(),
         publish=events.publish,
         listen=events.subscribe,
+        with_jobs=True,
     )
 
 

@@ -70,6 +70,9 @@ MEAN: TypeAdapter[tuple[float, Interval] | None] = TypeAdapter(tuple[float, Inte
 
 UNFINISHED = (RunState.QUEUED, RunState.RUNNING, RunState.PAUSED)
 
+PAUSED_WITH_ITS_JOB = "It was paused in the list of jobs, or because the app closed."
+"""A run with this reason goes on with its job. One that was paused on its own page does not."""
+
 type Publish = Callable[[str, Mapping[str, object]], None]
 
 
@@ -101,6 +104,7 @@ class Runs:
         audit: Audit,
         providers: dict[str, PassageProvider],
         submit: Callable[[str], None],
+        work_on: Callable[[str], None],
         publish: Publish = lambda _topic, _data: None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
@@ -116,6 +120,9 @@ class Runs:
         self._audit = audit
         self._providers = providers
         self._submit = submit
+        """Says that a run waits. Then `go_on` is called for it."""
+        self._work_on = work_on
+        """Calls `work` in a thread."""
         self._publish = publish
         self._clock = clock
         self._tokens: dict[str, CancelToken] = {}
@@ -312,6 +319,26 @@ class Runs:
         self._submit(run_id)
         return self.get(run_id)
 
+    def go_on(self, run_id: str) -> None:
+        """Its turn has come. A run that somebody paused on its page waits for that person."""
+        row = self.row(run_id)
+        if row.state == RunState.PAUSED and row.failure_reason == PAUSED_WITH_ITS_JOB:
+            self._change(run_id, (RunState.PAUSED,), RunState.QUEUED, "run_resumed")
+        elif RunState(row.state) not in (RunState.QUEUED, RunState.RUNNING):
+            return
+        self._work_on(run_id)
+
+    def pause_with_its_job(self, run_id: str) -> None:
+        with suppress(RunStateError):  # It has just ended, or somebody else was faster.
+            self._change(
+                run_id,
+                (RunState.QUEUED, RunState.RUNNING),
+                RunState.PAUSED,
+                "run_paused",
+                reason=PAUSED_WITH_ITS_JOB,
+            )
+            self._stop_working(run_id)
+
     def cancel(self, run_id: str) -> EvaluationRun:
         """A finished run stays as it is."""
         row = self.row(run_id)
@@ -322,11 +349,17 @@ class Runs:
         return self.get(run_id)
 
     def _change(
-        self, run_id: str, before: Collection[RunState], after: RunState, verb: str
+        self,
+        run_id: str,
+        before: Collection[RunState],
+        after: RunState,
+        verb: str,
+        *,
+        reason: str | None = None,
     ) -> None:
         row = self.row(run_id)
         with self._session() as db:
-            if not _move(db, run_id, before, after, failure_reason=None):
+            if not _move(db, run_id, before, after, failure_reason=reason):
                 raise RunStateError(f"This run is {RunState(row.state).value} now.")
             self._record(db, verb, row)
 

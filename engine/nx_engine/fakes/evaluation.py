@@ -27,7 +27,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from zlib import crc32
 
+from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.evaluation import (
+    AnswerGrade,
+    AnswersNotGradedError,
+    AnswerToGrade,
     Assessment,
     BlindLimitReachedError,
     BlindState,
@@ -60,7 +64,7 @@ from nx_engine.contracts.evaluation import (
     TestSet,
     TestSetNotFoundError,
 )
-from nx_engine.contracts.llm import CancelToken, Message
+from nx_engine.contracts.llm import CallContext, CancelToken, Message
 
 IS_FAKE = True
 
@@ -316,6 +320,8 @@ class FakeEvaluation:
         self.runs: dict[str, EvaluationRun] = {}
         self.hidden_rows: set[str] = set()
         self.live_problem: str | None = None
+        self.grading_problem: str | None = None
+        """Set it, and `judge_models` and `grade_answers` raise AnswersNotGradedError with it."""
         """Set it, and no live answer can be scored."""
         self.providers: dict[str, PassageProvider] = {}
         self._scripted: dict[str, _Scripted] = {}
@@ -648,6 +654,35 @@ class FakeEvaluation:
         )
         self.test_sets[made.id] = made
         return made
+
+    def judge_models(self, test_set_id: str, *, version: int | None = None) -> Sequence[str]:
+        """The made-up test sets compare texts, so no model is asked."""
+        self.get_test_set(test_set_id, version=version)
+        if self.grading_problem is not None:
+            raise AnswersNotGradedError(self.grading_problem)
+        return ()
+
+    def grade_answers(
+        self,
+        test_set_id: str,
+        answers: Sequence[AnswerToGrade],
+        *,
+        version: int | None = None,
+        purpose: Purpose = Purpose.JUDGE_REPORTING,
+        context: CallContext | None = None,
+        cancel: CancelToken | None = None,
+    ) -> Sequence[AnswerGrade]:
+        """Right when it is the same text as the reference, without spaces at the ends."""
+        self.judge_models(test_set_id, version=version)
+        if cancel is not None and cancel.cancelled:
+            return [AnswerGrade(passed=None, reason="Sample: stopped.") for _ in answers]
+        return [
+            AnswerGrade(
+                passed=(same := one.answer.strip() == one.reference.strip()),
+                reason="Sample: the same text." if same else "Sample: another text.",
+            )
+            for one in answers
+        ]
 
     def live_scorer(self, line_id: str) -> LiveScorer:
         if self.live_problem is None:

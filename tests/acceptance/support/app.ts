@@ -10,6 +10,9 @@
  *
  * README.md in the folder above says how to run it.
  */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClient, type EngineClient } from '../../../packages/api-client/src/index';
 import { type Evidence, evidenceFor } from './evidence';
@@ -35,7 +38,12 @@ export interface Acceptance {
   evidence: Evidence;
 }
 
-export const test = base.extend<Acceptance>({
+/** One window for all tests of a scenario, as a user has it. Null in a browser. */
+interface Shared {
+  desktop: Page | null;
+}
+
+export const test = base.extend<Acceptance, Shared>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures from this pattern.
   engine: async ({}, use) => {
     const url = needed('NX_ENGINE_URL');
@@ -62,20 +70,36 @@ export const test = base.extend<Acceptance>({
     { auto: true },
   ],
 
+  desktop: [
+    // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures from this pattern.
+    async ({}, use) => {
+      if (!WINDOW) return use(null);
+      // Chromium refuses to run its sandbox as root, which is what many containers use.
+      const sandbox = process.getuid?.() !== 0;
+      // A profile of its own, so that the app does not remember the window of an earlier run.
+      const profile = await mkdtemp(path.join(tmpdir(), 'nx-profile-'));
+      const app = await _electron.launch({
+        args: [...(sandbox ? [] : ['--no-sandbox']), `--user-data-dir=${profile}`, APP],
+        chromiumSandbox: sandbox,
+      });
+      await use(await app.firstWindow());
+      // Not `close`: with a job at work the app asks what to do, and stays in the background.
+      const ended = app.waitForEvent('close');
+      app.process().kill('SIGKILL');
+      await ended;
+      await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+    },
+    { scope: 'worker' },
+  ],
+
   screens: WINDOW
-    ? // biome-ignore lint/correctness/noEmptyPattern: as above. Asking for `page` would start a browser.
-      async ({}, use) => {
-        // Chromium refuses to run its sandbox as root, which is what many containers use.
-        const sandbox = process.getuid?.() !== 0;
-        const app = await _electron.launch({
-          args: [...(sandbox ? [] : ['--no-sandbox']), APP],
-          chromiumSandbox: sandbox,
+    ? async ({ desktop }, use) => {
+        if (!desktop) throw new Error('The desktop window did not start.');
+        await desktop.evaluate(() => {
+          window.location.hash = '/';
         });
-        await use(await app.firstWindow());
-        // Not `close`: the app would ask what to do with a job that is still working.
-        const ended = app.waitForEvent('close');
-        await app.evaluate(({ app }) => void setImmediate(() => app.exit(0)));
-        await ended;
+        await desktop.reload();
+        await use(desktop);
       }
     : async ({ page }, use) => {
         await page.goto('/');

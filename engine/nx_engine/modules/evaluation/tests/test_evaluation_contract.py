@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from nx_engine.contracts.evaluation import (
+    AnswerToGrade,
     BlindLimitReachedError,
     BlindState,
     Difference,
@@ -28,7 +29,7 @@ from nx_engine.contracts.evaluation import (
     TestSetKind,
     TestSetNotFoundError,
 )
-from nx_engine.contracts.llm import Message
+from nx_engine.contracts.llm import CancelToken, Message
 from nx_engine.fakes import evaluation as fake
 from nx_engine.modules.evaluation import safety
 from nx_engine.modules.evaluation.tests.helpers import LINE, blind_case, open_case
@@ -388,3 +389,33 @@ def test_a_live_answer_is_scored_or_the_reason_is_known_before(
         with pytest.raises(EvaluationError) as stopped:
             score()
         assert stopped.value.detail == scorer.problem
+
+
+def test_single_answers_get_a_grade_each_in_the_same_order(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    assert not given.evaluation.judge_models(given.test_set_id)
+    answers = [
+        AnswerToGrade(question="Sample question?", answer=said, reference="Sample: Halle")
+        for said in ("Sample: Halle", "Sample: Ulm", " Sample: Halle ")
+    ]
+    grades = given.evaluation.grade_answers(given.test_set_id, answers)
+    assert [one.passed for one in grades] == [True, False, True]
+    assert all(one.reason for one in grades)
+    assert not given.evaluation.grade_answers(given.test_set_id, [])
+
+
+def test_single_answers_after_a_cancel_have_no_result(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    stop = CancelToken()
+    stop.cancel()
+    answer = AnswerToGrade(question="Sample?", answer="Sample", reference="Sample")
+    grades = given.evaluation.grade_answers(given.test_set_id, [answer] * 3, cancel=stop)
+    assert [one.passed for one in grades] == [None] * 3
+
+
+def test_single_answers_need_a_test_set_that_exists(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    with pytest.raises(TestSetNotFoundError):
+        given.evaluation.judge_models("sample-nothing")
+    with pytest.raises(TestSetNotFoundError):
+        given.evaluation.grade_answers("sample-nothing", [])
