@@ -23,6 +23,7 @@ from nx_engine.modules.traces.models import (
     ImportRow,
     LeftInDatasetRow,
     LeftOutRow,
+    RewriteRow,
     SampleRow,
     SenderRow,
     TraceRow,
@@ -39,6 +40,7 @@ _OF_A_PROJECT = (
     FeedbackRow,
     SenderRow,
     BetterRow,
+    RewriteRow,
     LeftInDatasetRow,
 )
 _AT_ONCE = 500

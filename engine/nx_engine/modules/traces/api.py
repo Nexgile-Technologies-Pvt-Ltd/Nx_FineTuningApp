@@ -27,6 +27,7 @@ from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.traces.api_cases import router as cases_router
 from nx_engine.modules.traces.api_feedback import router as feedback_router
+from nx_engine.modules.traces.api_rewriting import router as rewriting_router
 from nx_engine.modules.traces.api_shared import (
     LOOK,
     READ,
@@ -54,6 +55,7 @@ from nx_engine.modules.traces.upload import in_form
 router = APIRouter()
 router.include_router(cases_router)
 router.include_router(feedback_router)
+router.include_router(rewriting_router)
 
 # What goes over the wire
 

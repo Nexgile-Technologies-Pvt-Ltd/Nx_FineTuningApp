@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -15,13 +16,15 @@ from nx_engine.core.db import Database
 from nx_engine.core.modules import all_modules
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.datasets import FakeDatasets
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import FakeProjects
-from nx_engine.fakes.registry import FakeRegistry
+from nx_engine.fakes.registry import FakeGates, FakeRegistry
 from nx_engine.fakes.router import FakeRouter
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.traces.capture import CaptureChoice
 from nx_engine.modules.traces.imports.work import ImportState
-from nx_engine.modules.traces.ports import JOB_IMPORT, Cleaned, Ports
+from nx_engine.modules.traces.ports import JOB_IMPORT, JOB_REWRITE, Cleaned, Ports
+from nx_engine.modules.traces.rewriting import RewriteState
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.tests.contract_checks import AGENT, OPEN_AGENT, PROJECT, START
 
@@ -83,7 +86,7 @@ class RecordedJobs:
         title: str,
         screen_path: str,
     ) -> str:
-        assert kind == JOB_IMPORT and screen_path.startswith("/")
+        assert kind in {JOB_IMPORT, JOB_REWRITE} and screen_path.startswith("/")
         self.titles.append(title)
         job_id = f"job-{len(self.titles)}"
         self.waiting[job_id] = dict(payload)
@@ -110,6 +113,8 @@ class World:
         self.versions = FakeRegistry()
         self.datasets = FakeDatasets()
         self.catalogue = FakeCatalogue()
+        self.llm = FakeLlm(self.catalogue)
+        self.gates = FakeGates()
         self.cleaner = SimpleCleaner()
         self.jobs = RecordedJobs()
         self.time = START + timedelta(minutes=5)
@@ -124,6 +129,8 @@ class World:
             versions=lambda: self.versions,
             datasets=lambda: self.datasets,
             catalogue=lambda: self.catalogue,
+            llm=lambda: self.llm,
+            gates=lambda: self.gates,
             cleaner=self.cleaner,
             jobs=self.jobs,
             now=lambda: self.time,
@@ -151,6 +158,10 @@ class World:
     def work(self) -> None:
         """Runs every job to its end, as ``tasks.py`` does."""
         for job_id, payload in list(self.jobs.waiting.items()):
+            if "rewrite_id" in payload:
+                self.rewrite(str(payload["rewrite_id"]))
+                del self.jobs.waiting[job_id]
+                continue
             import_id = str(payload["import_id"])
             try:
                 while not self.traces.imports.step(import_id)[1]:
@@ -160,6 +171,18 @@ class World:
             else:
                 self.traces.imports.end(import_id, ImportState.DONE)
             del self.jobs.waiting[job_id]
+
+    def rewrite(self, rewrite_id: str) -> None:
+        """One run of the job, up to its end."""
+        rewriting = self.traces.rewriting
+        rewriting.begin(rewrite_id)
+        try:
+            while not rewriting.how_far(rewrite_id).is_over:
+                time.sleep(0.005)
+        except TracesError as error:
+            rewriting.end(rewrite_id, RewriteState.FAILED, error.detail, error.next_step)
+        else:
+            rewriting.end(rewrite_id, RewriteState.DONE)
 
     def actions(self) -> list[str]:
         return self.security.audit.actions()

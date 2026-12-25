@@ -87,6 +87,15 @@ class TraceFeedback(ContractModel):
     counts: bool
 
 
+class AnswerScores(ContractModel):
+    """What a judge gave both answers, from 0 to 10. It saw them in both orders."""
+
+    judge: str
+    first: float
+    """Of the answer that the agent got."""
+    new: float
+
+
 class BetterAnswer(ContractModel):
     """A new answer beside the one that the agent got."""
 
@@ -96,6 +105,8 @@ class BetterAnswer(ContractModel):
     writer: BetterWriter
     written_by: str
     made_at: UtcDatetime
+    scores: AnswerScores | None
+    """None when no judge has compared it."""
     is_worse: bool
     """A judge gave the answer of the agent a higher score."""
     state: BetterState
@@ -433,6 +444,11 @@ def _better(row: BetterRow) -> BetterAnswer:
         writer=BetterWriter(row.writer),
         written_by=row.written_by,
         made_at=row.made_at,
+        scores=AnswerScores(
+            judge=row.judge["judge"]["model_id"], first=row.judge["first"], new=row.judge["new"]
+        )
+        if row.judge
+        else None,
         is_worse=row.is_worse,
         state=BetterState(row.state),
         decided_by=row.decided_by,

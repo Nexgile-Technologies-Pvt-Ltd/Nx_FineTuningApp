@@ -28,6 +28,7 @@ from nx_engine.modules.traces.names import Names
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.project import TraceKeeper, TracesOfAProject
 from nx_engine.modules.traces.reading import Reading
+from nx_engine.modules.traces.rewriting import Rewriting
 from nx_engine.modules.traces.samples import Samples
 from nx_engine.modules.traces.taking import Taker
 from nx_engine.modules.traces.to_dataset import ToDataset
@@ -45,6 +46,7 @@ class TracesService:
         self.views = Views(ports)
         self.better = Better(ports)
         self.to_dataset = ToDataset(ports, self.cases)
+        self.rewriting = Rewriting(ports, self.reading, self.better)
         self.feedback = Feedback(ports, digests, self.better)
         self.names = Names(ports, self.capture)
         self._taker = Taker(ports, self.capture, digests, self.forgetting)

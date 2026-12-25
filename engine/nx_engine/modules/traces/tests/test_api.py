@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -14,11 +15,20 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.security import AuditFilter, Security
 from nx_engine.contracts.traces import AnswerState, CaseSide, Delivery, LeftOut, Traces
 from nx_engine.core import registry
+from nx_engine.fakes.catalogue import (
+    LOCKED_TEACHER_ID,
+    OPEN_STUDENT_ID,
+    OPEN_TEACHER_ID,
+    FakeCatalogue,
+)
+from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.router import CLAIMS_AGENT_ID, FakeRouter
 from nx_engine.modules.traces import feedback, wiring
 from nx_engine.modules.traces.api import TraceLeftOut
 from nx_engine.modules.traces.api_shared import TraceSide, TraceState
+from nx_engine.modules.traces.rewriting import Rewriting
 from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.tests.contract_checks import request
 from nx_engine.modules.traces.tests.standins import SimpleCleaner
@@ -388,6 +398,46 @@ def test_an_unusual_sender_is_decided_about(
     )
     done = client.put(f"{BASE}/feedback/senders/{sender['id']}", json=PROJECT | {"counts": True})
     assert done.json()["senders"][0]["counts"] is True
+
+
+def test_a_teacher_writes_better_answers(client: TestClient) -> None:
+    """With real jobs. Stand-ins play the two models and the person who decides."""
+    here = cast(TracesService, registry.get(Traces))  # type: ignore[type-abstract]
+    catalogue = FakeCatalogue()
+    llm, gates = FakeLlm(catalogue), FakeGates(on=True)
+    ports = replace(
+        here.rewriting._ports,
+        llm=lambda: llm,
+        catalogue=lambda: catalogue,
+        gates=lambda: gates,
+    )
+    here.rewriting = Rewriting(ports, here.reading, here.better)
+    capture(client)
+    send("One?")
+    [trace] = _items(client)
+    asked = PROJECT | {
+        "trace_ids": [trace["id"]],
+        "teacher_id": OPEN_TEACHER_ID,
+        "judge_id": OPEN_STUDENT_ID,
+        "wishes": "Be short.",
+    }
+    refused = client.post(f"{BASE}/rewrites", json=asked | {"teacher_id": LOCKED_TEACHER_ID})
+    assert (refused.status_code, refused.json()["code"]) == (409, "traces.model_not_allowed")
+    for _ in range(2):  # The teacher, and then the judge.
+        waits = client.post(f"{BASE}/rewrites", json=asked)
+        assert (waits.status_code, waits.json()["code"]) == (409, "registry.gate_open")
+        gates.approve_all()
+
+    started = client.post(f"{BASE}/rewrites", json=asked)
+    assert started.status_code == 200, started.text
+    done = _until_done(client, f"{BASE}/rewrites/{started.json()['id']}")
+    assert (done["state"], done["done"], done["total"]) == ("done", 1, 1)
+    assert done["outcomes"] == {"written": 1}
+    assert client.get(f"{BASE}/rewrites", params=PROJECT).json() == [done]
+    [better] = client.get(f"{BASE}/items/{trace['id']}/opinions").json()["better_answers"]
+    assert (better["writer"], better["written_by"]) == ("teacher", "Sample Open Teacher 30B")
+    assert better["scores"] == {"judge": OPEN_STUDENT_ID, "first": 0, "new": 0}
+    assert client.post(f"{BASE}/rewrites/{done['id']}/stop").json()["state"] == "done"
 
 
 def _items(client: TestClient) -> Any:

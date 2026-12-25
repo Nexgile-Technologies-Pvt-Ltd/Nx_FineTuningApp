@@ -229,6 +229,8 @@ class BetterRow(Base):
     """See ``BetterWriter``."""
     written_by: Mapped[str]
     """The name of the person, or of the model."""
+    rewrite_id: Mapped[str | None] = mapped_column(index=True)
+    """See ``RewriteRow``."""
     giver: Mapped[str | None]
     """For an answer that came with feedback, see ``FeedbackRow.giver``."""
     text: Mapped[str]
@@ -246,6 +248,36 @@ class BetterRow(Base):
     reason: Mapped[str | None]
     dataset_version_id: Mapped[str | None] = mapped_column(index=True)
     dataset_name: Mapped[str | None]
+
+
+class RewriteRow(Base):
+    """One time that a teacher wrote better answers to some requests (TRC-4)."""
+
+    __tablename__ = "traces_rewrite"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    teacher_id: Mapped[str]
+    judge_id: Mapped[str | None]
+    """None: nobody compares the new answers with the first ones."""
+    wishes: Mapped[str]
+    """What the person who started it wants from the new answers."""
+    trace_ids: Mapped[list[str]] = mapped_column(JSON)
+    done: Mapped[int]
+    """So many of them, from the first one on. After a restart it goes on there."""
+    state: Mapped[str]
+    """See ``RewriteState``."""
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    counts: Mapped[dict[str, Any]]
+    """See ``RewriteOutcome``."""
+    cost_micros: Mapped[int | None]
+    """Millionths of ``currency``. None when a price is not known."""
+    currency: Mapped[str]
+    job_id: Mapped[str | None]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    done_at: Mapped[datetime | None]
 
 
 class LeftInDatasetRow(Base):
