@@ -2,30 +2,32 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, cast
 
 from nx_engine.contracts.catalogue import (
     Catalogue,
     CatalogueError,
     DecisionCode,
     Fact,
+    FetchEstimate,
     LicenceClass,
     LicenceDecision,
     LicenceStep,
     LocalModel,
     ModelEntry,
     ModelKind,
-    ModelNotOnThisComputerError,
     ModelUse,
     Purpose,
     UnknownModelError,
 )
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import Registry, RegistryError
-from nx_engine.contracts.security import LOCAL_USER, Audit, AuditCategory, Security
-from nx_engine.core import db, registry
+from nx_engine.contracts.security import LOCAL_USER, AuditCategory, Security
+from nx_engine.core import db, host, jobs, registry
 from nx_engine.core.ids import new_id
 from nx_engine.modules.catalogue import store
 from nx_engine.modules.catalogue.approvals import Approvals, DocumentStore
@@ -45,6 +47,8 @@ from nx_engine.modules.catalogue.records import (
     Use,
 )
 from nx_engine.modules.catalogue.store import OpenSession
+from nx_engine.modules.catalogue.weights.loads import Jobs
+from nx_engine.modules.catalogue.weights.service import ModelFiles, NotAllowedError
 
 MAX_CHAIN = 20
 """A model built on more steps than this is refused, so that a loop cannot hang the gate."""
@@ -71,11 +75,30 @@ class ConditionNotFoundError(CatalogueError):
 def create() -> Catalogue:
     """Return the implementation of this module's contract. The registry calls this once."""
     return CatalogueService(
-        audit=registry.get(Security).audit,
+        security=registry.get(Security),
         projects=registry.get(Projects),
         versions=registry.get(Registry),
         documents=ArtifactDocuments(),
     )
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    service = registry.get(Catalogue)
+    if isinstance(service, CatalogueService):
+        service.files.shelf.clean_up()
+
+
+def stop() -> None:
+    """Called before the workspace closes."""
+    service = registry.get(Catalogue)
+    if isinstance(service, CatalogueService):
+        service.files.loads.close()
+
+
+def models_dir() -> Path:
+    """The folder for models, which all workspaces of this computer share, like the packs."""
+    return host.packs_dir().with_name("models")
 
 
 class CatalogueService:
@@ -86,26 +109,41 @@ class CatalogueService:
         *,
         session: OpenSession = db.session,
         read_session: OpenSession = db.read_session,
-        audit: Audit,
+        security: Security,
         projects: Projects,
         documents: DocumentStore,
         versions: Registry | None = None,
         installed: InstalledCatalogue | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        folder: Callable[[], Path] = models_dir,
+        workspace_id: Callable[[], str] = lambda: host.workspace().id,
+        file_lists: Mapping[str, Mapping[str, Any]] | None = None,
+        load_jobs: Jobs = cast(Jobs, jobs),  # noqa: B008 - the module itself
     ) -> None:
         self.installed = installed or load_installed()
         self._store = store.CatalogueStore(session, read_session)
-        self._audit = audit
+        self._audit = security.audit
         self._projects = projects
         self._versions = versions
         self._clock = clock
         self.approvals = Approvals(
             tables=self._store,
-            audit=audit,
+            audit=security.audit,
             projects=projects,
             documents=documents,
             get_model=self.get_model,
             clock=clock,
+        )
+        self.files = ModelFiles(
+            session=session,
+            read_session=read_session,
+            security=security,
+            clock=clock,
+            folder=folder,
+            workspace_id=workspace_id,
+            judge=self.judge_new,
+            lists=file_lists,
+            jobs=load_jobs,
         )
         self._seen_uses: set[tuple[str, str, Purpose, date]] = set()
 
@@ -128,7 +166,7 @@ class CatalogueService:
             rules = [rule for rule in rules if rule.scope.kind is ScopeKind.WORKSPACE]
         situation = self._situation(project_id, None, rules=rules)
         found: list[tuple[ModelEntry, str | None]] = []
-        for _, entry in sorted(self.installed.entries.items()):
+        for entry in sorted(self._entries(), key=lambda entry: entry.id):
             decision = decide([entry], Purpose.JUDGE_REPORTING, situation)
             blocked = decision.code is DecisionCode.BLOCKED_BY_RULE
             found.append((entry, decision.reason if blocked else None))
@@ -362,12 +400,66 @@ class CatalogueService:
             store.add_confirmation(session, confirmation)
         return confirmation
 
+    # --- files -------------------------------------------------------------
+
+    def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
+        return self.files.local(self.get_model(model_id), to_train=to_train)
+
+    def check_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
+        return self.files.check(self.get_model(model_id), to_train=to_train)
+
+    def fetch(
+        self,
+        model_id: str,
+        *,
+        project_id: str | None = None,
+        line_id: str | None = None,
+        job_id: str | None = None,
+        to_train: bool = False,
+        on_progress: Callable[[int, int], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> LocalModel:
+        decision = self.licence_check(
+            model_id, Purpose.BASE, project_id=project_id, line_id=line_id, job_id=job_id
+        )
+        if not decision.allowed:
+            raise NotAllowedError(decision.reason, next_step=decision.next_step)
+        return self.files.fetch(
+            self.get_model(model_id),
+            to_train=to_train,
+            on_progress=on_progress,
+            is_cancelled=is_cancelled,
+        )
+
+    def fetch_estimate(self, model_id: str) -> FetchEstimate:
+        return self.files.estimate(self.get_model(model_id))
+
+    def judge_new(self, entry: ModelEntry) -> LicenceDecision:
+        """The gate for a model that somebody wants to import. The rules of the workspace count.
+        Those of a project count when the project uses the model."""
+        rules = [rule for rule in self.rules() if rule.scope.kind is ScopeKind.WORKSPACE]
+        return decide([entry], Purpose.BASE, self._situation(None, None, rules=rules))
+
+    def find(self, name: str) -> ModelEntry | None:
+        """A model by its ID, another name or its repository. None when nobody knows it."""
+        return self._find(name)
+
+    def lines_that_used(self, model_id: str) -> int:
+        return len({use.line_id for use in self._store.uses() if use.model_id == model_id})
+
     # --- helpers -----------------------------------------------------------
+
+    def _entries(self) -> list[ModelEntry]:
+        return [*self.installed.entries.values(), *self.files.imported()]
 
     def _find(self, name: str) -> ModelEntry | None:
         model_id = self.installed.resolve(name)
         if model_id is not None:
             return self.installed.entries[model_id]
+        wanted = name.strip().casefold()
+        for entry in self.files.imported():
+            if wanted in (entry.id, (entry.repository or "").casefold()):
+                return entry
         return self._tuned(name)
 
     def _tuned(self, version_id: str) -> ModelEntry | None:
@@ -405,9 +497,6 @@ class CatalogueService:
                 else base.trained_on_restricted_output
             ),
         )
-
-    def local_files(self, model_id: str) -> LocalModel:
-        raise ModelNotOnThisComputerError(self.get_model(model_id).name)
 
     def _chain(self, model_id: str) -> list[ModelEntry] | None:
         """The model and everything it is built on. None when one step is unknown."""

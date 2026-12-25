@@ -91,3 +91,43 @@ class UseRow(Base):
     purpose: Mapped[str] = mapped_column(primary_key=True)
     project_id: Mapped[str | None] = mapped_column(index=True)
     last_used_at: Mapped[datetime]
+
+
+class AddressRow(Base):
+    """A private server that offers models. Its token is in the operating system's secret store."""
+
+    __tablename__ = "catalogue_addresses"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    url: Mapped[str]
+    created_at: Mapped[datetime]
+
+
+class ImportedRow(Base):
+    """A model that the user imported, with the facts from its own files."""
+
+    __tablename__ = "catalogue_imported"
+
+    model_id: Mapped[str] = mapped_column(primary_key=True)
+    revision: Mapped[str]
+    record: Mapped[str]
+    """JSON, see `weights.look.Record`."""
+
+    files: Mapped[str]
+    """JSON: the SHA-256 of each file. It proves that `model.json` was not changed either."""
+
+    imported_at: Mapped[datetime]
+    imported_by: Mapped[str]
+
+
+class TransferRow(Base):
+    """How fast a download was, so that the app can say how long the next one takes."""
+
+    __tablename__ = "catalogue_transfers"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    model_id: Mapped[str]
+    received_bytes: Mapped[int]
+    seconds: Mapped[float]
+    ended_at: Mapped[datetime]

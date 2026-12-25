@@ -34,6 +34,10 @@ class DocumentStore(Protocol):
         """Stores a file and returns its SHA-256."""
         ...
 
+    def keep(self, digest: str, approval_id: str, label: str, file_name: str) -> None:
+        """Say that an approval needs this file, so that no clean-up removes it."""
+        ...
+
 
 class ApprovalError(CatalogueError):
     code = "catalogue.approval_not_valid"
@@ -120,6 +124,9 @@ class Approvals:
         with self._tables.begin() as session:
             self._log("catalogue.approval_attached", approval, session)
             store.add_approval(session, approval)
+            self._documents.keep(
+                digest, approval.id, f"Approval for {entry.name}", approval.document_name
+            )
         return approval
 
     def revoke(self, approval_id: str, reason: str) -> Approval:

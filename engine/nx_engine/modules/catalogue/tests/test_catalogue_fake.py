@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from nx_engine.contracts.catalogue import DecisionCode, Purpose
+from nx_engine.contracts.catalogue import (
+    CatalogueError,
+    DecisionCode,
+    ModelGap,
+    ModelIncompleteError,
+    ModelNotOnThisComputerError,
+    Purpose,
+)
 from nx_engine.fakes.catalogue import (
     CONDITIONAL_ID,
     LOCKED_TEACHER_ID,
@@ -78,3 +87,31 @@ def test_chain_shows_each_step() -> None:
     catalogue = FakeCatalogue([make_model("base"), once, tuned])
     chain = catalogue.licence_chain("tuned")
     assert [step.model_id for step in chain] == ["tuned", "tuned-once", "base"]
+
+
+def test_fetch_brings_a_sample_model(tmp_path: Path) -> None:
+    (tmp_path / "model.safetensors").write_bytes(b"sample")
+    catalogue = FakeCatalogue()
+    with pytest.raises(ModelNotOnThisComputerError):
+        catalogue.fetch(OPEN_STUDENT_ID)
+    catalogue.downloads[OPEN_STUDENT_ID] = tmp_path
+    with pytest.raises(CatalogueError, match="stopped"):
+        catalogue.fetch(OPEN_STUDENT_ID, is_cancelled=lambda: True)
+    told: list[tuple[int, int]] = []
+    local = catalogue.fetch(OPEN_STUDENT_ID, on_progress=lambda *step: told.append(step))
+    assert told[0][0] == 0
+    assert told[-1][0] == told[-1][1]
+    assert local == catalogue.check_files(OPEN_STUDENT_ID, to_train=True)
+    assert catalogue.fetch_estimate(OPEN_STUDENT_ID).missing_bytes == 0
+    catalogue.block(OPEN_STUDENT_ID)
+    with pytest.raises(CatalogueError, match="blocks"):
+        catalogue.fetch(OPEN_STUDENT_ID)
+
+
+def test_a_model_with_a_gap_cannot_be_trained(tmp_path: Path) -> None:
+    (tmp_path / "model.safetensors").write_bytes(b"sample")
+    catalogue = FakeCatalogue()
+    catalogue.put_local_files(OPEN_STUDENT_ID, tmp_path, gaps=[ModelGap.CHAT_TEMPLATE])
+    assert catalogue.local_files(OPEN_STUDENT_ID).gaps == (ModelGap.CHAT_TEMPLATE,)
+    with pytest.raises(ModelIncompleteError):
+        catalogue.fetch(OPEN_STUDENT_ID, to_train=True)

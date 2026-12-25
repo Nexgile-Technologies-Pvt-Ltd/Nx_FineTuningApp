@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
-from nx_engine.core.errors import NotAvailableError
+from nx_engine.core import artifacts
 
 
 class ArtifactDocuments:
-    """Uses ``core.artifacts`` (E01.5). Until that part exists, attaching a document says so."""
+    """The store of the core (E01.5). `Approvals` says who uses a document."""
 
     def put(self, stream: BinaryIO, kind: str) -> str:
-        try:
-            artifacts: Any = importlib.import_module("nx_engine.core.artifacts")
-        except ModuleNotFoundError:
-            raise NotAvailableError(
-                "The app cannot store documents yet, so nothing was approved.",
-                next_step="Use an open teacher, or wait for the version with the file store.",
-                code="catalogue.documents_not_available",
-            ) from None
-        stored = artifacts.put(stream, kind)
-        return str(getattr(stored, "digest", stored))
+        return artifacts.put(stream, kind)
+
+    def keep(self, digest: str, approval_id: str, label: str, file_name: str) -> None:
+        artifacts.use(digest, "catalogue.approval", approval_id, label=label, file_name=file_name)

@@ -25,6 +25,7 @@ __all__ = ["CLAUDE", "MISTRAL_MEDIUM", "OPEN", "SAMPLE_PROJECT_ID", "SMALL", "Wo
 class MemoryDocuments:
     def __init__(self) -> None:
         self.content: dict[str, bytes] = {}
+        self.kept: dict[str, str] = {}
 
     def put(self, stream: BinaryIO, kind: str) -> str:
         data = stream.read()
@@ -32,22 +33,25 @@ class MemoryDocuments:
         self.content[digest] = data
         return digest
 
+    def keep(self, digest: str, approval_id: str, label: str, file_name: str) -> None:
+        self.kept[approval_id] = digest
+
 
 class World:
     """Needs the `workspace` fixture, which opens the database."""
 
-    def __init__(self) -> None:
+    def __init__(self, security: Any = None) -> None:
         self.now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
         self.projects = FakeProjects()
         self.registry = FakeRegistry(samples=False)
-        self.security = FakeSecurity()
+        self.security = security or FakeSecurity()
         self.documents = MemoryDocuments()
         self.catalogue = self.open()
 
     def open(self) -> CatalogueService:
         """The service as a fresh start of the app makes it."""
         return CatalogueService(
-            audit=self.security.audit,
+            security=self.security,
             projects=self.projects,
             documents=self.documents,
             versions=self.registry,

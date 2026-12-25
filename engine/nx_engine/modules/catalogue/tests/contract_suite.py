@@ -11,7 +11,9 @@ import pytest
 from nx_engine.contracts.catalogue import (
     NOT_LEGAL_ADVICE,
     Catalogue,
+    CatalogueError,
     DecisionCode,
+    ModelNotOnThisComputerError,
     Purpose,
     UnknownModelError,
 )
@@ -78,3 +80,18 @@ class CatalogueContractSuite:
         chain = catalogue.licence_chain(open_id)
         assert chain[0].model_id == open_id
         assert chain[0].weights_licence == catalogue.get_model(open_id).weights_licence
+
+    def test_a_model_that_was_not_loaded_is_not_here(
+        self, catalogue: Catalogue, open_id: str
+    ) -> None:
+        for ask in (catalogue.local_files, catalogue.check_files):
+            with pytest.raises(ModelNotOnThisComputerError) as error:
+                ask(open_id)
+            assert error.value.next_step
+        missing = catalogue.fetch_estimate(open_id).missing_bytes
+        assert missing is None or missing > 0
+
+    def test_a_hosted_model_cannot_be_fetched(self, catalogue: Catalogue, locked_id: str) -> None:
+        with pytest.raises(CatalogueError) as error:
+            catalogue.fetch(locked_id)
+        assert error.value.next_step

@@ -14,13 +14,15 @@ unlocks a restricted teacher, for every line or for one.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date
 from pathlib import Path
 
 from nx_engine.contracts.catalogue import (
+    CatalogueError,
     DecisionCode,
     Fact,
+    FetchEstimate,
     Licence,
     LicenceClass,
     LicenceCondition,
@@ -28,6 +30,8 @@ from nx_engine.contracts.catalogue import (
     LicenceStep,
     LocalModel,
     ModelEntry,
+    ModelGap,
+    ModelIncompleteError,
     ModelKind,
     ModelNotOnThisComputerError,
     Purpose,
@@ -155,6 +159,9 @@ class FakeCatalogue:
         self._approved: set[tuple[str, str | None]] = set()
         self._confirmed: set[str] = set()
         self._folders: dict[str, Path] = {}
+        self._gaps: dict[str, tuple[ModelGap, ...]] = {}
+        self.downloads: dict[str, Path] = {}
+        """Models that `fetch` can bring, and the folder of your test that holds their files."""
 
     def block(self, model_id: str, reason: str = "A sample rule blocks this model.") -> None:
         self._blocked[model_id] = reason
@@ -166,15 +173,21 @@ class FakeCatalogue:
     def confirm_conditions(self, model_id: str) -> None:
         self._confirmed.add(model_id)
 
-    def put_local_files(self, model_id: str, folder: Path) -> None:
+    def put_local_files(
+        self, model_id: str, folder: Path, *, gaps: Sequence[ModelGap] = ()
+    ) -> None:
         """Say that a folder of your test holds the files of this model."""
         self._folders[model_id] = folder
+        self._gaps[model_id] = tuple(gaps)
 
-    def local_files(self, model_id: str) -> LocalModel:
+    def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
         model = self.get_model(model_id)
         folder = self._folders.get(model_id)
         if folder is None:
             raise ModelNotOnThisComputerError(model.name)
+        gaps = self._gaps[model_id]
+        if to_train and gaps:
+            raise ModelIncompleteError(model.name, gaps)
         files = {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(folder.iterdir())
@@ -188,7 +201,45 @@ class FakeCatalogue:
             weights_digest=weights_digest(
                 {name: digest for name, digest in files.items() if name.endswith(".safetensors")}
             ),
+            gaps=gaps,
         )
+
+    def check_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
+        """The fake reads the files at every call, so there is nothing to compare."""
+        return self.local_files(model_id, to_train=to_train)
+
+    def fetch(
+        self,
+        model_id: str,
+        *,
+        project_id: str | None = None,
+        line_id: str | None = None,
+        job_id: str | None = None,
+        to_train: bool = False,
+        on_progress: Callable[[int, int], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> LocalModel:
+        """Gives the folder of `put_local_files`. A model of `downloads` arrives now."""
+        decision = self.licence_check(
+            model_id, Purpose.BASE, project_id=project_id, line_id=line_id, job_id=job_id
+        )
+        if not decision.allowed:
+            raise CatalogueError(decision.reason, next_step=decision.next_step)
+        if model_id not in self._folders and model_id in self.downloads:
+            size = self.get_model(model_id).download_bytes.value or 0
+            for done in (0, size // 2, size):
+                if is_cancelled and is_cancelled():
+                    raise CatalogueError("The sample download was stopped.")
+                if on_progress:
+                    on_progress(done, size)
+            self.put_local_files(model_id, self.downloads[model_id])
+        return self.local_files(model_id, to_train=to_train)
+
+    def fetch_estimate(self, model_id: str) -> FetchEstimate:
+        model = self.get_model(model_id)
+        if model_id in self._folders:
+            return FetchEstimate(missing_bytes=0, seconds=0.0)
+        return FetchEstimate(missing_bytes=model.download_bytes.value)
 
     def get_model(self, model_id: str) -> ModelEntry:
         try:

@@ -4,21 +4,15 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Sequence
 from datetime import date
-from typing import Annotated, Any, cast
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import Field
 
 from nx_engine.contracts.catalogue import (
-    NOT_LEGAL_ADVICE,
-    Catalogue,
     DecisionCode,
-    Fact,
-    Licence,
     LicenceClass,
-    LicenceDecision,
     ModelEntry,
     ModelKind,
     ModelUse,
@@ -27,12 +21,22 @@ from nx_engine.contracts.catalogue import (
 from nx_engine.contracts.compute import Compute
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, UtcDatetime
+from nx_engine.modules.catalogue.answers import (
+    DecisionOut,
+    FactOut,
+    LicenceOut,
+    decision_out,
+    fact_out,
+    licence_out,
+    the_service,
+)
 from nx_engine.modules.catalogue.approvals import (
     MAX_DOCUMENT_BYTES,
     ApprovalError,
     NewApproval,
     confirmation_statement,
 )
+from nx_engine.modules.catalogue.files_api import router as files_router
 from nx_engine.modules.catalogue.gate import terms_of
 from nx_engine.modules.catalogue.records import (
     Approval,
@@ -52,41 +56,13 @@ from nx_engine.modules.catalogue.search import (
     runs_here,
 )
 from nx_engine.modules.catalogue.service import CatalogueService
+from nx_engine.modules.catalogue.weights.service import FilesState
 
 router = APIRouter()
-
-
-def _service() -> CatalogueService:
-    """These routes exist only while the real module is enabled, so the real one answers."""
-    return cast(CatalogueService, registry.get(Catalogue))
+router.include_router(files_router)
 
 
 # --- what the screens get --------------------------------------------------
-
-
-class FactOut[T](ContractModel):
-    """One fact with its source. `value` is null when nobody could find it out."""
-
-    value: T | None
-    source_url: str | None
-    read_on: date | None
-    note: str | None
-
-
-class ConditionOut(ContractModel):
-    id: str
-    text: str
-    source_url: str
-
-
-class LicenceOut(ContractModel):
-    name: str
-    licence_class: LicenceClass
-    version: str
-    url: str
-    read_on: date
-    summary: str
-    conditions: list[ConditionOut]
 
 
 class RunsHereOut(ContractModel):
@@ -111,6 +87,7 @@ class ModelRow(ContractModel):
     licence: str | None
     licence_class: LicenceClass
     blocked_because: str | None = Field(description="Set when a rule blocks this model here.")
+    files: FilesState | None = Field(description="Null for a model without files, such as Claude.")
     runs_here: RunsHereOut
     sample_data: bool
 
@@ -125,27 +102,6 @@ class FacetsOut(ContractModel):
     licences: list[str]
     publishers: list[str]
     origins: list[str]
-
-
-class DecisionOut(ContractModel):
-    """The answer of the licence gate. It is not legal advice."""
-
-    allowed: bool
-    code: DecisionCode
-    model_id: str
-    purpose: Purpose
-    reason: str
-    next_step: str
-    terms_name: str | None
-    terms_version: str | None
-    terms_url: str | None
-    terms_read_on: date | None
-    approval_id: str | None
-    approved_by: str | None
-    approval_ends_on: date | None
-    unconfirmed_conditions: list[ConditionOut]
-    warnings: list[str]
-    note: str
 
 
 class StepOut(ContractModel):
@@ -301,7 +257,7 @@ def list_models(
     include_blocked: bool = False,
 ) -> ModelList:
     """List the models with their most important facts. The list is short, so it has no pages."""
-    service, compute = _service(), registry.get(Compute)
+    service, compute = the_service(), registry.get(Compute)
     wanted = ModelFilter(
         text=text,
         kinds=kind or (),
@@ -314,6 +270,7 @@ def list_models(
     )
     rows: list[ModelRow] = []
     blocked = 0
+    newest_loads = service.files.loads.newest()
     for entry, reason in service.all_models(project_id=project_id):
         if not matches(entry, wanted):
             continue
@@ -324,14 +281,15 @@ def list_models(
             blocked += 1
             if not include_blocked:
                 continue
-        rows.append(_row(entry, reason, answer))
+        state = service.files.state(entry, newest_loads.get(entry.id))
+        rows.append(_row(entry, reason, answer, state))
     return ModelList(items=rows, released_on=service.installed.released_on, blocked_count=blocked)
 
 
 @router.get("/facets")
 def get_facets() -> FacetsOut:
     """Return the values that the filters and the rules offer."""
-    found = facets(entry for entry, _ in _service().all_models())
+    found = facets(entry for entry, _ in the_service().all_models())
     return FacetsOut(
         licences=list(found.licences),
         publishers=list(found.publishers),
@@ -344,7 +302,7 @@ def get_model(
     model_id: str, project_id: str | None = None, line_id: str | None = None
 ) -> ModelDetails:
     """Return every fact about one model, and what the licence gate says for each purpose."""
-    service = _service()
+    service = the_service()
     entry = service.get_model(model_id)
     decisions = [
         service.preview_check(entry.id, purpose, project_id=project_id, line_id=line_id)
@@ -356,18 +314,18 @@ def get_model(
         kind=entry.kind,
         use=entry.use,
         provider=entry.provider,
-        publisher=_fact(entry.publisher),
-        origin_country=_fact(entry.origin_country),
-        parameters=_fact(entry.parameters),
-        active_parameters=_fact(entry.active_parameters),
-        context_length=_fact(entry.context_length),
-        max_output_tokens=_fact(entry.max_output_tokens),
-        download_bytes=_fact(entry.download_bytes),
-        gpu_need=_fact(entry.gpu_need),
-        trained_on_restricted_output=_fact(entry.trained_on_restricted_output),
-        retires_on=_fact(entry.retires_on),
-        terms=[_licence(item) for item in terms_of(entry)],
-        further_terms=[_licence(item) for item in entry.further_terms],
+        publisher=fact_out(entry.publisher),
+        origin_country=fact_out(entry.origin_country),
+        parameters=fact_out(entry.parameters),
+        active_parameters=fact_out(entry.active_parameters),
+        context_length=fact_out(entry.context_length),
+        max_output_tokens=fact_out(entry.max_output_tokens),
+        download_bytes=fact_out(entry.download_bytes),
+        gpu_need=fact_out(entry.gpu_need),
+        trained_on_restricted_output=fact_out(entry.trained_on_restricted_output),
+        retires_on=fact_out(entry.retires_on),
+        terms=[licence_out(item) for item in terms_of(entry)],
+        further_terms=[licence_out(item) for item in entry.further_terms],
         repository=entry.repository,
         revision=entry.revision,
         aliases=list(entry.aliases),
@@ -375,13 +333,13 @@ def get_model(
             StepOut(
                 model_id=step.model_id,
                 model_name=step.model_name,
-                weights_licence=_licence(step.weights_licence) if step.weights_licence else None,
-                code_licence=_licence(step.code_licence) if step.code_licence else None,
+                weights_licence=licence_out(step.weights_licence) if step.weights_licence else None,
+                code_licence=licence_out(step.code_licence) if step.code_licence else None,
             )
             for step in service.licence_chain(entry.id)
         ],
         runs_here=_runs_here(runs_here(entry, registry.get(Compute))),
-        decisions=[_decision(item) for item in decisions],
+        decisions=[decision_out(item) for item in decisions],
         approvals=[_approval(item) for item in service.approvals.list(entry.id)],
         sample_data=entry.sample_data,
     )
@@ -390,8 +348,8 @@ def get_model(
 @router.post("/check")
 def check(body: CheckIn) -> DecisionOut:
     """Ask the licence gate about one purpose. Nothing is noted, because nothing is used yet."""
-    return _decision(
-        _service().preview_check(
+    return decision_out(
+        the_service().preview_check(
             body.model_id, body.purpose, project_id=body.project_id, line_id=body.line_id
         )
     )
@@ -400,7 +358,7 @@ def check(body: CheckIn) -> DecisionOut:
 @router.post("/models/{model_id}/conditions/{condition_id}/confirm", status_code=204)
 def confirm_condition(model_id: str, condition_id: str) -> None:
     """Confirm that a condition of the licence is met, such as a revenue limit."""
-    _service().confirm_condition(model_id, condition_id)
+    the_service().confirm_condition(model_id, condition_id)
 
 
 # --- rules -----------------------------------------------------------------
@@ -409,7 +367,7 @@ def confirm_condition(model_id: str, condition_id: str) -> None:
 @router.get("/rules")
 def list_rules() -> list[RuleOut]:
     """Return every rule, and the ones that came with the app and were lifted."""
-    service = _service()
+    service = the_service()
     return [
         *(_rule(rule) for rule in service.rules()),
         *(_rule(rule, lifted=True) for rule in service.lifted_defaults()),
@@ -419,27 +377,27 @@ def list_rules() -> list[RuleOut]:
 @router.post("/rules/preview")
 def preview_rule(body: RuleIn) -> RuleChangeOut:
     """Say which model lines a rule would affect, without saving it."""
-    service = _service()
+    service = the_service()
     return _change(service.preview_rule(_draft(service, body)))
 
 
 @router.post("/rules", status_code=201)
 def add_rule(body: RuleIn) -> RuleChangeOut:
     """Save a rule. It counts at once for every new use of a model."""
-    service = _service()
+    service = the_service()
     return _change(service.add_rule(_draft(service, body)))
 
 
 @router.delete("/rules/{rule_id}")
 def remove_rule(rule_id: str) -> RuleChangeOut:
     """Remove a rule, or lift one that came with the app."""
-    return _change(_service().remove_rule(rule_id))
+    return _change(the_service().remove_rule(rule_id))
 
 
 @router.post("/rules/{rule_id}/restore")
 def restore_rule(rule_id: str) -> RuleChangeOut:
     """Bring back a rule that came with the app and was lifted."""
-    return _change(_service().restore_default(rule_id))
+    return _change(the_service().restore_default(rule_id))
 
 
 # --- approvals -------------------------------------------------------------
@@ -448,13 +406,13 @@ def restore_rule(rule_id: str) -> RuleChangeOut:
 @router.get("/approvals")
 def list_approvals(model_id: str | None = None) -> list[ApprovalOut]:
     """Return the legal approvals, the newest first, with those that have ended."""
-    return [_approval(item) for item in _service().approvals.list(model_id)]
+    return [_approval(item) for item in the_service().approvals.list(model_id)]
 
 
 @router.post("/approvals/statement")
 def approval_statement(body: ApprovalIn) -> Statement:
     """Return the sentence that the person has to confirm before `/approvals` accepts it."""
-    service = _service()
+    service = the_service()
     new = _new_approval(body)
     service.approvals.check(new)
     return Statement(text=confirmation_statement(service.get_model(new.model_id), new))
@@ -463,19 +421,21 @@ def approval_statement(body: ApprovalIn) -> Statement:
 @router.post("/approvals", status_code=201)
 def attach_approval(body: ApprovalIn) -> ApprovalOut:
     """Attach a legal approval. The app keeps the document and does not judge its content."""
-    return _approval(_service().approvals.attach(_new_approval(body)))
+    return _approval(the_service().approvals.attach(_new_approval(body)))
 
 
 @router.post("/approvals/{approval_id}/revoke")
 def revoke_approval(approval_id: str, body: Reason) -> ApprovalOut:
     """End an approval now. The model is locked again at once."""
-    return _approval(_service().approvals.revoke(approval_id, body.reason))
+    return _approval(the_service().approvals.revoke(approval_id, body.reason))
 
 
 # --- turning records into answers ------------------------------------------
 
 
-def _row(entry: ModelEntry, reason: str | None, answer: Answer) -> ModelRow:
+def _row(
+    entry: ModelEntry, reason: str | None, answer: Answer, files: FilesState | None
+) -> ModelRow:
     terms = terms_of(entry)
     return ModelRow(
         id=entry.id,
@@ -491,6 +451,7 @@ def _row(entry: ModelEntry, reason: str | None, answer: Answer) -> ModelRow:
         licence=terms[0].name if terms else None,
         licence_class=terms[0].licence_class if terms else LicenceClass.UNKNOWN,
         blocked_because=reason,
+        files=files,
         runs_here=_runs_here(answer),
         sample_data=entry.sample_data,
     )
@@ -498,49 +459,6 @@ def _row(entry: ModelEntry, reason: str | None, answer: Answer) -> ModelRow:
 
 def _runs_here(answer: Answer) -> RunsHereOut:
     return RunsHereOut(result=answer.result, reason=answer.reason, needed_bytes=answer.needed_bytes)
-
-
-def _fact(fact: Fact[Any]) -> FactOut[Any]:
-    return FactOut(
-        value=fact.value, source_url=fact.source_url, read_on=fact.read_on, note=fact.note
-    )
-
-
-def _conditions(items: Sequence[Any]) -> list[ConditionOut]:
-    return [ConditionOut(id=x.id, text=x.text, source_url=x.source_url) for x in items]
-
-
-def _licence(licence: Licence) -> LicenceOut:
-    return LicenceOut(
-        name=licence.name,
-        licence_class=licence.licence_class,
-        version=licence.version,
-        url=licence.url,
-        read_on=licence.read_on,
-        summary=licence.summary,
-        conditions=_conditions(licence.conditions),
-    )
-
-
-def _decision(decision: LicenceDecision) -> DecisionOut:
-    return DecisionOut(
-        allowed=decision.allowed,
-        code=decision.code,
-        model_id=decision.model_id,
-        purpose=decision.purpose,
-        reason=decision.reason,
-        next_step=decision.next_step,
-        terms_name=decision.terms_name,
-        terms_version=decision.terms_version,
-        terms_url=decision.terms_url,
-        terms_read_on=decision.terms_read_on,
-        approval_id=decision.approval_id,
-        approved_by=decision.approved_by,
-        approval_ends_on=decision.approval_ends_on,
-        unconfirmed_conditions=_conditions(decision.unconfirmed_conditions),
-        warnings=list(decision.warnings),
-        note=NOT_LEGAL_ADVICE,
-    )
 
 
 def _draft(service: CatalogueService, body: RuleIn) -> Rule:

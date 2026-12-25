@@ -16,7 +16,7 @@ This gate is not legal advice, and every screen that shows it says so.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
@@ -222,6 +222,13 @@ class ModelEntry:
         return self.parameters.value * bits // 8
 
 
+class ModelGap(StrEnum):
+    """What the files of a model lack for training. Everything else works without it."""
+
+    TOKENIZER = "tokenizer"
+    CHAT_TEMPLATE = "chat_template"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LocalModel:
     """The files of a model on this computer, checked when they arrived."""
@@ -238,6 +245,20 @@ class LocalModel:
 
     weights_digest: str
     """`registry.weights_digest(...)` over the safetensors files."""
+
+    gaps: tuple[ModelGap, ...] = ()
+    """A model with a gap must not be trained. `to_train=True` refuses it for you."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FetchEstimate:
+    """What it takes to have a model on this computer."""
+
+    missing_bytes: int | None
+    """0 when it is here. None when nobody knows the size."""
+
+    seconds: float | None = None
+    """None until this computer has loaded something large, so that its speed is known."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -309,8 +330,29 @@ class ModelNotOnThisComputerError(CatalogueError):
     status = 409
     next_step = "Open the model in the catalogue and download it."
 
-    def __init__(self, model_name: str) -> None:
-        super().__init__(f"The files of {model_name} are not on this computer.")
+    def __init__(self, model_name: str, *, next_step: str | None = None) -> None:
+        super().__init__(
+            f"The files of {model_name} are not on this computer.", next_step=next_step
+        )
+
+
+class ModelIncompleteError(CatalogueError):
+    """The model is here, and it lacks something that training needs."""
+
+    code = "catalogue.model_incomplete"
+    status = 409
+    next_step = "Open the model in the catalogue, and add the missing files there."
+
+    def __init__(self, model_name: str, gaps: Sequence[ModelGap]) -> None:
+        words = {
+            ModelGap.TOKENIZER: "tokenizer files",
+            ModelGap.CHAT_TEMPLATE: "chat template",
+        }
+        super().__init__(
+            f"{model_name} has no {' and no '.join(words[gap] for gap in gaps)}, so it cannot be "
+            "trained."
+        )
+        self.gaps = tuple(gaps)
 
 
 @runtime_checkable
@@ -358,9 +400,43 @@ class Catalogue(Protocol):
         """Return the licence of each step, starting with the model itself."""
         ...
 
-    def local_files(self, model_id: str) -> LocalModel:
+    def local_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
         """Where the files of this model are. Raises `ModelNotOnThisComputerError`.
 
-        It answers only where the files are. Ask `licence_check` whether you may use them.
+        It answers only where the files are. Ask `licence_check` whether you may use them. It
+        looks at sizes and times, and reads a file again only when these differ from the last
+        check. Call `check_files` right before a program loads the model.
         """
+        ...
+
+    def check_files(self, model_id: str, *, to_train: bool = False) -> LocalModel:
+        """Read every byte again and compare it with the digests. About a minute for 50 GB.
+
+        Raises `ModelNotOnThisComputerError`, or a `CatalogueError` that names the changed file.
+        """
+        ...
+
+    def fetch(
+        self,
+        model_id: str,
+        *,
+        project_id: str | None = None,
+        line_id: str | None = None,
+        job_id: str | None = None,
+        to_train: bool = False,
+        on_progress: Callable[[int, int], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> LocalModel:
+        """Download the model at its fixed commit when it is not here, and return its files.
+
+        This can take hours, so call it in a job or a thread, and never inside `db.session()`.
+        `on_progress` gets the bytes that are here and the bytes in total, about once a second.
+        It asks the licence gate first. When the download stops, what was loaded is kept, and the
+        next call goes on from there. Raises a `CatalogueError` with the reason, for example when
+        the user has not allowed the address yet.
+        """
+        ...
+
+    def fetch_estimate(self, model_id: str) -> FetchEstimate:
+        """How much `fetch` would load, and how long that takes. Asks nobody outside."""
         ...

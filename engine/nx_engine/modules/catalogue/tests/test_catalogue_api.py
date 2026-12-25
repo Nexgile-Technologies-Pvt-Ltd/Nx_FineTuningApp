@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 from datetime import timedelta
 from typing import Any
 
@@ -10,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nx_engine.contracts.compute import Compute, FitResult
-from nx_engine.core import registry
+from nx_engine.core import artifacts, registry
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.compute import FakeCompute
 
@@ -132,13 +133,16 @@ def test_a_default_rule_can_be_lifted_and_restored(client: TestClient) -> None:
     assert MISTRAL_MEDIUM not in models(client)
 
 
+DOCUMENT = b"Sample. This text is made up."
+
+
 def _approval(**changes: Any) -> dict[str, Any]:
     today = utc_now().date()
     return {
         "model_id": CLAUDE,
         "scope": {"kind": "workspace"},
         "document_name": "sample-approval.pdf",
-        "document_base64": base64.b64encode(b"Sample. This text is made up.").decode(),
+        "document_base64": base64.b64encode(DOCUMENT).decode(),
         "approved_by": "Sample Counsel",
         "confirmed_by": "Sample Admin",
         "starts_on": today.isoformat(),
@@ -147,12 +151,7 @@ def _approval(**changes: Any) -> dict[str, Any]:
     }
 
 
-def test_attaching_an_approval_asks_for_a_confirmation(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from nx_engine.modules.catalogue.documents import ArtifactDocuments
-
-    monkeypatch.setattr(ArtifactDocuments, "put", lambda self, stream, kind: "0" * 64)
+def test_attaching_an_approval_asks_for_a_confirmation(client: TestClient) -> None:
     refused = client.post(f"{API}/approvals", json=_approval())
     assert refused.status_code == 422
     assert refused.json()["code"] == "catalogue.approval_confirmation_needed"
@@ -163,6 +162,10 @@ def test_attaching_an_approval_asks_for_a_confirmation(
     assert client.post(f"{API}/check", json=check).json()["allowed"] is True
     details = client.get(f"{API}/models/{CLAUDE}").json()
     assert details["approvals"][0]["approved_by"] == "Sample Counsel"
+    digest = hashlib.sha256(DOCUMENT).hexdigest()
+    with artifacts.open(digest) as document:
+        assert document.read() == DOCUMENT
+    assert [use.object_id for use in artifacts.users(digest)] == [saved.json()["id"]]
     url = f"{API}/approvals/{saved.json()['id']}/revoke"
     assert client.post(url, json={"reason": "A sample reason."}).json()["revoked_at"]
     assert client.post(f"{API}/check", json=check).json()["code"] == "approval_ended"
