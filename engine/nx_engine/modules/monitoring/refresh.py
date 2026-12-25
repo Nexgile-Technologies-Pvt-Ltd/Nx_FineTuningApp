@@ -47,6 +47,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.evaluation import RunState as TestState
 from nx_engine.contracts.monitoring import (
     TOPIC_REFRESH,
+    AlertKind,
     CaseWatch,
     CheckState,
     LiveCheck,
@@ -107,7 +108,7 @@ from nx_engine.contracts.training import (
     TrainingError,
 )
 from nx_engine.core.ids import new_id
-from nx_engine.modules.monitoring.alerts import Alerts
+from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.models import RefreshLineRow, RefreshNoteRow, RefreshRow
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount, one_line
 from nx_engine.modules.monitoring.refresh_data import Choice, DataParts, RefreshData
@@ -1080,6 +1081,21 @@ class Refreshes:
     def _after_the_end(self, refresh_id: str) -> None:
         row = self._row(refresh_id)
         state = RefreshState(row.state)
+        name = self._line_name(row.line_id)
+        if state in (RefreshState.FAILED, RefreshState.WORSE):
+            self._alerts.raise_alert(
+                Problem(
+                    kind=AlertKind.REFRESH_FAILED,
+                    title=f"The refresh of {name} failed"
+                    if state is RefreshState.FAILED
+                    else f"The refresh of {name} gave no better version",
+                    detail=row.reason or "",
+                    next_step=row.next_step or "Open the refresh, and look at its log.",
+                    line_id=row.line_id,
+                )
+            )
+        elif state in _ENDED_WELL:
+            self._alerts.end(row.line_id, [AlertKind.REFRESH_FAILED], "A later refresh ended well.")
         said = {
             RefreshState.CANDIDATE: "has a candidate",
             RefreshState.LIVE: "went live",

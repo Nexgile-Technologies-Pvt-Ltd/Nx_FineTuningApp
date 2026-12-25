@@ -215,6 +215,8 @@ class AlertKind(StrEnum):
     """A live version clearly failed, and the app stepped back from it, or could not."""
     FAILURES_NOT_SEEN = "failures_not_seen"
     """Nobody can see whether the live versions fail, so the app would not step back."""
+    REFRESH_FAILED = "refresh_failed"
+    """A refresh failed three times, or its candidate is worse than the live version."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

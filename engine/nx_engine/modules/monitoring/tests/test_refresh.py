@@ -32,6 +32,7 @@ from nx_engine.contracts.evaluation import (
     SourcedCase,
 )
 from nx_engine.contracts.monitoring import (
+    AlertKind,
     CaseDecision,
     LineNotWatchedError,
     Refresh,
@@ -574,6 +575,8 @@ def test_it_stops_after_three_failures_and_says_so(bench: Bench) -> None:
     bench.tick()
     assert (bench.now().state, len(bench.school.started)) == (S.FAILED, 3)
     assert bench.now().reason == "It failed 3 times. The graphics card has no memory left."
+    (alert,) = bench.world.alerts(AlertKind.REFRESH_FAILED)
+    assert alert.title == "The refresh of Sample: Claims triage failed"
     bench.wait(days=30)
     assert len(bench.school.started) == 3
 
@@ -591,6 +594,8 @@ def test_a_worse_candidate_leaves_the_old_version_live(bench: Bench) -> None:
     assert done.reason is not None
     assert done.reason.startswith("v8 is not good enough, so v3 stays live. “Travel” passes")
     assert done.screen_path == f"/evaluation/runs/{done.evaluation_run_id}"
+    (alert,) = bench.world.alerts(AlertKind.REFRESH_FAILED)
+    assert alert.title == "The refresh of Sample: Claims triage gave no better version"
     assert bench.world.registry.releases.list_gates().items == ()
     assert exam.test_sets[CLAIMS_TEST_SET_ID].blind_runs_used == 1, "no look was used up"
 
@@ -726,6 +731,7 @@ def test_somebody_stopped_the_training(bench: Bench) -> None:
     bench.school.change(state=RunState.CANCELLED)
     bench.tick()
     assert bench.now().state is S.CANCELLED
+    assert bench.world.alerts(AlertKind.REFRESH_FAILED) == [], "a person knows about it"
 
 
 def test_only_one_runs_at_a_time(bench: Bench) -> None:
