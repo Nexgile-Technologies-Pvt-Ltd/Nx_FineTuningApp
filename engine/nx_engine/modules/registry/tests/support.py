@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO, cast
 
+from nx_engine.contracts.datasets import Party, PartyKind
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.registry import NewVersion, Registry, SignatureMissingError, Version
 from nx_engine.core.artifacts import FileState, FileUse
@@ -78,6 +79,9 @@ class MemoryFiles:
         digest = hashlib.sha256(data).hexdigest()
         self.content[digest] = data
         return digest
+
+
+EVERYBODY = Party(kind=PartyKind.ANYONE, name="Everybody, also outside the company")
 
 
 class World:
@@ -166,4 +170,9 @@ class World:
             allow=self.allow,
             disallow=self.disallow,
             damage=self.damage,
+            open_to=self.open_to,
         )
+
+    def open_to(self, version_id: str, everybody: bool) -> None:
+        line_id = self.service.get(version_id).line_id
+        self.datasets.callers[line_id] = [EVERYBODY] if everybody else []

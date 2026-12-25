@@ -783,6 +783,15 @@ class MonitoringService:
             )
         )
 
+    def look_at_releases(self, changes: Sequence[events.Event] = ()) -> None:
+        """Somebody may not see a document any more. A live model may have learned from it."""
+        if not any(it.data.get("action") == "audience_narrowed" for it in changes):
+            return
+        with self._session() as session:
+            if (row := session.get(RoundRow, RELEASES)) is not None:
+                row.next_at = self._now()
+        self.wake()
+
     def _check_releases(self) -> None:
         """A release that ended, for example an override, does not stop a running version."""
         for line in self._lines():
@@ -791,6 +800,11 @@ class MonitoringService:
     def _check_release(self, line: ModelLine) -> None:
         for version in self._live(line.id):
             answer = self._parts.registry.can_serve(version.id)
+            title = f"{line.name}, {version.name} answers real users, but it may not"
+            if answer.allowed and version.held is None:
+                # A person decides about this one, so the version stays in service (DAT-12).
+                answer = self._parts.registry.check_audience(version.id)
+                title = f"{line.name}, {version.name} answers people who may not see its documents"
             if answer.allowed or version.held is not None:
                 reason = "It may answer real users again."
                 if version.held is not None:
@@ -800,7 +814,7 @@ class MonitoringService:
             self.alert_book.raise_alert(
                 Problem(
                     kind=AlertKind.MAY_NOT_SERVE,
-                    title=f"{line.name}, {version.name} answers real users, but it may not",
+                    title=title,
                     detail=" ".join(answer.reasons),
                     next_step=answer.next_step or "Open the version, and decide about it.",
                     line_id=line.id,
@@ -1212,6 +1226,7 @@ def start() -> None:
     _stop_listening = (
         events.subscribe(TOPIC_GATE_DECIDED, look_again),
         events.subscribe(TOPIC_VERSION_CHANGED, look_again),
+        events.subscribe(TOPIC_VERSION_CHANGED, _service.look_at_releases),
         events.subscribe(TOPIC_STATUS_CHANGED, _service.removals.look_again),
         events.subscribe(TOPIC_REFRESH, _service.removals.look_again),
     )

@@ -68,6 +68,8 @@ const detail: Detail = {
   status_changed_at: '2026-12-25T09:00:00Z',
   can_serve: false,
   serve_reasons: ['It was never tested.'],
+  audience_reasons: [],
+  audience_next_step: null,
   serve_next_step: 'Start a test run.',
   decisions: [],
   signature: {
@@ -242,6 +244,24 @@ it('holds a live version back, and lets it answer again', async () => {
     { is_held: true, reason: 'Wrong amounts.' },
     { is_held: false, reason: 'Repaired.' },
   ]);
+});
+
+it('says when people can ask a live version who may not see its documents', async () => {
+  const says = 'The people in “Sales” can ask the model, and not all of them may see 1 document.';
+  const live: Detail = {
+    ...detail,
+    status: 'live',
+    traffic_percent: 100,
+    can_serve: true,
+    serve_reasons: [],
+    audience_reasons: [says],
+    audience_next_step: 'Open the dataset, and look at its audience.',
+  };
+  playEngine({ [`GET /versions/${ID}`]: [200, live] });
+  show('version');
+  await screen.findByText('Not everybody who can ask it may see what it learned from');
+  screen.getByText(says);
+  screen.getByText(/It stays in service until a person decides\. Open the dataset/);
 });
 
 it('says why a version with traffic cannot be retired', async () => {

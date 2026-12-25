@@ -34,6 +34,9 @@ class TestFakeRegistry(RegistryContractSuite):
             allow=registry.allow,
             disallow=registry.disallow,
             damage=lambda version_id: registry.damage(version_id, "A file is missing."),
+            open_to=lambda version_id, everybody: registry.open_to_too_many(
+                version_id, "Not all of them may see 1 document." if everybody else None
+            ),
         )
 
 

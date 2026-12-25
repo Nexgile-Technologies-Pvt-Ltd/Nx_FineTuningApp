@@ -1048,6 +1048,13 @@ class NotReleasedError(RegistryError):
     next_step = "Open the version, pass the promotion gate, and release it."
 
 
+class AudienceNotAllowedError(NotReleasedError):
+    """Somebody who can ask the model may not see what it learned from (DAT-12)."""
+
+    code = "registry.audience_not_allowed"
+    next_step = "Open the dataset, and look at its audience."
+
+
 class VersionHeldError(NotReleasedError):
     code = "registry.version_held"
     next_step = "Open the version, look at the reason, and let it answer again."
@@ -1296,8 +1303,17 @@ class Registry(Protocol):
 
     def can_serve(self, version_id: str) -> ServeCheck:
         """Whether the version may answer real users now: it is released, the release has
-        not ended, it is not held back, and it is not damaged. Fast enough to ask for each policy change, but
+        not ended, it is not held back, and it is not damaged. For a version that never answered real
+        users it asks ``check_audience`` too. Fast enough to ask for each policy change, but
         it does not read the files. Raises VersionNotFoundError."""
+        ...
+
+    def check_audience(self, version_id: str) -> ServeCheck:
+        """Whether everybody who can ask the model may see all that it learned from (DAT-12).
+        ``datasets`` works it out, and a person can allow it there with a reason.
+
+        For a version that answers real users already, tell a person and never stop it. The
+        sentences name no document, so they can be kept. Raises VersionNotFoundError."""
         ...
 
     def check_files(self, version_id: str) -> Version:
@@ -1705,6 +1721,7 @@ __all__ = [
     "TOPIC_VERSION_DAMAGED",
     "TOPIC_VERSION_REGISTERED",
     "Actor",
+    "AudienceNotAllowedError",
     "BaseModel",
     "BaseModelMismatchError",
     "DatasetRef",

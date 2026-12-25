@@ -107,6 +107,7 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 from nx_engine.modules.registry.approvers import Approvers
+from nx_engine.modules.registry.audience import Audience
 from nx_engine.modules.registry.card_templates import Templates
 from nx_engine.modules.registry.cards import Cards
 from nx_engine.modules.registry.evidence import Collector
@@ -320,6 +321,7 @@ class RegistryService:
             identity=identity, people=self.people, stand_ins=self.stand_ins, is_team=is_team
         )
         makers = Makers(audit, datasets)
+        self.audience = Audience(datasets, self.get)
         self.lineage = Lineage(
             session=session,
             read_session=read_session,
@@ -377,6 +379,7 @@ class RegistryService:
             evaluation=evaluation,
             projects=projects,
             datasets=datasets,
+            audience=self.audience,
             makers=makers,
             clock=clock,
         )
@@ -738,8 +741,10 @@ class RegistryService:
         problems: tuple[GateProblem, ...] = ()
         if needs_release:
             # Other modules answer this, so no session is open here.
-            if (practice := self._practice(self.get(version_id))) is not None:
+            version = self.get(version_id)
+            if (practice := self._practice(version)) is not None:
                 raise StatusChangeRefusedError(practice, next_step=_PRACTICE_NEXT_STEP)
+            self.audience.require(version)
             problems = self.releases.problems(version_id)
             self.releases.note_when_off(version_id)
         try:
@@ -943,7 +948,8 @@ class RegistryService:
         return f"{version.name} is from the practice project. It has learnt from made-up data."
 
     def can_serve(self, version_id: str) -> ServeCheck:
-        if (practice := self._practice(self.get(version_id))) is not None:
+        version = self.get(version_id)
+        if (practice := self._practice(version)) is not None:
             return ServeCheck(
                 version_id=version_id,
                 allowed=False,
@@ -951,6 +957,7 @@ class RegistryService:
                 next_step=_PRACTICE_NEXT_STEP,
             )
         problems = self.releases.problems(version_id)
+        audience = self.audience.before_the_first_answer(version)
         with self._read() as session:
             row = _load(session, version_id)
             reasons = []
@@ -971,10 +978,13 @@ class RegistryService:
                 next_step = NotReleasedError.next_step
             return ServeCheck(
                 version_id=version_id,
-                allowed=not reasons and not not_released,
-                reasons=(*reasons, *not_released),
-                next_step=next_step,
+                allowed=not reasons and not not_released and audience.allowed,
+                reasons=(*reasons, *not_released, *audience.reasons),
+                next_step=next_step or audience.next_step,
             )
+
+    def check_audience(self, version_id: str) -> ServeCheck:
+        return self.audience.check(version_id)
 
     def ask_release(self, version_id: str) -> Gate:
         """Open the promotion gate of a version. The answer lets it answer real users."""
@@ -1034,6 +1044,7 @@ class RegistryService:
         if purpose is LoadPurpose.PRODUCTION:
             if (practice := self._practice(version)) is not None:
                 raise NotReleasedError(practice, next_step=_PRACTICE_NEXT_STEP)
+            self.audience.require(version)
             problems = self.releases.problems(version_id)
             with self._read() as session:
                 self._require_servable(session, _load(session, version_id), problems)

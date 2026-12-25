@@ -10,6 +10,7 @@ import pytest
 
 from nx_engine.contracts.registry import (
     ALLOWED_CHANGES,
+    AudienceNotAllowedError,
     BaseModelMismatchError,
     Direction,
     FileRole,
@@ -60,6 +61,9 @@ class Harness:
     """The release has ended."""
     damage: Callable[[str], None]
     """One of the files is gone, and the registry has noticed."""
+    open_to: Callable[[str, bool], None]
+    """Everybody can ask the models of the line, or only the people of the project. Not everybody
+    may see what the version learned from."""
 
     def add(self, run_id: str, *, released: bool = True) -> Version:
         version = self.registry.register(sample_new_version(run_id))
@@ -318,6 +322,41 @@ class VersionsSuite:
         assert not harness.registry.can_serve(version.id).allowed
         with pytest.raises(NotReleasedError):
             harness.move(version.id, S.LIVE)
+
+    def test_a_version_does_not_open_for_people_who_may_not_see_its_documents(
+        self, harness: Harness
+    ) -> None:
+        version, registry = harness.add("run-1"), harness.registry
+        assert registry.check_audience(version.id).allowed
+        harness.open_to(version.id, True)
+        check = registry.can_serve(version.id)
+        assert not check.allowed and check.next_step
+        assert check.reasons == registry.check_audience(version.id).reasons != ()
+        for status in (S.SHADOW, S.CANARY, S.LIVE):
+            with pytest.raises(AudienceNotAllowedError):
+                harness.move(version.id, status, traffic_percent=10 if status is S.CANARY else None)
+        base = version.base.digest
+        with pytest.raises(AudienceNotAllowedError):
+            registry.check_load(version.id, LoadPurpose.PRODUCTION, base_digest=base)
+        registry.check_load(version.id, LoadPurpose.EVALUATION, base_digest=base)
+        harness.open_to(version.id, False)
+        assert registry.can_serve(version.id).allowed
+        harness.move(version.id, S.LIVE)
+
+    def test_a_version_that_answers_already_stays_when_fewer_people_may_see_its_documents(
+        self, harness: Harness
+    ) -> None:
+        first = harness.bring_to("run-1", S.LIVE)
+        second = harness.add("run-2")
+        harness.move(second.id, S.CANARY, traffic_percent=10)
+        harness.open_to(first.id, True)
+        harness.open_to(second.id, True)
+        registry = harness.registry
+        for version in (first, second):
+            assert not registry.check_audience(version.id).allowed
+            assert registry.can_serve(version.id).allowed, "a person decides, not the app"
+        harness.move(second.id, S.LIVE, replaces=first.id)
+        assert registry.can_serve(first.id).allowed, "the way back stays open"
 
     def test_a_damaged_version_is_never_served(self, harness: Harness) -> None:
         version = harness.add("run-1")

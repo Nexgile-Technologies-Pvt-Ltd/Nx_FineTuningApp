@@ -51,6 +51,7 @@ from nx_engine.contracts.registry import (
     EXPORT_FORMAT,
     MAX_LIMIT,
     TAKES_TRAFFIC,
+    AudienceNotAllowedError,
     BaseModel,
     BaseModelMismatchError,
     DatasetRef,
@@ -157,6 +158,7 @@ SAMPLE_IMPORTED_DATASET_VERSION_ID = "01900000-0000-7000-8000-000000001709"
 
 SAMPLE_START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _NOT_RELEASED = "This version has not passed the promotion gate."
+_HAS_ANSWERED = TAKES_TRAFFIC | {VersionStatus.ROLLBACK_TARGET}
 
 
 def sample_digest(text: str) -> str:
@@ -242,6 +244,7 @@ class FakeRegistry:
         self._new: dict[str, NewVersion] = {}
         self._allowed: set[str] = set()
         self._refusals: dict[str, str] = {}
+        self._too_wide: dict[str, str] = {}
         self._nodes: dict[tuple[NodeKind, str], TraceNode] = {}
         self._edges: list[TraceEdge] = []
         self._gaps: dict[tuple[NodeKind, str], TraceGap] = {}
@@ -261,6 +264,12 @@ class FakeRegistry:
     def disallow(self, version_id: str, reason: str = _NOT_RELEASED) -> None:
         self._allowed.discard(self.get(version_id).id)
         self._refusals[version_id] = reason
+
+    def open_to_too_many(self, version_id: str, reason: str | None) -> None:
+        """Somebody who can ask the model may not see all that it learned from. None ends that."""
+        self._too_wide.pop(self.get(version_id).id, None)
+        if reason is not None:
+            self._too_wide[version_id] = reason
 
     def damage(self, version_id: str, reason: str) -> None:
         self._update(version_id, health=Health.DAMAGED, health_reason=reason)
@@ -401,8 +410,7 @@ class FakeRegistry:
             share = self._share(version, status, traffic_percent)
             if status in TAKES_TRAFFIC or status is VersionStatus.SHADOW:
                 self._need_files(version)
-                if not self.can_serve(version_id).allowed:
-                    raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+                self._need_release(version_id)
             return self._change(version, status, share, replaces, actor or LOCAL_USER, reason)
 
     def hold_back(self, version_id: str, *, reason: str, actor: Actor | None = None) -> Version:
@@ -460,12 +468,33 @@ class FakeRegistry:
             reasons.append(explain_hold(version.name, version.held))
         if version_id not in self._allowed:
             reasons.append(self._refusals.get(version_id, _NOT_RELEASED))
+        audience = self.check_audience(version_id)
+        next_step = NotReleasedError.next_step if reasons else audience.next_step
+        if version.status not in _HAS_ANSWERED:
+            reasons += audience.reasons
         return ServeCheck(
             version_id=version_id,
             allowed=not reasons,
             reasons=tuple(reasons),
-            next_step=None if not reasons else NotReleasedError.next_step,
+            next_step=next_step if reasons else None,
         )
+
+    def check_audience(self, version_id: str) -> ServeCheck:
+        reason = self._too_wide.get(self.get(version_id).id)
+        return ServeCheck(
+            version_id=version_id,
+            allowed=reason is None,
+            reasons=() if reason is None else (reason,),
+            next_step=None if reason is None else AudienceNotAllowedError.next_step,
+        )
+
+    def _need_release(self, version_id: str) -> None:
+        check = self.can_serve(version_id)
+        if check.allowed:
+            return
+        if check.reasons == self.check_audience(version_id).reasons:
+            raise AudienceNotAllowedError(" ".join(check.reasons))
+        raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
 
     def _need_files(self, version: Version) -> None:
         unusable = why_unusable(version.name, version.health, version.health_reason)
@@ -511,8 +540,8 @@ class FakeRegistry:
                 f"{version.base.revision}. "
                 + ("No base model was named." if base_digest is None else "This is another one.")
             )
-        if purpose is LoadPurpose.PRODUCTION and not self.can_serve(version_id).allowed:
-            raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+        if purpose is LoadPurpose.PRODUCTION:
+            self._need_release(version_id)
         return LoadPermit(
             version_id=version_id,
             purpose=purpose,

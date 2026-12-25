@@ -422,6 +422,16 @@ function Warnings(props: {
           {version.serve_next_step}
         </Notice>
       )}
+      {version.traffic_percent > 0 && version.audience_reasons.length > 0 && (
+        <Notice tone="warn" title="Not everybody who can ask it may see what it learned from">
+          <ul>
+            {version.audience_reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+          It stays in service until a person decides. {version.audience_next_step}
+        </Notice>
+      )}
     </>
   );
 }
