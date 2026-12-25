@@ -1193,7 +1193,7 @@ def read_assessment(run_id: Id) -> RunAssessment:
     """The same rules for one run, for example of a model that nobody tuned."""
     service = _service()
     return RunAssessment(
-        assessment=service.gates.assess(run_id), currency=_currency(service.get_run(run_id).line_id)
+        assessment=service.assess(run_id), currency=_currency(service.get_run(run_id).line_id)
     )
 
 

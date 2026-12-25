@@ -84,7 +84,7 @@ from nx_engine.modules.evaluation.reports import (
     names_of,
 )
 from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
-from nx_engine.modules.evaluation.runs import Publish, RunNotFinishedError, Runs
+from nx_engine.modules.evaluation.runs import Publish, Runs
 from nx_engine.modules.evaluation.safety import SafetyReport
 from nx_engine.modules.evaluation.sealing import Sealer
 from nx_engine.modules.evaluation.servers import Servers
@@ -361,9 +361,7 @@ class EvaluationService:
         return result
 
     def assess(self, run_id: str) -> Assessment:
-        # Switched on as soon as a test of `fit` expects it (asked for on #6).
-        run = self.runs.get(run_id)
-        raise RunNotFinishedError(f"The rules for a release are not ready yet ({run.id}).")
+        return self.gates.assess(run_id)
 
     def get_test_set(self, test_set_id: str, *, version: int | None = None) -> TestSet:
         return self.test_sets.get(test_set_id, version)
@@ -699,7 +697,7 @@ class EvaluationService:
                 run=run,
                 test_set=test_set,
                 version=version,
-                rules=self.gates.assess(run_id) if kind is TestSetKind.QUALITY else None,
+                rules=self.assess(run_id) if kind is TestSetKind.QUALITY else None,
                 line_name=self.line_name(run.line_id),
                 exported_at=self._clock(),
             ),

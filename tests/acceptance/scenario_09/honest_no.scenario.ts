@@ -24,7 +24,6 @@ const test = withEngine(new URL('engine.py', import.meta.url), {
   models: 'made up, and tasks.json plans what they get wrong',
   prices: 'made up, in the real price book',
   'training and documents': 'they need a graphics card and the document reader',
-  'evaluation.assess': 'switched on for this scenario only, until #6 agrees',
 });
 
 test.describe.configure({ mode: 'serial' });

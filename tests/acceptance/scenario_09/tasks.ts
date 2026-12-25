@@ -1,6 +1,6 @@
 /** Makes the made-up tasks of `tasks.json` over the API: everything that is there before the check. */
 import { readFileSync } from 'node:fs';
-import type { EngineClient, Schemas } from '../../../packages/api-client/src/index';
+import { type EngineClient, EngineError, type Schemas } from '../../../packages/api-client/src/index';
 import { unwrap } from '../support/app';
 
 type Verdict = Schemas['FitVerdictView'];
@@ -187,7 +187,16 @@ async function addExamples(
     const version = await unwrap(engine.GET('/api/v1/datasets/versions/{version_id}', path));
     return version.overlap?.complete === true;
   });
-  await unwrap(engine.POST('/api/v1/datasets/versions/{version_id}/freeze', path));
+  // After an import the app still works on a dataset for a moment, and then it refuses to close it.
+  await until(async () => {
+    try {
+      await unwrap(engine.POST('/api/v1/datasets/versions/{version_id}/freeze', path));
+      return true;
+    } catch (error) {
+      if (error instanceof EngineError && error.code === 'datasets.version_not_ready') return false;
+      throw error;
+    }
+  });
   return version_id;
 }
 
