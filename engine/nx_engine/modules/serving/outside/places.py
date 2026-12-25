@@ -26,8 +26,8 @@ from nx_engine.modules.serving.outside.settings import (
     SETTINGS,
     AwsSettings,
     KubernetesSettings,
+    PlaceSettings,
     SageMakerSettings,
-    Settings,
 )
 
 SCREEN = "/serving/outside"
@@ -40,14 +40,14 @@ _PROVIDERS = {
     PlaceKind.SAGEMAKER: "aws-sagemaker",
     PlaceKind.KUBERNETES: "kubernetes",
 }
-_adapter: TypeAdapter[Settings] = SETTINGS
+_adapter: TypeAdapter[PlaceSettings] = SETTINGS
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Place:
     id: str
     name: str
-    settings: Settings
+    settings: PlaceSettings
     created_at: datetime
     changed_at: datetime
 
@@ -92,7 +92,7 @@ class Address:
     is_internal: bool = False
 
 
-def addresses(settings: Settings) -> Sequence[Address]:
+def addresses(settings: PlaceSettings) -> Sequence[Address]:
     if isinstance(settings, AwsSettings):
         work, questions = aws.addresses(settings, settings.kind)
         return [
@@ -141,7 +141,7 @@ class Places:
         return _place(row)
 
     def save(
-        self, name: str, settings: Settings, secret: str | None, place_id: str | None = None
+        self, name: str, settings: PlaceSettings, secret: str | None, place_id: str | None = None
     ) -> Place:
         """Without `secret`, the one from before stays. Allows the connections of this place."""
         name = " ".join(name.split())
@@ -271,7 +271,7 @@ def _copies(count: int) -> str:
     return "One copy is" if count == 1 else f"{count} copies are"
 
 
-def _where(settings: Settings) -> tuple[str, ...]:
+def _where(settings: PlaceSettings) -> tuple[str, ...]:
     """What the app needs to find a copy again. The rest counts for new copies."""
     if isinstance(settings, KubernetesSettings):
         return settings.region, settings.namespace

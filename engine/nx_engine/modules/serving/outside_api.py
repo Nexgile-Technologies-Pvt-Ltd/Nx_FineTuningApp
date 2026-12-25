@@ -20,7 +20,7 @@ from nx_engine.modules.serving.outside.base import Finding
 from nx_engine.modules.serving.outside.places import Address, Place, addresses
 from nx_engine.modules.serving.outside.rights import documents
 from nx_engine.modules.serving.outside.service import OutsideState, What
-from nx_engine.modules.serving.outside.settings import Settings
+from nx_engine.modules.serving.outside.settings import PlaceSettings
 from nx_engine.modules.serving.service import service
 
 router = APIRouter()
@@ -60,13 +60,13 @@ class OutsidePlaceList(ContractModel):
 
 
 class PlaceDetail(OutsidePlace):
-    settings: Settings
+    settings: PlaceSettings
     addresses: list[PlaceAddress]
 
 
 class PlaceWanted(ContractModel):
     name: str = Field(min_length=1, max_length=100)
-    settings: Settings
+    settings: PlaceSettings
     secret: str | None = Field(
         None,
         max_length=20_000,
@@ -200,8 +200,15 @@ def add_place(body: PlaceWanted) -> PlaceDetail:
     return _detail(service().outside.places.save(body.name, body.settings, body.secret))
 
 
-@router.post("/places/needs", openapi_extra={"x-right": "manage everywhere", "x-audit": ONLY_LOOKS})
-def show_needs(settings: Settings) -> PlaceNeeds:
+@router.post(
+    "/places/needs",
+    openapi_extra={
+        "x-right": "manage everywhere",
+        "x-audit": ONLY_LOOKS,
+        "x-no-training-content": "the permissions that the app writes down from these settings",
+    },
+)
+def show_needs(settings: PlaceSettings) -> PlaceNeeds:
     """Return what a place with these settings needs: the computers that the app would connect
     to, and the permissions there."""
     return PlaceNeeds(

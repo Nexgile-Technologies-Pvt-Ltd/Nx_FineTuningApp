@@ -226,17 +226,26 @@ def test_a_changed_file_is_found_and_never_loaded_again(cluster: LittleCluster) 
     cluster.new_pod(copy.name)
     with pytest.raises(NotTrustedError, match=r"code.py was added; model.safetensors was changed"):
         target.start(copy, never)
+    [found] = target.differences(copy, never)
+    assert "code.py was added; model.safetensors was changed" in found
 
 
 def test_another_way_to_start_is_found(cluster: LittleCluster) -> None:
     target, copy = ready(cluster)
     server = cluster.things["deployments"][copy.name]["spec"]["template"]["spec"]
     server["containers"][0]["args"].append("--trust-remote-code")
-    cluster.things["configmaps"][copy.name]["data"]["files.json"] = "{}"
+    data = cluster.things["configmaps"][copy.name]["data"]
+    cluster.things["configmaps"][copy.name]["data"] = {**data, "files.json": "{}"}
     assert target.differences(copy, never) == [
         "The programs of the app in the cluster were changed.",
         "The model server in the cluster starts in another way now.",
     ]
+    cluster.things["pods"].clear()
+    assert len(target.differences(copy, never)) == 3
+    cluster.things["configmaps"][copy.name]["data"] = data
+    server["containers"][0]["args"].pop()
+    with pytest.raises(PlaceError, match="has not made the pod yet"):
+        target.differences(copy, never)
     del cluster.things["deployments"][copy.name]
     assert target.differences(copy, never) == ["The model server is not in the cluster any more."]
 
@@ -298,8 +307,13 @@ def test_missing_rights_are_named_before_anything_is_sent(cluster: LittleCluster
 
 
 def test_the_role_for_the_administrator_is_enough() -> None:
-    account, role, binding = yaml.safe_load_all(rights.role(SETTINGS))
+    account, role, binding, disks, look = yaml.safe_load_all(rights.role(SETTINGS))
     assert [it["metadata"] for it in (role, binding)] == [account["metadata"]] * 2
+    assert disks["rules"] == [
+        {"apiGroups": [""], "resources": ["persistentvolumes"], "verbs": ["get"]}
+    ]
+    assert look["roleRef"]["name"] == disks["metadata"]["name"]
+    assert look["subjects"] == binding["subjects"]
     allowed = {
         (group, resource, verb)
         for rule in role["rules"]

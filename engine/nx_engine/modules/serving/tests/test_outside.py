@@ -60,8 +60,8 @@ from nx_engine.modules.serving.outside.service import (
 from nx_engine.modules.serving.outside.settings import (
     BedrockSettings,
     KubernetesSettings,
+    PlaceSettings,
     SageMakerSettings,
-    Settings,
 )
 
 from .support import BASE, CONFIG, LORA, eventually, weights
@@ -201,7 +201,7 @@ class Port(Town):
         self.catalogue.put_local_files(BASE, base)
         self.cluster = self.place(CLUSTER)
 
-    def place(self, settings: Settings, name: str = "Our cluster") -> Place:
+    def place(self, settings: PlaceSettings, name: str = "Our cluster") -> Place:
         return self.outside.places.save(name, settings, "made-up-secret")
 
     def open_target(self, place: Place) -> Target:
@@ -715,7 +715,9 @@ def test_a_place_that_is_away_can_be_tried_again(port: Port) -> None:
 
 
 @pytest.mark.parametrize("there", [CLUSTER, SAGEMAKER], ids=["cluster", "sagemaker"])
-def test_a_computer_there_costs_money_also_without_questions(port: Port, there: Settings) -> None:
+def test_a_computer_there_costs_money_also_without_questions(
+    port: Port, there: PlaceSettings
+) -> None:
     place = port.place(there, "Another place")
     price(port, place, 1_000_000)
     copy_id = port.sent(port.released("Hello"), place)

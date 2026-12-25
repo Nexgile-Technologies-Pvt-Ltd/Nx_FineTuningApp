@@ -170,7 +170,8 @@ class World:
 
     # --- what is there ---
 
-    def open_file(self, digest: str) -> BinaryIO:
+    def open_file(self, digest: str, *, project_id: str | None = None) -> BinaryIO:
+        assert project_id, "On a team server each project has files of its own (NFR-4)."
         return io.BytesIO(self.files[digest])
 
     def add_base(self, says: str, parameters: int = 1000) -> None:

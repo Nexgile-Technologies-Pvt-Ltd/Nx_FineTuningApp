@@ -138,9 +138,9 @@ class KubernetesSettings(_Settings):
         return text
 
 
-type Settings = Annotated[
+type PlaceSettings = Annotated[
     BedrockSettings | SageMakerSettings | KubernetesSettings, Field(discriminator="kind")
 ]
 SETTINGS: TypeAdapter[BedrockSettings | SageMakerSettings | KubernetesSettings] = TypeAdapter(
-    Settings
+    PlaceSettings
 )

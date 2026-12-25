@@ -14,7 +14,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 
 from nx_engine.contracts import catalogue as models
 from nx_engine.contracts import registry as versions
@@ -41,7 +41,13 @@ from nx_engine.modules.serving.forms import Form
 from nx_engine.modules.serving.sizes import Shape, count_parameters, read_shape
 from nx_engine.modules.serving.tensor_files import open_binary
 
-OpenFile = Callable[[str], BinaryIO]
+
+class OpenFile(Protocol):
+    """`artifacts.open`. On a team server each project has files of its own (NFR-4)."""
+
+    def __call__(self, digest: str, *, project_id: str | None = None) -> BinaryIO: ...
+
+
 type FormOf = Callable[[versions.Version], Form | None]
 
 _PURPOSES = {
@@ -149,7 +155,7 @@ class Sources:
         config = by_role.get(FileRole.ADAPTER_CONFIG)
         if adapter is None or config is None:
             raise NotTrustedError("This version has no complete adapter.")
-        settings = self._json(config.digest)
+        settings = self._json(config.digest, version.project_id)
         is_from_mlx = from_mlx.is_from_mlx(settings)
         return Source(
             ref=ref,
@@ -160,7 +166,7 @@ class Sources:
             weights=lambda: nullcontext(base),
             adapter=AdapterSource(
                 digest=adapter.digest,
-                open_weights=lambda: self._open_file(adapter.digest),
+                open_weights=lambda: self._open_file(adapter.digest, project_id=version.project_id),
                 config=from_mlx.as_peft(settings) if is_from_mlx else settings,
                 is_from_mlx=is_from_mlx,
             ),
@@ -177,7 +183,7 @@ class Sources:
         if not weights or config is None:
             raise NotTrustedError("This version has no complete weights.")
         try:
-            return self._shape(weights, config)
+            return self._shape(version, weights, config)
         except AppError as error:
             raise NotTrustedError(
                 "A file of this version is missing.",
@@ -189,7 +195,7 @@ class Sources:
         config = next((it for it in version.files if it.role is FileRole.ADAPTER_CONFIG), None)
         if config is None:
             return None
-        settings = self._json(config.digest)
+        settings = self._json(config.digest, version.project_id)
         return from_mlx.as_peft(settings) if from_mlx.is_from_mlx(settings) else settings
 
     def files_of(self, version: versions.Version) -> tuple[NamedFile, ...]:
@@ -219,19 +225,24 @@ class Sources:
                 name=file.name,
                 sha256=file.digest,
                 size=file.size_bytes,
-                open=partial(self._open_file, file.digest),
+                open=partial(self._open_file, file.digest, project_id=version.project_id),
             )
             for file in version.files
             if file.role in (FileRole.WEIGHTS, FileRole.CONFIG, FileRole.TOKENIZER)
             and Path(file.name).suffix.lower() in READ_BY_THE_CONVERTER
         )
 
-    def _shape(self, weights: list[versions.VersionFile], config: versions.VersionFile) -> Shape:
+    def _shape(
+        self,
+        version: versions.Version,
+        weights: list[versions.VersionFile],
+        config: versions.VersionFile,
+    ) -> Shape:
         parameters = 0
         for file in weights:
-            with self._open_file(file.digest) as stream:
+            with self._open_file(file.digest, project_id=version.project_id) as stream:
                 parameters += count_parameters(stream)
-        return read_shape(self._json(config.digest), parameters)
+        return read_shape(self._json(config.digest, version.project_id), parameters)
 
     def _merged(
         self, ref: ModelRef, version: versions.Version, files: list[versions.VersionFile]
@@ -256,7 +267,7 @@ class Sources:
                     if Path(file.name).name != file.name:
                         raise NotTrustedError("A file of this version has a name with a folder.")
                     with (
-                        self._open_file(file.digest) as stream,
+                        self._open_file(file.digest, project_id=version.project_id) as stream,
                         (place / file.name).open("wb") as t,
                     ):
                         shutil.copyfileobj(stream, t, 1 << 20)
@@ -275,7 +286,7 @@ class Sources:
             name=version.name,
             line_id=version.line_id,
             weights_digest=digest,
-            shape=self._shape(weights, config),
+            shape=self._shape(version, weights, config),
             weights=folder,
             form=self._form_of(version),
         )
@@ -295,8 +306,8 @@ class Sources:
         except models.CatalogueError as error:
             raise ModelNotFoundError(error.detail, next_step=error.next_step) from None
 
-    def _json(self, digest: str) -> Mapping[str, object]:
-        with self._open_file(digest) as stream:
+    def _json(self, digest: str, project_id: str) -> Mapping[str, object]:
+        with self._open_file(digest, project_id=project_id) as stream:
             return _parse(stream.read(_SMALL_FILE_BYTES))
 
 

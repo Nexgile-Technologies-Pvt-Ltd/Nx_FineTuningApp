@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -181,6 +182,9 @@ def main(way: str) -> int:
         text = "; ".join(said)[:4000] or "every file is as it was sent"
         Path(os.environ.get("NX_SAY", "/dev/termination-log")).write_text(text, encoding="utf-8")
         return 1 if said else 0
+    # The first program of a container does not end by itself when the cluster asks for it. The app
+    # sends a piece again that was not written to its end.
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     server = Server(("0.0.0.0", PORT), FOLDER, os.environ["NX_KEY"], takes=way == "take")  # noqa: S104
     server.serve_forever()
     return 0

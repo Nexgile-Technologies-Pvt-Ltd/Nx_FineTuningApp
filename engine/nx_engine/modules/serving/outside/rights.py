@@ -47,7 +47,8 @@ def documents(
 
 
 def role(settings: KubernetesSettings) -> str:
-    """https://kubernetes.io/docs/reference/access-authn-authz/rbac/"""
+    """All rights are for one namespace. Disks belong to no namespace, so looking at one is a right
+    of its own. https://kubernetes.io/docs/reference/access-authn-authz/rbac/"""
     name = "nx-finetuning-copies"
     head = {"name": name, "namespace": settings.namespace}
     verbs: dict[tuple[str, str], list[str]] = {}
@@ -63,19 +64,34 @@ def role(settings: KubernetesSettings) -> str:
         "# The token for the app, good for a year if the cluster allows that:\n"
         f"# kubectl create token {name} --namespace {settings.namespace} --duration 8760h\n"
     )
-    return note + yaml.safe_dump_all(
-        [
-            {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": head},
-            {"apiVersion": f"{rbac}/v1", "kind": "Role", "metadata": head, "rules": rules},
-            {
-                "apiVersion": f"{rbac}/v1",
-                "kind": "RoleBinding",
-                "metadata": head,
-                "roleRef": {"apiGroup": rbac, "kind": "Role", "name": name},
-                "subjects": [{"kind": "ServiceAccount", **head}],
-            },
-        ],
-        sort_keys=False,
+    disks = {"name": f"{name}-{settings.namespace}"}
+    look = [{"apiGroups": [""], "resources": ["persistentvolumes"], "verbs": ["get"]}]
+
+    def thing(kind: str, metadata: dict[str, str], **rest: Any) -> dict[str, Any]:
+        return {"apiVersion": f"{rbac}/v1", "kind": kind, "metadata": metadata, **rest}
+
+    def given(kind: str, name: str) -> dict[str, Any]:
+        return {
+            "roleRef": {"apiGroup": rbac, "kind": kind, "name": name},
+            "subjects": [{"kind": "ServiceAccount", **head}],
+        }
+
+    needed = [
+        {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": head},
+        thing("Role", head, rules=rules),
+        thing("RoleBinding", head, **given("Role", name)),
+    ]
+    optional = [
+        thing("ClusterRole", disks, rules=look),
+        thing("ClusterRoleBinding", disks, **given("ClusterRole", disks["name"])),
+    ]
+    return (
+        note
+        + yaml.safe_dump_all(needed, sort_keys=False, default_flow_style=None)
+        + "---\n"
+        + "# You can leave out the rest. Then the app cannot say, after it has removed a copy,\n"
+        + "# whether the cluster keeps the disk with the files.\n"
+        + yaml.safe_dump_all(optional, sort_keys=False, default_flow_style=None)
     )
 
 

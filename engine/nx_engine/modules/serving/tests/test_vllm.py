@@ -237,15 +237,18 @@ def test_where_vllm_is_used() -> None:
 # --- the guard before the routes of vLLM ---
 
 
-def call(method: str, path: str, key: str | None) -> int:
+def call(method: str, path: str, key: str | None, header: str = "Authorization") -> int:
     async def app(scope: Any, receive: Any, send: Any) -> None:
+        if key == "secret":  # vLLM looks for its key too, in the usual place.
+            assert dict(scope["headers"])[b"authorization"] == b"Bearer secret"
         await send({"type": "http.response.start", "status": 299, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
     async def ask() -> int:
         transport = httpx.ASGITransport(serve_vllm.Closed(app))
         async with httpx.AsyncClient(transport=transport, base_url="http://here") as http:
-            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            text = f"Bearer {key}" if header == "Authorization" else str(key)
+            headers = {header: text} if key else {}
             answer = await http.request(method, path, headers=headers)
             if answer.status_code != 299:
                 assert json.loads(answer.content)["error"]["type"] == "permission_error"
@@ -274,7 +277,9 @@ def test_only_the_controller_reaches_a_few_routes(
     monkeypatch: pytest.MonkeyPatch, method: str, path: str, without: int, wrong: int, right: int
 ) -> None:
     monkeypatch.setenv(serve_vllm.KEY, "secret")
-    assert [call(method, path, key) for key in (None, "other", "secret")] == [without, wrong, right]
+    for header in ("Authorization", "X-Nx-Key"):  # The second one is for a cluster.
+        found = [call(method, path, key, header) for key in (None, "other", "secret")]
+        assert found == [without, wrong, right]
 
 
 def test_nobody_outside_can_load_an_adapter(world: World) -> None:

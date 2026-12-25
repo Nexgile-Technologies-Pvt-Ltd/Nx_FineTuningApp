@@ -315,9 +315,14 @@ class Kubernetes:
             found.append("The model server in the cluster starts in another way now.")
         pod = self._server_pod(copy)
         if pod is None or not _is_ready(pod):
+            try:
+                why = _why_it_waits(pod)
+            except NotTrustedError as error:  # The check of the pod itself has found it.
+                return [*found, error.detail]
+            if found:
+                return [*found, "No model server runs there now, so nobody has read its files."]
             raise PlaceError(
-                "No model server runs in the cluster now, so its files cannot be read. "
-                f"{_why_it_waits(pod)}",
+                f"No model server runs in the cluster now, so its files cannot be read. {why}",
                 next_step="Look at the pods of the deployment in the cluster, then try again.",
             )
         files = self._digests(copy, pod["metadata"]["name"], is_cancelled)
