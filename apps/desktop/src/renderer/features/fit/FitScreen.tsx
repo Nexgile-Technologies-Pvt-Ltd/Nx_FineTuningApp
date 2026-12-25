@@ -1,6 +1,7 @@
 /** Is tuning worth it for this model line? The answer first, then what it rests on. */
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import {
+  Button,
   formatDateTime,
   Load,
   Notice,
@@ -11,7 +12,7 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
@@ -20,6 +21,7 @@ import { EstimateTab } from './estimate/EstimateTab';
 import { OptionsTab } from './options/OptionsTab';
 import { Overrides, OverruleButton } from './Overrides';
 import { FactsTab } from './probe/FactsTab';
+import { reportOf } from './review/ReviewCard';
 import { AnswerTab } from './verdict/AnswerTab';
 import { NextStep } from './verdict/NextStep';
 import { SaveVerdict } from './verdict/SaveVerdict';
@@ -32,9 +34,19 @@ import './fit.css';
 
 export function FitScreen(props: ScreenProps) {
   const { projectId } = props;
+  const navigate = useNavigate();
   return (
     <div className="nx-stack">
-      <PageHeader title="Fit check">
+      <PageHeader
+        title="Fit check"
+        actions={
+          projectId && (
+            <Button onClick={() => void navigate(reportOf(projectId))}>
+              How often it was right
+            </Button>
+          )
+        }
+      >
         Whether tuning a model is worth it for one task, before anybody pays for a run.
       </PageHeader>
       <WithLine screen={props}>
@@ -121,7 +133,12 @@ function FitOfLine({ line, projectId }: { line: Line; projectId: string }) {
               ) : part === 'facts' ? (
                 <FactsTab line={line} projectId={projectId} onOpenPart={lead} onChanged={changed} />
               ) : part === 'watch' ? (
-                <WatchTab line={line} projectId={projectId} onChanged={changed} />
+                <WatchTab
+                  line={line}
+                  projectId={projectId}
+                  verdictId={verdicts[0]?.id}
+                  onChanged={changed}
+                />
               ) : (
                 <AnswerTab
                   line={line}

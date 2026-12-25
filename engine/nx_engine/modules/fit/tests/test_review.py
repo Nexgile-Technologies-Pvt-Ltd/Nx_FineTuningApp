@@ -497,6 +497,7 @@ def test_one_answer_that_cannot_be_checked_does_not_stop_the_others(
     found = line.after(90)["reviews"]
     assert [one["outcome"] is None for one in found] == [False, True]
     assert "could not be checked" in caplog.text
+    assert found[1]["reason"].startswith("Its check date has come.")
     monkeypatch.undo()
     assert all(one["outcome"] for one in line.after(0)["reviews"])
 

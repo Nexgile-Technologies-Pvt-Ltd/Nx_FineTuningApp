@@ -201,4 +201,21 @@ test('a price cut gives a new answer by itself, and the frozen baseline stays', 
   await page.getByRole('button', { name: 'I have read this' }).press('Enter');
   await expect(bar).toHaveCount(0);
   await expect(page.getByRole('grid', { name: 'Checks so far' })).not.toContainText('not yet');
+
+  // the older answer ended there, so the app has checked it. Nobody had measured anything.
+  await page.getByRole('button', { name: 'All answers of the project' }).press('Enter');
+  await expect(
+    page.getByRole('heading', { name: 'How often the fit check was right' }),
+  ).toBeVisible();
+  const counted = page.getByRole('grid', { name: /^Rules, version \d+ \(in use now\)$/ });
+  await expect(counted).toContainText('No percentage: 0 of the 10 cases that it needs');
+  const every = page.getByRole('grid', { name: 'Every answer' });
+  await expect(every).toContainText('Cannot be judged');
+  await expect(every).toContainText('Not checked yet');
+  await expectAccessible(page);
+  await every.getByText('Cannot be judged').click();
+  const both = page.getByRole('grid', { name: 'Expected and measured' });
+  await expect(both).toContainText('2B tokens a month');
+  await expect(both).toContainText('Not measured');
+  await expectAccessible(page);
 });

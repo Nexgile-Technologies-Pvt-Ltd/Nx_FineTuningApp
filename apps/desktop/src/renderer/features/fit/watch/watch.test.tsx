@@ -189,7 +189,7 @@ afterEach(cleanup);
 const tab = (line = LINE) =>
   render(
     <MemoryRouter>
-      <WatchTab line={line} projectId={PROJECT} onChanged={() => {}} />
+      <WatchTab line={line} projectId={PROJECT} verdictId={undefined} onChanged={() => {}} />
     </MemoryRouter>,
   );
 

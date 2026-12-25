@@ -1,5 +1,6 @@
 import { defineFeature } from '../../app/feature';
 import { FitScreen } from './FitScreen';
+import { ReviewsScreen } from './review/ReviewsScreen';
 import { TopBar } from './TopBar';
 import { ImportUsageScreen } from './usage/ImportUsageScreen';
 import { UsageScreen } from './usage/UsageScreen';
@@ -13,6 +14,7 @@ export default defineFeature({
   ],
   routes: [
     { path: '/fit', title: 'Fit check', screen: FitScreen },
+    { path: '/fit/reviews', title: 'How often the fit check was right', screen: ReviewsScreen },
     { path: '/fit/usage', title: 'Token use', screen: UsageScreen },
     { path: '/fit/usage/import', title: 'Import token use', screen: ImportUsageScreen },
   ],

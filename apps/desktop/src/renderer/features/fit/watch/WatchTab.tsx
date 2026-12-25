@@ -20,6 +20,7 @@ import {
 import { useState } from 'react';
 import { engine } from '../../../app/engine';
 import { useLiveReload } from '../../../app/live';
+import { ReviewCard } from '../review/ReviewCard';
 import { VERDICTS } from '../verdict/words';
 import type { Line } from '../WithLine';
 import { AdviceCard, AdviceView } from './AdviceView';
@@ -28,8 +29,14 @@ import { LimitButton } from './LimitButton';
 import { useWork } from './useWork';
 import { type Check, moved, TOPICS, type Watch, type Watched } from './words';
 
-export function WatchTab(props: { line: Line; projectId: string; onChanged: () => void }) {
-  const { line, projectId, onChanged } = props;
+export function WatchTab(props: {
+  line: Line;
+  projectId: string;
+  /** The newest answer. */
+  verdictId: string | undefined;
+  onChanged: () => void;
+}) {
+  const { line, projectId, verdictId, onChanged } = props;
   const params = { query: { line_id: line.id } };
   const found = useRequest(
     async (signal) => {
@@ -62,6 +69,7 @@ export function WatchTab(props: { line: Line; projectId: string; onChanged: () =
             />
             <Baselines line={line} baselines={baselines} onFrozen={found.reload} />
             <History checks={checks} />
+            {verdictId && <ReviewCard verdictId={verdictId} projectId={projectId} />}
           </div>
         );
       }}

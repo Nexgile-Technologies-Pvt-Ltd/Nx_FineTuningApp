@@ -230,7 +230,7 @@ class ReviewService:
         if row is None:
             return self._compare(line, case, self._verdicts.get(case.first.id))
         return FitReviewDetails(
-            review=_review(line, case, row),
+            review=_review(line, case, row, self._now()),
             expected=FitReviewExpected.model_validate(row.expected),
             measured=FitReviewMeasured.model_validate(row.measured),
         )
@@ -248,7 +248,7 @@ class ReviewService:
                 )
             }
         reviews = [
-            _review(lines[line_id], case, rows.get(case.first.id))
+            _review(lines[line_id], case, rows.get(case.first.id), self._now())
             for line_id, cases in self._cases(project_id=project_id).items()
             if line_id in lines
             for case in cases
@@ -314,7 +314,7 @@ class ReviewService:
             )
             for one in self._overrides.of_line(line.id)
         )
-        review = _review(line, case, None)
+        review = _review(line, case, None, self._now())
         return FitReviewDetails(
             review=review.model_copy(
                 update={"group": group_of(overruled=overruled, stopped=stopped is not None)}
@@ -549,13 +549,14 @@ def _quality(saved: SavedVerdict) -> str:
     return "The answer says nothing about quality."
 
 
-def _review(line: ModelLine, case: Case, row: ReviewRow | None) -> FitReview:
+def _review(line: ModelLine, case: Case, row: ReviewRow | None, now: datetime) -> FitReview:
     replaced = case.replaced_by
-    waiting = (
-        "Its check date has not come."
-        if replaced is None
-        else "A newer answer has taken its place. The app checks it within the hour."
-    )
+    if replaced is not None:
+        waiting = "A newer answer has taken its place. The app checks it within the hour."
+    elif is_due(case.until, now):
+        waiting = "Its check date has come. The app checks it within the hour."
+    else:
+        waiting = "Its check date has not come."
     return FitReview(
         id=row.id if row else None,
         line_id=line.id,
