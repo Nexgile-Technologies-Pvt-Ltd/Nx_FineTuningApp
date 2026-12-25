@@ -124,6 +124,13 @@ def test_a_licence_that_is_not_allowed_stops_the_check(licence: str) -> None:
     assert licence in result.findings[0].text
 
 
+def test_a_licence_on_main_already_does_not_stop_the_next_person() -> None:
+    known = part(licence="GPL-3.0-only")
+    result = run(Web(), known, known=(known,))
+    assert result.passes(release=False)
+    assert not result.passes(release=True)
+
+
 @pytest.mark.parametrize("licence", ["MIT", "Apache-2.0 OR BSD-3-Clause", "(MIT OR CC0-1.0)"])
 def test_an_allowed_licence_passes(licence: str) -> None:
     result = run(Web(), part(licence=licence))

@@ -101,7 +101,7 @@ def check(
     else:
         for part in parts:
             named = part.licence or unknown.get(part, "")
-            licence, finding = _licence(part, named, rules, decisions)
+            licence, finding = _licence(part, named, rules, decisions, before)
             licences[part] = licence
             findings += [finding] if finding else []
     try:
@@ -150,7 +150,7 @@ def _when(part: Part, before: Known) -> Stops:
 
 
 def _licence(
-    part: Part, named: str, rules: Allows, decisions: Decisions
+    part: Part, named: str, rules: Allows, decisions: Decisions, before: Known
 ) -> tuple[str, Finding | None]:
     """The licence that we use it under, and what is wrong with it."""
     for decision in decisions.licences:
@@ -158,7 +158,7 @@ def _licence(
             if rules.allowed(decision.licence):
                 return decision.licence, None
             text = f"decisions.toml chose “{decision.licence}”, which AGENTS.md does not allow."
-            return decision.licence, Finding(Stops.PUSH, str(part), text)
+            return decision.licence, Finding(_when(part, before), str(part), text)
     if by_hand := rules.READ_BY_HAND.get(part.name):
         return by_hand, None
     for question in decisions.questions:
@@ -175,20 +175,20 @@ def _licence(
             "It names no licence. Read the files of the package, then add a [[licence]] to "
             "decisions.toml."
         )
-        return "", Finding(Stops.PUSH, str(part), text)
+        return "", Finding(_when(part, before), str(part), text)
     if not rules.allowed(named):
         text = (
             f"“{named}” is not a licence that AGENTS.md allows. Use another package, or ask with "
             "the label `needs-aryan` and add a [[question]] to decisions.toml. If only the words "
             "are unusual, add a [[licence]]."
         )
-        return named, Finding(Stops.PUSH, str(part), text)
+        return named, Finding(_when(part, before), str(part), text)
     if others := [it for it in _choices(named) if not rules.allowed(it)]:
         text = (
             f"It offers a choice, “{named}”, and {' and '.join(others)} is not allowed. Add a "
             "[[licence]] to decisions.toml that says which one we take."
         )
-        return named, Finding(Stops.PUSH, str(part), text)
+        return named, Finding(_when(part, before), str(part), text)
     return named, None
 
 

@@ -37,6 +37,15 @@ why = "Only the name is written differently. The file LICENSE in the package 5.2
 by = "dev200"
 on = 2026-12-25
 
+[[licence]]
+part = "pypi:torchvision"
+says = "BSD"
+licence = "BSD-3-Clause"
+source = "https://github.com/pytorch/vision/blob/main/LICENSE"
+why = "Only the name is short. The file LICENSE in the package 0.29.2 is the BSD 3-Clause License."
+by = "dev200"
+on = 2026-12-25
+
 [[question]]
 part = "pypi:nvidia-*"
 says = "LicenseRef-NVIDIA-Proprietary"
@@ -82,5 +91,69 @@ part = "pypi:regex"
 says = "Apache-2.0 AND CNRI-Python"
 issue = 189
 why = "Contains parts of Python 1.6 under CNRI-Python, a permissive licence that AGENTS.md does not name. `transformers` needs it."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:nvidia-*"
+says = "Other/Proprietary License"
+issue = 134
+why = "The same agreement of NVIDIA, in the words of the older packages that vLLM needs."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:cuda-toolkit"
+says = "LicenseRef-NVIDIA-Proprietary"
+issue = 134
+why = "As above."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:torch"
+says = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT"
+issue = 189
+why = "As for the newer PyTorch: the Boost licence and the LLVM exception. vLLM needs this version."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:llvmlite"
+says = "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception"
+issue = 189
+why = "Apache-2.0 with the LLVM exception, which only gives more freedom. AGENTS.md does not name it. vLLM needs it."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:nvtx"
+says = "Apache-2.0 WITH LLVM-exception"
+issue = 189
+why = "Apache-2.0 with the LLVM exception, which only gives more freedom. AGENTS.md does not name it. vLLM needs it."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:pillow"
+says = "MIT-CMU"
+issue = 189
+why = "The old licence of the Python Imaging Library, as free as MIT. AGENTS.md does not name it. vLLM and torchvision need it."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:supervisor"
+says = "BSD-derived (http://www.repoze.org/LICENSE.txt)"
+issue = 189
+why = "The BSD 3-Clause License with one more condition: who changes a file has to say so in it. AGENTS.md does not name it. vLLM needs it."
+by = "dev200"
+on = 2026-12-25
+
+[[question]]
+part = "pypi:instanttensor"
+says = "Apache License"
+issue = 189
+why = "Apache-2.0, but its library for Linux has libaio built in, which is under LGPL-2.1. AGENTS.md does not allow that. vLLM needs it."
 by = "dev200"
 on = 2026-12-25
