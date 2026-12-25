@@ -39,8 +39,16 @@ from nx_engine.modules.evaluation.graders import (
     make_grader,
 )
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
+from nx_engine.modules.evaluation.notes import CaseNote, NoteKind, Notes
 from nx_engine.modules.evaluation.plan import LineSettings, Planner
-from nx_engine.modules.evaluation.reports import CaseView, Reports, RunCaseDetail, RunCasePage
+from nx_engine.modules.evaluation.reports import (
+    CaseOrder,
+    CaseView,
+    Reports,
+    RunCaseDetail,
+    RunCasePage,
+    names_of,
+)
 from nx_engine.modules.evaluation.runner import WAIT_SECONDS, Runner
 from nx_engine.modules.evaluation.runs import RunNotFinishedError, Runs
 from nx_engine.modules.evaluation.sealing import Sealer
@@ -88,7 +96,8 @@ class EvaluationService:
             session, sealer, audit, read=read, projects=projects, datasets=datasets, clock=clock
         )
         self.answers = Answers(session, read, sealer)
-        self.reports = Reports(read, self.test_sets, self.answers)
+        self.notes = Notes(session, audit, read=read, clock=clock)
+        self.reports = Reports(read, self.test_sets, self.answers, self.notes)
         self.worker = Worker(lambda run_id: self.runs.work(run_id))
         self.runs = Runs(
             session=session,
@@ -264,9 +273,18 @@ class EvaluationService:
     # --- Runs ---
 
     def show_run_cases(
-        self, run_id: str, *, view: CaseView, slice: str | None, page: PageRequest
+        self,
+        run_id: str,
+        *,
+        view: CaseView,
+        slice: str | None,
+        grader: str | None,
+        order: CaseOrder,
+        page: PageRequest,
     ) -> RunCasePage:
-        found = self.reports.cases(run_id, view=view, slice=slice, page=page)
+        found = self.reports.cases(
+            run_id, view=view, slice=slice, grader=grader, order=order, page=page
+        )
         self._read("evaluation_run", run_id, len(found.items))
         return found
 
@@ -274,6 +292,14 @@ class EvaluationService:
         found = self.reports.case(run_id, case_id)
         self._read("test_case", case_id, 1)
         return found
+
+    def grader_names(self, run: EvaluationRun) -> dict[str, str]:
+        info = self.test_sets.info(run.test_set_id, run.test_set_version)
+        return names_of(info.graders)
+
+    def add_note(self, run_id: str, case_id: str, kind: NoteKind, text: str) -> CaseNote:
+        """Raises CaseHiddenError for a blind case, because its question would show through."""
+        return self.notes.add(run_id, self.reports.case(run_id, case_id).case, kind, text)
 
     def choices(self, line_id: str) -> tuple[Sequence[Version], Sequence[ModelEntry]]:
         """What can be tested for a line: its versions, the newest first, and the models that

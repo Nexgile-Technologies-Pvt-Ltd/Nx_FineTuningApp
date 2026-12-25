@@ -20,6 +20,7 @@ import type { Run } from './run-words';
 
 type Entry = Schemas['RunCaseEntry'];
 type View = Schemas['CaseView'];
+type Order = Schemas['CaseOrder'];
 
 const RESULT: Record<Schemas['GradeStatus'], { tone: Tone; words: string }> = {
   passed: { tone: 'good', words: 'Passed' },
@@ -48,16 +49,33 @@ const VIEWS: ReadonlyArray<{ value: View; label: string; needs?: 'frontier' | 'l
 
 const ALL = '*';
 
+const ORDERS: ReadonlyArray<{ value: Order; label: string }> = [
+  { value: 'test_set', label: 'Order of the test set' },
+  { value: 'result', label: 'Failed first' },
+  { value: 'importance', label: 'Critical and important first' },
+  { value: 'slice', label: 'By category' },
+];
+
 /** What the list shows, taken from the address. The page of a case keeps it for its way back. */
-export function caseFilter(query: URLSearchParams): { view: View; slice: string | null } {
-  const view = VIEWS.find((entry) => entry.value === query.get('view'))?.value ?? 'all';
-  return { view, slice: query.get('slice') };
+function caseFilter(query: URLSearchParams) {
+  return {
+    view: VIEWS.find((entry) => entry.value === query.get('view'))?.value ?? 'all',
+    order: ORDERS.find((entry) => entry.value === query.get('order'))?.value ?? 'test_set',
+    slice: query.get('slice'),
+    grader: query.get('grader'),
+  };
 }
 
-export function RunCases({ run }: { run: Run }) {
+export function RunCases({
+  run,
+  graders,
+}: {
+  run: Run;
+  graders: Readonly<Record<string, string>>;
+}) {
   const navigate = useNavigate();
   const [query, setQuery] = useSearchParams();
-  const { view, slice } = caseFilter(query);
+  const { view, order, slice, grader } = caseFilter(query);
   const [counts, setCounts] = useState({ total: 0, hidden: 0 });
   const rows = useCursorRows<Entry>(
     async ({ cursor, limit, signal }) => {
@@ -65,7 +83,14 @@ export function RunCases({ run }: { run: Run }) {
         engine.GET('/api/v1/evaluation/runs/{run_id}/cases', {
           params: {
             path: { run_id: run.id },
-            query: { view, limit, ...(slice ? { slice } : {}), ...(cursor ? { cursor } : {}) },
+            query: {
+              view,
+              order,
+              limit,
+              ...(slice ? { slice } : {}),
+              ...(grader ? { grader } : {}),
+              ...(cursor ? { cursor } : {}),
+            },
           },
           signal,
         }),
@@ -73,7 +98,7 @@ export function RunCases({ run }: { run: Run }) {
       setCounts({ total: page.total, hidden: page.hidden_blind_cases });
       return { items: page.items, nextCursor: page.next_cursor, total: page.total };
     },
-    [run.id, view, slice],
+    [run.id, view, order, slice, grader],
   );
   const has = {
     frontier: run.against_frontier?.available ?? false,
@@ -160,6 +185,28 @@ export function RunCases({ run }: { run: Run }) {
             { value: ALL, label: 'All categories' },
             ...run.slices.map((entry) => ({ value: entry.name, label: entry.name })),
           ]}
+        />
+        {Object.keys(graders).length > 1 && (
+          <SelectField
+            label="Grader"
+            hideLabel
+            value={grader ?? ALL}
+            onChange={(value) => filter({ grader: value === ALL ? null : value })}
+            options={[
+              { value: ALL, label: 'All graders' },
+              ...Object.entries(graders).map(([id, name]) => ({
+                value: id,
+                label: `Not passed by ${name}`,
+              })),
+            ]}
+          />
+        )}
+        <SelectField
+          label="Order"
+          hideLabel
+          value={order}
+          onChange={(value) => filter({ order: value === 'test_set' ? null : value })}
+          options={ORDERS}
         />
         <span role="status">
           {formatNumber(counts.total)} {counts.total === 1 ? 'case fits' : 'cases fit'}

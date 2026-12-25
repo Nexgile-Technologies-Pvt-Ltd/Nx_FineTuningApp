@@ -12,7 +12,7 @@ from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from nx_engine.contracts.catalogue import ModelKind
 from nx_engine.contracts.evaluation import (
@@ -42,8 +42,9 @@ from nx_engine.modules.evaluation.cases import (
 from nx_engine.modules.evaluation.graders import KINDS, CombinedGrade, GraderInput
 from nx_engine.modules.evaluation.graders.base import GraderKind
 from nx_engine.modules.evaluation.importing import Imported
+from nx_engine.modules.evaluation.notes import CaseNote, NoteKind
 from nx_engine.modules.evaluation.plan import LineSettings
-from nx_engine.modules.evaluation.reports import CaseView, RunCaseDetail, RunCasePage
+from nx_engine.modules.evaluation.reports import CaseOrder, CaseView, RunCaseDetail, RunCasePage
 from nx_engine.modules.evaluation.service import EvaluationService
 from nx_engine.modules.evaluation.testsets import (
     BLIND_RUN_LIMIT,
@@ -277,6 +278,18 @@ class FrontierBody(ContractModel):
     prompt: str | None = Field(default=None, max_length=MAX_TEXT)
 
 
+class NoteBody(ContractModel):
+    kind: NoteKind
+    text: str = Field(min_length=1, max_length=4_000)
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("Write something first.")
+        return text
+
+
 class TryGradersBody(ContractModel):
     """Try graders on sample answers before a test set uses them."""
 
@@ -348,11 +361,17 @@ class RunInfo(ContractModel):
 
 class RunReport(RunInfo):
     mean_score: MeanScore | None
+    grader_names: dict[str, str]
+    """By the ID of the grader, for the filter in the list of cases."""
 
 
 class RunPage(ContractModel):
     items: list[RunInfo]
     next_cursor: str | None
+
+
+class NoteList(ContractModel):
+    items: list[CaseNote]
 
 
 class VersionChoice(ContractModel):
@@ -573,6 +592,7 @@ def get_run(run_id: Id) -> RunReport:
         test_set_name=info.test_set_name,
         line_name=info.line_name,
         mean_score=None if mean is None else MeanScore(value=mean[0], interval=mean[1]),
+        grader_names=service.grader_names(info.run),
     )
 
 
@@ -600,15 +620,50 @@ def list_run_cases(
     page: PageQuery,
     view: CaseView = CaseView.ALL,
     slice: Annotated[str | None, Query(max_length=200)] = None,
+    grader: Annotated[str | None, Query(max_length=100)] = None,
+    order: CaseOrder = CaseOrder.TEST_SET,
 ) -> RunCasePage:
-    """The cases of a finished run with the result of each side. Blind cases are only counted."""
-    return _service().show_run_cases(run_id, view=view, slice=slice, page=page)
+    """The cases of a finished run with the result of each side. Blind cases are only counted.
+
+    `grader` is the ID of a grader, for the cases that it did not pass.
+    """
+    return _service().show_run_cases(
+        run_id, view=view, slice=slice, grader=grader, order=order, page=page
+    )
 
 
 @router.get("/runs/{run_id}/cases/{case_id}")
 def get_run_case(run_id: Id, case_id: Id) -> RunCaseDetail:
     """One case: the question, its source passage, and what every side answered."""
     return _service().show_run_case(run_id, case_id)
+
+
+@router.post(
+    "/runs/{run_id}/cases/{case_id}/notes",
+    status_code=201,
+    openapi_extra={"x-audit": ["evaluation.note_added"]},
+)
+def add_note(run_id: Id, case_id: Id, body: NoteBody) -> CaseNote:
+    """Write a note, say that the case is wrong, or keep an idea for a new training example."""
+    return _service().add_note(run_id, case_id, body.kind, body.text)
+
+
+@router.get("/test-sets/{test_set_id}/notes")
+def list_notes(test_set_id: Id, kind: NoteKind | None = None) -> NoteList:
+    """All notes about the cases of a test set, the newest first."""
+    service = _service()
+    service.get_test_set(test_set_id)
+    return NoteList(items=list(service.notes.of_test_set(test_set_id, kind)))
+
+
+@router.delete(
+    "/notes/{note_id}",
+    status_code=204,
+    openapi_extra={"x-audit": ["evaluation.note_removed"]},
+)
+def remove_note(note_id: Id) -> None:
+    """Remove a note."""
+    _service().notes.remove(note_id)
 
 
 def _run_info(service: EvaluationService, run: EvaluationRun) -> RunInfo:

@@ -21,11 +21,12 @@ import { BlindTab } from './BlindTab';
 import { CasesTab } from './CasesTab';
 import { blindWords, saveText, type VersionInfo } from './data';
 import { NewRunDialog } from './NewRunDialog';
+import { NotesTab } from './NotesTab';
 import { RunList } from './RunList';
 import { TestSetGraders } from './TestSetGraders';
 import { VersionsTab } from './VersionsTab';
 
-type TabId = 'cases' | 'runs' | 'graders' | 'versions' | 'blind';
+type TabId = 'cases' | 'runs' | 'notes' | 'graders' | 'versions' | 'blind';
 
 export function TestSetScreen({ params, query }: ScreenProps) {
   const id = params['id'] ?? '';
@@ -119,6 +120,7 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
         tabs={[
           { id: 'cases', label: 'Cases', note: String(set.open_cases) },
           { id: 'runs', label: 'Runs' },
+          { id: 'notes', label: 'Notes' },
           { id: 'graders', label: 'Graders', note: String(info.graders.length) },
           { id: 'versions', label: 'Versions' },
           { id: 'blind', label: 'Blind part', note: String(set.blind_cases) },
@@ -126,6 +128,7 @@ function TestSetView({ info, onChanged }: { info: VersionInfo; onChanged: () => 
       >
         {tab === 'cases' && <CasesTab info={info} onChanged={onChanged} />}
         {tab === 'runs' && <RunList lineId={set.line_id} testSetId={set.id} />}
+        {tab === 'notes' && <NotesTab testSetId={set.id} />}
         {tab === 'graders' && <TestSetGraders info={info} onChanged={onChanged} />}
         {tab === 'versions' && <VersionsTab info={info} onChanged={onChanged} />}
         {tab === 'blind' && <BlindTab info={info} onChanged={onChanged} />}

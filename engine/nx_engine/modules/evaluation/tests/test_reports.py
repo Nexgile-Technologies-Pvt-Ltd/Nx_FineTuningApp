@@ -2,21 +2,31 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 
 import pytest
+from sqlalchemy import select, text
 
 from nx_engine.contracts.evaluation import EvaluationRun, RunNotFoundError
 from nx_engine.contracts.llm import ResultStatus
+from nx_engine.core.errors import InvalidError
 from nx_engine.core.types import PageRequest
-from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule
+from nx_engine.modules.evaluation.cases import GraderConfig, GraderRule, Importance
 from nx_engine.modules.evaluation.graders import GradeStatus
+from nx_engine.modules.evaluation.models import CaseRow
+from nx_engine.modules.evaluation.notes import IdeaIsTestCaseError, NoteKind, NoteNotFoundError
 from nx_engine.modules.evaluation.plan import SideName
-from nx_engine.modules.evaluation.reports import CaseView, RunCaseNotFoundError, RunCasePage
+from nx_engine.modules.evaluation.reports import (
+    CaseOrder,
+    CaseView,
+    RunCaseNotFoundError,
+    RunCasePage,
+)
 from nx_engine.modules.evaluation.runs import RunNotFinishedError
 from nx_engine.modules.evaluation.tests.helpers import MARKER, blind_case, open_case
 from nx_engine.modules.evaluation.tests.world import CANDIDATE, FRONTIER, JUDGE, LIVE, World
-from nx_engine.modules.evaluation.testsets import CaseHiddenError
+from nx_engine.modules.evaluation.testsets import CaseChange, CaseHiddenError
 
 
 @pytest.fixture
@@ -34,9 +44,13 @@ def cases(
     slice: str | None = None,
     limit: int = 50,
     cursor: str | None = None,
+    grader: str | None = None,
+    order: CaseOrder = CaseOrder.TEST_SET,
 ) -> RunCasePage:
     page = PageRequest(limit=limit, cursor=cursor)
-    return world.service.reports.cases(run.id, view=view, slice=slice, page=page)
+    return world.service.reports.cases(
+        run.id, view=view, slice=slice, grader=grader, order=order, page=page
+    )
 
 
 def numbers(page: RunCasePage) -> list[int]:
@@ -82,6 +96,154 @@ def test_pages(world: World) -> None:
     second = cases(world, run, limit=3, cursor=first.next_cursor)
     third = cases(world, run, limit=3, cursor=second.next_cursor)
     assert (numbers(second), numbers(third), third.next_cursor) == ([3, 4, 5], [6], None)
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        (CaseOrder.TEST_SET, [0, 1, 2, 3, 4, 5]),
+        (CaseOrder.RESULT, [1, 4, 0, 2, 3, 5]),
+        (CaseOrder.IMPORTANCE, [5, 3, 0, 1, 4, 2]),
+        (CaseOrder.SLICE, [0, 2, 4, 1, 3, 5]),
+    ],
+)
+def test_every_order_works_across_pages(
+    world: World, order: CaseOrder, expected: list[int]
+) -> None:
+    world.llm.wrong = {CANDIDATE: {1, 4}}
+    important = {2: Importance.LOW, 3: Importance.HIGH}
+    run = world.run(
+        world.test_set(
+            [
+                open_case(n, importance=important.get(n, Importance.NORMAL), critical=n == 5)
+                for n in range(6)
+            ]
+        )
+    )
+    found: list[int] = []
+    cursor = None
+    while True:
+        page = cases(world, run, order=order, limit=2, cursor=cursor)
+        found += numbers(page)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert found == expected
+
+
+def test_a_broken_place_in_the_list_is_refused(world: World) -> None:
+    run = world.run(world.test_set(1))
+    with pytest.raises(InvalidError):
+        cases(world, run, cursor="bm90IGpzb24=")
+
+
+def test_the_cases_that_one_grader_did_not_pass(world: World) -> None:
+    world.llm.wrong = {CANDIDATE: {1}}
+    graders = [
+        GraderConfig(id="exact", kind="exact"),
+        GraderConfig(id="numeric", kind="numeric", settings={"tolerance": 0.0}),
+    ]
+    run = world.run(world.test_set(3, graders=graders, grader_rule=GraderRule.ANY))
+    assert numbers(cases(world, run, grader="exact")) == [1]
+    assert numbers(cases(world, run, grader="nobody")) == []
+
+
+# --- Notes ----------------------------------------------------------------
+
+
+def test_notes_stay_with_the_case_when_it_is_corrected(world: World) -> None:
+    test_set = world.test_set(2)
+    run = world.run(test_set)
+    case = world.service.reports.case(run.id, cases(world, run).items[0].case_id).case
+    first = world.service.add_note(run.id, case.id, NoteKind.WRONG_CASE, " The limit changed. ")
+    assert (first.text, first.run_id) == ("The limit changed.", run.id)
+    changed = world.service.test_sets.change(
+        test_set.id,
+        base_version=1,
+        reason="Corrected",
+        update=[CaseChange(key=case.key, case=open_case(9), was_wrong=True)],
+    )
+    again = world.run(changed)
+    corrected = next(entry for entry in cases(world, again).items if "9" in entry.question)
+    assert corrected.case_id != case.id
+    assert world.service.reports.case(again.id, corrected.case_id).notes == [first]
+    assert [n.id for n in world.service.notes.of_test_set(test_set.id, NoteKind.WRONG_CASE)] == [
+        first.id
+    ]
+    assert not world.service.notes.of_test_set(test_set.id, NoteKind.TRAINING_IDEA)
+    world.service.notes.remove(first.id)
+    assert not world.service.notes.of_test_set(test_set.id)
+    with pytest.raises(NoteNotFoundError):
+        world.service.notes.remove(first.id)
+    actions = [action for action in world.audit.actions() if "note" in action]
+    assert actions == ["evaluation.note_added", "evaluation.note_removed"]
+
+
+def test_a_test_case_never_becomes_an_idea_for_training(world: World) -> None:
+    run = world.run(world.test_set(1))
+    entry = cases(world, run).items[0]
+    question = world.service.reports.case(run.id, entry.case_id).case.text.question
+    for idea in (question, f"Please train this: {question.upper()}"):
+        with pytest.raises(IdeaIsTestCaseError):
+            world.service.add_note(run.id, entry.case_id, NoteKind.TRAINING_IDEA, idea)
+    idea = "A policy with two holders, where only one of them reports the damage"
+    made = world.service.add_note(run.id, entry.case_id, NoteKind.TRAINING_IDEA, idea)
+    assert made.kind is NoteKind.TRAINING_IDEA
+
+
+def test_a_blind_case_takes_no_note(world: World) -> None:
+    test_set = world.test_set([open_case(1), blind_case(2)])
+    run = world.run(test_set, include_blind=True)
+    with world.session() as db:
+        hidden = db.scalars(select(CaseRow.id).where(CaseRow.blind.is_(True))).one()
+    with pytest.raises(CaseHiddenError):
+        world.service.add_note(run.id, hidden, NoteKind.NOTE, "What was it?")
+
+
+# --- Many cases -----------------------------------------------------------
+
+
+def test_filters_and_orders_are_quick_with_100000_cases(world: World) -> None:
+    test_set = world.test_set(1)
+    run = world.run(test_set)
+    with world.session() as db:
+        db.execute(text(MANY_CASES), {"set": test_set.id})
+        db.execute(text(MANY_RESULTS), {"run": run.id})
+    slowest = 0.0
+    for order in CaseOrder:
+        cursor = None
+        for view in (CaseView.WORSE_THAN_FRONTIER, CaseView.ALL):
+            start = time.perf_counter()
+            page = cases(world, run, view, order=order, limit=200, cursor=cursor)
+            slowest = max(slowest, time.perf_counter() - start)
+            assert len(page.items) == 200
+            cursor = page.next_cursor
+    assert cases(world, run).total == 100_001
+    # At most 0.6 seconds on the machine that this was written on. The limit is for slow ones.
+    assert slowest < 3
+
+
+MANY_CASES = """
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+    INSERT INTO evaluation_cases
+        (id, key, test_set_id, first_version, position, text, fingerprint, slice, importance,
+         critical, blind, origin)
+    SELECT 'case-' || i, 'key-' || i, :set, 1, i, '{"question": "Sample question ' || i || '?"}',
+        'print-' || i, 'Sample ' || (i % 40), 'normal', i % 50 = 0, 0, 'import'
+    FROM n
+"""
+MANY_RESULTS = """
+    INSERT INTO evaluation_run_cases
+        (run_id, side, case_id, position, status, slice, critical, blind, answers,
+         passed_answers, disagree, reused)
+    SELECT :run, side.name, id, position,
+        CASE WHEN position % (CASE side.name WHEN 'subject' THEN 7 ELSE 5 END) = 0
+            THEN 'failed' ELSE 'passed' END,
+        slice, critical, 0, '[]', 1, 0, 0
+    FROM evaluation_cases,
+        (SELECT 'subject' AS name UNION SELECT 'frontier' UNION SELECT 'live') AS side
+    WHERE id LIKE 'case-%'
+"""
 
 
 def test_blind_cases_are_only_counted(world: World) -> None:

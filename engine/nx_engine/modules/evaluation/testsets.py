@@ -1008,8 +1008,12 @@ def read_cursor(cursor: str) -> int:
     try:
         return int(base64.urlsafe_b64decode(cursor.encode()))
     except ValueError:
-        raise InvalidError(
-            "The position in this list is not valid.",
-            next_step="Load the list again from the start.",
-            code="core.bad_cursor",
-        ) from None
+        raise bad_cursor() from None
+
+
+def bad_cursor() -> InvalidError:
+    return InvalidError(
+        "The position in this list is not valid.",
+        next_step="Load the list again from the start.",
+        code="core.bad_cursor",
+    )

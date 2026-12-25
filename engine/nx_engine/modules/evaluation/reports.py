@@ -6,12 +6,24 @@ answers say only how many there are, whatever the filter is.
 
 from __future__ import annotations
 
+import base64
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, select
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    exists,
+    func,
+    literal,
+    select,
+    tuple_,
+)
 from sqlalchemy.orm import Session, aliased
 
 from nx_engine.contracts.evaluation import EvaluationError, RunNotFoundError, RunState
@@ -20,20 +32,21 @@ from nx_engine.modules.evaluation.answers import Answers, AnswerStatus
 from nx_engine.modules.evaluation.cases import (
     Case,
     CaseText,
+    GraderConfig,
     Importance,
     Passage,
 )
 from nx_engine.modules.evaluation.graders import CombinedGrade, GradeStatus
 from nx_engine.modules.evaluation.graders.base import shorten
 from nx_engine.modules.evaluation.models import CaseRow, RunCaseRow, RunRow
+from nx_engine.modules.evaluation.notes import CaseNote, Notes
 from nx_engine.modules.evaluation.plan import PLAN, SideName
 from nx_engine.modules.evaluation.runner import grade_answer, grader_key
 from nx_engine.modules.evaluation.runs import RunNotFinishedError
 from nx_engine.modules.evaluation.testsets import (
     SessionFactory,
     TestSets,
-    page_cursor,
-    read_cursor,
+    bad_cursor,
 )
 
 
@@ -50,6 +63,16 @@ class CaseView(StrEnum):
     BETTER_THAN_LIVE = "better_than_live"
     WORSE_THAN_LIVE = "worse_than_live"
     GRADERS_DISAGREE = "graders_disagree"
+
+
+class CaseOrder(StrEnum):
+    TEST_SET = "test_set"
+    """The order of the cases in the test set."""
+    RESULT = "result"
+    """Failed first, then those without a result, then passed."""
+    IMPORTANCE = "importance"
+    """Critical first, then high, normal and low."""
+    SLICE = "slice"
 
 
 class RunCaseNotFoundError(EvaluationError):
@@ -113,11 +136,15 @@ class RunCaseDetail:
     sides: Sequence[SideAnswers]
     grader_names: Mapping[str, str]
     """By the ID of the grader, which `result.grades` uses."""
+    notes: Sequence[CaseNote]
 
 
 class Reports:
-    def __init__(self, read: SessionFactory, test_sets: TestSets, answers: Answers) -> None:
+    def __init__(
+        self, read: SessionFactory, test_sets: TestSets, answers: Answers, notes: Notes
+    ) -> None:
         self._read = read
+        self._notes = notes
         self._test_sets = test_sets
         self._answers = answers
 
@@ -127,8 +154,11 @@ class Reports:
         *,
         view: CaseView = CaseView.ALL,
         slice: str | None = None,
+        grader: str | None = None,
+        order: CaseOrder = CaseOrder.TEST_SET,
         page: PageRequest,
     ) -> RunCasePage:
+        """`grader` is the ID of a grader that did not pass the subject's answer."""
         subject, frontier, live = RunCaseRow, aliased(RunCaseRow), aliased(RunCaseRow)
         with self._read() as db:
             row = _finished(db, run_id)
@@ -142,11 +172,23 @@ class Reports:
             )
             if slice is not None:
                 query = query.where(subject.slice == slice)
+            if grader is not None:
+                failed_by = func.json_each(subject.not_passed_by).table_valued("value")
+                query = query.where(
+                    exists().select_from(failed_by).where(failed_by.c.value == grader)
+                )
             query = query.where(*_wanted(view, subject, frontier, live))
-            total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+            counted = query.with_only_columns(func.count(), maintain_column_froms=True)
+            total = db.scalar(counted) or 0
+            rank = _rank(order, subject)
             if page.cursor is not None:
-                query = query.where(subject.position > read_cursor(page.cursor))
-            found = db.execute(query.order_by(subject.position).limit(page.limit + 1)).all()
+                after, position = _read_place(page.cursor)
+                query = query.where(tuple_(rank, subject.position) > tuple_(after, position))
+            found = db.execute(
+                query.add_columns(rank.label("list_rank"))
+                .order_by(rank, subject.position)
+                .limit(page.limit + 1)
+            ).all()
             hidden = db.scalar(
                 select(func.count())
                 .select_from(subject)
@@ -176,9 +218,9 @@ class Reports:
                     },
                     disagree=ours.disagree,
                 )
-                for ours, case, theirs, now in found
+                for ours, case, theirs, now, _ in found
             ],
-            next_cursor=page_cursor(found[-1][0].position) if more else None,
+            next_cursor=_place(found[-1][4], found[-1][0].position) if more else None,
             total=total,
             hidden_blind_cases=hidden or 0,
         )
@@ -230,8 +272,13 @@ class Reports:
                 )
                 for side in sorted(sides, key=lambda s: order.index(SideName(s.side)))
             ],
-            grader_names={g.id: g.name or g.kind for g in info.graders},
+            grader_names=names_of(info.graders),
+            notes=self._notes.of_case(case),
         )
+
+
+def names_of(graders: Sequence[GraderConfig]) -> dict[str, str]:
+    return {grader.id: grader.name or grader.kind for grader in graders}
 
 
 def _finished(db: Session, run_id: str) -> RunRow:
@@ -277,3 +324,36 @@ def _wanted(
             return (ours != passed, live.status == passed)
         case CaseView.GRADERS_DISAGREE:
             return (subject.disagree.is_(True),)
+
+
+def _rank(order: CaseOrder, subject: type[RunCaseRow]) -> ColumnElement[Any]:
+    match order:
+        case CaseOrder.TEST_SET:
+            return literal(0)
+        case CaseOrder.SLICE:
+            return func.coalesce(subject.slice, "")
+        case CaseOrder.RESULT:
+            return case(
+                (subject.status == GradeStatus.FAILED.value, 0),
+                (subject.status == GradeStatus.PASSED.value, 2),
+                else_=1,
+            )
+        case CaseOrder.IMPORTANCE:
+            return case(
+                (subject.critical.is_(True), 0),
+                (CaseRow.importance == Importance.HIGH.value, 1),
+                (CaseRow.importance == Importance.NORMAL.value, 2),
+                else_=3,
+            )
+
+
+def _place(rank: int | str, position: int) -> str:
+    return base64.urlsafe_b64encode(json.dumps([rank, position]).encode()).decode()
+
+
+def _read_place(cursor: str) -> tuple[int | str, int]:
+    try:
+        rank, position = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        return (rank if isinstance(rank, str) else int(rank)), int(position)
+    except (ValueError, TypeError):
+        raise bad_cursor() from None

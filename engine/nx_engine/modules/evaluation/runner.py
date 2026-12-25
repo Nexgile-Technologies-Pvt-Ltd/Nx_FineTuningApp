@@ -748,6 +748,14 @@ class Runner:
             disagree=any(result.disagree for result in combined),
             reused=all(answer.run_id != job.run_id for answer in answers),
             score=sum(scores) / len(scores) if scores else None,
+            not_passed_by=sorted(
+                {
+                    grader_id
+                    for result in combined
+                    for grader_id, grade in result.grades.items()
+                    if grade.status is not GradeStatus.PASSED
+                }
+            ),
         )
 
 

@@ -15,6 +15,8 @@ const LINE = '01900000-0000-7000-8000-000000000011';
 const SET = '01900000-0000-7000-8000-000000000901';
 const RUN = '01900000-0000-7000-8000-000000000a01';
 const CASE = '01900000-0000-7000-8000-000000000911';
+const DOCUMENT = '01900000-0000-7000-8000-000000000101';
+const CASE_PATH = `${BASE}/runs/${RUN}/cases/${CASE}`;
 
 const interval = { low: 0.881, high: 0.992, confidence: 0.95, method: 'Clopper-Pearson' };
 const score = {
@@ -115,6 +117,7 @@ const report = (run: object) => ({
   test_set_name: 'Sample cases',
   line_name: 'Sample line',
   mean_score: null,
+  grader_names: { exact: 'Same text', judge: 'AI judge' },
 });
 
 type Answers = Record<string, (request: EngineRequest) => [status: number, body: unknown]>;
@@ -362,6 +365,14 @@ it('keeps the filters of the cases in the address', async () => {
   });
   await waitFor(() => expect(address()).toContain('view=not_passed&slice=Travel'));
   await waitFor(() => expect(paths(request).at(-1)).toContain('slice=Travel'));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Grader' }), {
+    target: { value: 'judge' },
+  });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Order' }), {
+    target: { value: 'result' },
+  });
+  await waitFor(() => expect(paths(request).at(-1)).toMatch(/order=result.*grader=judge/));
+  expect(address()).toContain('view=not_passed&slice=Travel&grader=judge&order=result');
 });
 
 it('lists the runs of a line, or asks for a line', async () => {
@@ -392,7 +403,16 @@ const detail = {
       question: 'What is the sample limit?',
       reference: '1,000 EUR',
       history: [],
-      passages: [],
+      passages: [
+        {
+          text: 'The sample limit is 1,000 EUR.',
+          document_name: 'Sample guide.pdf',
+          document_id: DOCUMENT,
+          document_version: '2',
+          page: 4,
+          heading: 'Limits',
+        },
+      ],
     },
     slice: 'Motor',
     critical: true,
@@ -433,6 +453,7 @@ const detail = {
     },
   ],
   grader_names: { exact: 'Same text' },
+  notes: [],
 };
 
 it('shows the answers side by side as plain text, and the way back to the same list', async () => {
@@ -451,4 +472,76 @@ it('shows the answers side by side as plain text, and the way back to the same l
   expect(screen.getByRole('link', { name: 'Cases of this run' }).getAttribute('href')).toBe(
     `/evaluation/runs/${RUN}?view=not_passed&tab=cases`,
   );
+});
+
+const showCase = () =>
+  show(RunCaseScreen, `/evaluation/runs/${RUN}/cases/${CASE}`, { id: RUN, caseId: CASE });
+
+it('marks the words that differ, and the marks can be turned off', async () => {
+  playEngine({ [`GET ${CASE_PATH}`]: () => [200, detail] });
+  showCase();
+  const theirs = await screen.findByRole('region', {
+    name: 'Frontier model: Sample frontier model',
+  });
+  expect([...theirs.querySelectorAll('mark')].map((mark) => mark.textContent)).toEqual(['1']);
+  fireEvent.click(screen.getByRole('checkbox', { name: /Mark the differences/ }));
+  expect(theirs.querySelectorAll('mark')).toHaveLength(0);
+});
+
+it('opens the source passage at its place in the document', async () => {
+  const request = playEngine({
+    [`GET ${CASE_PATH}`]: () => [200, detail],
+    [`GET /api/v1/sources/documents/${DOCUMENT}/pages/4`]: () => [
+      200,
+      { text: 'Before it.\nThe sample limit\nis 1,000 EUR. After it.', number: 4 },
+    ],
+  });
+  showCase();
+  fireEvent.click(await screen.findByRole('button', { name: 'Show it in the document' }));
+  const panel = screen.getByRole('dialog', { name: 'Sample guide.pdf' });
+  await waitFor(() =>
+    expect(panel.querySelector('mark')?.textContent).toBe('The sample limit\nis 1,000 EUR.'),
+  );
+  expect(paths(request).at(-1)).toContain('version=2');
+});
+
+it('shows the stored passage when the document is gone', async () => {
+  playEngine({ [`GET ${CASE_PATH}`]: () => [200, detail] });
+  showCase();
+  fireEvent.click(await screen.findByRole('button', { name: 'Show it in the document' }));
+  const panel = screen.getByRole('dialog', { name: 'Sample guide.pdf' });
+  expect(await within(panel).findByText(/The document cannot be opened now/)).toBeTruthy();
+  expect(within(panel).getByText('The sample limit is 1,000 EUR.')).toBeTruthy();
+});
+
+it('refuses a test case as training data, and keeps an idea instead', async () => {
+  const notes: object[] = [];
+  const request = playEngine({
+    [`GET ${CASE_PATH}`]: () => [200, { ...detail, notes }],
+    [`POST ${CASE_PATH}/notes`]: (sent) => {
+      const note = {
+        id: '01900000-0000-7000-8000-000000000c01',
+        test_set_id: SET,
+        case_id: CASE,
+        run_id: RUN,
+        created_at: '2026-12-02T09:00:00Z',
+        ...JSON.parse(sent.body ?? ''),
+      };
+      notes.push(note);
+      return [201, note];
+    },
+  });
+  showCase();
+  fireEvent.click(await screen.findByRole('button', { name: 'Add to training' }));
+  const dialog = screen.getByRole('dialog', { name: 'Add to training' });
+  expect(dialog.textContent).toContain('A test case is never used for training.');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Keep the idea' }));
+  expect(await within(dialog).findByText('Write something first.')).toBeTruthy();
+  fireEvent.change(within(dialog).getByRole('textbox'), {
+    target: { value: 'A policy with two holders' },
+  });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Keep the idea' }));
+  expect(await screen.findByText('A policy with two holders')).toBeTruthy();
+  expect(paths(request)).toContain(`POST ${CASE_PATH}/notes`);
+  expect(notes).toMatchObject([{ kind: 'training_idea' }]);
 });

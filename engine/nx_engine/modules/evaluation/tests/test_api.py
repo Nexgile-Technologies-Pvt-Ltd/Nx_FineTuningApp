@@ -376,3 +376,20 @@ def test_runs_that_cannot_start_say_why(client: TestClient) -> None:
     report = finished_run(client, made["id"])
     late = client.post(f"{BASE}/runs/{report['run']['id']}/pause")
     assert (late.status_code, late.json()["code"]) == (409, "evaluation.run_state")
+
+
+def test_notes_about_a_case(client: TestClient) -> None:
+    made = make(client)
+    run_path = f"{BASE}/runs/{finished_run(client, made['id'])['run']['id']}"
+    entry = client.get(f"{run_path}/cases", params={"order": "result"}).json()["items"][0]
+    notes = f"{run_path}/cases/{entry['case_id']}/notes"
+    blank = client.post(notes, json={"kind": "note", "text": "  "})
+    assert blank.status_code == 422
+    repeated = client.post(notes, json={"kind": "training_idea", "text": entry["question"]})
+    assert (repeated.status_code, repeated.json()["code"]) == (403, "evaluation.idea_not_allowed")
+    note = client.post(notes, json={"kind": "wrong_case", "text": "The limit is newer."}).json()
+    all_notes = f"{BASE}/test-sets/{made['id']}/notes"
+    assert client.get(all_notes, params={"kind": "wrong_case"}).json()["items"] == [note]
+    assert client.get(all_notes, params={"kind": "note"}).json()["items"] == []
+    assert client.delete(f"{BASE}/notes/{note['id']}").status_code == 204
+    assert client.delete(f"{BASE}/notes/{note['id']}").status_code == 404

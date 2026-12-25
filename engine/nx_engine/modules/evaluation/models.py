@@ -232,5 +232,25 @@ class RunCaseRow(Base):
     reused: Mapped[bool]
     """True when every answer was stored before this run."""
     score: Mapped[float | None]
+    not_passed_by: Mapped[list[str]] = mapped_column(JSON, server_default="[]")
+    """The IDs of the graders that did not pass at least one answer."""
 
     __table_args__ = (Index("ix_evaluation_run_cases_order", "run_id", "side", "position"),)
+
+
+class CaseNoteRow(Base):
+    """What a person wrote about a case while looking at a run. Never about a hidden case."""
+
+    __tablename__ = "evaluation_case_notes"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    test_set_id: Mapped[str] = mapped_column(
+        ForeignKey("evaluation_test_sets.id", ondelete="CASCADE"), index=True
+    )
+    case_id: Mapped[str] = mapped_column(ForeignKey("evaluation_cases.id", ondelete="CASCADE"))
+    case_key: Mapped[str] = mapped_column(index=True)
+    """Stays the same when the case is corrected, so the note stays with it."""
+    run_id: Mapped[str] = mapped_column(ForeignKey("evaluation_runs.id", ondelete="CASCADE"))
+    kind: Mapped[str]
+    text: Mapped[str]
+    created_at: Mapped[datetime]

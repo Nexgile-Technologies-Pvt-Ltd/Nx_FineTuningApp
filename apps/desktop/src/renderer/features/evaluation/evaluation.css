@@ -47,3 +47,52 @@
   padding-block-start: var(--nx-4);
   border-block-start: 1px solid var(--nx-line);
 }
+
+.ev-text mark {
+  color: inherit;
+  background: var(--nx-warn-soft);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+.ev-passage {
+  display: grid;
+  gap: var(--nx-2);
+}
+
+.ev-passage p,
+.ev-notes p {
+  margin: 0;
+}
+
+.ev-passage blockquote {
+  padding-inline-start: var(--nx-3);
+  border-inline-start: 3px solid var(--nx-line);
+}
+
+.ev-page {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ev-page mark {
+  color: inherit;
+  background: var(--nx-warn-soft);
+  outline: 1px solid var(--nx-warn);
+}
+
+.ev-notes {
+  display: grid;
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ev-notes li {
+  display: grid;
+  gap: var(--nx-2);
+  justify-items: start;
+}

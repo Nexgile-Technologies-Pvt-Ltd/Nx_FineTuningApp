@@ -197,7 +197,7 @@ function Results({ report, score }: { report: RunReport; score: Score }) {
         ]}
       >
         {tab === 'slices' && <Slices run={run} />}
-        {tab === 'cases' && <RunCases run={run} />}
+        {tab === 'cases' && <RunCases run={run} graders={report.grader_names} />}
         {tab === 'details' && <Details report={report} />}
       </Tabs>
     </>
