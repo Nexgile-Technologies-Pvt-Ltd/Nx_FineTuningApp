@@ -48,6 +48,7 @@ function listed(id: string, change: object = {}) {
     person: 'Ana Diaz',
     person_id: 'ana',
     ends_at: '2026-01-01T10:00:00Z',
+    is_managed: false,
     ...change,
   };
 }

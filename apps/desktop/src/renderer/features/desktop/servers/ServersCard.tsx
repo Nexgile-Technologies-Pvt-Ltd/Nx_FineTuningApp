@@ -12,7 +12,8 @@ import {
   StatusLabel,
 } from '@nexgile/ui';
 import { useState } from 'react';
-import type { TeamServer } from '../../../../preload/contract';
+import type { ManagedSetting, TeamServer } from '../../../../preload/contract';
+import { useManaged } from '../organisation/managed';
 import { AddServer } from './AddServer';
 import { servers, useServers, resultOf } from './servers';
 
@@ -20,10 +21,11 @@ type Task = { kind: 'add' } | { kind: 'sign-out' | 'remove'; server: TeamServer 
 
 export function ServersCard() {
   const state = useServers();
+  const managed = useManaged()('TeamServer');
   const [task, setTask] = useState<Task | null>(null);
   if (!state) return null;
   const close = () => setTask(null);
-  const add = (
+  const add = !managed && (
     <Button icon="add" onClick={() => setTask({ kind: 'add' })}>
       Add a team server
     </Button>
@@ -44,7 +46,12 @@ export function ServersCard() {
       id: 'address',
       header: 'Address',
       minWidth: 14,
-      cell: (one) => <span dir="ltr">{one.address}</span>,
+      cell: (one) => (
+        <>
+          <span dir="ltr">{one.address}</span>{' '}
+          {one.isManaged && <StatusLabel tone="quiet">Set by your organisation</StatusLabel>}
+        </>
+      ),
     },
     { id: 'person', header: 'Signed in', minWidth: 12, cell: signedIn },
     {
@@ -73,7 +80,11 @@ export function ServersCard() {
                 blockedReason: one.isSignedIn ? null : 'Nobody is signed in there.',
                 onSelect: () => setTask({ kind: 'sign-out', server: one }),
               },
-              { label: 'Remove', onSelect: () => setTask({ kind: 'remove', server: one }) },
+              {
+                label: 'Remove',
+                blockedReason: one.isManaged ? 'Your organisation has set it.' : null,
+                onSelect: () => setTask({ kind: 'remove', server: one }),
+              },
             ]}
           />
         </div>
@@ -85,8 +96,7 @@ export function ServersCard() {
     <Card title="Team servers" actions={state.servers.length > 0 && add}>
       {state.servers.length === 0 ? (
         <EmptyState title="No team server yet" action={add}>
-          On a team server, you work with others on the same projects. You need its address and a
-          login of your company. Everything in your own workspaces stays on this computer.
+          {why(managed)}
         </EmptyState>
       ) : (
         <DataTable
@@ -131,6 +141,13 @@ export function ServersCard() {
       )}
     </Card>
   );
+}
+
+function why(managed: ManagedSetting | null): string {
+  if (managed?.value === '') return 'Your organisation has set that this app uses none.';
+  if (managed)
+    return `Your organisation has set ${managed.value}. It is here once a workspace is open.`;
+  return 'On a team server, you work with others on the same projects. You need its address and a login of your company. Everything in your own workspaces stays on this computer.';
 }
 
 function signedIn({ isSignedIn, person, endsAt }: TeamServer) {

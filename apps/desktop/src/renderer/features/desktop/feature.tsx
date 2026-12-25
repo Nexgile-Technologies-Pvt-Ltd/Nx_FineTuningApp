@@ -3,6 +3,7 @@ import { BackupCard } from './backup/BackupCard';
 import './desktop.css';
 import { DiagnosticsCard } from './diagnostics/DiagnosticsCard';
 import { BackgroundCard } from './jobs/BackgroundCard';
+import { OrganisationCard, OrganisationNews } from './organisation/Organisation';
 import { ServerNews } from './servers/Place';
 import { AppTooOld, ServerAway, ServerSetup, SignedOut } from './servers/ServerProblem';
 import { TopBar } from './TopBar';
@@ -12,10 +13,18 @@ import { WorkspacesScreen } from './workspaces/WorkspacesScreen';
 
 const Settings = () => (
   <>
+    <OrganisationCard />
     <BackupCard />
     <UpdatesCard />
     <BackgroundCard />
     <DiagnosticsCard />
+  </>
+);
+
+const News = () => (
+  <>
+    <OrganisationNews />
+    <ServerNews />
   </>
 );
 
@@ -33,7 +42,7 @@ export default defineFeature({
   ],
   routes: [{ path: '/desktop/workspaces', title: 'Workspaces', screen: WorkspacesScreen }],
   topBar: TopBar,
-  aboveScreens: ServerNews,
+  aboveScreens: News,
   about: Settings,
   problemScreens: {
     'core.no_workspace': NoWorkspace,

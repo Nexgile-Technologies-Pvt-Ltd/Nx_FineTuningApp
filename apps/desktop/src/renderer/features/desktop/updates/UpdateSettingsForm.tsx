@@ -1,6 +1,8 @@
 /** Where updates come from, and what the app does with them. */
 import { Form, NumberField, parseNumber, RadioField, TextField, useForm } from '@nexgile/ui';
 import type { UpdateMode, UpdateSettings } from '../../../../preload/contract';
+import { Locked } from '../organisation/Organisation';
+import { useManaged } from '../organisation/managed';
 import { allowUpdates } from './AllowAddress';
 import type { Updates } from './updates';
 
@@ -20,6 +22,12 @@ function wrongAddress(text: string): string | null {
 
 export function UpdateSettingsForm(props: { settings: UpdateSettings; bridge: Updates }) {
   const { settings, bridge } = props;
+  const managed = useManaged();
+  const [setMode, setAddress, setDelay] = [
+    managed('UpdateMode'),
+    managed('UpdateAddress'),
+    managed('UpdateDelayDays'),
+  ];
   const form = useForm({
     initial: {
       mode: settings.mode,
@@ -32,7 +40,7 @@ export function UpdateSettingsForm(props: { settings: UpdateSettings; bridge: Up
       return {
         address:
           wrongAddress(address.trim()) ??
-          (mode === 'automatic' && !address.trim()
+          (mode === 'automatic' && !address.trim() && !setAddress
             ? 'Enter where the new versions are, or choose another way.'
             : null),
         delayDays:
@@ -61,43 +69,55 @@ export function UpdateSettingsForm(props: { settings: UpdateSettings; bridge: Up
   });
   return (
     <Form form={form} submitLabel="Save the update settings">
-      <RadioField<UpdateMode>
-        label="When there is a new version"
-        options={[
-          {
-            value: 'automatic',
-            label: 'Install it by itself',
-            hint: 'The app loads it in the background and installs it when you quit.',
-          },
-          {
-            value: 'ask',
-            label: 'Tell me, and wait',
-            hint: 'The app asks once a day whether there is one, and does nothing more.',
-          },
-          {
-            value: 'off',
-            label: 'Do not ask',
-            hint: 'The app never contacts the update address. You can still update from a file.',
-          },
-        ]}
-        {...form.field('mode')}
-      />
+      {setMode ? (
+        <Locked setting={setMode} />
+      ) : (
+        <RadioField<UpdateMode>
+          label="When there is a new version"
+          options={[
+            {
+              value: 'automatic',
+              label: 'Install it by itself',
+              hint: 'The app loads it in the background and installs it when you quit.',
+            },
+            {
+              value: 'ask',
+              label: 'Tell me, and wait',
+              hint: 'The app asks once a day whether there is one, and does nothing more.',
+            },
+            {
+              value: 'off',
+              label: 'Do not ask',
+              hint: 'The app never contacts the update address. You can still update from a file.',
+            },
+          ]}
+          {...form.field('mode')}
+        />
+      )}
       {form.values.mode !== 'off' && (
         <>
-          <TextField
-            label="Update address"
-            optional={form.values.mode === 'ask'}
-            type="url"
-            dir="ltr"
-            hint="The folder that holds “release.json”, over HTTPS. Your company can keep it on its own server. Saving allows the app to connect there."
-            {...form.field('address')}
-          />
-          <NumberField
-            label="Wait before a new version is installed"
-            unit="days"
-            hint="A mistake in a new version is usually found in its first days."
-            {...form.field('delayDays')}
-          />
+          {setAddress ? (
+            <Locked setting={setAddress} />
+          ) : (
+            <TextField
+              label="Update address"
+              optional={form.values.mode === 'ask'}
+              type="url"
+              dir="ltr"
+              hint="The folder that holds “release.json”, over HTTPS. Your company can keep it on its own server. Saving allows the app to connect there."
+              {...form.field('address')}
+            />
+          )}
+          {setDelay ? (
+            <Locked setting={setDelay} />
+          ) : (
+            <NumberField
+              label="Wait before a new version is installed"
+              unit="days"
+              hint="A mistake in a new version is usually found in its first days."
+              {...form.field('delayDays')}
+            />
+          )}
           <TextField
             label="Stay at this version at most"
             optional

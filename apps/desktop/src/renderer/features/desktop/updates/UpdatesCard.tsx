@@ -17,6 +17,8 @@ import { UpdateSettingsForm } from './UpdateSettingsForm';
 import { type Updates, updates, useUpdates } from './updates';
 
 const BLOCKED: Record<NonNullable<UpdateState['blocked']>, string> = {
+  organisation:
+    'Your organisation has turned updates off in the app, because it installs new versions itself.',
   development: 'This is a development build. It changes with its source code and not with updates.',
   administrator:
     'The folder of the app belongs to an administrator of this computer, so an administrator has to install a new version. The app only says when there is one.',

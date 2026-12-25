@@ -237,8 +237,9 @@ export class Updater {
 
   change(settings: Partial<UpdateSettings>): UpdateState {
     const before = this.parts.settings.get();
-    const next = { ...before, ...settings };
-    this.parts.settings.set(next);
+    this.parts.settings.set({ ...before, ...settings });
+    // Not what was asked for, because the organisation may have set some of it.
+    const next = this.parts.settings.get();
     if (next.address !== before.address) this.problem = null;
     // A step in progress asks the update address, and the user has just forbidden that.
     if (next.mode === 'off' && this.step !== 'installing') {

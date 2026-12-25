@@ -73,6 +73,24 @@ export const placeIsGone = (): Problem =>
     404,
   );
 
+/** The organisation has set the place, so the user can only ask. */
+const ASK = 'Ask the person who manages this app in your organisation.';
+
+export const placeIsAway = (folder: string): Problem =>
+  problem(
+    'place_is_away',
+    `The app cannot reach the place that your organisation has set for backups: ${folder}`,
+    `Connect to the network of your organisation, then try again. If that does not help: ${ASK}`,
+    404,
+  );
+
+export const noPlace = (): Problem =>
+  problem(
+    'no_place',
+    'Your organisation has set no place for backups that works. No backup was made.',
+    ASK,
+  );
+
 const diskFull = (): Problem =>
   problem(
     'disk_full',

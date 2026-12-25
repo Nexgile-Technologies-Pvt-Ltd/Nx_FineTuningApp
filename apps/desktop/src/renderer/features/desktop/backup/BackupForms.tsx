@@ -1,7 +1,13 @@
 /** What the user chooses for one backup, or for backups that the app makes by itself. */
 import { Button, CheckboxField, Form, RadioField, useForm } from '@nexgile/ui';
 import { useState } from 'react';
-import type { BackupState, FileHandle, ScheduleChoice } from '../../../../preload/contract';
+import type {
+  BackupState,
+  FileHandle,
+  ManagedSetting,
+  ScheduleChoice,
+} from '../../../../preload/contract';
+import { Locked } from '../organisation/Organisation';
 import { chooseFolder } from '../workspaces/requests';
 import { type Backups, FILTERS, totalOf } from './backups';
 import { ModelList } from './ModelList';
@@ -10,43 +16,52 @@ import { checkPassword, PasswordFields } from './PasswordFields';
 interface Props {
   state: BackupState;
   bridge: Backups;
+  /** Where the organisation wants the backups, or null when the user decides. */
+  place: ManagedSetting | null;
   onDone: () => void;
 }
 
 const EMPTY = { password: '', again: '', withModels: false };
 
-export function MakeForm({ state, bridge, onDone }: Props) {
+export function MakeForm({ state, bridge, place, onDone }: Props) {
   const form = useForm({
     initial: EMPTY,
     validate: checkPassword,
     onSubmit: async ({ password, withModels }) => {
-      const target = await window.nx?.files?.chooseSave({
-        title: 'Where should the backup go?',
-        suggestedName: `${state.workspace?.name ?? 'Workspace'} ${today()}.nxbackup`,
-        filters: FILTERS,
-      });
-      if (!target) return;
+      const target = place
+        ? null
+        : await window.nx?.files?.chooseSave({
+            title: 'Where should the backup go?',
+            suggestedName: `${state.workspace?.name ?? 'Workspace'} ${today()}.nxbackup`,
+            filters: FILTERS,
+          });
+      if (!target && !place) return;
       // It can take an hour. The card shows how far it is.
-      void bridge.make(target.id, { password, withModels });
+      void bridge.make(target?.id ?? null, { password, withModels });
       onDone();
     },
   });
   return (
-    <Form form={form} submitLabel="Choose the place and start" onCancel={onDone}>
+    <Form
+      form={form}
+      submitLabel={place ? 'Make the backup' : 'Choose the place and start'}
+      onCancel={onDone}
+    >
+      {place && <Locked setting={place} />}
       <PasswordFields password={form.field('password')} again={form.field('again')} />
       <Models state={state} {...form.check('withModels')} />
     </Form>
   );
 }
 
-export function ScheduleForm({ state, bridge, onDone }: Props) {
+export function ScheduleForm({ state, bridge, place, onDone }: Props) {
   const [folder, setFolder] = useState<FileHandle | null>(null);
   const form = useForm<typeof EMPTY & Pick<ScheduleChoice, 'every'>>({
     initial: { ...EMPTY, every: state.schedule?.every ?? 'week' },
     validate: checkPassword,
     onSubmit: async ({ password, withModels, every }) => {
-      if (!folder) return;
-      await bridge.schedule(folder.id, { password, withModels, every });
+      if (!folder && !place) return;
+      await bridge.schedule(folder?.id ?? null, { password, withModels, every });
       onDone();
     },
   });
@@ -55,7 +70,7 @@ export function ScheduleForm({ state, bridge, onDone }: Props) {
       form={form}
       submitLabel="Start these backups"
       onCancel={onDone}
-      blockedReason={folder ? null : 'Choose a folder first.'}
+      blockedReason={folder || place ? null : 'Choose a folder first.'}
     >
       <p>
         The first one is made now. The app keeps the last three, and never deletes other files in
@@ -69,22 +84,26 @@ export function ScheduleForm({ state, bridge, onDone }: Props) {
         ]}
         {...form.field('every')}
       />
-      <div className="nx-row">
-        <Button
-          icon="folder"
-          onClick={async () => {
-            const chosen = await chooseFolder('Where should the backups go?');
-            if (chosen) setFolder(chosen);
-          }}
-        >
-          {folder ? 'Choose another folder' : 'Choose a folder'}
-        </Button>
-        {folder ? (
-          <span dir="auto">{folder.name}</span>
-        ) : (
-          <span className="nx-hint">Best on another disk, for the day this one breaks.</span>
-        )}
-      </div>
+      {place ? (
+        <Locked setting={place} />
+      ) : (
+        <div className="nx-row">
+          <Button
+            icon="folder"
+            onClick={async () => {
+              const chosen = await chooseFolder('Where should the backups go?');
+              if (chosen) setFolder(chosen);
+            }}
+          >
+            {folder ? 'Choose another folder' : 'Choose a folder'}
+          </Button>
+          {folder ? (
+            <span dir="auto">{folder.name}</span>
+          ) : (
+            <span className="nx-hint">Best on another disk, for the day this one breaks.</span>
+          )}
+        </div>
+      )}
       <PasswordFields password={form.field('password')} again={form.field('again')} />
       <Models state={state} {...form.check('withModels')} />
     </Form>

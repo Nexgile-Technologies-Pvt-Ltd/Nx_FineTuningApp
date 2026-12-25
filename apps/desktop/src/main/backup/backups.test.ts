@@ -15,6 +15,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import type { ApiRequest, ApiResponse, BackupState } from '../../preload/contract';
+import type { BackupPlace } from '../managed/organisation';
 import { type BackupNotes, Backups, fileName } from './backups';
 
 const PASSWORD = 'correct horse battery';
@@ -65,7 +66,10 @@ class Computer {
   states: BackupState[] = [];
   readonly backups: Backups;
 
-  constructor(name: string, options: { hasKey: boolean; version?: string }) {
+  constructor(
+    name: string,
+    options: { hasKey: boolean; version?: string; place?: BackupPlace | null },
+  ) {
     this.folder = path.join(root, name);
     this.hasKey = options.hasKey;
     this.backups = new Backups({
@@ -83,6 +87,7 @@ class Computer {
         lock: (text) => Buffer.from(text).toString('base64'),
         unlock: (locked) => Buffer.from(locked, 'base64').toString(),
       },
+      place: options.place,
       changed: (state) => this.states.push(state),
       notify: (title) => this.told.push(title),
       note: () => undefined,
@@ -476,6 +481,73 @@ describe('the schedule', () => {
     const state = await computer.backups.schedule(root, choice);
     expect(state).toMatchObject({ canSchedule: false, schedule: null });
     expect(state.problem?.code).toBe('backup.no_safe_place');
+  });
+});
+
+describe('a place that the organisation has set', () => {
+  const choice = { password: PASSWORD, withModels: false };
+  const manage = async (place: BackupPlace | null): Promise<Computer> => {
+    const computer = new Computer('managed', { hasKey: true, place });
+    await computer.addWorkspace('w1', 'Contracts');
+    return computer;
+  };
+  const server = (): BackupPlace => ({
+    base: path.join(root, 'server'),
+    folder: path.join(root, 'server', 'nx', 'ana'),
+  });
+
+  test('gets every backup, whatever a screen asks for', async () => {
+    await mkdir(path.join(root, 'server'));
+    const computer = await manage(server());
+    for (const target of [null, path.join(root, 'elsewhere.nxbackup')]) {
+      expect((await computer.backups.make(target, choice)).problem).toBeNull();
+    }
+    const files = await readdir(path.join(root, 'server', 'nx', 'ana'));
+    expect(files[0]).toMatch(/^Contracts \d{4}-\d\d-\d\d \d{4}\.nxbackup$/);
+    expect(await readdir(root)).not.toContain('elsewhere.nxbackup');
+  });
+
+  test('is not made on this disk when the server is away', async () => {
+    const computer = await manage(server());
+    const { problem } = await computer.backups.make(null, choice);
+    expect(problem?.code).toBe('backup.place_is_away');
+    expect(problem?.detail).toContain(path.join(root, 'server'));
+    expect(await readdir(root)).toEqual(['managed']);
+  });
+
+  test('takes the regular backups, and gives back the folder of the user when it is gone', async () => {
+    await mkdir(path.join(root, 'server'));
+    await mkdir(path.join(root, 'usb'));
+    const free = await firstComputer();
+    await free.backups.schedule(path.join(root, 'usb'), { ...choice, every: 'day' });
+    await vi.waitFor(() => expect(free.notes['w1']?.schedule?.files).toHaveLength(1));
+
+    const computer = await manage(server());
+    computer.notes = free.notes;
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DAY });
+    const { backups } = computer as unknown as { backups: { lookAtSchedule(): Promise<void> } };
+    await backups.lookAtSchedule();
+    expect(await readdir(server().folder)).toHaveLength(1);
+    expect(await readdir(path.join(root, 'usb'))).toHaveLength(1);
+    const shown = await computer.backups.state();
+    expect(shown.schedule).toMatchObject({ folder: 'ana', problem: null });
+
+    await computer.backups.schedule(null, { ...choice, every: 'week' });
+    await vi.waitFor(() => expect(computer.notes['w1']?.schedule?.files).toHaveLength(3));
+    expect(computer.notes['w1']?.schedule).toMatchObject({
+      every: 'week',
+      folder: path.join(root, 'usb'),
+    });
+  });
+
+  test('stops every backup when it does not work', async () => {
+    const computer = await manage(null);
+    expect((await computer.backups.make(null, choice)).problem?.code).toBe('backup.no_place');
+    const target = path.join(root, 'elsewhere.nxbackup');
+    expect((await computer.backups.make(target, choice)).problem?.code).toBe('backup.no_place');
+    const state = await computer.backups.schedule(root, { ...choice, every: 'day' });
+    expect(state).toMatchObject({ schedule: null, problem: { code: 'backup.no_place' } });
+    expect(await readdir(root)).toEqual(['managed']);
   });
 });
 

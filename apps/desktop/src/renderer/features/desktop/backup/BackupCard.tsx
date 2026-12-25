@@ -2,6 +2,8 @@
 import { Button, Card, Dialog, ErrorState, formatBytes, formatDateTime, Notice } from '@nexgile/ui';
 import { useState } from 'react';
 import type { BackupState } from '../../../../preload/contract';
+import { Locked } from '../organisation/Organisation';
+import { useManaged } from '../organisation/managed';
 import { MakeForm, ScheduleForm } from './BackupForms';
 import { backups, useBackups } from './backups';
 import { ModelList } from './ModelList';
@@ -10,11 +12,16 @@ import { Work } from './Work';
 export function BackupCard() {
   const state = useBackups();
   const bridge = backups();
+  const place = useManaged()('BackupFolder');
   const [asking, setAsking] = useState<'make' | 'schedule' | null>(null);
   if (!bridge || !state?.workspace) return null;
   const { work, problem, schedule, workspace } = state;
   const close = () => setAsking(null);
-  const busy = work ? 'Wait until this one is done.' : null;
+  const busy = work
+    ? 'Wait until this one is done.'
+    : place?.value === ''
+      ? 'Your organisation has set no place for backups that works.'
+      : null;
   return (
     <Card title="Backup">
       <div className="nx-stack">
@@ -24,6 +31,7 @@ export function BackupCard() {
           ”. You can restore it on any computer with Windows, macOS or Linux, under{' '}
           <a href="#/desktop/workspaces">Workspaces</a>.
         </p>
+        {place && <Locked setting={place} />}
         <Last state={state} />
         {work && <Work work={work} />}
         {problem && <ErrorState problem={problem} compact />}
@@ -55,10 +63,10 @@ export function BackupCard() {
         </div>
       </div>
       <Dialog open={asking === 'make'} title="Make a backup" onClose={close}>
-        <MakeForm state={state} bridge={bridge} onDone={close} />
+        <MakeForm state={state} bridge={bridge} place={place} onDone={close} />
       </Dialog>
       <Dialog open={asking === 'schedule'} title="Make backups regularly" onClose={close}>
-        <ScheduleForm state={state} bridge={bridge} onDone={close} />
+        <ScheduleForm state={state} bridge={bridge} place={place} onDone={close} />
       </Dialog>
     </Card>
   );

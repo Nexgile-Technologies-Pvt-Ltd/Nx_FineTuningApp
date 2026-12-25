@@ -25,6 +25,7 @@ import {
   MIN_BACKUP_PASSWORD,
   type NotificationRequest,
   type OpenLinkResult,
+  type OrganisationState,
   type ScheduleChoice,
   type Theme,
   type UpdateSettings,
@@ -175,6 +176,7 @@ export interface HandlerParts {
     cancel(): void;
     forget(): BackupState;
   };
+  organisation: { state(): OrganisationState };
   diagnostics: {
     open(): void;
     collect(): Promise<DiagnosticsDraft>;
@@ -481,8 +483,9 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   bridge.handle(CHANNELS.backupsState, nothing, () => backups.state());
   bridge.handle(
     CHANNELS.backupsMake,
-    object({ handle: id, choice: object(backupChoice) }),
-    ({ handle, choice }) => backups.make(files.resolve(handle, 'save'), choice),
+    object({ handle: orNull(id), choice: object(backupChoice) }),
+    ({ handle, choice }) =>
+      backups.make(handle === null ? null : files.resolve(handle, 'save'), choice),
   );
   bridge.handle(
     CHANNELS.backupsSchedule,
@@ -550,6 +553,8 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   );
   bridge.handle(CHANNELS.serversCancel, nothing, () => servers.cancelSignIn());
   bridge.handle(CHANNELS.serversSignOut, uuid, (server) => servers.signOut(server));
+
+  bridge.handle(CHANNELS.organisationState, nothing, () => parts.organisation.state());
 
   // The file for support
   const { diagnostics } = parts;

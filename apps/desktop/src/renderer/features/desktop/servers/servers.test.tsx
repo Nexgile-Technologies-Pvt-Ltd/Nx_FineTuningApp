@@ -32,6 +32,7 @@ const team: TeamServer = {
   isSignedIn: true,
   person: 'Ana Diaz',
   endsAt: null,
+  isManaged: false,
 };
 const other: TeamServer = {
   ...team,

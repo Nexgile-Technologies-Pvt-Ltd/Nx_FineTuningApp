@@ -16,6 +16,7 @@ import {
   type EventBatch,
   type EventStreamState,
   type NxBridge,
+  type OrganisationState,
   type ServersState,
 } from './contract';
 import { REQUEST_CHANNEL } from '../shared/bridge';
@@ -121,6 +122,10 @@ const bridge: NxBridge = {
     restore: (folder) => ipcRenderer.invoke(CHANNELS.backupsRestore, folder),
     cancel: () => ipcRenderer.invoke(CHANNELS.backupsCancel),
     forget: () => ipcRenderer.invoke(CHANNELS.backupsForget),
+  },
+  organisation: {
+    state: () => ipcRenderer.invoke(CHANNELS.organisationState),
+    onState: (listener) => listen<OrganisationState>(CHANNELS.organisationStateChanged, listener),
   },
   diagnostics: {
     open: () => ipcRenderer.invoke(CHANNELS.diagnosticsOpen),

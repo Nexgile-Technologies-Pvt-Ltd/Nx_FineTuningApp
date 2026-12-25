@@ -45,6 +45,7 @@ interface Listed {
   person: string | null;
   person_id: string | null;
   ends_at: string | null;
+  is_managed: boolean;
 }
 
 interface Logins {
@@ -446,4 +447,5 @@ const viewOf = (one: Listed): TeamServer => ({
   isSignedIn: one.is_signed_in,
   person: one.person,
   endsAt: one.ends_at,
+  isManaged: one.is_managed,
 });

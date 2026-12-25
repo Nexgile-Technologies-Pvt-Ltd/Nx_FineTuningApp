@@ -32,7 +32,7 @@ import { connectBridge } from './bridge-handlers';
 import { detectCapabilities, type Capabilities } from './capabilities';
 import { AttachedEngine } from './engine/attached';
 import { EngineClient } from './engine/client';
-import { engineCommand, readEngineBuild } from './engine/command';
+import { engineCommand, engineEnvironment, pythonInside, readEngineBuild } from './engine/command';
 import { findDamagedFile, findLeftoverFile } from './engine/files';
 import type { EngineLink } from './engine/link';
 import { mixedVersionProblem } from './engine/problems';
@@ -51,6 +51,9 @@ import { LiveAlerts } from './live-alerts';
 import { jobRoute, lowBattery, pluggedIn } from './jobs/words';
 import { APP_NAME, dataFolderFromArguments, defaultDataFolder } from './folders';
 import { Bridge } from './ipc';
+import { backupPlace, Organisation } from './managed/organisation';
+import { type PolicyText, readPolicy } from './managed/reader';
+import { managedUpdates } from './managed/updates';
 import { ScreenRequests } from './servers/screens';
 import { TeamServers } from './servers/servers';
 import { computerFacts } from './diagnostics/computer';
@@ -116,6 +119,8 @@ async function main(): Promise<void> {
     note(`Unexpected error: ${error instanceof Error ? error.name : 'unknown'}`),
   );
 
+  // Read while the rest of the app gets ready.
+  const policy = readOrganisation();
   await app.whenReady();
   if (app.isPackaged && withoutSandbox) return refuseWithoutSandbox(note);
   note(`Started version ${app.getVersion()} on ${process.platform} ${process.arch}.`);
@@ -124,6 +129,22 @@ async function main(): Promise<void> {
   nativeTheme.themeSource = settings.get('theme');
   let capabilities: Capabilities = { notifications: false, tray: false };
   const { testBuild, updateKeys, updateAddress } = readBuild();
+  const organisation = await Organisation.begin(
+    {
+      platform: process.platform,
+      read: readOrganisation,
+      wasSet: {
+        get: () => settings.get('managed'),
+        set: (value) => settings.set('managed', value),
+      },
+      changed: (state) => {
+        mainWindow.current?.webContents.send(CHANNELS.organisationStateChanged, state);
+      },
+      every: app.isPackaged ? undefined : Number(process.env['NX_POLICY_EVERY']) || undefined,
+      note,
+    },
+    policy,
+  );
 
   // The window: its files, its locks and its bridge.
   const developmentServer = developmentAddress();
@@ -185,6 +206,7 @@ async function main(): Promise<void> {
         dataFolder,
         env: process.env,
         platform: process.platform,
+        variables: organisation.engineVariables(),
       });
     },
     onLog: (line) => {
@@ -401,17 +423,15 @@ async function main(): Promise<void> {
     folder: path.join(dataFolder, 'updates'),
     keys: updateKeys,
     installation,
-    blocked: whyNoUpdate(installation, updateKeys, testBuild, Boolean(pretended)),
-    settings: {
-      get: () =>
-        settings.get('updates') ?? {
-          mode: 'ask',
-          address: updateAddress,
-          delayDays: 0,
-          stayOn: '',
-        },
-      set: (value) => settings.set('updates', value),
-    },
+    blocked:
+      organisation.values.UpdateMode === 'off'
+        ? 'organisation'
+        : whyNoUpdate(installation, updateKeys, testBuild, Boolean(pretended)),
+    settings: managedUpdates(
+      organisation.values,
+      { get: () => settings.get('updates'), set: (value) => settings.set('updates', value) },
+      { mode: 'ask', address: updateAddress, delayDays: 0, stayOn: '' },
+    ),
     fetch: (...file) => fetchThroughEngine(client, ...file),
     mayQuit: (newVersion) => background.mayQuit(newVersion),
     quit: () => {
@@ -427,6 +447,7 @@ async function main(): Promise<void> {
     note,
   });
 
+  const { BackupFolder: backupFolder } = organisation.values;
   const backups = new Backups({
     client,
     version: app.getVersion(),
@@ -440,6 +461,7 @@ async function main(): Promise<void> {
       lock: (text) => safeStorage.encryptString(text).toString('base64'),
       unlock: (locked) => safeStorage.decryptString(Buffer.from(locked, 'base64')),
     },
+    place: backupFolder === undefined ? undefined : backupPlace(backupFolder),
     changed: (state) => {
       mainWindow.current?.webContents.send(CHANNELS.backupsStateChanged, state);
     },
@@ -488,6 +510,10 @@ async function main(): Promise<void> {
         keep_awake: settings.get('keepAwake'),
         start_at_login: settings.get('startAtLogin'),
         works_on_team_server: servers.current !== null,
+        set_by_organisation: organisation.state().settings.map(({ name, isValid }) => ({
+          name,
+          valid: isValid,
+        })),
         updates: {
           mode,
           address: address === '' ? 'none' : address === updateAddress ? 'usual' : 'own address',
@@ -586,6 +612,7 @@ async function main(): Promise<void> {
     },
     updates: updater,
     backups,
+    organisation,
     diagnostics: {
       open: () => diagnosticsWindow.open(),
       collect: () => diagnostics.collect(),
@@ -624,6 +651,7 @@ async function main(): Promise<void> {
   app.on('window-all-closed', () => {});
 
   const stopAndQuit = async (mayInstall: boolean): Promise<void> => {
+    organisation.close();
     updater.close();
     power.close();
     jobs.close();
@@ -674,6 +702,7 @@ async function main(): Promise<void> {
   const wentOn = ready.then((works) => (works ? background.goOn() : undefined));
   await updater.begin();
   void lookAfterWorkspaces(engine, realEngine, updater);
+  organisation.start();
   updater.start();
   backups.start();
   jobs.start();
@@ -791,6 +820,18 @@ function developmentAddress(): URL | null {
 function rendererFolder(): string {
   const replaced = app.isPackaged ? undefined : process.env['NX_RENDERER_DIR'];
   return replaced ?? path.join(here, '..', 'renderer');
+}
+
+/** A development build reads only the file that a test names, whatever is set on the computer. */
+async function readOrganisation(): Promise<PolicyText> {
+  const file = process.env['NX_POLICY_FILE'] ?? null;
+  if (!app.isPackaged && file === null) return { kind: 'values', values: {} };
+  return readPolicy({
+    platform: process.platform,
+    python: pythonInside(path.join(resourcesFolder(), 'engine'), process.platform),
+    env: engineEnvironment(process.env, app.isPackaged),
+    file: app.isPackaged ? null : file,
+  });
 }
 
 /** Holds the folder `engine`. The tests use one that `build/engine.py` made. */

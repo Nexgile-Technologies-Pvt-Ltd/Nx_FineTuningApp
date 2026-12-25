@@ -67,6 +67,8 @@ export const CHANNELS = {
   diagnosticsCollect: 'nx:diagnostics:collect',
   diagnosticsLines: 'nx:diagnostics:lines',
   diagnosticsSave: 'nx:diagnostics:save',
+  organisationState: 'nx:organisation:state',
+  organisationStateChanged: 'nx:organisation:state-changed',
   serversState: 'nx:servers:state',
   serversStateChanged: 'nx:servers:state-changed',
   serversLook: 'nx:servers:look',
@@ -334,7 +336,7 @@ export interface UpdateState {
   version: string;
   settings: UpdateSettings;
   /** Why this copy of the app cannot replace itself. */
-  blocked: 'development' | 'administrator' | 'unsigned' | 'no_keys' | null;
+  blocked: 'organisation' | 'development' | 'administrator' | 'unsigned' | 'no_keys' | null;
   /** `ready`: the new version is on this computer and was checked. */
   step: 'idle' | 'looking' | 'loading' | 'ready' | 'installing';
   progress: { done: number; total: number } | null;
@@ -426,6 +428,31 @@ export interface BackupState {
   } | null;
 }
 
+/** What an organisation can set for its computers. `apps/desktop/build/organisation/README.md` explains each one. */
+export type ManagedName =
+  | 'UpdateMode'
+  | 'UpdateAddress'
+  | 'UpdateDelayDays'
+  | 'AllowedHosts'
+  | 'ModelStore'
+  | 'TeamServer'
+  | 'BackupFolder';
+
+export interface ManagedSetting {
+  name: ManagedName;
+  /** An empty text or list means none. */
+  value: string | number | readonly string[];
+  /** False when the organisation has set something that does not work. Then `value` is the safe choice. */
+  isValid: boolean;
+}
+
+export interface OrganisationState {
+  /** Nobody can change these in the app. Empty on a computer that nobody manages. */
+  settings: readonly ManagedSetting[];
+  /** The organisation has changed something since the app started. It counts from the next start. */
+  isChanged: boolean;
+}
+
 /** One file inside the diagnostics file. */
 export interface DiagnosticsSection {
   name: string;
@@ -450,6 +477,8 @@ export type DiagnosticsSaved =
 /** A team server that the user has added to the open workspace. */
 export interface TeamServer {
   id: string;
+  /** The organisation has set it, so the user cannot remove it. */
+  isManaged: boolean;
   name: string;
   address: string;
   version: string;
@@ -594,9 +623,9 @@ export interface NxBridge extends Bridge {
   backups: {
     state(): Promise<BackupState>;
     onState(listener: (state: BackupState) => void): Unsubscribe;
-    /** Saves a backup of the open workspace to a handle with `kind: 'save'`. */
-    make(handle: string, choice: BackupChoice): Promise<BackupState>;
-    /** Makes backups into a folder by itself from now on. Null stops it. */
+    /** Saves a backup of the open workspace to a handle with `kind: 'save'`. Null when the organisation has set the place. */
+    make(handle: string | null, choice: BackupChoice): Promise<BackupState>;
+    /** Makes backups into a folder by itself from now on. No choice stops it. No folder when the organisation has set one. */
     schedule(handle: string | null, choice: ScheduleChoice | null): Promise<BackupState>;
     /** No reminder for the next 7 days. */
     remindLater(): Promise<BackupState>;
@@ -608,6 +637,11 @@ export interface NxBridge extends Bridge {
     cancel(): Promise<void>;
     /** The user is done with the backup that was checked or restored. */
     forget(): Promise<BackupState>;
+  };
+  /** What the organisation has set on this computer. */
+  organisation: {
+    state(): Promise<OrganisationState>;
+    onState(listener: (state: OrganisationState) => void): Unsubscribe;
   };
   /** The file for support. Its window works without the engine and without the screens. */
   diagnostics: {
