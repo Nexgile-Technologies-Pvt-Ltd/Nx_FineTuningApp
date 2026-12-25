@@ -208,7 +208,7 @@ def open_folder(body: FolderChoice) -> WorkspaceInfo:
     "/workspaces/close",
     status_code=204,
     dependencies=DESKTOP_ONLY,
-    openapi_extra={"x-audit": _NOT_LOGGED},
+    openapi_extra={"x-right": "desktop_only", "x-audit": _NOT_LOGGED},
 )
 def close_workspace() -> None:
     """Close the open workspace without opening another one."""
