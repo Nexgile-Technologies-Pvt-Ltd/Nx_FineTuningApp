@@ -11,8 +11,8 @@ import io
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from nx_engine.contracts.datasets import Citation, DatasetRow, Datasets, RowKind, Split
@@ -85,8 +85,22 @@ class Imported:
     cases: list[NewCase]
     problems: list[str]
     """Lines that were left out, with the reason."""
-    without_category: int
-    """These cases are in the slice "not assigned"."""
+    places: list[str] = field(default_factory=list)
+    """Where each case stands: "Line 7"."""
+
+    @property
+    def without_category(self) -> int:
+        """These cases are in the slice "not assigned"."""
+        return sum(case.slice == NOT_ASSIGNED for case in self.cases)
+
+    def leave_out(self, taken: Collection[int], why: str) -> Imported:
+        """The cases at these places become problems."""
+        kept = [n for n in range(len(self.cases)) if n not in taken]
+        return Imported(
+            cases=[self.cases[n] for n in kept],
+            problems=[*self.problems, *(f"{self.places[n]}: {why}" for n in sorted(taken))],
+            places=[self.places[n] for n in kept],
+        )
 
     def hide(self, share: float, *, seed: int) -> list[NewCase]:
         """Hide a share by chance. What the file itself marks as blind stays blind."""
@@ -124,7 +138,6 @@ def read_file(name: str, content: bytes) -> Imported:
         return Imported(
             cases=[],
             problems=["The file is not UTF-8 text. Save it again with the encoding UTF-8."],
-            without_category=0,
         )
     kind = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if kind in ("jsonl", "ndjson"):
@@ -134,7 +147,6 @@ def read_file(name: str, content: bytes) -> Imported:
     return Imported(
         cases=[],
         problems=["Only .csv, .tsv and .jsonl files can be read here."],
-        without_category=0,
     )
 
 
@@ -178,19 +190,17 @@ def _head(line: Mapping[str, Any]) -> ExportHead:
 def _collect(lines: Iterable[tuple[int, Mapping[str, object] | str]]) -> Imported:
     cases: list[NewCase] = []
     problems: list[str] = []
+    places: list[str] = []
     for number, line in lines:
         if isinstance(line, str):
             problems.append(f"Line {number}: {line}")
             continue
         try:
             cases.append(_case(line))
+            places.append(f"Line {number}")
         except _LineError as problem:
             problems.append(f"Line {number}: {problem}")
-    return Imported(
-        cases=cases,
-        problems=problems,
-        without_category=sum(case.slice == NOT_ASSIGNED for case in cases),
-    )
+    return Imported(cases=cases, problems=problems, places=places)
 
 
 def _json_lines(text: str) -> Iterable[tuple[int, Mapping[str, object] | str]]:
@@ -389,16 +399,14 @@ def from_dataset(
     texts = texts or {}
     cases: list[NewCase] = []
     problems: list[str] = []
+    places: list[str] = []
     for row in datasets.iter_rows(version_id, split=Split.TEST):
         try:
             cases.append(_from_row(row, texts))
+            places.append(f"Row {row.position + 1}")
         except _LineError as problem:
             problems.append(f"Row {row.position + 1}: {problem}")
-    return Imported(
-        cases=cases,
-        problems=problems,
-        without_category=sum(case.slice == NOT_ASSIGNED for case in cases),
-    )
+    return Imported(cases=cases, problems=problems, places=places)
 
 
 def _from_row(row: DatasetRow, texts: Mapping[str, str]) -> NewCase:

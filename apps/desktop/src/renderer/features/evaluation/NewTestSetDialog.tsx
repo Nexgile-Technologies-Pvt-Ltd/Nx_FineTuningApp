@@ -111,7 +111,7 @@ function NewTestSetForm({ lineId, onClose, onMade }: Omit<NewTestSetDialogProps,
     setCheck(null);
     setProblem(null);
     try {
-      const body = await toCaseFile(file);
+      const body = { ...(await toCaseFile(file)), line_id: lineId };
       setCheck(await unwrap(engine.POST('/api/v1/evaluation/test-sets/check-file', { body })));
     } catch (error) {
       setProblem(toProblem(error));
@@ -152,7 +152,7 @@ function NewTestSetForm({ lineId, onClose, onMade }: Omit<NewTestSetDialogProps,
       {values.from === 'file' && check && <ImportSummary check={check} />}
       {values.from === 'file' && check && check.problem_count > 0 && (
         <CheckboxField
-          label="Leave out the lines that cannot be read"
+          label="Leave out the lines that cannot be used"
           {...form.check('leaveOut')}
         />
       )}

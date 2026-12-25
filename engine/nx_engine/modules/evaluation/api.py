@@ -238,6 +238,11 @@ class CaseFile(ContractModel):
             raise CasesNotValidError("The file did not arrive in one piece.") from None
 
 
+class CheckedFile(CaseFile):
+    line_id: Id | None = None
+    """With it, cases that ask the same as a conversation for training are problems too."""
+
+
 class PackageFile(ContractModel):
     """The ZIP file of an own grader."""
 
@@ -258,7 +263,7 @@ class ImportedTestSetBody(NewTestSetBody):
     file: CaseFile
     hide: HiddenShare | None = None
     leave_out_problems: bool = False
-    """Import the good lines although some lines cannot be read."""
+    """Import the good lines although some lines cannot be used."""
 
 
 class DatasetTestSetBody(NewTestSetBody):
@@ -488,7 +493,7 @@ class ImportCheck(ContractModel):
     without_reference: int
     slices: dict[str, int]
     problems: list[str]
-    """Lines that cannot be read, with the reason. At most 100 are listed."""
+    """Lines that cannot be used, with the reason. At most 100 are listed."""
     problem_count: int
 
 
@@ -661,16 +666,16 @@ def create_test_set(body: TypedTestSetBody) -> TestSet:
 
 
 @router.post("/test-sets/check-file")
-def check_file(body: CaseFile) -> ImportCheck:
+def check_file(body: CheckedFile) -> ImportCheck:
     """Read a file with cases, and say what is in it. Nothing is stored."""
-    found = _service().read_file(body.file_name, body.content())
+    found = _service().read_file(body.file_name, body.content(), body.line_id)
     return _check(found)
 
 
 @router.post("/test-sets/from-file", status_code=201)
 def create_test_set_from_file(body: ImportedTestSetBody) -> TestSet:
     """Make a test set from a CSV or JSONL file."""
-    found = _service().read_file(body.file.file_name, body.file.content())
+    found = _service().read_file(body.file.file_name, body.file.content(), body.line_id)
     return _create(body, _usable(found, body.leave_out_problems, body.hide))
 
 
@@ -702,9 +707,9 @@ def change_test_set(test_set_id: Id, body: TestSetChangeBody) -> TestSet:
     graders = None if body.graders is None else [g.config() for g in body.graders]
     add = [case.case() for case in body.add]
     if body.add_file is not None:
-        add += _usable(
-            service.read_file(body.add_file.file_name, body.add_file.content()), False, None
-        )
+        line_id = service.test_sets.get(test_set_id).line_id
+        found = service.read_file(body.add_file.file_name, body.add_file.content(), line_id)
+        add += _usable(found, False, None)
     prompt = None if body.clear_system_prompt else (body.system_prompt or ...)
     return service.change_test_set(
         test_set_id,
@@ -1394,7 +1399,7 @@ def _usable(found: Imported, leave_out_problems: bool, hide: HiddenShare | None)
     if found.problems and not leave_out_problems:
         count = len(found.problems)
         raise CasesNotValidError(
-            f"{count} {'line' if count == 1 else 'lines'} cannot be read.", found.problems
+            f"{count} {'line' if count == 1 else 'lines'} cannot be used.", found.problems
         )
     if not found.cases:
         raise CasesNotValidError("There is no test case in it.", found.problems)

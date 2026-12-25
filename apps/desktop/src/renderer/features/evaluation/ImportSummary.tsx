@@ -30,7 +30,7 @@ export function ImportSummary({ check }: { check: ImportCheck }) {
         </Notice>
       )}
       {check.problem_count > 0 && (
-        <Notice tone="bad" title={`${plural(check.problem_count, 'line', 'lines')} cannot be read`}>
+        <Notice tone="bad" title={`${plural(check.problem_count, 'line', 'lines')} cannot be used`}>
           <ul>
             {check.problems.slice(0, 10).map((problem) => (
               <li key={problem}>{problem}</li>

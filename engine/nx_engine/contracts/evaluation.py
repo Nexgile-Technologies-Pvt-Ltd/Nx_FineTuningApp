@@ -852,6 +852,7 @@ class Evaluation(Protocol):
 
         Call it only with a decision of a person for each change. The rules for a release then
         ask for a new run. A case that is still blind cannot be changed: `blind_case` first.
+        A new question may not ask the same as a conversation that is for training (TRC-6).
         Raises TestSetNotFoundError and EvaluationError.
         """
         ...
@@ -871,7 +872,9 @@ class Evaluation(Protocol):
 
         The new set has the name, the graders and the system prompt of the exported one, and
         `note` says where it comes from. Results do not come along. Blind cases that the
-        export left out are missing. Nothing is made when a line cannot be read.
+        export left out are missing, and so are cases that ask the same as a conversation that
+        is for training in this project (TRC-6). The reason of the first version says how many.
+        Nothing is made when a line cannot be read.
         Raises EvaluationError.
         """
         ...

@@ -38,12 +38,14 @@ from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_STATUS_CHANGED, Registry, RegistryError, Version
 from nx_engine.contracts.security import Audit, Retention, Security
 from nx_engine.contracts.serving import Serving
+from nx_engine.contracts.traces import Traces
 from nx_engine.core import db, events, registry
 from nx_engine.core.types import PageRequest, utc_now
 from nx_engine.modules.evaluation import exports, general, importing, results, safety, tasks
 from nx_engine.modules.evaluation.answers import Answers
 from nx_engine.modules.evaluation.cases import Case, GraderConfig, GraderRule, NewCase
 from nx_engine.modules.evaluation.checks import Checks
+from nx_engine.modules.evaluation.conversations import WHY, Conversations, UsedForTrainingError
 from nx_engine.modules.evaluation.gates import Gates
 from nx_engine.modules.evaluation.general import GeneralReport
 from nx_engine.modules.evaluation.graders import (
@@ -140,6 +142,7 @@ class EvaluationService:
         catalogue: Catalogue,
         serving: Serving,
         registry: Registry,
+        traces: Callable[[], Traces],
         sandbox: Sandbox,
         publish: Publish = lambda _topic, _data: None,
         listen: Listen = lambda _topics, _listener: lambda: None,
@@ -147,7 +150,8 @@ class EvaluationService:
         wait_seconds: float = WAIT_SECONDS,
         with_jobs: bool = False,
     ) -> None:
-        """`with_jobs`: each run is also a job of the app, see `tasks.py`."""
+        """`with_jobs`: each run is also a job of the app, see `tasks.py`. `traces` may raise
+        `ModuleNotAvailableError`: evaluation works without that module."""
         self._with_jobs = with_jobs
         self._projects = projects
         self._registry = registry
@@ -166,7 +170,10 @@ class EvaluationService:
         self.test_sets = TestSets(
             session, sealer, audit, read=read, projects=projects, datasets=datasets, clock=clock
         )
-        self.sourced = SourcedCases(self.test_sets, self._test_set_changed)
+        self.conversations = Conversations(traces)
+        self.sourced = SourcedCases(
+            self.test_sets, self._test_set_changed, may_add=self._refuse_training
+        )
         self.answers = Answers(session, read, sealer)
         self.notes = Notes(session, audit, read=read, clock=clock)
         self.reports = Reports(read, self.test_sets, self.answers, self.notes)
@@ -466,6 +473,7 @@ class EvaluationService:
     ) -> TestSet:
         """Store a test set, then compare it with the training data (DAT-9)."""
         graders = self.usable_graders(line_id, DEFAULT_GRADERS if graders is None else graders)
+        self._refuse_training(line_id, cases)
         made = self.test_sets.create(
             line_id=line_id,
             name=name,
@@ -494,8 +502,12 @@ class EvaluationService:
         system_prompt: str | EllipsisType | None,
         put_in_use: bool,
     ) -> TestSet:
+        line_id = self.test_sets.get(test_set_id).line_id
         if graders is not None:
-            graders = self.usable_graders(self.test_sets.get(test_set_id).line_id, graders)
+            graders = self.usable_graders(line_id, graders)
+        self._refuse_training(
+            line_id, [*add, *self.sourced.new_questions(test_set_id, base_version, update)]
+        )
         made = self.test_sets.change(
             test_set_id,
             base_version=base_version,
@@ -512,6 +524,11 @@ class EvaluationService:
         )
         self._test_set_changed(made)
         return made
+
+    def _refuse_training(self, line_id: str, cases: Sequence[NewCase]) -> None:
+        if cases:
+            project_id = self._projects.get_line(line_id).project_id
+            self.conversations.refuse_training(project_id, cases)
 
     def use_test_set(self, test_set_id: str, version: int) -> TestSet:
         used = self.test_sets.put_in_use(test_set_id, version)
@@ -638,9 +655,16 @@ class EvaluationService:
             decides=self.gates.deciding(run.line_id, policy).quality,
         )
 
-    @staticmethod
-    def read_file(name: str, content: bytes) -> importing.Imported:
-        return importing.read_file(name, content)
+    def read_file(self, name: str, content: bytes, line_id: str | None) -> importing.Imported:
+        """With a model line, a case that its model may have learned is a problem of its line."""
+        found = importing.read_file(name, content)
+        if line_id is None:
+            return found
+        return self._without_training(self._projects.get_line(line_id).project_id, found)
+
+    def _without_training(self, project_id: str, found: importing.Imported) -> importing.Imported:
+        taken = self.conversations.for_training(project_id, found.cases)
+        return found.leave_out(taken, f"it asks {WHY}") if taken else found
 
     def read_dataset(self, version_id: str) -> importing.Imported:
         project_id = self._datasets.get_version(version_id).project_id
@@ -652,7 +676,8 @@ class EvaluationService:
                 continue  # Rows that came from a file can name chunks that this app never had.
             if chunk.project_id == project_id:
                 texts[chunk_id] = chunk.text
-        return importing.from_dataset(self._datasets, version_id, texts=texts)
+        found = importing.from_dataset(self._datasets, version_id, texts=texts)
+        return self._without_training(project_id, found)
 
     def show_cases(
         self,
@@ -696,8 +721,18 @@ class EvaluationService:
                 "The test set cannot be read completely, so nothing was brought in.",
                 found.problems or ["There is no case in it."],
             )
+        found = self._without_training(self._projects.get_line(line_id).project_id, found)
+        if not found.cases:
+            raise UsedForTrainingError("There is no case left.", found.problems)
         graders = self.usable_graders(line_id, self._brought_along(line_id, head))
-        left_out = head.blind_cases_left_out
+        left_out = " and ".join(
+            f"{count} {kind}{'case' if count == 1 else 'cases'}{which}"
+            for count, kind, which in (
+                (head.blind_cases_left_out, "blind ", ""),
+                (len(found.problems), "", " that this project uses for training"),
+            )
+            if count
+        )
         made = self.test_sets.create(
             line_id=line_id,
             name=head.name,
@@ -707,7 +742,7 @@ class EvaluationService:
             system_prompt=head.system_prompt,
             blind_run_limit=head.blind_run_limit or BLIND_RUN_LIMIT,
             reason=need_reason(note, "Bringing in a test set")
-            + (f" (without {left_out} blind cases)" if left_out else ""),
+            + (f" (without {left_out})" if left_out else ""),
             kind=head.kind,
         )
         self.test_sets.check_overlap(made.id, made.version)
@@ -936,6 +971,7 @@ def create() -> EvaluationService:
         catalogue=registry.get(Catalogue),
         serving=registry.get(Serving),
         registry=registry.get(Registry),
+        traces=lambda: registry.get(Traces),
         sandbox=Sandbox(),
         publish=events.publish,
         listen=events.subscribe,
