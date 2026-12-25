@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import make_url, select, text
 
 from nx_engine.contracts.evaluation import (
     BlindState,
@@ -251,6 +251,15 @@ def test_the_file_of_the_database_does_not_keep_the_text(tmp_path: Path) -> None
             assert NAME not in repr(db.execute(select(CaseRow.text, CaseRow.search_text)).all())
     # Closing the database takes the last changes into its file.
     assert NAME.encode() not in _files(tmp_path)
+
+
+def test_cases_go_for_good_on_a_team_server_too(empty_postgres: str) -> None:
+    with file_db(make_url(empty_postgres)) as session:
+        world = World(frontier=False, session=session)
+        test_set = world.test_set([open_case(0), about(NAME)])
+        assert world.service.delete_cases(test_set.id, keys(world), reason="Sample")
+        with session() as db:
+            assert NAME not in repr(db.execute(select(CaseRow.text, CaseRow.search_text)).all())
 
 
 def _files(folder: Path) -> bytes:

@@ -67,8 +67,9 @@ def refuse_while_at_work(db: Session, test_set_id: str) -> None:
 
 def erase(db: Session, test_set_id: str, case_ids: Sequence[str]) -> int:
     """Take every text of these cases away, and return how many answers they had."""
-    # The database then writes zeros over what it deletes. The default depends on the system.
-    db.execute(text("PRAGMA secure_delete = ON"))
+    if db.get_bind().dialect.name == "sqlite":
+        # The database then writes zeros over what it deletes. The default depends on the system.
+        db.execute(text("PRAGMA secure_delete = ON"))
     answers = 0
     for start in range(0, len(case_ids), BATCH):
         answers += _erase_some(db, case_ids[start : start + BATCH])
