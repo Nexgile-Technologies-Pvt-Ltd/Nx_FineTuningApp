@@ -1,0 +1,123 @@
+/** The words for every state. One place, so that a state has the same name on each screen. */
+import { StatusLabel } from '@nexgile/ui';
+import type { Message, Row, Side, Version } from './api';
+
+export const SIDE: Record<Side, string> = {
+  train: 'Training',
+  validation: 'Validation',
+  test: 'Test',
+};
+
+export const SIDES: readonly Side[] = ['train', 'validation', 'test'];
+
+export const CHECK: Record<Row['check'], string> = {
+  not_checked: 'Not checked',
+  passed: 'Supported',
+  failed: 'Not supported',
+  review: 'Needs a person',
+  unsure: 'Unsure',
+};
+
+export const REVIEW: Record<Row['review'], string> = {
+  unreviewed: 'Not reviewed',
+  accepted: 'Accepted',
+  edited: 'Edited',
+  rejected: 'Rejected',
+};
+
+export function versionName(version: Pick<Version, 'dataset_name' | 'number'>): string {
+  return `“${version.dataset_name}” version ${version.number}`;
+}
+
+export function VersionState({ state }: { state: Version['state'] }) {
+  return state === 'frozen' ? (
+    <StatusLabel tone="good">Frozen</StatusLabel>
+  ) : (
+    <StatusLabel tone="info">Draft</StatusLabel>
+  );
+}
+
+export function CheckLabel({ check }: { check: Row['check'] }) {
+  const words = CHECK[check];
+  switch (check) {
+    case 'passed':
+      return <StatusLabel tone="good">{words}</StatusLabel>;
+    case 'failed':
+      return <StatusLabel tone="bad">{words}</StatusLabel>;
+    case 'not_checked':
+      return <StatusLabel tone="quiet">{words}</StatusLabel>;
+    default:
+      return <StatusLabel tone="warn">{words}</StatusLabel>;
+  }
+}
+
+export function ReviewLabel({ review }: { review: Row['review'] }) {
+  const words = REVIEW[review];
+  switch (review) {
+    case 'accepted':
+    case 'edited':
+      return <StatusLabel tone="good">{words}</StatusLabel>;
+    case 'rejected':
+      return <StatusLabel tone="bad">{words}</StatusLabel>;
+    default:
+      return (
+        <StatusLabel tone="quiet" icon="stateWaiting">
+          {words}
+        </StatusLabel>
+      );
+  }
+}
+
+export const BLIND = 'Hidden: this row is a blind test case';
+
+const ROLE: Record<string, string> = {
+  system: 'Instruction',
+  developer: 'Instruction',
+  user: 'Question',
+  assistant: 'Answer',
+  tool: 'Tool result',
+};
+
+export function roleName(role: string): string {
+  return ROLE[role] ?? role;
+}
+
+/** A message as text. A call of a tool has no text of its own. */
+export function messageText(message: Message): string {
+  const calls = (message.tool_calls ?? []).map((call) => `${call.name}(${call.arguments})`);
+  return [message.content, ...calls].filter(Boolean).join('\n');
+}
+
+function last(messages: readonly Message[], role: string): string {
+  const found = messages.findLast((message) => message.role === role);
+  return found ? messageText(found) : '';
+}
+
+export function question(row: Row): string {
+  return row.hidden ? BLIND : last(row.messages, 'user');
+}
+
+export function answer(row: Row): string {
+  if (row.hidden) return '';
+  return last(row.kind === 'preference' ? row.chosen : row.messages, 'assistant');
+}
+
+export function origin(row: Row): string {
+  if (row.origin === 'person') return row.written_by ?? 'A person';
+  if (row.origin === 'import') return 'Imported file';
+  return row.teacher ?? 'A model';
+}
+
+/** Everything a row says, for a comparison line by line. */
+export function wholeText(row: Row): string {
+  if (row.hidden) return BLIND;
+  const parts = (messages: readonly Message[], prefix = '') =>
+    messages.map((message) => `${prefix}${roleName(message.role)}:\n${messageText(message)}`);
+  return [
+    ...parts(row.messages),
+    ...parts(row.chosen, 'Better '),
+    ...parts(row.rejected, 'Worse '),
+    `Category: ${row.category ?? 'none'}`,
+    `Side: ${SIDE[row.split]}`,
+  ].join('\n\n');
+}

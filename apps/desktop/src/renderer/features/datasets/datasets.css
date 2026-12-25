@@ -1,0 +1,30 @@
+/* Only what the shared components do not cover. */
+.ds-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ds-digest {
+  overflow-wrap: anywhere;
+}
+
+.ds-trail {
+  display: grid;
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ds-trail blockquote {
+  margin: 0;
+  padding-inline-start: var(--nx-3);
+  border-inline-start: 2px solid var(--nx-line);
+}
+
+.ds-shares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+}

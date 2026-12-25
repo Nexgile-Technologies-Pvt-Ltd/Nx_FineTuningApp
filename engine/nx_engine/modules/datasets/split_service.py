@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
 
 
+# From this many percentage points on, the user is told why a share is not the chosen one (proposed).
+FAR_OFF = 5
+
+
 class SplitNotPossibleError(DatasetsError):
     """The sources do not allow a fair split."""
 
@@ -84,7 +88,7 @@ class SplitService:
             changes = version.changes
             made = self._plan(session, version, shares, seed, keep=not start_over)
             self._refuse(session, made)
-            warnings = self._warnings(made)
+            warnings = self._warnings(made, shares)
         result = SplitResult(
             seed=seed,
             shares=shares,
@@ -167,8 +171,17 @@ class SplitService:
             )
 
     @staticmethod
-    def _warnings(made: Plan) -> tuple[str, ...]:
-        out = [
+    def _warnings(made: Plan, shares: Shares) -> tuple[str, ...]:
+        total = sum(made.rows.values())
+        test = made.rows[Split.TEST] / total
+        out = []
+        if test * 100 >= shares.test + FAR_OFF:
+            out.append(
+                f"The test side has {_percent(test)} of the rows instead of {shares.test}%, "
+                "because documents stay whole and each category gets a test case where it can. "
+                "More documents bring it closer."
+            )
+        out += [
             f"The category “{category}” has training rows but no test case. Add documents to it."
             for category in made.without_test[:20]
         ]

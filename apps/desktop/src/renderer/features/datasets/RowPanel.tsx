@@ -1,0 +1,304 @@
+/** One row: its text, its state, and the trail to the passage, the document and the folder. */
+import { type Schemas, unwrap } from '@nexgile/api-client';
+import {
+  Button,
+  Card,
+  DiffView,
+  ErrorState,
+  Form,
+  formatDateTime,
+  KeyValueList,
+  Load,
+  Notice,
+  StatusLabel,
+  TextAreaField,
+  TextField,
+  useForm,
+  useRequest,
+} from '@nexgile/ui';
+import { useState } from 'react';
+import { engine } from '../../app/engine';
+import { type Message, type Row, type RowDetails, useAction } from './api';
+import { BLIND, CheckLabel, messageText, ReviewLabel, roleName, SIDE, wholeText } from './labels';
+
+type Passage = Schemas['DatasetPassage'];
+
+const PASSAGE_STATE = {
+  available: <StatusLabel tone="good">Document is there</StatusLabel>,
+  changed: <StatusLabel tone="warn">Document has changed</StatusLabel>,
+  deleted: <StatusLabel tone="warn">Document was deleted</StatusLabel>,
+  missing: <StatusLabel tone="bad">Passage is gone</StatusLabel>,
+} satisfies Record<Passage['state'], unknown>;
+
+export function Messages({ messages, prefix }: { messages: readonly Message[]; prefix?: string }) {
+  return messages.map((message, index) => (
+    // The order of the messages never changes, so the position names them.
+    <div key={`${index}-${message.role}`}>
+      <strong>
+        {prefix}
+        {roleName(message.role)}
+      </strong>
+      <p dir="auto" className="ds-text">
+        {messageText(message)}
+      </p>
+    </div>
+  ));
+}
+
+export function RowText({ row }: { row: Row }) {
+  if (row.hidden) {
+    return (
+      <Notice tone="info" title={BLIND}>
+        Its text is shown nowhere, so that nobody can train on it. Its test set can be changed on
+        the screen for evaluation.
+      </Notice>
+    );
+  }
+  return (
+    <div className="nx-stack">
+      <Messages messages={row.messages} />
+      <Messages messages={row.chosen} prefix="Better " />
+      <Messages messages={row.rejected} prefix="Worse " />
+    </div>
+  );
+}
+
+function Trail({ details }: { details: RowDetails }) {
+  return (
+    <Card title="Where it comes from">
+      <div className="nx-stack">
+        <p>{details.written}.</p>
+        {details.teacher && (
+          <KeyValueList
+            items={[
+              { label: 'Model', value: details.teacher.model_id },
+              {
+                label: 'Terms',
+                value:
+                  [details.teacher.terms_name, details.teacher.terms_version]
+                    .filter(Boolean)
+                    .join(', ') || 'no data',
+              },
+              { label: 'Prompt version', value: details.teacher.prompt_version ?? 'no data' },
+              ...(details.teacher.approver
+                ? [{ label: 'Approved by', value: details.teacher.approver }]
+                : []),
+            ]}
+          />
+        )}
+        {details.passages.length === 0 ? (
+          <p>This row names no document.</p>
+        ) : (
+          <ol className="ds-trail" aria-label="Passages">
+            {details.passages.map((passage) => (
+              <li key={passage.chunk_id}>
+                {PASSAGE_STATE[passage.state]}
+                <KeyValueList
+                  items={[
+                    { label: 'Folder', value: passage.folder },
+                    {
+                      label: 'Document',
+                      value: `${passage.document_name}, version ${passage.document_version}`,
+                    },
+                    {
+                      label: 'Passage',
+                      value:
+                        [passage.heading, passage.page === null ? null : `page ${passage.page}`]
+                          .filter(Boolean)
+                          .join(', ') || passage.chunk_id,
+                    },
+                    {
+                      label: 'Digest of the document',
+                      value: <code className="ds-digest">{passage.document_digest}</code>,
+                    },
+                  ]}
+                />
+                {passage.note && <p>{passage.note}</p>}
+                {passage.chunk_text && (
+                  <blockquote dir="auto" className="ds-text">
+                    {passage.chunk_text}
+                  </blockquote>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function EditRow(props: {
+  versionId: string;
+  row: Row;
+  onSaved: (details: RowDetails) => void;
+  onCancel: () => void;
+}) {
+  const { row, versionId } = props;
+  const parts = [
+    { name: 'messages', prefix: '', messages: row.messages },
+    { name: 'chosen', prefix: 'Better ', messages: row.chosen },
+    { name: 'rejected', prefix: 'Worse ', messages: row.rejected },
+  ] as const;
+  const initial: Record<string, string> = { category: row.category ?? '' };
+  for (const part of parts) {
+    for (const [index, message] of part.messages.entries()) {
+      initial[`${part.name}-${index}`] = message.content ?? '';
+    }
+  }
+  const form = useForm({
+    initial,
+    onSubmit: async (values) => {
+      const edited = (name: string, messages: readonly Message[]) =>
+        messages.map((message, index) => ({
+          ...message,
+          content:
+            message.content === null && !values[`${name}-${index}`]
+              ? null
+              : (values[`${name}-${index}`] ?? ''),
+        }));
+      props.onSaved(
+        await unwrap(
+          engine.PATCH('/api/v1/datasets/versions/{version_id}/rows/{row_id}', {
+            params: { path: { version_id: versionId, row_id: row.row_id } },
+            body: {
+              messages: edited('messages', row.messages),
+              ...(row.kind === 'preference' && {
+                chosen: edited('chosen', row.chosen),
+                rejected: edited('rejected', row.rejected),
+              }),
+              ...(values.category?.trim() && { category: values.category.trim() }),
+            },
+          }),
+        ),
+      );
+    },
+  });
+  return (
+    <Form form={form} submitLabel="Save row" onCancel={props.onCancel}>
+      {parts.flatMap((part) =>
+        part.messages.map((message, index) => (
+          <TextAreaField
+            key={`${part.name}-${index}`}
+            label={`${part.prefix}${roleName(message.role)}`}
+            {...form.field(`${part.name}-${index}`)}
+            value={form.values[`${part.name}-${index}`] ?? ''}
+          />
+        )),
+      )}
+      <TextField
+        label="Category"
+        optional
+        maxLength={200}
+        {...form.field('category')}
+        value={form.values.category ?? ''}
+      />
+    </Form>
+  );
+}
+
+export function RowPanel(props: {
+  versionId: string;
+  rowId: string;
+  draft: boolean;
+  /** Something in the row was changed. */
+  onChanged: () => void;
+}) {
+  const { versionId, rowId, draft, onChanged } = props;
+  const [editing, setEditing] = useState(false);
+  const action = useAction();
+  const details = useRequest(
+    (signal) =>
+      unwrap(
+        engine.GET('/api/v1/datasets/versions/{version_id}/rows/{row_id}', {
+          params: { path: { version_id: versionId, row_id: rowId } },
+          signal,
+        }),
+      ),
+    [versionId, rowId],
+  );
+  const reload = () => {
+    if (details.status === 'ready') details.reload();
+    onChanged();
+  };
+  const move = (where: 'leave-out' | 'put-back') =>
+    action
+      .run(() => {
+        const request = { params: { path: { version_id: versionId } }, body: { row_ids: [rowId] } };
+        return unwrap(
+          where === 'leave-out'
+            ? engine.POST('/api/v1/datasets/versions/{version_id}/rows/leave-out', request)
+            : engine.POST('/api/v1/datasets/versions/{version_id}/rows/put-back', request),
+        );
+      })
+      .then((done) => done && reload());
+
+  return (
+    <Load state={details} loadingLabel="Loading the row">
+      {(data) => (
+        <div className="nx-stack">
+          {data.row.left_out && (
+            <Notice tone="warn" title="This row is left out">
+              It stays in the draft and does not go into the frozen version.
+            </Notice>
+          )}
+          {editing ? (
+            <EditRow
+              versionId={versionId}
+              row={data.row}
+              onCancel={() => setEditing(false)}
+              onSaved={() => {
+                setEditing(false);
+                reload();
+              }}
+            />
+          ) : (
+            <>
+              <RowText row={data.row} />
+              {draft && (
+                <div className="nx-row">
+                  {!data.row.hidden && (
+                    <Button icon="edit" onClick={() => setEditing(true)}>
+                      Edit row
+                    </Button>
+                  )}
+                  <Button
+                    busy={action.busy}
+                    onClick={() => void move(data.row.left_out ? 'put-back' : 'leave-out')}
+                  >
+                    {data.row.left_out ? 'Put back' : 'Leave out'}
+                  </Button>
+                </div>
+              )}
+              {action.problem && <ErrorState problem={action.problem} compact />}
+            </>
+          )}
+          <div className="nx-row">
+            <CheckLabel check={data.row.check} />
+            <ReviewLabel review={data.row.review} />
+            {data.row.synthetic && <StatusLabel tone="warn">Made up</StatusLabel>}
+          </div>
+          <KeyValueList
+            items={[
+              { label: 'Side', value: SIDE[data.row.split] },
+              { label: 'Category', value: data.row.category ?? 'none' },
+              ...(data.row.written_at
+                ? [{ label: 'Last changed', value: formatDateTime(data.row.written_at) }]
+                : []),
+            ]}
+          />
+          {data.original && !data.row.hidden && (
+            <DiffView
+              label="Last edit"
+              before={wholeText(data.original)}
+              after={wholeText(data.row)}
+              beforeLabel="the original"
+              afterLabel="this row"
+            />
+          )}
+          <Trail details={data} />
+        </div>
+      )}
+    </Load>
+  );
+}

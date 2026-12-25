@@ -264,3 +264,22 @@ def test_rows_without_a_document_are_split_by_question(world: World) -> None:
         rows = [r for r in world.service.iter_rows(draft)][:4]
         assert len({r.split for r in rows}) == 1
         assert world.service.overlaps.check(draft).found == 0
+
+
+def test_a_share_that_ends_up_far_from_the_chosen_one_is_explained(world: World) -> None:
+    draft = world.service.create_draft(name="Sample", project_id=PROJECT)
+    # Three categories with two documents each: every category needs one of them for the test.
+    world.service.add_rows(
+        draft.id,
+        [
+            chat(
+                f"What is rule {i} of {name}?",
+                citations=(passage(f"{name}{i}", "p"),),
+                category=name,
+            )
+            for name in ("hail", "storm", "flood")
+            for i in range(2)
+        ],
+    )
+    result = world.service.splits.split(draft.id, Shares(90, 0, 10), seed=1)
+    assert any("instead of 10%" in warning for warning in result.warnings)
