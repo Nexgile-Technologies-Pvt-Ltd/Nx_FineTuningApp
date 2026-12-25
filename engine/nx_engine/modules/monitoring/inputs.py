@@ -139,8 +139,6 @@ class Inputs:
         self, line_id: str, day: datetime, *, most: int = QUESTIONS_A_DAY
     ) -> Iterator[str]:
         """Only what may be stored. Without it the other three are still compared."""
-        if self._parts.traces.problem is not None:
-            return
         try:
             stored = self._parts.traces.between(line_id, day, day + DAY)
             for trace in itertools.islice(stored, most):
@@ -152,11 +150,11 @@ class Inputs:
         else:
             self._words_failed.discard(line_id)
 
-    def words_problem(self, line_id: str) -> str | None:
+    def words_problem(self, line: ModelLine) -> str | None:
         """Why the words of the questions are not compared."""
-        if line_id in self._words_failed:
+        if line.id in self._words_failed:
             return "The stored questions could not be read at the last time."
-        return self._parts.traces.problem
+        return self._parts.traces.problem(line.project_id)
 
     def _forget_old_days(self, session: Session, line_id: str, day: datetime) -> None:
         session.execute(

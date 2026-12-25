@@ -24,8 +24,7 @@ type Clock = Callable[[], datetime]
 _MAX_IN_LOG = 300
 
 
-# Stored traffic, from `traces` (#83). Its contract does not exist yet, so these are the names
-# that were proposed there: https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/9
+# Stored traffic. `stored_traces.py` reads it from `traces`.
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -53,9 +52,8 @@ class LiveTraces(Protocol):
     """Consent, redaction and retention are decided behind this. What is not allowed never
     comes out of it."""
 
-    @property
-    def problem(self) -> str | None:
-        """Why there are no stored requests at all."""
+    def problem(self, project_id: str) -> str | None:
+        """Why no new requests are stored. Those from before can still be there."""
         ...
 
     def between(self, line_id: str, since: datetime, until: datetime) -> Iterator[LiveTrace]:
@@ -82,18 +80,6 @@ class LiveScoring(Protocol):
         local_only: bool = False,
         cancel: CancelToken | None = None,
     ) -> LiveScore: ...
-
-
-class NoTraces:
-    """Until `traces` is there."""
-
-    problem = "This app cannot store live requests yet."
-
-    def between(self, line_id: str, since: datetime, until: datetime) -> Iterator[LiveTrace]:
-        return iter(())
-
-    def get(self, trace_id: str) -> LiveTrace | None:
-        return None
 
 
 def amount(count: int, one: str) -> str:

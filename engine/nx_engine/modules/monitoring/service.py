@@ -88,6 +88,7 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.serving import Serving
 from nx_engine.contracts.sources import Sources
+from nx_engine.contracts.traces import Traces
 from nx_engine.contracts.training import Training
 from nx_engine.core import db, events, jobs
 from nx_engine.core import registry as modules
@@ -126,7 +127,6 @@ from nx_engine.modules.monitoring.ports import (
     Clock,
     LiveScoring,
     LiveTraces,
-    NoTraces,
     OpenSession,
     Publish,
     later,
@@ -146,6 +146,7 @@ from nx_engine.modules.monitoring.schedule import (
 )
 from nx_engine.modules.monitoring.stepback import TICK_SECONDS as STEP_BACK_TICK_SECONDS
 from nx_engine.modules.monitoring.stepback import StepBackParts, StepBacks
+from nx_engine.modules.monitoring.stored_traces import StoredTraces
 
 _log = logging.getLogger(__name__)
 
@@ -1250,7 +1251,7 @@ def _make() -> MonitoringService:
             compute=later(lambda: modules.get(Compute)),
             catalogue=later(lambda: modules.get(Catalogue)),
             llm=later(lambda: modules.get(Llm)),
-            traces=NoTraces(),
+            traces=StoredTraces(lambda: modules.get(Traces)),
             scoring=later(lambda: modules.get(Evaluation)),
             security=later(lambda: modules.get(Security)),
             audit=later(lambda: modules.get(Security).audit),
