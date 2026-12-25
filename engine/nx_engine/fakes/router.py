@@ -20,6 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.router import (
     DEFAULT_LIMIT,
     DEFAULT_STEPS,
@@ -36,7 +37,6 @@ from nx_engine.contracts.router import (
     GatewayStatus,
     LatencySummary,
     ModelKind,
-    MoveResult,
     Result,
     Rollout,
     RolloutConflictError,
@@ -48,6 +48,7 @@ from nx_engine.contracts.router import (
     TargetInUseError,
     TargetNotAllowedError,
     TargetSpec,
+    TargetUse,
     UsageGroup,
     UsageRow,
     Verdict,
@@ -70,64 +71,47 @@ SERVICE_AGENT_ID = "01900000-0000-7000-8000-000000190002"
 OLD_VERSION_ID = "01900000-0000-7000-8000-000000190101"
 NEW_VERSION_ID = "01900000-0000-7000-8000-000000190102"
 FAILED_VERSION_ID = "01900000-0000-7000-8000-000000190103"
-"""A version that did not pass its tests. ``register_target`` refuses it."""
+"""It runs, but it did not pass its tests, so it never gets a request."""
 
+# A tuned version is a target under its own ID.
 FRONTIER_TARGET_ID = "01900000-0000-7000-8000-000000190201"
 OPEN_TARGET_ID = "01900000-0000-7000-8000-000000190202"
-OLD_TARGET_ID = "01900000-0000-7000-8000-000000190203"
-NEW_TARGET_ID = "01900000-0000-7000-8000-000000190204"
 
 START = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
 
 
 def _targets() -> list[Target]:
-    def target(target_id: str, spec: TargetSpec) -> Target:
-        return Target(id=target_id, spec=spec, created_at=START, updated_at=START)
-
-    def tuned(target_id: str, version_id: str, number: int) -> Target:
-        return target(
-            target_id,
-            TargetSpec(
-                name=f"Sample: Claims triage v{number} on this computer",
-                kind=ModelKind.TUNED,
-                base_url=f"http://127.0.0.1:{18000 + number}/v1",
-                upstream_model=f"sample-claims-v{number}",
-                model_id="sample-open-small",
-                line_id=CLAIMS_LINE_ID,
-                version_id=version_id,
-                region=LOCAL_REGION,
-                price_path="own_gpu",
-            ),
+    def tuned(version_id: str, number: int) -> Target:
+        return Target(
+            id=version_id,
+            name=f"Sample: Claims triage v{number} on this computer",
+            kind=ModelKind.TUNED,
+            model_id="sample-open",
+            line_id=CLAIMS_LINE_ID,
+            version_id=version_id,
+            region=LOCAL_REGION,
+            price_path="own_gpu:sample-datacentre",
         )
 
     return [
-        target(
-            FRONTIER_TARGET_ID,
-            TargetSpec(
-                name="Sample: Frontier model",
-                kind=ModelKind.FRONTIER,
-                base_url="https://frontier.example/v1",
-                upstream_model="sample-frontier",
-                model_id="sample-frontier",
-                region="us",
-                price_path="direct",
-                secret_name="router/sample-frontier",
-            ),
+        Target(
+            id=FRONTIER_TARGET_ID,
+            name="Sample: Frontier model",
+            kind=ModelKind.FRONTIER,
+            model_id="sample-large",
+            region="us",
+            price_path="direct:sample-provider",
         ),
-        target(
-            OPEN_TARGET_ID,
-            TargetSpec(
-                name="Sample: Open model",
-                kind=ModelKind.OPEN,
-                base_url="https://open.example/v1",
-                upstream_model="sample-open",
-                model_id="sample-open",
-                region="eu",
-                price_path=None,
-            ),
+        Target(
+            id=OPEN_TARGET_ID,
+            name="Sample: Open model",
+            kind=ModelKind.OPEN,
+            model_id="sample-unpriced",
+            region="eu",
         ),
-        tuned(OLD_TARGET_ID, OLD_VERSION_ID, 1),
-        tuned(NEW_TARGET_ID, NEW_VERSION_ID, 2),
+        tuned(OLD_VERSION_ID, 1),
+        tuned(NEW_VERSION_ID, 2),
+        tuned(FAILED_VERSION_ID, 3),
     ]
 
 
@@ -156,7 +140,7 @@ class FakeRouter:
         self.targets = {t.id: t for t in _targets()}
         self.agents = {a.id: a for a in _agents()}
         self.passed = {OLD_VERSION_ID, NEW_VERSION_ID}
-        """Versions whose gate passed. Add your own test version here."""
+        """Versions whose gate passed."""
         self.open_requests: dict[str, int] = {}
         """Set a number for a target ID to play a request that is still running."""
         self.gateway = GatewayStatus(
@@ -169,7 +153,7 @@ class FakeRouter:
         )
         self.rollouts: dict[str, Rollout] = {}
         self._numbers = itertools.count(1)
-        self._routes: dict[int, dict[str, str]] = {1: {CLAIMS_TASK: OLD_TARGET_ID}}
+        self._routes: dict[int, dict[str, str]] = {1: {CLAIMS_TASK: OLD_VERSION_ID}}
         self._policy = 1
         self.entries: list[DecisionEntry] = self._sample_log() if with_log else []
 
@@ -193,22 +177,22 @@ class FakeRouter:
 
     # Models that can answer
 
-    def register_target(self, spec: TargetSpec) -> Target:
-        if (spec.kind is ModelKind.TUNED) != (spec.version_id is not None) or (
-            (spec.version_id is None) != (spec.line_id is None)
-        ):
+    def register_target(self, spec: TargetSpec, *, target_id: str | None = None) -> Target:
+        if spec.kind is ModelKind.TUNED:
             raise TargetNotAllowedError(
-                "A tuned model needs its line and its version, and no other model has them.",
-                next_step="Set line_id and version_id for a tuned model only.",
+                "A tuned version comes from serving, not from this list.",
+                next_step="Start the version on the serving screen.",
             )
-        if spec.version_id is not None and spec.version_id not in self.passed:
-            raise TargetNotAllowedError(f"“{spec.name}” has not passed its tests.")
-        now = datetime.now(UTC)
-        for old in self.targets.values():
-            if spec.version_id is not None and old.spec.version_id == spec.version_id:
-                self.targets[old.id] = replace(old, spec=spec, updated_at=now)
-                return self.targets[old.id]
-        target = Target(id=self._new_id("target"), spec=spec, created_at=now, updated_at=now)
+        if target_id is not None:
+            self.get_target(target_id)
+        target = Target(
+            id=target_id or self._new_id("target"),
+            name=spec.name,
+            kind=spec.kind,
+            model_id=spec.model_id,
+            region=spec.region,
+            price_path=spec.price_path,
+        )
         self.targets[target.id] = target
         return target
 
@@ -219,19 +203,23 @@ class FakeRouter:
             raise RouterNotFoundError(f"There is no model with the ID {target_id}.") from None
 
     def list_targets(self, *, line_id: str | None = None) -> list[Target]:
-        return [t for t in self.targets.values() if line_id in (None, t.spec.line_id)]
+        return [t for t in self.targets.values() if line_id in (None, t.line_id)]
 
     def remove_target(self, target_id: str) -> None:
         target = self.get_target(target_id)
-        moving = {x for r in self.list_rollouts() for x in (r.from_target_id, r.to_target_id)}
-        used = {*self._routes[self._policy].values(), FRONTIER_TARGET_ID, *moving}
-        if target_id in used or self.in_flight(target_id):
-            raise TargetInUseError(f"“{target.spec.name}” still gets requests.")
+        if not self.target_use(target_id).can_stop:
+            raise TargetInUseError(f"“{target.name}” still gets requests.")
         del self.targets[target_id]
 
-    def in_flight(self, target_id: str) -> int:
+    def target_use(self, target_id: str) -> TargetUse:
         self.get_target(target_id)
-        return self.open_requests.get(target_id, 0)
+        moving = {x for r in self.list_rollouts() for x in (r.from_target_id, r.to_target_id)}
+        used = {*self._routes[self._policy].values(), FRONTIER_TARGET_ID, *moving}
+        return TargetUse(
+            target_id=target_id,
+            gets_new_requests=target_id in used,
+            in_flight=self.open_requests.get(target_id, 0),
+        )
 
     # Decisions
 
@@ -244,7 +232,7 @@ class FakeRouter:
         for target_id in order:
             target = self.targets[target_id]
             verdict, code, reason = Verdict.CHOSEN, "router.first_allowed", "It came first."
-            if request.region is not None and target.spec.region not in (
+            if request.region is not None and target.region not in (
                 request.region,
                 LOCAL_REGION,
             ):
@@ -288,12 +276,12 @@ class FakeRouter:
     ) -> list[UsageRow]:
         groups: dict[tuple[str | None, ...], list[DecisionEntry]] = {}
         for entry in self._select(where):
-            key = (*(_group_value(entry, group) for group in by), entry.currency)
+            currency = entry.cost.currency if entry.cost is not None else None
+            key = (*(_group_value(entry, group) for group in by), currency)
             groups.setdefault(key, []).append(entry)
         return [
             UsageRow(
                 keys=dict(zip(by, key[:-1], strict=True)),
-                currency=key[-1],
                 requests=len(entries),
                 failed=sum(e.result in (Result.FAILED, Result.INTERRUPTED) for e in entries),
                 cancelled=sum(e.result is Result.CANCELLED for e in entries),
@@ -301,8 +289,9 @@ class FakeRouter:
                 cached_input_tokens=sum(e.cached_input_tokens or 0 for e in entries),
                 output_tokens=sum(e.output_tokens or 0 for e in entries),
                 requests_without_tokens=sum(e.input_tokens is None for e in entries),
-                cost_micros=sum(e.cost_micros or 0 for e in entries),
-                requests_without_price=sum(e.cost_micros is None for e in entries),
+                cost=sum((e.cost for e in entries if e.cost is not None), start=Money.zero(key[-1]))
+                if key[-1] is not None
+                else None,
             )
             for key, entries in sorted(groups.items(), key=lambda kv: [x or "" for x in kv[0]])
         ]
@@ -324,27 +313,6 @@ class FakeRouter:
 
     # Moving traffic
 
-    def move_line(self, line_id: str, version_id: str, *, reason: str) -> MoveResult:
-        targets = {t.spec.version_id: t for t in self.list_targets(line_id=line_id)}
-        if version_id not in targets or version_id not in self.passed:
-            raise TargetNotAllowedError(
-                f"The version {version_id} has no running model that passed its tests."
-            )
-        ours = {t.id for t in targets.values()}
-        routes = self._routes[self._policy]
-        tasks = [task for task, target_id in routes.items() if target_id in ours]
-        for task in tasks:
-            self._refuse_second_move(task)
-        return self._activate(routes | dict.fromkeys(tasks, targets[version_id].id), tasks)
-
-    def return_to(self, policy_version_id: str, *, reason: str) -> MoveResult:
-        for number, routes in self._routes.items():
-            if _policy_id(number) == policy_version_id:
-                now = self._routes[self._policy]
-                changed = [task for task in routes if routes[task] != now.get(task)]
-                return self._activate(dict(routes), changed)
-        raise RouterNotFoundError(f"There is no policy version with the ID {policy_version_id}.")
-
     def start_rollout(
         self,
         task: str,
@@ -353,8 +321,11 @@ class FakeRouter:
         reason: str,
         steps: Sequence[RolloutStep] = DEFAULT_STEPS,
     ) -> Rollout:
-        self.get_target(to_target_id)
-        self._refuse_second_move(task)
+        target = self.get_target(to_target_id)
+        if target.version_id is not None and target.version_id not in self.passed:
+            raise TargetNotAllowedError(f"“{target.name}” has not passed its tests.")
+        if any(r.task == task for r in self.list_rollouts()):
+            raise RolloutConflictError(f"The task “{task}” already moves in steps.")
         percents = [step.percent for step in steps]
         if not percents or percents != sorted(set(percents)) or percents[-1] != 100:
             raise RolloutConflictError(
@@ -449,46 +420,31 @@ class FakeRouter:
             )
         return rollout
 
-    def _refuse_second_move(self, task: str) -> None:
-        if any(r.task == task for r in self.list_rollouts()):
-            raise RolloutConflictError(f"The task “{task}” already moves in steps.")
-
     def _after_step(self, rollout: Rollout) -> Rollout:
         if rollout.percent == 100:
             rollout = replace(rollout, state=RolloutState.FINISHED, missing_requests=0)
             routes = self._routes[self._policy] | {rollout.task: rollout.to_target_id}
-            self._activate(routes, [rollout.task])
+            self._policy = max(self._routes) + 1
+            self._routes[self._policy] = routes
         self.rollouts[rollout.id] = rollout
         return rollout
-
-    def _activate(self, routes: dict[str, str], tasks: Sequence[str]) -> MoveResult:
-        previous = self._policy
-        self._policy = max(self._routes) + 1
-        self._routes[self._policy] = routes
-        return MoveResult(
-            policy_version_id=_policy_id(self._policy),
-            policy_number=self._policy,
-            tasks=tuple(tasks),
-            previous_policy_version_id=_policy_id(previous),
-        )
 
     def _candidate(
         self, target: Target, verdict: Verdict, code: str, reason: str, task: str | None
     ) -> Candidate:
-        priced = target.spec.price_path is not None
+        priced = target.price_path is not None
         return Candidate(
             target_id=target.id,
-            target_name=target.spec.name,
-            kind=target.spec.kind,
+            target_name=target.name,
+            kind=target.kind,
             verdict=verdict,
             reason_code=code,
             reason=reason,
-            version_id=target.spec.version_id,
+            version_id=target.version_id,
             evidence=Evidence(task=task, passed=True, evaluation_id="sample-evaluation")
-            if target.spec.version_id is not None and task is not None
+            if target.version_id is not None and task is not None
             else None,
-            estimated_cost_micros=1_000 if priced else None,
-            currency="USD" if priced else None,
+            estimated_cost=Money(1_000, "USD") if priced else None,
         )
 
     def _decision(
@@ -526,11 +482,11 @@ class FakeRouter:
 
     def _sample_log(self) -> list[DecisionEntry]:
         """200 entries, one every three hours from START. The same each time."""
-        order = (OLD_TARGET_ID, OLD_TARGET_ID, FRONTIER_TARGET_ID, OLD_TARGET_ID, OPEN_TARGET_ID)
+        order = (OLD_VERSION_ID, OLD_VERSION_ID, FRONTIER_TARGET_ID, OLD_VERSION_ID, OPEN_TARGET_ID)
         entries = []
         for n in range(200):
             target = self.targets[order[n % len(order)]]
-            tuned = target.spec.kind is ModelKind.TUNED
+            tuned = target.kind is ModelKind.TUNED
             service = target.id == OPEN_TARGET_ID
             result = Result.ANSWERED
             if n % 41 == 7:
@@ -542,9 +498,9 @@ class FakeRouter:
             done = result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
             input_tokens = 800 + 10 * (n % 7)
             output_tokens = 100 + 5 * (n % 11)
-            # Made-up prices in millionths for each token.
-            rate_in, rate_out = (1, 2) if tuned else (4, 20)
-            priced = done and target.spec.price_path is not None
+            # Made-up prices in millionths for 1M tokens.
+            rate_in, rate_out = (150_000, 400_000) if tuned else (4_000_000, 20_000_000)
+            priced = done and target.price_path is not None
             agent_id = SERVICE_AGENT_ID if service else CLAIMS_AGENT_ID
             task = CLAIMS_TASK if tuned else None
             wait = 120.0 + 3 * (n % 13) if tuned else 420.0 + 9 * (n % 17)
@@ -558,17 +514,19 @@ class FakeRouter:
                     decision=self._decision(agent_id, task, [candidate], target.id),
                     result=result,
                     project_id=SERVICE_PROJECT_ID if service else CLAIMS_PROJECT_ID,
-                    line_id=target.spec.line_id,
-                    version_id=target.spec.version_id,
-                    kind=target.spec.kind,
+                    line_id=target.line_id,
+                    version_id=target.version_id,
+                    kind=target.kind,
                     error_code="router.model_unavailable" if result is Result.FAILED else None,
                     input_tokens=input_tokens if done else None,
                     cached_input_tokens=200 if done and not tuned else None,
                     output_tokens=output_tokens if done else None,
-                    cost_micros=input_tokens * rate_in + output_tokens * rate_out
+                    cost=Money.from_picos(
+                        input_tokens * rate_in + output_tokens * rate_out,
+                        "EUR" if n % 30 == 12 else "USD",
+                    )
                     if priced
                     else None,
-                    currency=("EUR" if n % 30 == 12 else "USD") if priced else None,
                     first_token_ms=wait if done else None,
                     total_ms=wait * 4,
                     added_ms=2.0 + (n % 5),

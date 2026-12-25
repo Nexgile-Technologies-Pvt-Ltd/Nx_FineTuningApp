@@ -18,7 +18,7 @@ class TestFakeRouter(RouterContractSuite):
 def test_the_sample_data_is_labelled_as_made_up() -> None:
     fake = sample.FakeRouter()
     names = [a.name for a in fake.agents.values()]
-    names += [t.spec.name for t in fake.targets.values()]
+    names += [t.name for t in fake.targets.values()]
     assert sample.FakeRouter.is_fake
     assert all(name.startswith("Sample: ") for name in names)
 
@@ -36,7 +36,7 @@ def test_the_sample_ids_match_the_other_fakes() -> None:
 def test_an_open_request_keeps_a_model_from_being_removed() -> None:
     fake = sample.FakeRouter()
     fake.open_requests[sample.OPEN_TARGET_ID] = 1
-    assert fake.in_flight(sample.OPEN_TARGET_ID) == 1
+    assert fake.target_use(sample.OPEN_TARGET_ID).in_flight == 1
     with pytest.raises(TargetInUseError):
         fake.remove_target(sample.OPEN_TARGET_ID)
 

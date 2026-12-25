@@ -8,11 +8,16 @@ decision log and the steps in which traffic moves.
 Import this file, never ``nx_engine.modules.router``. Everything here is plain
 data plus one interface, with no dependency outside the standard library.
 
-Who needs what:
+Who does what:
 
-* ``serving`` calls ``register_target`` when a model server is ready or has a new
-  port, ``move_line`` to send a line's traffic to another version, ``in_flight``
-  to wait until the old one is no longer used, and ``remove_target`` at the end.
+* ``serving`` says where each model line runs. The router reads
+  ``serving.route(line_id)`` and ``serving.endpoints(line_id=...)``, and reads them
+  again on ``serving.route_changed`` and ``serving.endpoint_changed``. So a switch
+  or a rollback in ``serving`` moves the traffic, and nobody has to tell the router.
+* ``serving`` asks ``target_use(version_id)`` before it stops a version. Wait until
+  it gets no new requests and has none open.
+* ``register_target`` is for models that ``serving`` does not run, such as a
+  frontier model or an outside address.
 * The home screen, ``cost`` and ``monitoring`` read ``usage``, ``latency`` and
   ``list_decisions``.
 
@@ -22,7 +27,7 @@ Rules a caller can rely on:
 * Hard limits come first, then passed tests, then price. A model that has not
   passed the tests for a task never gets this task.
 * A missing price, token count or time is ``None``, never zero.
-* Times are UTC. Money is whole millionths of the currency unit.
+* Times are UTC. Costs are the exact ``Money`` of ``pricing``, never rounded.
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
+
+from nx_engine.contracts.pricing import Money
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -92,38 +99,60 @@ class ModelKind(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TargetSpec:
-    """One way to reach one model: an address, a region and a way to pay."""
+    """One way to reach one model that ``serving`` does not run: an address, a
+    region and a way to pay."""
 
     name: str
-    """What the user sees, for example "Claims triage v3 on this computer"."""
+    """What the user sees, for example "Frontier model, direct contract"."""
     kind: ModelKind
+    """OPEN or FRONTIER. Tuned versions come from ``serving`` by themselves."""
+    model_id: str
+    """The model's ID in ``catalogue``. The licence check uses it."""
     base_url: str
-    """The OpenAI-compatible address of the model server, up to and with ``/v1``."""
+    """The OpenAI-compatible address of the service, up to and with ``/v1``."""
     upstream_model: str
-    """The model name that this server expects in the request."""
-    model_id: str | None = None
-    """The model's ID in ``catalogue``. For a tuned version, the base model."""
-    line_id: str | None = None
-    """Set for a tuned model, together with ``version_id``."""
-    version_id: str | None = None
+    """The model name that this service expects in the request."""
     region: str | None = None
     """Where the data is processed. None means unknown, and then a request with a
-    region limit never goes there. A server on this computer is ``local``."""
+    region limit never goes there."""
     price_path: str | None = None
-    """The way to pay, as ``pricing`` knows it. None means that the price is unknown."""
+    """The way to pay, as ``pricing`` writes it, for example ``direct:example``.
+    None means that the price is unknown."""
     secret_name: str | None = None
     """The name of the key in ``security.secrets``. Never the key itself."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Target:
+    """A model that can get requests. For a tuned version, ``id`` is the version's
+    ID, so it stays the same when its server starts again on another port."""
+
     id: str
-    spec: TargetSpec
-    created_at: datetime
-    updated_at: datetime
+    name: str
+    kind: ModelKind
+    model_id: str | None = None
+    line_id: str | None = None
+    version_id: str | None = None
+    region: str | None = None
+    """``local`` for a model on this computer. It satisfies every region limit,
+    because the data does not leave the computer."""
+    price_path: str | None = None
     ready: bool = True
-    """False while its circuit breaker is open, so requests go to the next model."""
+    """False when it cannot answer now, so requests go to the next model."""
     not_ready_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TargetUse:
+    target_id: str
+    gets_new_requests: bool
+    """True while the active policy or a move in steps can send a request there."""
+    in_flight: int
+    """Requests that it is answering now, open streams included."""
+
+    @property
+    def can_stop(self) -> bool:
+        return not self.gets_new_requests and self.in_flight == 0
 
 
 LOCAL_REGION = "local"
@@ -179,8 +208,8 @@ class Candidate:
     """The same in one plain sentence."""
     version_id: str | None = None
     evidence: Evidence | None = None
-    estimated_cost_micros: int | None = None
-    currency: str | None = None
+    estimated_cost: Money | None = None
+    """None when no price is known. Then price never speaks for this model."""
     price_id: str | None = None
 
 
@@ -231,9 +260,9 @@ class DecisionEntry:
     cached_input_tokens: int | None = None
     """Part of ``input_tokens``, if the service reports it."""
     output_tokens: int | None = None
-    cost_micros: int | None = None
-    """None when no price is known. Show how many are missing."""
-    currency: str | None = None
+    cost: Money | None = None
+    """By the price at the time of arrival. None when no price is known."""
+    price_id: str | None = None
     first_token_ms: float | None = None
     total_ms: float | None = None
     added_ms: float | None = None
@@ -286,8 +315,8 @@ class UsageRow:
     """Sums over the log. Two currencies give two rows, and are never added up."""
 
     keys: Mapping[UsageGroup, str | None]
-    currency: str | None
-    """None for requests without a known price."""
+    cost: Money | None
+    """None for the row of the requests without a known price."""
     requests: int
     failed: int
     cancelled: int
@@ -296,8 +325,6 @@ class UsageRow:
     output_tokens: int
     requests_without_tokens: int
     """Requests whose token count is unknown. They are not in the sums above."""
-    cost_micros: int
-    requests_without_price: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -340,7 +367,8 @@ class RolloutState(StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Rollout:
-    """One task on its way from one version to another."""
+    """One task on its way from one model to another. After the last step of a move
+    inside one model line, the router asks ``serving`` to switch the line."""
 
     id: str
     task: str
@@ -359,18 +387,6 @@ class Rollout:
     """How many are still needed before the next step is suggested."""
     started_at: datetime
     step_started_at: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class MoveResult:
-    """The answer to ``move_line``. The gateway already uses it when it arrives."""
-
-    policy_version_id: str
-    policy_number: int
-    tasks: Sequence[str]
-    """The tasks whose traffic moved. Empty when no rule used this line."""
-    previous_policy_version_id: str
-    """Pass this to ``return_to`` to go back in one action."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -452,11 +468,10 @@ class Router(Protocol):
 
     # Models that can answer
 
-    def register_target(self, spec: TargetSpec) -> Target:
-        """Add a model, or change its address. A tuned version has one target, so a
-        second call with the same ``version_id`` updates it and keeps the ID. The
-        gateway uses the new address before this returns. A new target gets no
-        traffic by itself. Raises TargetNotAllowedError."""
+    def register_target(self, spec: TargetSpec, *, target_id: str | None = None) -> Target:
+        """Add a model that ``serving`` does not run. With ``target_id``, change an
+        existing one and keep its ID. A new target gets no traffic by itself. Raises
+        TargetNotAllowedError and RouterNotFoundError."""
         ...
 
     def get_target(self, target_id: str) -> Target:
@@ -469,9 +484,8 @@ class Router(Protocol):
         """Raises TargetInUseError while the active policy or a request uses it."""
         ...
 
-    def in_flight(self, target_id: str) -> int:
-        """Requests that this model is answering now, streams included. Wait for
-        zero before you stop its server. Raises RouterNotFoundError."""
+    def target_use(self, target_id: str) -> TargetUse:
+        """Ask before you stop a model server. Raises RouterNotFoundError."""
         ...
 
     # Decisions
@@ -504,17 +518,6 @@ class Router(Protocol):
 
     # Moving traffic
 
-    def move_line(self, line_id: str, version_id: str, *, reason: str) -> MoveResult:
-        """Send all traffic of this line to another version at once. This makes and
-        activates a new policy version. Open streams end where they began. Raises
-        TargetNotAllowedError when the version has no target or has not passed, and
-        RolloutConflictError while a task of this line moves in steps."""
-        ...
-
-    def return_to(self, policy_version_id: str, *, reason: str) -> MoveResult:
-        """Make an earlier policy version active again, as a new version."""
-        ...
-
     def start_rollout(
         self,
         task: str,
@@ -523,7 +526,8 @@ class Router(Protocol):
         reason: str,
         steps: Sequence[RolloutStep] = DEFAULT_STEPS,
     ) -> Rollout:
-        """Raises RolloutConflictError when this task already moves."""
+        """Raises RolloutConflictError when this task already moves, and
+        TargetNotAllowedError when the new model has not passed its tests."""
         ...
 
     def get_rollout(self, rollout_id: str) -> Rollout:
