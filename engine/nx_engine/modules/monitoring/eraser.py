@@ -1,9 +1,7 @@
 """Deletes for good what a person decided about (MON-9).
 
-``security`` has the keepers of all modules, the legal holds and the certificate. A deletion of
-chosen items through it is asked for on
-https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/20. Until it is there, the
-three modules that own the data are called directly, and the report says what that leaves behind.
+``security`` does it with the keepers of all modules, and has the legal holds, the certificate and
+the backups.
 """
 
 from __future__ import annotations
@@ -11,16 +9,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any
 
-from nx_engine.contracts.datasets import Datasets
-from nx_engine.contracts.datasets import VersionNotFoundError as DatasetGoneError
-from nx_engine.contracts.registry import Registry
-from nx_engine.contracts.security import DataKind, Security, StoredItem, UnderHoldError
+from nx_engine.contracts.security import (
+    BackupsHold,
+    DataKind,
+    DeletionResult,
+    Security,
+    StoredItem,
+)
 from nx_engine.contracts.sources import DocumentNotFoundError, Sources
-
-_PASSAGES = "Its passages in Curation. The app cannot delete them on request yet."
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -33,21 +30,10 @@ class Erased:
     certificate_id: str | None = None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class InBackups:
-    says: str
-    until: datetime | None
-    """None: nobody knows the day."""
-
-
 class Eraser:
-    def __init__(
-        self, security: Security, sources: Sources, datasets: Datasets, registry: Registry
-    ) -> None:
+    def __init__(self, security: Security, sources: Sources) -> None:
         self._security = security
         self._sources = sources
-        self._datasets = datasets
-        self._registry = registry
 
     def delete(
         self, items: Sequence[StoredItem], *, why: str, forget_names: bool = False
@@ -57,52 +43,18 @@ class Eraser:
         they can name the person. Raises UnderHoldError before anything is deleted."""
         if not items:
             return []
-        retention: Any = self._security.retention
-        if hasattr(retention, "delete_now"):
-            done = retention.delete_now(items, why=why, although_in_use=True)
-            for item in items:
-                if forget_names and item.kind is DataKind.DOCUMENT:
-                    with suppress(DocumentNotFoundError):
-                        self._sources.drop_original(item.id, reason=why, forget_name=True)
-            return _together(items, done)
+        done = self._security.retention.delete_now(items, why=why, although_in_use=True)
         for item in items:
-            self._security.retention.refuse_held(project_id=item.project_id, object_id=item.id)
-        return [self._directly(item, why, forget_names) for item in items]
+            if forget_names and item.kind is DataKind.DOCUMENT:
+                with suppress(DocumentNotFoundError):
+                    self._sources.drop_original(item.id, reason=why, forget_name=True)
+        return _together(items, done)
 
-    def _directly(self, item: StoredItem, why: str, forget_names: bool) -> Erased:
-        left: tuple[str, ...] = ()
-        try:
-            if item.kind is DataKind.DOCUMENT:
-                self._sources.drop_original(item.id, reason=why, forget_name=forget_names)
-                left = (_PASSAGES,)
-            elif item.kind is DataKind.DATASET:
-                self._datasets.delete_version(item.id)
-            else:
-                self._registry.delete_files(item.id, reason=why, although_in_use=True)
-        except (DocumentNotFoundError, DatasetGoneError):
-            pass  # it went in this moment, which is what we want
-        except UnderHoldError:
-            raise
-        except Exception as error:
-            detail = getattr(error, "detail", None)
-            if detail is None:
-                raise
-            return Erased(item=item, is_deleted=False, problem=str(detail))
-        return Erased(item=item, is_deleted=True, left=left)
-
-    def backups(self) -> InBackups:
-        retention: Any = self._security.retention
-        if hasattr(retention, "backups"):
-            found = retention.backups()
-            return InBackups(says=found.says, until=found.until)
-        return InBackups(
-            says="Backups from before this day can still hold it. The app cannot say yet until when. "
-            "Look at the backups under Health.",
-            until=None,
-        )
+    def backups(self) -> BackupsHold:
+        return self._security.retention.backups()
 
 
-def _together(items: Sequence[StoredItem], done: Any) -> list[Erased]:
+def _together(items: Sequence[StoredItem], done: DeletionResult) -> list[Erased]:
     """Several keepers can answer for one item, such as `sources` and `curation` for a document."""
     found = []
     for item in items:

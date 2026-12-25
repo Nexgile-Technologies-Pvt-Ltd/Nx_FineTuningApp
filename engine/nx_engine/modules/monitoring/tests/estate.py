@@ -46,6 +46,7 @@ from nx_engine.fakes.training import FakeTraining
 from nx_engine.modules.monitoring.refresh_data import DataParts
 from nx_engine.modules.monitoring.removal_data import RemovalData, Subject
 
+from . import keepers
 from .library import cite
 
 PERSON = "Anna Müller"
@@ -95,6 +96,7 @@ class Estate:
         self.evaluation = Exam()
         self.evaluation.sourced.clear()
         self.security = FakeSecurity()
+        keepers.register(self.security, self.sources, self.datasets, self.registry)
         self.training = FakeTraining()
         self.letter = self.document("Letter 4711.pdf", LETTER_LINES)
         self.tariff = self.document("Tariff.pdf", TARIFF_LINES)

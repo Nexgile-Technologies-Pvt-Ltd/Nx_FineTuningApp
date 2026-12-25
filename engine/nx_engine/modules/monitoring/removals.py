@@ -109,9 +109,7 @@ class Removals:
         self._data = RemovalData(
             parts.data, parts.projects, parts.training, parts.audit, parts.security
         )
-        self._eraser = Eraser(
-            parts.security, parts.data.sources, parts.data.datasets, parts.data.registry
-        )
+        self._eraser = Eraser(parts.security, parts.data.sources)
         self._work = RemovalWork(parts, self._data, self._eraser)
         self._lock = threading.RLock()
         self.wake: Callable[[], None] = lambda: None

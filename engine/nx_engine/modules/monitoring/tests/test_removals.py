@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from nx_engine.contracts.datasets import VersionInUseError, VersionState
 from nx_engine.contracts.monitoring import RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
-from nx_engine.contracts.security import LOCAL_USER, DataKind, StoredItem
+from nx_engine.contracts.security import LOCAL_USER, DataKind
 from nx_engine.contracts.sources import Document
 from nx_engine.core.db import Database
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
@@ -27,7 +25,6 @@ from nx_engine.fakes.projects import (
 )
 from nx_engine.fakes.registry import LIVE_VERSION_ID
 from nx_engine.modules.monitoring.alerts import Alerts
-from nx_engine.modules.monitoring.eraser import Eraser
 from nx_engine.modules.monitoring.models import Base
 from nx_engine.modules.monitoring.names import SpellingKind
 from nx_engine.modules.monitoring.removal_data import TouchedKind
@@ -42,7 +39,9 @@ from nx_engine.modules.monitoring.removal_state import (
 )
 from nx_engine.modules.monitoring.removals import RemovalParts, Removals
 
+from . import keepers
 from .estate import LETTER_LINES, PERSON, Estate
+from .keepers import Keeper
 from .support import FakeClock, World
 from .test_refresh import Bench as Line
 
@@ -224,7 +223,11 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
     done = office.tick()
     assert done.about.state is S.DONE
     assert done.report is not None
-    assert not done.report.is_clean, "nobody can delete the passages in Curation yet"
+    assert done.report.is_clean
+    certificates = {it.certificate_id for it in done.items if it.outcome is RemovalOutcome.DELETED}
+    assert len(certificates) == 3, "one for each step: the models, the datasets, the documents"
+    assert None not in certificates
+    assert estate.sources.get_document(estate.letter.id).name == "Letter 4711.pdf"
     found = estate.data.find(estate.subject(estate.letter))
     assert {it.kind for it in found.items if not it.is_gone} == {TouchedKind.COPY}
     for version in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2):
@@ -241,44 +244,32 @@ def test_after_the_work_the_search_finds_nothing(office: Office) -> None:
     ]
 
 
-def test_everything_goes_with_the_deletion_of_security(office: Office) -> None:
-    """As it was asked for in #20. Several modules can answer for one thing."""
-    estate, asked = office.estate, set[tuple[str, bool]]()
-    eraser = Eraser(estate.security, estate.sources, estate.datasets, estate.registry)
-
-    def delete_now(items: Sequence[StoredItem], *, why: str, although_in_use: bool) -> Any:
-        asked.add((why, although_in_use))
-        for item in items:
-            eraser._directly(item, why, False)
-        done = [
-            SimpleNamespace(item=item, module=module, deleted=True, left=(), problem=None)
-            for item in items
-            for module in ("sources", "curation")
-        ]
-        return SimpleNamespace(certificate_id="c-1", items=tuple(done))
-
-    estate.security.retention.delete_now = delete_now  # type: ignore[attr-defined]
+def test_several_modules_can_delete_parts_of_one_document(office: Office) -> None:
+    retention, gone = office.estate.security.retention, list[str]()
+    says = "3 of its passages."
+    retention.register(Keeper("curation", DataKind.DOCUMENT, gone.append, lambda _: [says]))
     office.withdraw("letter")
     office.tick()
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
     done = office.tick()
-    assert estate.sources.get_document(estate.letter.id).name == "Letter 4711.pdf"
-    assert done.report is not None
-    assert done.report.is_clean
-    assert asked == {("Removal “Request 12”", True)}
-    assert {it.certificate_id for it in done.items if it.outcome is RemovalOutcome.DELETED} == {
-        "c-1"
-    }
+    assert gone == [office.estate.letter.id]
     [letter] = [it for it in done.items if it.item.kind is TouchedKind.DOCUMENT]
-    item = StoredItem(
-        kind=DataKind.DOCUMENT,
-        id=letter.item.id,
-        name="Letter",
-        project_id=CLAIMS_PROJECT_ID,
-        since=office.now().about.asked_at,
-    )
-    eraser.delete([item], why="A person has to go.", forget_names=True)
-    assert estate.sources.get_document(estate.letter.id).name == "Removed document"
+    assert letter.outcome is RemovalOutcome.DELETED
+    assert letter.left == (says,)
+    assert done.report is not None
+    assert not done.report.is_clean
+    assert says in {it.why for it in done.report.stays}
+
+
+def test_what_nobody_can_delete_is_said(office: Office) -> None:
+    del office.estate.security.retention.keepers["sources"]
+    office.withdraw("letter")
+    office.tick()
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    now = office.tick()
+    assert now.about.waits_for == "Still there: “Letter 4711.pdf”."
+    [letter] = [it for it in now.items if it.item.kind is TouchedKind.DOCUMENT]
+    assert letter.left == ("Nobody can delete this.",)
 
 
 def test_people_can_go_on_with_a_clean_dataset(office: Office) -> None:
@@ -312,9 +303,9 @@ def test_the_report_says_what_stays_and_until_when(office: Office) -> None:
     line = office.estate.projects.get_line(CLAIMS_LINE_ID).name
     assert stays[f"An exported copy of {line}, v2"].since is not None
     assert "Sample Dana exported it" in stays["An exported copy of “Claims”, version 1"].why
-    assert "Backups from before this day" in stays["Backups"].why
+    assert stays["Backups"].why == office.estate.security.retention.backups().says
     assert "no content" in stays["Names and digests"].why
-    assert "Curation" in stays["Letter 4711.pdf"].why
+    assert "Letter 4711.pdf" not in stays
     answers = stays["Answers that are kept for a while"]
     assert answers.until == report.searched_at + timedelta(days=30)
     assert report.deleted == 11
@@ -675,6 +666,9 @@ class Bench(Line):
 
     def __init__(self, world: World) -> None:
         super().__init__(world)
+        keepers.register(
+            world.security, self.library.sources, self.library.datasets, world.registry
+        )
         self.removals = world.service.removals
         self.id = ""
 

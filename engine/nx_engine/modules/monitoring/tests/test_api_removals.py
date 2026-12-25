@@ -8,11 +8,13 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from nx_engine.contracts.security import Security
+from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
 from nx_engine.core.settings import Settings
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from . import test_api_refresh
+from . import keepers, test_api_refresh
 from .library import Library
 from .test_api_refresh import until
 
@@ -38,6 +40,8 @@ def wait(client: TestClient, id: str, *states: str) -> Any:
 
 
 def test_from_a_withdrawn_document_to_the_report(client: TestClient, library: Library) -> None:
+    security = modules.get(Security)
+    keepers.register(security, library.sources, library.datasets, library.registry)
     request = {
         "project_id": CLAIMS_PROJECT_ID,
         "document_ids": [library.id_of(5)],
@@ -69,7 +73,7 @@ def test_from_a_withdrawn_document_to_the_report(client: TestClient, library: Li
     library.cut()
     client.post(f"{URL}/{id}/try-again")
     done = wait(client, id, "done")
-    assert not done["report"]["is_clean"], "nobody can delete the passages in Curation yet"
+    assert done["report"]["is_clean"]
     page = client.get(f"{URL}/{id}/report")
     assert page.headers["content-type"] == "text/html; charset=utf-8"
     assert "Removal “Request &lt;12&gt;”" in page.text
