@@ -28,8 +28,9 @@ from nx_engine.modules.router import shadows as shadows_module
 from nx_engine.modules.router.agents import AgentValues
 from nx_engine.modules.router.models import ShadowAnswerRow
 from nx_engine.modules.router.policy import RoutingTask
+from nx_engine.modules.router.rollout_watch import RolloutWatch
+from nx_engine.modules.router.scoring import Scoring
 from nx_engine.modules.router.shadow_math import PairedScores, ShadowVerdict
-from nx_engine.modules.router.shadow_scoring import ShadowScoring
 from nx_engine.modules.router.shadow_store import SCORED_WITHIN, Shadow, job_of
 from nx_engine.modules.router.shadows import ShadowNotPossibleError
 
@@ -451,7 +452,7 @@ class Scorer:
         self.good: tuple[bool | None, ...] = (True, False)
         self.error: Exception | None = None
         monkeypatch.setattr(trial.world.evaluation, "score_live_answers", self._judge)
-        monkeypatch.setattr("nx_engine.modules.router.shadow_scoring._WAIT_FOR_THE_LOG", 0.0)
+        monkeypatch.setattr("nx_engine.modules.router.scoring._WAIT_FOR_THE_LOG", 0.0)
 
     def _judge(
         self, line_id: str, messages: Sequence[Any], answers: Sequence[str], **values: Any
@@ -467,6 +468,7 @@ class Scorer:
                 {
                     "id": answer_id,
                     "shadow_id": shadow.id,
+                    "rollout_id": None,
                     "messages": [{"role": "user", "content": "MARKER9Q"}],
                     "real": "MARKER9R",
                     "shadow": "MARKER9S",
@@ -479,8 +481,11 @@ class Scorer:
         return taken
 
     def work(self) -> None:
-        store = self.trial.world.router.shadow_store
-        scoring = ShadowScoring(self.trial.world.router._parts, store, self._take)
+        router = self.trial.world.router
+        moves = RolloutWatch(router._parts)
+        scoring = Scoring(
+            router._parts, router.shadow_store, moves, router.rollouts.line_of, self._take
+        )
         scoring.work(threading.Event(), CancelToken())
 
 

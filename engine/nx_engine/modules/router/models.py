@@ -9,6 +9,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
 
+_ONLY_FOR_ALL = "shared: only routes that need a role for every project show it"
+
 
 class Base(DeclarativeBase):
     """The tables of this module. Every table name starts with `router_`."""
@@ -317,6 +319,11 @@ class RolloutRow(Base):
     stops_model: Mapped[bool]
     """The move started the model server of the new version. When the task goes back, nobody
     needs that server any more."""
+    goes_on_alone: Mapped[bool] = mapped_column(server_default="0")
+    """The app takes the next step by itself when every limit was measured and kept."""
+    alert: Mapped[str | None]
+    """What the app did by itself, and nobody has said yet that they saw it."""
+    alert_at: Mapped[datetime | None]
 
     __table_args__ = (
         Index(
@@ -350,6 +357,49 @@ class RolloutStepRow(Base):
     errors_in_a_row: Mapped[int] = mapped_column(server_default="0")
     old_requests: Mapped[int] = mapped_column(server_default="0")
     without_conversation: Mapped[int] = mapped_column(server_default="0")
+
+
+class RolloutLimitRow(Base):
+    """One limit of a move, and what the app measured last (RTR-13)."""
+
+    __tablename__ = "router_rollout_limits"
+
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("router_rollouts.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    """``rollout_limits.LimitKind``."""
+    settings: Mapped[str]
+    """What a person has chosen, as JSON. It never changes while the move runs."""
+    state: Mapped[str]
+    """``rollout_limits.LimitState``. It is about the present step."""
+    value: Mapped[float | None]
+    measured: Mapped[int] = mapped_column(server_default="0")
+    over_since: Mapped[datetime | None]
+    """Kept here, so that a restart of the app does not start this time again."""
+
+    __table_args__ = ({"info": {"projects": _ONLY_FOR_ALL}},)
+
+
+class RolloutRequestRow(Base):
+    """A request of the present step that belongs to the share of the new model. The limits
+    look at the newest ones. They go when the step is over."""
+
+    __tablename__ = "router_rollout_requests"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    """That of the request in the decision log."""
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("router_rollouts.id"))
+    step: Mapped[int]
+    at: Mapped[datetime]
+    is_answered: Mapped[bool | None]
+    """By the new model. None: nobody can tell, for example because the caller left."""
+    total_ms: Mapped[float | None]
+    score: Mapped[str | None]
+    """``waiting``, ``good``, ``bad`` or ``not_scored``. None: it is not in the sample."""
+
+    __table_args__ = (
+        Index("ix_router_rollout_requests_newest", "rollout_id", "step", "at"),
+        {"info": {"projects": _ONLY_FOR_ALL}},
+    )
 
 
 class TrainingProfileRow(Base):
@@ -416,9 +466,7 @@ class ShareAlertRow(Base):
     """More requests than usual went to expensive models, or a passage repeats in them."""
 
     __tablename__ = "router_share_alerts"
-    __table_args__ = (
-        {"info": {"projects": "shared: only routes that need a role for every project show it"}},
-    )
+    __table_args__ = ({"info": {"projects": _ONLY_FOR_ALL}},)
 
     id: Mapped[str] = mapped_column(primary_key=True)
     kind: Mapped[str]
@@ -490,7 +538,7 @@ class ShadowRow(Base):
             sqlite_where=text("ended_at IS NULL"),
             postgresql_where=text("ended_at IS NULL"),
         ),
-        {"info": {"projects": "shared: only routes that need a role for every project show it"}},
+        {"info": {"projects": _ONLY_FOR_ALL}},
     )
 
 

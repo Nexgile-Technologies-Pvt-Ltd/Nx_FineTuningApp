@@ -19,13 +19,7 @@ from nx_gateway import settings as gateway
 from nx_gateway.decide import cost_picos, price_at
 from sqlalchemy import Row, func, select
 
-from nx_engine.contracts.cost import (
-    Budget,
-    BudgetPeriod,
-    BudgetScope,
-    BudgetState,
-    CostError,
-)
+from nx_engine.contracts.cost import BudgetScope, BudgetState
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.registry import RegistryError, VersionStatus
 from nx_engine.contracts.router import (
@@ -37,12 +31,14 @@ from nx_engine.contracts.router import (
 )
 from nx_engine.contracts.security import THE_APP
 from nx_engine.core.ids import new_id
+from nx_engine.modules.router.job_budgets import is_free, set_job_budget
 from nx_engine.modules.router.log_queries import IS_REQUEST, narrow
 from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.models import DecisionRow
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.rollouts import ModelChoice, Rollouts, checked_reason
 from nx_engine.modules.router.routing import Routing
+from nx_engine.modules.router.scoring import why_not_scored
 from nx_engine.modules.router.shadow_store import NewShadow, Shadow, ShadowStore, job_of
 from nx_engine.modules.router.targets import STARTING, VERSION, Resolved
 
@@ -133,7 +129,7 @@ class Shadows:
         running = {shadow.task for shadow in self._store.active()}
         found = []
         for choice in self._rollouts.choices():
-            problem = self._why_not_scored(lines.get(choice.task))
+            problem = why_not_scored(self._parts, lines.get(choice.task))
             found.append(
                 ShadowTaskChoice(
                     task=choice.task,
@@ -145,17 +141,6 @@ class Shadows:
                 )
             )
         return found
-
-    def _why_not_scored(self, line_id: str | None) -> ShadowNotPossibleError | None:
-        if line_id is None:
-            return ShadowNotPossibleError(
-                "This task belongs to no model line, so no judge knows it.",
-                next_step="Choose the model line of this task in the policy.",
-            )
-        scorer = self._parts.evaluation.live_scorer(line_id)
-        if scorer.problem is None:
-            return None
-        return ShadowNotPossibleError(scorer.problem, next_step=scorer.next_step)
 
     def estimate(self, task: str, target_id: str, percent: int) -> ShadowEstimate:
         model = self._rollouts.model_of(target_id)
@@ -192,9 +177,9 @@ class Shadows:
                     row.cost_micros, row.currency, row.cost_picos
                 ).total_picos
         price = price_at(target, now)
-        cost, is_free = None, _is_free(target)
+        cost, costs_nothing = None, is_free(target)
         counted = [(r.input_tokens, r.output_tokens) for r in rows if r.output_tokens is not None]
-        if is_free:
+        if costs_nothing:
             cost = Money.zero(price.currency if price is not None else "USD")
         elif price is not None and counted:
             each = sum(cost_picos(price, given or 0, back) for given, back in counted)
@@ -210,10 +195,10 @@ class Shadows:
                 if picos
             ),
             without_cost=sum(row.cost_micros is None for row in rows),
-            is_free=is_free,
+            is_free=costs_nothing,
             cost_per_day=cost,
-            adds_percent=0.0 if is_free else _adds(rows, price, percent),
-            currency=price.currency if price is not None and not is_free else None,
+            adds_percent=0.0 if costs_nothing else _adds(rows, price, percent),
+            currency=price.currency if price is not None and not costs_nothing else None,
         )
 
     # What a person does
@@ -248,8 +233,8 @@ class Shadows:
                     f"“{allowed.target.name}” already gets the task “{task}”.",
                     next_step="Choose another model.",
                 )
-            if is_scored and (problem := self._why_not_scored(line_id)) is not None:
-                raise problem
+            if is_scored and (problem := why_not_scored(self._parts, line_id)) is not None:
+                raise ShadowNotPossibleError(problem.detail, next_step=problem.next_step)
             limit = self._checked_limit(allowed.target, limit, is_scored=is_scored)
             is_version = model.startswith(VERSION)
             starts_server = is_version and not self._servers.has_one(target_id)
@@ -261,7 +246,8 @@ class Shadows:
                 )
             shadow_id = new_id()
             if limit is not None:
-                self._set_budget(shadow_id, task, limit)
+                name, why = f"Shadow of “{task}”", "Set together with the shadow."
+                set_job_budget(self._parts, name, job_of(shadow_id), limit, reason=why)
             shadow = self._store.add(
                 NewShadow(
                     id=shadow_id,
@@ -303,14 +289,14 @@ class Shadows:
     def _checked_limit(
         self, target: gateway.Target, limit: Money | None, *, is_scored: bool
     ) -> Money | None:
-        if _is_free(target) and not is_scored:
+        if is_free(target) and not is_scored:
             return None
         if limit is None or limit.total_picos <= 0:
             raise ShadowNotPossibleError(
                 "This shadow costs money, so it needs a limit above zero.",
                 next_step="Enter what it may cost at most.",
             )
-        if _is_free(target):
+        if is_free(target):
             return limit
         price = price_at(target, self._parts.clock())
         if price is None:
@@ -324,21 +310,6 @@ class Shadows:
                 next_step=f"Enter the limit in {price.currency}.",
             )
         return limit
-
-    def _set_budget(self, shadow_id: str, task: str, limit: Money) -> None:
-        budget = Budget(
-            name=f"Shadow of “{task}”",
-            scope=BudgetScope.JOB,
-            scope_id=job_of(shadow_id),
-            limit=limit,
-            period=BudgetPeriod.TOTAL,
-        )
-        try:
-            self._parts.cost.set_budget(budget, reason="Set together with the shadow.")
-        except CostError as error:
-            raise ShadowNotPossibleError(
-                f"The limit could not be set. {error.detail}", next_step=error.next_step
-            ) from None
 
     def spent(self, shadow: Shadow) -> BudgetState | None:
         """What the shadow and its scoring have cost. None: nothing of it costs money."""
@@ -435,9 +406,3 @@ def _adds(rows: Sequence[_Asked], price: gateway.Price | None, percent: int) -> 
             real += Money(row.cost_micros, row.currency, row.cost_picos).total_picos
             shadow += cost_picos(price, row.input_tokens or 0, row.output_tokens)
     return percent * shadow / real if real else None
-
-
-def _is_free(target: gateway.Target) -> bool:
-    """A version runs on this computer, also when its model server is still to be started. Its
-    hours can cost money, but no single answer does."""
-    return target.adds_no_cost or target.version_id is not None

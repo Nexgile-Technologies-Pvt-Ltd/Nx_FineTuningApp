@@ -235,6 +235,7 @@ class Routing:
                     from_target_id=models[move.from_model].target.id,
                     to_target_id=models[move.to_model].target.id,
                     percent=move.percent,
+                    sample_percent=move.sample_percent,
                 )
                 for move in moving
                 if _counts_now(models[move.from_model], models[move.to_model])

@@ -38,6 +38,7 @@ from nx_engine.contracts.router import (
     DecisionEntry,
     DecisionFilter,
     DecisionPage,
+    GatewayState,
     GatewayStatus,
     LatencySummary,
     Result,
@@ -93,10 +94,12 @@ from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
 from nx_engine.modules.router.price_paths import PricePaths
 from nx_engine.modules.router.replay import Replays
+from nx_engine.modules.router.rollout_proposals import Proposal, propose
 from nx_engine.modules.router.rollout_store import RolloutStore
+from nx_engine.modules.router.rollout_watch import RolloutWatch
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
-from nx_engine.modules.router.shadow_scoring import ShadowScoring
+from nx_engine.modules.router.scoring import Scoring
 from nx_engine.modules.router.shadow_store import TOPIC_SHADOW_CHANGED, ShadowStore
 from nx_engine.modules.router.shadows import Shadows
 from nx_engine.modules.router.share_alerts import ShareAlerts
@@ -196,13 +199,16 @@ class RouterService:
             self.shadow_store,
             GatewayBudgets(parts, self.ledger.counted),
         )
+        rollout_watch = RolloutWatch(parts)
         self.rollouts = Rollouts(
             parts,
             self.rollout_store,
             self.targets,
             self.routing,
             self.servers,
+            rollout_watch,
             changed=self.changed,
+            log_problem=self._log_problem,
         )
         self.shadows = Shadows(
             parts,
@@ -212,7 +218,9 @@ class RouterService:
             self.servers,
             changed=self.changed,
         )
-        self.shadow_scoring = ShadowScoring(parts, self.shadow_store, self._take_shadow_texts)
+        self.scoring = Scoring(
+            parts, self.shadow_store, rollout_watch, self.rollouts.line_of, self._take_texts
+        )
         self.share_alerts = ShareAlerts(parts, self.changed)
         self.share_watch = ShareWatch(parts, self.share_alerts)
         self.log = DecisionLog(
@@ -266,9 +274,7 @@ class RouterService:
                     target=self._keep_profiles, name="router_profiles", daemon=True
                 ).start()
                 threading.Thread(target=self._keep_watch, name="router_watch", daemon=True).start()
-                threading.Thread(
-                    target=self._score_shadows, name="router_shadows", daemon=True
-                ).start()
+                threading.Thread(target=self._score, name="router_scores", daemon=True).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -340,22 +346,30 @@ class RouterService:
             except Exception:
                 log.exception("The share of the expensive models could not be watched")
 
-    def _score_shadows(self) -> None:
+    def _score(self) -> None:
         """Each score asks two models, so it takes seconds, and nothing else waits for it."""
         while not self._stopping.wait(LOOK_SECONDS):
             try:
-                if any(shadow.is_scored for shadow in self.shadow_store.active()):
-                    self.shadow_scoring.work(self._stopping, self._cancel_scores)
+                shadows, moves = self.shadow_store.active(), self.rollout_store.active()
+                if any(s.is_scored for s in shadows) or any(m.sample_percent for m in moves):
+                    self.scoring.work(self._stopping, self._cancel_scores)
             except Exception:
-                log.exception("The answers of a shadow could not be scored")
+                log.exception("Live answers could not be scored")
 
-    def _take_shadow_texts(self, most: int) -> list[dict[str, Any]]:
+    def _take_texts(self, most: int) -> list[dict[str, Any]]:
         if self._link is None:
             return []
         try:
             return self._link.take_shadow_texts(most)
         except GatewayUnreachableError:
             return []
+
+    def _log_problem(self) -> str | None:
+        """Why nobody knows now how the latest requests went."""
+        status = self.status()
+        if status.state is not GatewayState.RUNNING:
+            return status.reason or "The gateway does not run."
+        return self.ledger_problem
 
     def learn_profiles(self) -> None:
         if self.routing.asks_for_profiles() and self.targets.learn_profiles():
@@ -736,6 +750,9 @@ class RouterService:
         return self.log.latency(where)
 
     # The contract: moving traffic (E19.4)
+
+    def propose_limits(self, task: str, to_target_id: str) -> Proposal:
+        return propose(self._parts, self.routing, self.rollouts, task, to_target_id)
 
     def start_rollout(
         self,

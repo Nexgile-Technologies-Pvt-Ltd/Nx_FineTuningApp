@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -26,6 +26,15 @@ from nx_engine.contracts.security import THE_APP, Actor, AuditCategory, Details
 from nx_engine.core.ids import new_id
 from nx_engine.modules.router.models import RolloutRow, RolloutStepRow
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.rollout_limits import LimitKind, RolloutLimit
+from nx_engine.modules.router.rollout_watch import (
+    WatchedLimit,
+    add_limits,
+    begin_step,
+    end_watch,
+    limits_of,
+    note_request,
+)
 
 #: A step is put on hold after this many requests in a row that the new model did not answer.
 #: The gateway pauses the model at the same number.
@@ -76,6 +85,12 @@ class Move:
     stops_model: bool
     steps: tuple[StepTaken, ...]
     """The last one is the present one."""
+    limits: tuple[WatchedLimit, ...] = ()
+    goes_on_alone: bool = False
+    """The app takes the next step by itself when every limit was measured and kept."""
+    alert: str | None = None
+    """What the app did by itself, until a person has seen it."""
+    alert_at: datetime | None = None
 
     @property
     def now(self) -> StepTaken:
@@ -92,6 +107,17 @@ class Move:
     @property
     def later_steps(self) -> tuple[RolloutStep, ...]:
         return self.plan[self.now.position + 1 :] if self.is_active else ()
+
+    @property
+    def step_before(self) -> int | None:
+        """The place in the plan of the last smaller share that it had. None: it began here."""
+        return max((s.position for s in self.steps if s.position < self.now.position), default=None)
+
+    @property
+    def sample_percent(self) -> int:
+        """The share of the new answers that gets a score."""
+        found = (one.limit for one in self.limits if one.limit.kind is LimitKind.QUALITY)
+        return next((limit.sample_percent for limit in found), 0)
 
     @property
     def missing_requests(self) -> int:
@@ -138,6 +164,19 @@ class NewMove:
     reason: str
     is_ready: bool
     stops_model: bool
+    limits: tuple[RolloutLimit, ...] = ()
+    goes_on_alone: bool = False
+    id: str = field(default_factory=new_id)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ByTheApp:
+    """Something that the app did by itself."""
+
+    details: Details
+    """For the activity log: the value, its limit and the time."""
+    is_alert: bool = True
+    """A person should see it."""
 
 
 class RolloutStore:
@@ -176,7 +215,7 @@ class RolloutStore:
             if session.scalar(there) is not None:
                 raise RolloutConflictError(f"The task “{new.task}” already moves in steps.")
             row = RolloutRow(
-                id=new_id(),
+                id=new.id,
                 task=new.task,
                 from_model=new.from_model,
                 from_target_id=new.from_target_id,
@@ -191,9 +230,11 @@ class RolloutStore:
                 started_at=now,
                 ready_at=now if new.is_ready else None,
                 stops_model=new.stops_model,
+                goes_on_alone=new.goes_on_alone,
             )
             session.add(row)
             self._add_step(session, row, 0, new.reason, self._parts.security.identity.current())
+            add_limits(session, row.id, new.limits)
             self._record(
                 session,
                 "router.move_started",
@@ -203,22 +244,21 @@ class RolloutStore:
             )
             return self._changed(session, row)
 
-    def go_to(self, rollout_id: str, position: int, reason: str) -> Move:
-        """Begin the step at this place of the plan."""
+    def go_to(
+        self, rollout_id: str, position: int, reason: str, *, act: ByTheApp | None = None
+    ) -> Move:
+        """Begin the step at this place of the plan. The way back waits there for a person."""
+        actor = THE_APP if act is not None else self._parts.security.identity.current()
         with self._parts.session() as session:
             row = _row(session, rollout_id)
+            is_back = position < _steps(session, row.id)[-1].position
             before = row.percent
             row.percent = json.loads(row.plan)[position]["percent"]
-            row.state, row.state_reason = RolloutState.RUNNING, reason
-            self._add_step(session, row, position, reason, self._parts.security.identity.current())
-            self._record(
-                session,
-                "router.move_step",
-                row,
-                reason,
-                self._parts.security.identity.current(),
-                before,
-            )
+            row.state = RolloutState.HELD if is_back else RolloutState.RUNNING
+            row.state_reason = reason
+            self._add_step(session, row, position, reason, actor)
+            begin_step(session, row.id)
+            self._record(session, "router.move_step", row, reason, actor, before, act)
             return self._changed(session, row)
 
     def go_on(self, rollout_id: str, reason: str) -> Move:
@@ -236,13 +276,23 @@ class RolloutStore:
             )
             return self._changed(session, row)
 
-    def hold(self, rollout_id: str, reason: str, actor: Actor) -> Move:
+    def hold(
+        self, rollout_id: str, reason: str, actor: Actor, *, act: ByTheApp | None = None
+    ) -> Move:
         with self._parts.session() as session:
             row = _row(session, rollout_id)
-            self._hold(session, row, reason, actor)
+            self._hold(session, row, reason, actor, act)
             return self._changed(session, row)
 
-    def end(self, rollout_id: str, state: RolloutState, reason: str, actor: Actor) -> Move:
+    def end(
+        self,
+        rollout_id: str,
+        state: RolloutState,
+        reason: str,
+        actor: Actor,
+        *,
+        act: ByTheApp | None = None,
+    ) -> Move:
         with self._parts.session() as session:
             row = _row(session, rollout_id)
             before, action = row.percent, "router.move_finished"
@@ -253,7 +303,17 @@ class RolloutStore:
                 row.stops_model = False
             row.state, row.state_reason = state, reason
             row.ended_at = self._parts.clock()
-            self._record(session, action, row, reason, actor, before)
+            end_watch(session, row.id)
+            self._record(session, action, row, reason, actor, before, act)
+            return self._changed(session, row)
+
+    def alert_seen(self, rollout_id: str) -> Move:
+        with self._parts.session() as session:
+            row = _row(session, rollout_id)
+            if row.alert is not None:
+                row.alert = row.alert_at = None
+                actor = self._parts.security.identity.current()
+                self._record(session, "router.move_alert_seen", row, row.state_reason, actor)
             return self._changed(session, row)
 
     # What the app notes on the way. It changes no share.
@@ -300,6 +360,9 @@ class RolloutStore:
                 continue
             step.requests += 1
             answered = _answered(entry, row.to_target_id)
+            is_now = row.ended_at is None and step.number == _steps(session, row.id)[-1].number
+            if is_now:
+                note_request(session, row.id, step.number, entry, answered)
             if answered is None:
                 continue
             step.errors += not answered
@@ -307,14 +370,13 @@ class RolloutStore:
             if (
                 step.errors_in_a_row >= ERRORS_BEFORE_HOLD
                 and row.state == RolloutState.RUNNING
-                and row.ended_at is None
-                and step.number == _steps(session, row.id)[-1].number
+                and is_now
             ):
                 reason = (
                     f"“{row.to_name}” gave no answer to {ERRORS_BEFORE_HOLD} requests in a row, "
                     "so this step is on hold. The gateway asks the other models instead."
                 )
-                self._hold(session, row, reason, THE_APP)
+                self._hold(session, row, reason, THE_APP, ByTheApp(details={}))
                 self._parts.publish(TOPIC_ROLLOUT_CHANGED, {"rollout_id": row.id})
 
     # Helpers
@@ -340,9 +402,16 @@ class RolloutStore:
             )
         )
 
-    def _hold(self, session: Session, row: RolloutRow, reason: str, actor: Actor) -> None:
+    def _hold(
+        self,
+        session: Session,
+        row: RolloutRow,
+        reason: str,
+        actor: Actor,
+        act: ByTheApp | None = None,
+    ) -> None:
         row.state, row.state_reason = RolloutState.HELD, reason
-        self._record(session, "router.move_held", row, reason, actor)
+        self._record(session, "router.move_held", row, reason, actor, act=act)
 
     def _record(
         self,
@@ -352,6 +421,7 @@ class RolloutStore:
         reason: str,
         actor: Actor,
         percent_before: int | None = None,
+        act: ByTheApp | None = None,
     ) -> None:
         details: Details = {
             "task": row.task,
@@ -362,6 +432,10 @@ class RolloutStore:
         }
         if percent_before is not None:
             details = {**details, "percent_before": percent_before}
+        if act is not None:
+            details = {**details, **act.details}
+            if act.is_alert:
+                row.alert, row.alert_at = reason, self._parts.clock()
         self._parts.security.audit.record(
             action,
             "rollout",
@@ -446,4 +520,8 @@ def _move(session: Session, row: RolloutRow) -> Move:
             )
             for step in _steps(session, row.id)
         ),
+        limits=limits_of(session, row.id),
+        goes_on_alone=row.goes_on_alone,
+        alert=row.alert,
+        alert_at=row.alert_at,
     )
