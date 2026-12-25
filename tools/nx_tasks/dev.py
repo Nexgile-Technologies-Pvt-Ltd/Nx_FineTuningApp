@@ -8,6 +8,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -102,6 +103,11 @@ def dev(*, web: bool, enable: Sequence[str], disable: Sequence[str]) -> int:
     with running_engine(STATE / "data", enable=enable, disable=disable) as engine:
         say(f"The engine runs at {engine.url}")
         env = dict(engine.env)
+        if not web and _is_root():
+            say(
+                "You are root, and Chromium has no sandbox for root. The window starts without one."
+            )
+            env["NO_SANDBOX"] = "1"  # read by electron-vite
         if web:
             port = free_port(5180)
             env["NX_WEB_PORT"] = str(port)
@@ -115,6 +121,11 @@ def dev(*, web: bool, enable: Sequence[str], disable: Sequence[str]) -> int:
         finally:
             stop(screens)
         return screens.returncode
+
+
+def _is_root() -> bool:
+    """In many containers there is no other user."""
+    return sys.platform == "linux" and os.geteuid() == 0
 
 
 def e2e(tests: Sequence[str] = (), *, need_window: bool = False, enable: Sequence[str] = ()) -> int:
