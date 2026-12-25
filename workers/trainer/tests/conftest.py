@@ -11,7 +11,6 @@ tests that use it say nothing about the quality of any real model.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -36,16 +35,10 @@ from nx_engine.contracts.training import (
     file_digest,
     write_atomic,
 )
-from nx_trainer.environment import SETTINGS
+
+from .mini_model import build
 
 BASE = BaseModelRef(id="sample/mini", commit="0" * 40)
-
-TEMPLATE = (
-    "{% for message in messages %}"
-    "{{ '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>' + '\n' }}"
-    "{% endfor %}"
-    "{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"
-)
 
 COLOURS = ["red", "blue", "green", "white", "black", "yellow", "brown", "grey"]
 
@@ -75,52 +68,9 @@ def mini(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "torch",
         reason="needs the environment of the worker: cd workers/trainer, uv run --extra cpu pytest",
     )
-    os.environ.update(SETTINGS)  # the libraries read these when they are imported
-    import torch
-    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
-    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
-
     folder = tmp_path_factory.mktemp("models") / "mini model ä"
-    special = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
-    tokenizer = Tokenizer(models.BPE())
-    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-    tokenizer.decoder = decoders.ByteLevel()
-    corpus = [message["content"] for row in sample_rows(64) for message in row["messages"]]
-    tokenizer.train_from_iterator(
-        corpus,
-        trainers.BpeTrainer(
-            vocab_size=400,
-            special_tokens=special,
-            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
-            show_progress=False,
-        ),
-    )
-    fast = PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
-        eos_token="<|im_end|>",
-        pad_token="<|endoftext|>",
-        chat_template=TEMPLATE,
-    )
-    fast.save_pretrained(folder)
-    torch.manual_seed(0)
-    model = Qwen2ForCausalLM(
-        Qwen2Config(
-            vocab_size=len(fast),
-            hidden_size=64,
-            intermediate_size=128,
-            num_hidden_layers=2,
-            num_attention_heads=4,
-            num_key_value_heads=2,
-            max_position_embeddings=512,
-            eos_token_id=fast.eos_token_id,
-            pad_token_id=fast.pad_token_id,
-            bos_token_id=None,
-            # The output layer stays frozen while an adapter trains. With the usual small
-            # numbers in it, a model this narrow could never be sure of a token.
-            initializer_range=0.2,
-        )
-    )
-    model.to(torch.bfloat16).save_pretrained(folder)
+    texts = [message["content"] for row in sample_rows(64) for message in row["messages"]]
+    build(folder, texts)
     return folder
 
 

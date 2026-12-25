@@ -137,6 +137,11 @@ class TargetView(ContractModel):
     gpus: list[str]
 
 
+class LineOption(ContractModel):
+    id: Id
+    name: str
+
+
 class ModelOption(ContractModel):
     """A base model that can be a candidate."""
 
@@ -175,6 +180,15 @@ class LaunchOptions(ContractModel):
     default_validation: Validation
     default_checkpoints: Checkpoints
     default_seed: int
+
+
+@router.get("/lines")
+def list_lines(project_id: Id) -> list[LineOption]:
+    """List the model lines of a project that can be trained."""
+    return [
+        LineOption(id=line.id, name=line.name)
+        for line in registry.get(Projects).list_lines(project_id)
+    ]
 
 
 @router.get("/options")

@@ -1,0 +1,96 @@
+"""Three tiny models with the real training worker, from the launch to the comparison.
+
+Runs only when `NX_TRAINER_PYTHON` names the Python of the worker's environment:
+
+    cd workers/trainer && uv sync --extra cpu
+    NX_TRAINER_PYTHON=workers/trainer/.venv/bin/python uv run pytest \\
+        engine/nx_engine/modules/training/tests/test_real_worker.py
+
+The models have random weights. The test proves that the path works, and says nothing about
+quality.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nx_engine.contracts.training import RunFolder
+from nx_engine.core import db
+from nx_engine.fakes.catalogue import make_model
+from nx_engine.fakes.compute import laptop
+from nx_engine.fakes.datasets import CHAT_VERSION_ID
+
+from .conftest import Lab
+
+WORKER = Path(__file__).parents[5] / "workers" / "trainer"
+PYTHON = os.environ.get("NX_TRAINER_PYTHON", "")
+
+pytestmark = [
+    pytest.mark.skipif(not PYTHON, reason="NX_TRAINER_PYTHON is not set, see the top of the file"),
+    pytest.mark.timeout(300),
+]
+
+SIZES = {"sample/tiny-a": (64, 400), "sample/tiny-b": (96, 330), "sample/tiny-c": (128, 300)}
+"""Width and vocabulary. Each vocabulary cuts the text in another way."""
+
+
+@pytest.fixture
+def three(lab: Lab, tmp_path: Path) -> Iterator[list[str]]:
+    texts = tmp_path / "texts.txt"
+    rows = lab.datasets.iter_rows(CHAT_VERSION_ID)
+    lines = [(m.content or "").replace("\n", " ") for row in rows for m in row.messages]
+    texts.write_text("\n".join(lines), encoding="utf-8")
+    building = []
+    for seed, (model_id, (width, vocabulary)) in enumerate(SIZES.items()):
+        folder = tmp_path / "models" / model_id.replace("/", "--")
+        script = WORKER / "tests" / "mini_model.py"
+        numbers = [str(width), str(vocabulary), str(seed)]
+        building.append(
+            subprocess.Popen(
+                [PYTHON, str(script), str(folder), str(texts), *numbers],
+                env=os.environ | {"PYTHONPATH": str(WORKER)},
+            )
+        )
+        lab.catalogue.models[model_id] = make_model(model_id, name=model_id, parameters=1_000_000)
+        lab.catalogue.put_local_files(model_id, folder)
+    assert [process.wait(120) for process in building] == [0, 0, 0]
+    lab.compute.machine = laptop()
+    lab.compute.command = [PYTHON, "-m", "nx_trainer"]
+    lab.compute.python_path.append(WORKER)
+    yield list(SIZES)
+
+
+def test_three_tiny_models(
+    lab: Lab, choices: Callable[..., dict[str, Any]], three: list[str]
+) -> None:
+    settings = {"max_steps": 6, "batch_size": 4, "gradient_accumulation": 1, "max_length": 96}
+    body = choices(*three)
+    body["stages"][0]["settings"] = settings | {"learning_rate": 0.01, "epochs": 1}
+    plan = lab.post("/plan", body)
+    assert plan["can_start"], plan
+    digests = [candidate["digest"] for candidate in plan["candidates"]]
+    launch = lab.post("/launches", {"choices": body, "confirmed": digests}, status=201)
+    ended = [lab.wait(run["id"]) for run in launch["runs"]]
+    assert [run["state"] for run in ended] == ["succeeded"] * 3, ended
+    assert all(run["sample"] and run["has_result"] for run in ended)
+
+    results = lab.get(f"/launches/{launch['id']}")["results"]
+    assert [result["steps"] for result in results] == [6, 6, 6]
+    assert all(result["validation_loss"] is not None for result in results)
+    assert len({result["tokens"] for result in results}) == 3, "each tokenizer cuts the text anew"
+    for run in ended:
+        files = lab.get(f"/runs/{run['id']}/files")
+        assert "adapter_model.safetensors" in {file["name"] for file in files}
+        record = lab.get(f"/runs/{run['id']}/record")
+        assert record["environment"]["packages"]["trl"]
+        assert record["gpu_hours"] == 0
+        # What the screen gets is what the worker wrote.
+        written = RunFolder(db.current().path.parent / "runs" / run["id"]).events
+        shown = lab.get(f"/runs/{run['id']}/events")["events"]
+        assert len(shown) == len(written.read_text(encoding="utf-8").splitlines())

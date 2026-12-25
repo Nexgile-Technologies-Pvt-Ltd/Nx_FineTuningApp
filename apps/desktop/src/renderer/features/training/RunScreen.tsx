@@ -27,10 +27,12 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { lossChart, marginChart, type StageOfRun } from './charts';
 import {
+  type Difference,
   ENDED,
   type Event,
   lastOf,
   type LiveEvents,
+  placeOf,
   type Run,
   type StageValues,
   stagesOf,
@@ -80,14 +82,13 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
   const { run, live } = props;
   const [tab, setTab] = useState<TabId>('events');
   const stages = useMemo(() => stagesOf(live.events), [live.events]);
-  const place = `project=${run.project_id}&line=${run.line_id}`;
   return (
     <div className="nx-stack">
       <PageHeader
         title={run.name}
         trail={
           <>
-            <Link to={`/training?${place}`}>Training</Link>
+            <Link to={`/training?${placeOf(run.project_id, run.line_id)}`}>Training</Link>
             {run.launch_id && (
               <>
                 {' / '}
@@ -402,7 +403,7 @@ function Record({ record }: { record: Omit<Schemas['RunRecord'], 'parent'> }) {
   );
 }
 
-const differenceColumns: ReadonlyArray<Column<Schemas['Difference']>> = [
+const differenceColumns: ReadonlyArray<Column<Difference>> = [
   { id: 'name', header: 'What', cell: (it) => it.name },
   { id: 'then', header: 'Before', cell: (it) => it.then },
   { id: 'now', header: 'In this run', cell: (it) => it.now },

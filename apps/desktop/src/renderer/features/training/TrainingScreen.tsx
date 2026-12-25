@@ -20,8 +20,8 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { ENDED, type Launch, type Run, type RunState, useRefresh } from './data';
-import { NoLine } from './NoLine';
+import { ENDED, type Launch, type Run, type RunState, placeOf, useRefresh } from './data';
+import { WithLine } from './WithLine';
 import './training.css';
 
 /** One word for all candidates: the state of the ones that still need time comes first. */
@@ -110,11 +110,12 @@ function FromFile(props: { projectId: string; lineId: string; onCancel: () => vo
   );
 }
 
-export function TrainingScreen({ query }: ScreenProps) {
-  const projectId = query.get('project');
-  const lineId = query.get('line');
-  if (!projectId || !lineId) return <NoLine />;
-  return <TrainingOfLine projectId={projectId} lineId={lineId} />;
+export function TrainingScreen(props: ScreenProps) {
+  return (
+    <WithLine path="/training" screen={props}>
+      {(projectId, lineId) => <TrainingOfLine projectId={projectId} lineId={lineId} />}
+    </WithLine>
+  );
 }
 
 function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: string }) {
@@ -141,7 +142,7 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
     <Button
       variant="primary"
       icon="add"
-      onClick={() => void navigate(`/training/new?project=${projectId}&line=${lineId}`)}
+      onClick={() => void navigate(`/training/new?${placeOf(projectId, lineId)}`)}
     >
       New training
     </Button>

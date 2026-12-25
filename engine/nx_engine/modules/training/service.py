@@ -68,6 +68,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from .choices import LaunchChoices
+from .line import TrainingOfALine
 from .models import LaunchRow, RunRow
 from .plan import Planner, check_target, problem_of, scope_of, upper_amount
 from .prepare import prepare_run_folder
@@ -83,6 +84,14 @@ OPEN_LOGS = 8
 def create() -> Training:
     """Return the implementation of this module's contract. The registry calls this once."""
     return TrainingService(folder=lambda: db.current().path.parent / "runs")
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    training = service()
+    registry.get(Projects).register(
+        TrainingOfALine(lambda line_id: training.rows(line_id=line_id), training.folder)
+    )
 
 
 def service() -> TrainingService:

@@ -18,7 +18,7 @@ import {
   useForm,
   useRequest,
 } from '@nexgile/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
@@ -30,10 +30,10 @@ import {
   toChoices,
   type LaunchValues,
 } from './choices';
-import { type Choices, type Options, type Plan, useAction } from './data';
+import { type Choices, type Options, type Plan, placeOf, useAction } from './data';
 import { ModelChoice } from './ModelChoice';
-import { NoLine } from './NoLine';
 import { PlanView } from './PlanView';
+import { WithLine } from './WithLine';
 import './training.css';
 
 type DatasetOption = Options['datasets'][number];
@@ -284,11 +284,15 @@ function StartButton(props: { plan: Plan; busy: boolean; outdated: boolean; onSt
   );
 }
 
-export function LaunchScreen({ query }: ScreenProps) {
-  const projectId = query.get('project');
-  const lineId = query.get('line');
-  if (!projectId || !lineId) return <NoLine />;
-  return <LaunchOfLine projectId={projectId} lineId={lineId} />;
+export function LaunchScreen(props: ScreenProps) {
+  return (
+    <WithLine path="/training/new" screen={props}>
+      {(projectId, lineId) => (
+        // A form that was filled in for one line must not stay for another.
+        <LaunchOfLine key={lineId} projectId={projectId} lineId={lineId} />
+      )}
+    </WithLine>
+  );
 }
 
 function LaunchOfLine({ projectId, lineId }: { projectId: string; lineId: string }) {
@@ -302,14 +306,11 @@ function LaunchOfLine({ projectId, lineId }: { projectId: string; lineId: string
       ),
     [projectId, lineId],
   );
-  useEffect(() => {
-    document.querySelector('h1')?.focus();
-  }, []);
   return (
     <div className="nx-stack">
       <PageHeader
         title="New training"
-        trail={<Link to={`/training?project=${projectId}&line=${lineId}`}>Training</Link>}
+        trail={<Link to={`/training?${placeOf(projectId, lineId)}`}>Training</Link>}
       >
         Train several base models on the same data, and compare them. Nothing starts before you have
         seen the plan and confirmed it.

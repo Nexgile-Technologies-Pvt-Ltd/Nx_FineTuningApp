@@ -24,6 +24,10 @@ const PROJECT = '01900000-0000-7000-8000-000000000001';
 const LINE = '01900000-0000-7000-8000-000000000011';
 const LAUNCH = '01900000-0000-7000-8000-0000000000e1';
 const BASE = '/api/v1/training';
+const lines = [
+  { id: LINE, name: 'Sample: Claims triage' },
+  { id: '01900000-0000-7000-8000-000000000012', name: 'Sample: Fraud' },
+];
 
 // jsdom has no dialogs, and does not measure anything.
 beforeAll(() => {
@@ -48,11 +52,14 @@ afterEach(() => {
 
 type Answer = [status: number, body: unknown];
 
+type Answers = Record<string, (body: unknown, query: URLSearchParams) => Answer>;
+
 /** Play the engine: answer each request with what `answers` returns for its method and path. */
-function playEngine(answers: Record<string, (body: unknown, query: URLSearchParams) => Answer>) {
+function playEngine(answers: Answers) {
   const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
     const [place = '', query] = path.replace(BASE, '').split('?');
-    const answer = answers[`${method} ${place}`];
+    const known: Answers = { 'GET /lines': () => [200, lines], ...answers };
+    const answer = known[`${method} ${place}`];
     const [status, result] = answer?.(
       body ? JSON.parse(body) : null,
       new URLSearchParams(query),
@@ -586,13 +593,17 @@ it('counts the later one when a step comes twice after a crash', () => {
   expect(stage?.best?.step).toBe(2);
 });
 
-it('offers the first step when nothing was trained, and needs a model line', async () => {
+it('offers the first step when nothing was trained, and asks which model line', async () => {
   playEngine({ 'GET /launches': () => [200, []], 'GET /runs': () => [200, []] });
-  open(`/training?project=${PROJECT}&line=${LINE}`);
+  const router = open(`/training?project=${PROJECT}`);
   expect(await screen.findByText('Nothing was trained yet')).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Model line' }), {
+    target: { value: lines[1]?.id },
+  });
+  await waitFor(() => expect(router.state.location.search).toContain(`line=${lines[1]?.id}`));
   cleanup();
   open('/training');
-  expect(await screen.findByText('No model line is open')).toBeTruthy();
+  expect(await screen.findByText('No project is open')).toBeTruthy();
 });
 
 it('starts a run from the text of a run file, and shows what is wrong in it', async () => {

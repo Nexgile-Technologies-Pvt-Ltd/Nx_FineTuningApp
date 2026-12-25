@@ -10,6 +10,7 @@ import pytest
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Budget, BudgetScope, Spending
 from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.projects import LineAction, Stage, StageState
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
 from nx_engine.core import db, registry
@@ -23,6 +24,8 @@ from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFEREN
 from nx_engine.fakes.fit import BLOCKED_LINE_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
+from ..line import TrainingOfALine
+from ..service import service
 from .conftest import Lab
 from .worker_compute import TINIEST_ID, TINY_ID
 
@@ -248,6 +251,37 @@ def test_a_no_of_the_fit_check_stops_the_launch(lab: Lab, choices: Make) -> None
     refused = lab.post("/launches", confirmed, status=403)
     assert refused["code"] == "fit.verdict_is_no"
     assert lab.get("/runs", line_id=BLOCKED_LINE_ID) == []
+
+
+# The model line
+
+
+def test_a_line_knows_its_training(lab: Lab, choices: Make) -> None:
+    line = TrainingOfALine(lambda line_id: service().rows(line_id=line_id), service().folder)
+    assert line.stage_status(CLAIMS_LINE_ID, Stage.TRAIN).state is StageState.NOT_STARTED
+    assert not line.holdings(CLAIMS_LINE_ID)
+
+    lab.compute.speed = 1.0  # it does not end by itself during the test
+    run = start(lab, choices(TINY_ID))["runs"][0]
+    status = line.stage_status(CLAIMS_LINE_ID, Stage.TRAIN)
+    assert status.state is StageState.RUNNING
+    assert [active.run_id for active in status.active_runs] == [run["id"]]
+    [blocker] = line.blockers(CLAIMS_LINE_ID, LineAction.DELETE)
+    assert "Sample" in blocker.reason
+    lab.post(f"/runs/{run['id']}/cancel")
+    assert lab.wait(run["id"])["state"] == "cancelled"
+    assert not line.blockers(CLAIMS_LINE_ID, LineAction.ARCHIVE)
+
+    lab.compute.speed = 100_000.0
+    second = start(lab, choices(TINY_ID))["runs"][0]
+    lab.wait(second["id"])
+    assert line.stage_status(CLAIMS_LINE_ID, Stage.TRAIN).state is StageState.DONE
+    assert [holding.count for holding in line.holdings(CLAIMS_LINE_ID)] == [2]
+    folder = service().folder(second["id"]).path
+    assert folder.is_dir()
+    line.delete_line(CLAIMS_LINE_ID)
+    assert not folder.exists()
+    assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == []
 
 
 # Run files

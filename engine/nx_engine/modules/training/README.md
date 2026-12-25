@@ -20,6 +20,24 @@ python -m nx_engine.fakes.training --run-dir /tmp/run-1 --scenario healthy --spe
 
 The fake worker writes `/tmp/run-1/events.jsonl` as the real one does. Scenarios: `healthy`, `with_preferences`, `stopped_early`, `not_a_number`, `out_of_memory`, `crashed`. Write `{"command": "pause"}` or `{"command": "cancel"}` into `/tmp/run-1/control.json` to stop it. Start it again to go on after the last checkpoint.
 
+## Plan and start
+
+```
+GET  /api/v1/training/options?project_id=…&line_id=…   what can be chosen, and the settings to begin with
+POST /api/v1/training/plan                             estimate, order, time, budget and run file. Starts nothing
+POST /api/v1/training/launches                         {"choices": …, "confirmed": [digests from the plan]}
+GET  /api/v1/training/launches/{id}                    the candidates side by side
+GET  /api/v1/training/runs/{id}/events?after=<seq>     what the worker wrote since then
+POST /api/v1/training/runs/{id}/pause, resume, cancel, repeat
+POST /api/v1/training/runs/from-file                   start one run from the text of a run file
+```
+
+A program can leave out every setting that it does not change. It gets the same run file as the screen for the same choices.
+
+## Tests with real workers
+
+`tests/test_real_worker.py` trains three tiny models from the launch to the comparison. It needs PyTorch, so it is skipped unless `NX_TRAINER_PYTHON` names the Python of the worker's environment. The top of the file has the commands.
+
 ## The run folder
 
 | File | Written by | Holds |

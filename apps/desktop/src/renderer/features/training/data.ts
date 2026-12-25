@@ -4,8 +4,10 @@ import { type Problem, toProblem } from '@nexgile/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { engine } from '../../app/engine';
 
+// Names such as `RunState` exist in several modules, and then the client gives them longer ones.
+// So the parts are named by the thing that they belong to.
 export type Run = Schemas['RunView'];
-export type RunState = Schemas['RunState'];
+export type RunState = Run['state'];
 export type Launch = Schemas['LaunchView'];
 export type LaunchDetail = Schemas['LaunchDetail'];
 export type CandidateResult = Schemas['CandidateResult'];
@@ -14,17 +16,23 @@ export type ModelOption = Schemas['ModelOption'];
 export type Plan = Schemas['LaunchPlan'];
 export type CandidatePlan = Schemas['CandidatePlan'];
 export type Choices = Schemas['LaunchChoices'];
-export type Settings = Schemas['Settings'];
+export type Settings = NonNullable<Choices['stages'][number]['settings']>;
+export type Difference = Schemas['Differences']['differences'][number];
 export type Event = Schemas['EventList']['events'][number];
-export type StepEvent = Schemas['StepEvent'];
-export type ValidationEvent = Schemas['ValidationEvent'];
-export type RowsEvent = Schemas['RowsEvent'];
-export type MemoryEvent = Schemas['MemoryEvent'];
+export type StepEvent = Extract<Event, { type: 'step' }>;
+export type ValidationEvent = Extract<Event, { type: 'validation' }>;
+export type RowsEvent = Extract<Event, { type: 'rows' }>;
 
 /** How often a screen asks for new values. #53 allows 5 seconds from the worker to the screen. */
 export const LIVE_EVERY_MS = 2000;
 
 export const ENDED: ReadonlySet<RunState> = new Set(['succeeded', 'failed', 'cancelled']);
+
+/** The part of an address that names the model line. The project is in it too, so that a link
+ * works from another project. */
+export function placeOf(projectId: string, lineId: string): string {
+  return `project=${projectId}&line=${lineId}`;
+}
 
 /** Large whole numbers travel as text. Null stays null, never 0. */
 export function big(value: string | null | undefined): number | null {

@@ -46,6 +46,7 @@ class WorkerCompute(FakeCompute):
     def __init__(self, **options: Any) -> None:
         super().__init__(finish_runs=False, **options)
         self.command: list[str] = [sys.executable, "-m", "nx_engine.fakes.training"]
+        self.python_path = [Path(nx_engine.__file__).parent.parent]
         self.scenarios: dict[str, str] = {}
         """Model ID to the scenario of the fake worker."""
         self.too_large: set[str] = set()
@@ -108,7 +109,7 @@ class WorkerCompute(FakeCompute):
             clear_control(RunFolder(folder))
             self.processes[run_id] = subprocess.Popen(
                 [*self.command, *self.arguments[run_id]],
-                env=os.environ | {"PYTHONPATH": str(Path(nx_engine.__file__).parent.parent)},
+                env=os.environ | {"PYTHONPATH": os.pathsep.join(map(str, self.python_path))},
                 stderr=subprocess.PIPE,
             )
             self.runs[run_id] = replace(

@@ -21,7 +21,14 @@ import {
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
-import { type CandidateResult, ENDED, type LaunchDetail, type Run, useRefresh } from './data';
+import {
+  type CandidateResult,
+  ENDED,
+  type LaunchDetail,
+  placeOf,
+  type Run,
+  useRefresh,
+} from './data';
 import './training.css';
 import { gpuUse, PHASE } from './words';
 
@@ -63,9 +70,7 @@ function Details({ launch }: { launch: LaunchDetail }) {
     <div className="nx-stack">
       <PageHeader
         title={launch.name}
-        trail={
-          <Link to={`/training?project=${launch.project_id}&line=${launch.line_id}`}>Training</Link>
-        }
+        trail={<Link to={`/training?${placeOf(launch.project_id, launch.line_id)}`}>Training</Link>}
       >
         {open.length === 0
           ? `${plural(candidates.length, 'candidate has', 'candidates have')} ended.`
