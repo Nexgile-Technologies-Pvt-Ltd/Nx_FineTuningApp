@@ -28,6 +28,7 @@ from nx_engine.modules.evaluation.cases import (
     Importance,
     NewCase,
 )
+from nx_engine.modules.evaluation.importing import hold_out
 from nx_engine.modules.evaluation.models import Base
 from nx_engine.modules.evaluation.sealing import AesSealer, SealBrokenError
 from nx_engine.modules.evaluation.tests.helpers import (
@@ -48,7 +49,6 @@ from nx_engine.modules.evaluation.testsets import (
     ReasonNeededError,
     TestSetChangedError,
     TestSets,
-    hold_out,
     workspace_sealer,
 )
 

@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import base64
 import json
-import random
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from types import EllipsisType
 
@@ -33,7 +32,11 @@ from nx_engine.contracts.evaluation import (
     TestSet,
     TestSetNotFoundError,
 )
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Audit, AuditCategory, AuditResult, Details
+from nx_engine.core.errors import InvalidError
+from nx_engine.core.ids import new_id
+from nx_engine.core.types import utc_now
 from nx_engine.modules.evaluation.cases import (
     NOT_ASSIGNED,
     SMALL_SLICE,
@@ -48,7 +51,6 @@ from nx_engine.modules.evaluation.cases import (
     NewCase,
     normalise,
 )
-from nx_engine.modules.evaluation.ids import new_id
 from nx_engine.modules.evaluation.models import (
     BlindUseRow,
     CaseRow,
@@ -73,6 +75,7 @@ class CaseHiddenError(EvaluationError):
     """The case is blind. The error names no part of it."""
 
     code = "evaluation.case_hidden"
+    status = 403
     next_step = "Look at the totals. To read the case you have to open the blind set for good."
 
 
@@ -80,6 +83,7 @@ class TestSetChangedError(EvaluationError):
     __test__ = False
 
     code = "evaluation.test_set_changed"
+    status = 409
     next_step = "Load the latest version, then make your change again."
 
 
@@ -87,15 +91,20 @@ class CasesNotValidError(EvaluationError):
     """`problems` names lines and IDs, and never the text of a case."""
 
     code = "evaluation.cases_not_valid"
-    next_step = "Correct the lines that are listed, then try again."
+    status = 422
+    next_step = "Correct what is listed, then try again."
 
-    def __init__(self, detail: str, problems: Sequence[str]) -> None:
-        super().__init__(detail)
+    def __init__(self, detail: str, problems: Sequence[str] = ()) -> None:
+        shown = list(problems[:5])
+        if len(problems) > 5:
+            shown.append(f"And {len(problems) - 5} more.")
+        super().__init__(" ".join([detail, *shown]))
         self.problems = tuple(problems)
 
 
 class ReasonNeededError(EvaluationError):
     code = "evaluation.reason_needed"
+    status = 422
     next_step = "Write a short reason, then try again."
 
 
@@ -149,10 +158,6 @@ class VersionInfo:
 DEFAULT_GRADERS = (GraderConfig(id="exact", kind="exact", name="Same text"),)
 
 
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
-
-
 def _small_slice_warning(cases: int) -> str | None:
     if cases >= SMALL_SLICE:
         return None
@@ -169,12 +174,16 @@ class TestSets:
         sealer: Sealer,
         audit: Audit,
         *,
+        read: SessionFactory | None = None,
+        projects: Projects | None = None,
         datasets: Datasets | None = None,
-        clock: Callable[[], datetime] = _utcnow,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._session = session
+        self._read = read or session
         self._sealer = sealer
         self._audit = audit
+        self._projects = projects
         self._datasets = datasets
         self._clock = clock
 
@@ -195,6 +204,8 @@ class TestSets:
         name = name.strip()
         if not name:
             raise CasesNotValidError("A test set needs a name.", ["The name is empty."])
+        if self._projects is not None:
+            self._projects.require_writable(line_id)
         test_set_id, now = new_id(), self._clock()
         with self._session() as db:
             db.add(
@@ -249,7 +260,7 @@ class TestSets:
         """
         reason = _need_reason(reason, "A change of a test set")
         with self._session() as db:
-            row = self._row(db, test_set_id)
+            row = self._writable(db, test_set_id)
             if row.latest_version != base_version:
                 raise TestSetChangedError(
                     f"This test set is at version {row.latest_version} now, "
@@ -298,7 +309,7 @@ class TestSets:
     def put_in_use(self, test_set_id: str, version: int) -> TestSet:
         """From now on the gate counts results with this version, and no others."""
         with self._session() as db:
-            row = self._row(db, test_set_id)
+            row = self._writable(db, test_set_id)
             self._version_row(db, test_set_id, version)
             row.in_use_version = version
             result = self._test_set(db, test_set_id, version)
@@ -470,25 +481,25 @@ class TestSets:
     # --- Reading ---
 
     def get(self, test_set_id: str, version: int | None = None) -> TestSet:
-        with self._session() as db:
+        with self._read() as db:
             row = self._row(db, test_set_id)
             return self._test_set(db, test_set_id, version or row.in_use_version or 1)
 
     def for_line(self, line_id: str) -> list[TestSet]:
-        with self._session() as db:
+        with self._read() as db:
             rows = db.scalars(
                 select(TestSetRow).where(TestSetRow.line_id == line_id).order_by(TestSetRow.id)
             ).all()
             return [self._test_set(db, row.id, row.in_use_version or 1) for row in rows]
 
     def info(self, test_set_id: str, version: int | None = None) -> VersionInfo:
-        with self._session() as db:
+        with self._read() as db:
             row = self._row(db, test_set_id)
             return self._info(db, row, version or row.in_use_version or 1)
 
     def versions(self, test_set_id: str) -> list[VersionInfo]:
         """The newest first."""
-        with self._session() as db:
+        with self._read() as db:
             row = self._row(db, test_set_id)
             return [self._info(db, row, n) for n in range(row.latest_version, 0, -1)]
 
@@ -504,7 +515,7 @@ class TestSets:
         """Open cases, and the blind ones only after the blind set was opened."""
         where = where or CaseFilter()
         limit = max(1, min(limit, 200))
-        with self._session() as db:
+        with self._read() as db:
             row = self._row(db, test_set_id)
             number = version or row.in_use_version or 1
             entry = self._version_row(db, test_set_id, number)
@@ -532,7 +543,7 @@ class TestSets:
 
     def case(self, case_id: str) -> Case:
         """Raises CaseHiddenError for a blind case that nobody opened."""
-        with self._session() as db:
+        with self._read() as db:
             row = db.get(CaseRow, case_id)
             if row is None:
                 raise CaseNotFoundError(f"There is no test case with the ID {case_id}.")
@@ -593,7 +604,7 @@ class TestSets:
 
     def blind_uses(self, test_set_id: str) -> list[BlindUse]:
         """Every look, refused ones too. The newest first."""
-        with self._session() as db:
+        with self._read() as db:
             self._row(db, test_set_id)
             rows = db.scalars(
                 select(BlindUseRow)
@@ -619,7 +630,7 @@ class TestSets:
         they count as blind in no version and for no gate."""
         reason = _need_reason(reason, "Opening the blind set")
         with self._session() as db:
-            self._row(db, test_set_id)
+            self._writable(db, test_set_id)
             if self._version_row(db, test_set_id, version).blind_cases == 0:
                 raise CasesNotValidError(
                     f"Version {version} has no blind cases.", ["Choose a version that has some."]
@@ -680,7 +691,7 @@ class TestSets:
         """Every case with its text, the blind ones too. Only the runner calls this."""
         after = -1
         while True:
-            with self._session() as db:
+            with self._read() as db:
                 query = select(CaseRow).where(
                     self._in_version(test_set_id, version), CaseRow.position > after
                 )
@@ -695,7 +706,7 @@ class TestSets:
 
     def hidden_source_rows(self) -> frozenset[str]:
         """Dataset rows that are blind cases. The `datasets` screens must hide them."""
-        with self._session() as db:
+        with self._read() as db:
             rows = db.execute(
                 select(
                     CaseRow.test_set_id,
@@ -849,6 +860,13 @@ class TestSets:
             raise TestSetNotFoundError(f"There is no test set with the ID {test_set_id}.")
         return row
 
+    def _writable(self, db: Session, test_set_id: str) -> TestSetRow:
+        """The row, unless the model line is archived and so read-only."""
+        row = self._row(db, test_set_id)
+        if self._projects is not None:
+            self._projects.require_writable(row.line_id)
+        return row
+
     def _version_row(self, db: Session, test_set_id: str, number: int) -> TestSetVersionRow:
         row = db.get(TestSetVersionRow, (test_set_id, number))
         if row is None:
@@ -952,31 +970,6 @@ def workspace_sealer(session: SessionFactory) -> AesSealer:
         return AesSealer(row.key)
 
 
-def hold_out(cases: Sequence[NewCase], share: float, *, seed: int) -> list[NewCase]:
-    """Hide a share of the cases, chosen by chance.
-
-    Cases of one group go to the same side, so that an open case does not give a
-    blind one away. Every slice gives its share where its groups allow it.
-    """
-    if not 0 <= share < 1:
-        raise ValueError("The share is a number from 0 up to, but not including, 1.")
-    groups: dict[str, list[int]] = {}
-    for index, case in enumerate(cases):
-        groups.setdefault(case.group_or_document or f"single:{index}", []).append(index)
-    order = sorted(groups)
-    # Not for security: the seed has to give the same choice again.
-    random.Random(seed).shuffle(order)
-    wanted = {name: count * share for name, count in Counter(c.slice for c in cases).items()}
-    blind: set[int] = set()
-    for group in order:
-        need = Counter(cases[i].slice for i in groups[group])
-        if all(wanted[name] >= count / 2 for name, count in need.items()):
-            blind.update(groups[group])
-            for name, count in need.items():
-                wanted[name] -= count
-    return [replace(case, blind=index in blind) for index, case in enumerate(cases)]
-
-
 def one_line(text: str) -> str:
     """The activity log takes one line of at most 300 characters."""
     text = " ".join(text.split())
@@ -1011,6 +1004,8 @@ def _read_cursor(cursor: str) -> int:
     try:
         return int(base64.urlsafe_b64decode(cursor.encode()))
     except ValueError:
-        raise CaseNotFoundError(
-            "This list position is not valid.", next_step="Start at the top of the list again."
+        raise InvalidError(
+            "The position in this list is not valid.",
+            next_step="Load the list again from the start.",
+            code="core.bad_cursor",
         ) from None

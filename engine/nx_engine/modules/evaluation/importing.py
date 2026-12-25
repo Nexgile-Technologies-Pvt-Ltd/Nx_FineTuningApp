@@ -8,8 +8,10 @@ from __future__ import annotations
 import csv
 import io
 import json
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+import random
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from nx_engine.contracts.datasets import Citation, DatasetRow, Datasets, RowKind, Split
 from nx_engine.modules.evaluation.cases import (
@@ -39,6 +41,31 @@ _YES = {"true", "yes", "1", "x", "y"}
 _NO = {"", "false", "no", "0", "n"}
 
 
+def hold_out(cases: Sequence[NewCase], share: float, *, seed: int) -> list[NewCase]:
+    """Hide a share of the cases, chosen by chance.
+
+    Cases of one group go to the same side, so that an open case does not give a
+    blind one away. Every slice gives its share where its groups allow it.
+    """
+    if not 0 <= share < 1:
+        raise ValueError("The share is a number from 0 up to, but not including, 1.")
+    groups: dict[str, list[int]] = {}
+    for index, case in enumerate(cases):
+        groups.setdefault(case.group_or_document or f"single:{index}", []).append(index)
+    order = sorted(groups)
+    # Not for security: the seed has to give the same choice again.
+    random.Random(seed).shuffle(order)
+    wanted = {name: count * share for name, count in Counter(c.slice for c in cases).items()}
+    blind: set[int] = set()
+    for group in order:
+        need = Counter(cases[i].slice for i in groups[group])
+        if all(wanted[name] >= count / 2 for name, count in need.items()):
+            blind.update(groups[group])
+            for name, count in need.items():
+                wanted[name] -= count
+    return [replace(case, blind=index in blind) for index, case in enumerate(cases)]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Imported:
     cases: list[NewCase]
@@ -46,6 +73,14 @@ class Imported:
     """Lines that were left out, with the reason."""
     without_category: int
     """These cases are in the slice "not assigned"."""
+
+    def hide(self, share: float, *, seed: int) -> list[NewCase]:
+        """Hide a share by chance. What the file itself marks as blind stays blind."""
+        chosen = hold_out(self.cases, share, seed=seed)
+        return [
+            replace(new, blind=new.blind or old.blind)
+            for new, old in zip(chosen, self.cases, strict=True)
+        ]
 
 
 class _LineError(Exception):
