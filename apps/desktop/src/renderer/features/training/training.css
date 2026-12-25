@@ -51,6 +51,11 @@
   margin-block: var(--nx-4);
 }
 
+.tr-methods {
+  display: grid;
+  gap: var(--nx-4);
+}
+
 .tr-setting,
 .tr-method {
   display: grid;

@@ -161,3 +161,33 @@ test('a search: ranges, limits, all trials, and a launch with the best settings'
   await expect(page.getByRole('link', { name: /^Sample search, trial/ })).toBeVisible();
   await expect(page.getByText('1 chosen')).toBeVisible();
 });
+
+test('the methods: each says when to use it, and a plan for all weights or pairs alone', async ({
+  page,
+}) => {
+  await page.goto(`${url}/training/new?${LINE}`);
+  const answers = page.getByRole('radio', { name: 'Learn from answers (SFT)' });
+  await expect(answers).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Continue the pretraining' })).toBeDisabled();
+  await expect(page.getByText(/Does not fit: .* has no plain text/)).toBeVisible();
+
+  // All weights: only 16 bits, and the plan has an estimate for it.
+  await page.getByRole('radio', { name: 'All weights (full tuning)' }).check();
+  await expect(page.getByRole('radio', { name: '4 bits (Full tuning)' })).toBeDisabled();
+  await page.getByLabel('Name', { exact: true }).fill('Sample full tuning');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Plan', exact: true })).toBeVisible();
+  await expect(page.getByText('Optimiser').first()).toBeAttached();
+
+  // Pairs alone: DPO needs a first part, and ORPO does not.
+  await page.getByRole('radio', { name: 'An adapter (LoRA)' }).check();
+  await page.getByLabel('Dataset version').selectOption('none');
+  await page.getByLabel('Preference pairs').selectOption({ index: 1 }); // after “Leave it out”
+  const orpo = page.getByRole('radio', {
+    name: 'Learn answers and preferences together (ORPO), experimental',
+  });
+  await expect(orpo).toBeChecked();
+  await expect(page.getByText(/without a first part/)).toBeVisible();
+  await page.getByRole('button', { name: 'Show the new plan' }).press('Enter');
+  await expect(page.getByText(/Sample Tiny Student/).first()).toBeVisible();
+});

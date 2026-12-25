@@ -58,6 +58,9 @@ export function useAdvice(
   const about = JSON.stringify({
     dataset_version_id: values.dataset || null,
     preference_version_id: values.preferences || null,
+    method: values.dataset ? values.method : null,
+    preference_method: values.preferences ? values.pairs_method : null,
+    adapter_type: options.begin ? null : values.tuning,
     model_ids: values.models.slice(0, MOST_CANDIDATES),
     target_id: values.target,
     start_from: options.begin && {
@@ -119,7 +122,7 @@ export function useAdvice(
   return advice;
 }
 
-function Source({ source }: { source: SettingAdvice['source'] }) {
+export function Source({ source }: { source: SettingAdvice['source'] }) {
   if (source === null) return <span>Our own choice.</span>;
   return (
     <a href={source.url} target="_blank" rel="noreferrer">
@@ -130,7 +133,7 @@ function Source({ source }: { source: SettingAdvice['source'] }) {
 
 /** Which method fits the data, or what the data lacks. */
 export function MethodCard({ advice }: { advice: Advice }) {
-  const { methods, missing, notes } = advice.now;
+  const { methods, missing, notes, cautions } = advice.now;
   return (
     <section className="tr-method" aria-label="What fits this data">
       <h3>What fits this data</h3>
@@ -143,6 +146,11 @@ export function MethodCard({ advice }: { advice: Advice }) {
         <p key={method.method}>
           <strong>{method.name}.</strong> {method.why} <Source source={method.source} />
         </p>
+      ))}
+      {cautions.map((caution) => (
+        <Notice key={caution.text} tone="warn" title="Continued pretraining and facts">
+          {caution.text} {caution.source && <Source source={caution.source} />}
+        </Notice>
       ))}
       {notes.map((note) => (
         <p key={note} className="nx-hint">

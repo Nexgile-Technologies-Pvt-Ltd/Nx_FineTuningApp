@@ -9,12 +9,24 @@ export const MOST_CANDIDATES = 5;
 
 export type Bits = '16' | '8' | '4';
 export type SchedulerName = Settings['scheduler'] & string;
+/** What the first part learns from: answers or plain text. */
+export type FirstMethod = 'sft' | 'continued_pretraining';
+/** How it learns from good and bad answers. */
+export type PairsMethod = 'dpo' | 'kto' | 'orpo';
+/** What is trained: an adapter, or every weight (`none`). */
+export type Tuning = 'lora' | 'dora' | 'none';
+
+const FIRST_METHODS: ReadonlySet<string> = new Set<FirstMethod>(['sft', 'continued_pretraining']);
+const PAIRS_METHODS: ReadonlySet<string> = new Set<PairsMethod>(['dpo', 'kto', 'orpo']);
 
 export interface LaunchValues {
   name: string;
   models: readonly string[];
   dataset: string;
   preferences: string;
+  method: FirstMethod;
+  pairs_method: PairsMethod;
+  tuning: Tuning;
   bits: Bits;
   target: string;
   epochs: string;
@@ -70,12 +82,15 @@ export const FIELD = {
 
 export type SettingName = keyof typeof FIELD;
 
-/** With an adapter to begin with, preferences can be the only part of the run. */
+/** With an adapter to begin with, or with ORPO or KTO, preferences can be the only part. */
 const ONLY_PREFERENCES: Partial<Record<SettingName, string>> = {
   bits: FIELD.bits,
   batch_size: FIELD.batch_size,
   gradient_accumulation: FIELD.gradient_accumulation,
   max_length: FIELD.max_length,
+  rank: FIELD.rank,
+  alpha: FIELD.alpha,
+  dropout: FIELD.dropout,
   dpo_epochs: FIELD.epochs,
   dpo_learning_rate: FIELD.learning_rate,
   dpo_beta: 'stages[0].settings.beta',
@@ -115,15 +130,31 @@ export function follow(
 
 const EMPTY = Object.fromEntries(Object.keys(FIELD).map((name) => [name, '']));
 
+/** The method that the recommendation has chosen for a part, among those it offers. */
+const chosenIn = (advice: Recommendation, place: 'first' | 'pairs' | 'tuning') =>
+  advice.offers.find((it) => it.place === place && it.chosen)?.value;
+
+/** Only the pairs, without a part before them in this run. */
+export const onlyPairs = (values: Pick<LaunchValues, 'dataset'>, begin: Options['begin']) =>
+  begin !== null || values.dataset === '';
+
 export function startValues(options: Options, today: string): LaunchValues {
   const first = (kind: 'chat' | 'preference') =>
     options.datasets.find((it) => it.blocked_reason === null && it.kinds.includes(kind))
       ?.version_id ?? '';
+  const { begin, recommendation } = options;
+  const chats = begin ? '' : first('chat');
+  // Without conversations or text, the pairs can be enough.
+  const alone = begin !== null || chats === '';
   return {
-    name: `${options.line_name}${options.begin ? ', preferences' : ''}, ${today}`,
+    name: `${options.line_name}${begin ? ', preferences' : ''}, ${today}`,
     models: options.suggested,
-    dataset: options.begin ? '' : first('chat'),
-    preferences: options.begin ? first('preference') : '',
+    dataset: chats,
+    preferences: alone ? first('preference') : '',
+    method: (chosenIn(recommendation, 'first') ?? 'sft') as FirstMethod,
+    pairs_method: (chosenIn(recommendation, 'pairs') ??
+      (begin || !alone ? 'dpo' : 'orpo')) as PairsMethod,
+    tuning: (begin?.adapter.type ?? chosenIn(recommendation, 'tuning') ?? 'lora') as Tuning,
     target: options.targets[0]?.id ?? 'local',
     early_stopping: options.recommendation.validation.early_stopping,
     min_change: String(options.recommendation.validation.min_change),
@@ -140,8 +171,8 @@ export function valuesLike(
   run: Pick<Run, 'model_id'>,
   { parts, adapter, precision, validation, seed }: RunSettings,
 ): LaunchValues {
-  const answers = parts.find((it) => it.method === 'sft');
-  const pairs = parts.find((it) => it.method === 'dpo');
+  const answers = parts.find((it) => FIRST_METHODS.has(it.method));
+  const pairs = parts.find((it) => PAIRS_METHODS.has(it.method));
   // Without answers it went on from another adapter, and this form does not begin with one.
   if (!answers) return values;
   const { settings } = answers;
@@ -150,6 +181,8 @@ export function valuesLike(
     ...values,
     models: [run.model_id],
     dataset: answers.dataset_version_id,
+    method: answers.method as FirstMethod,
+    tuning: adapter.type as Tuning,
     bits: String(precision.weights_bits) as Bits,
     epochs: String(settings.epochs),
     learning_rate: String(settings.learning_rate),
@@ -168,6 +201,7 @@ export function valuesLike(
     seed: String(seed),
     ...(pairs && {
       preferences: pairs.dataset_version_id,
+      pairs_method: pairs.method as PairsMethod,
       dpo_epochs: String(pairs.settings.epochs),
       dpo_learning_rate: String(pairs.settings.learning_rate),
       dpo_beta: String(pairs.settings.beta),
@@ -189,10 +223,13 @@ const NUMBERS: Partial<Record<NumberName, [min: number, max: number, whole: bool
   seed: [0, 4_294_967_295, true],
 };
 
-const SFT_NUMBERS: typeof NUMBERS = {
+const FIRST_NUMBERS: typeof NUMBERS = {
   epochs: [0.01, 1000, false],
   learning_rate: [1e-9, 1, false],
   warmup: [0, 99, false],
+};
+
+const ADAPTER_NUMBERS: typeof NUMBERS = {
   rank: [1, 1024, true],
   alpha: [1, 4096, true],
   dropout: [0, 99, false],
@@ -230,10 +267,21 @@ export function problemsOf(
       : `Choose “Leave it out”, or train on a GPU server instead of ${target.name}.`;
   if (options.begin) {
     if (!values.preferences) errors.preferences = 'Choose a dataset version with preference pairs.';
-  } else if (!values.dataset) errors.dataset = 'Choose a dataset version.';
+  } else if (!values.dataset && !values.preferences) errors.dataset = 'Choose a dataset version.';
+  else if (!values.dataset && values.pairs_method === 'dpo')
+    errors.pairs_method =
+      'DPO goes on from a first part. Choose a dataset version for it, or choose ORPO or KTO.';
+  if (values.tuning === 'none' && !options.begin) {
+    if (values.bits !== '16') errors.bits = 'Full tuning trains every weight, and needs 16 bits.';
+    if (values.preferences && values.pairs_method !== 'orpo')
+      errors.pairs_method =
+        'DPO and KTO compare the model with a frozen copy of itself, so they need an adapter. Choose ORPO, or train an adapter.';
+  }
+  const pairsOnly = onlyPairs(values, options.begin);
   const numbers = {
     ...NUMBERS,
-    ...(!options.begin && SFT_NUMBERS),
+    ...(!pairsOnly && FIRST_NUMBERS),
+    ...(!options.begin && values.tuning !== 'none' && ADAPTER_NUMBERS),
     ...(values.preferences && DPO_NUMBERS),
   };
   for (const [name, [min, max, whole]] of Object.entries(numbers)) {
@@ -242,6 +290,9 @@ export function problemsOf(
     if (value === null || value < min || value > max || (whole && !Number.isInteger(value)))
       errors[key] = `Enter a ${whole ? 'whole ' : ''}number from ${min} to ${max}.`;
   }
+  const batch = toNumber(values.batch_size);
+  if (pairsOnly && values.pairs_method === 'kto' && batch !== null && batch < 2)
+    errors.batch_size = 'KTO compares the answers of one batch, so it needs at least 2 rows in it.';
   const steps = toNumber(values.every_steps);
   if (values.every_steps.trim() && (steps === null || steps < 1 || !Number.isInteger(steps)))
     errors.every_steps = 'Enter a whole number of at least 1, or leave it empty.';
@@ -271,8 +322,9 @@ export function toChoices(
     gradient_accumulation: number('gradient_accumulation'),
     max_length: number('max_length'),
   };
+  const pairsOnly = onlyPairs(values, begin);
   const answers = () => ({
-    method: 'sft' as const,
+    method: values.method,
     dataset_version_id: values.dataset,
     settings: {
       ...(advice.stages[0] as Settings),
@@ -283,17 +335,22 @@ export function toChoices(
       scheduler: values.scheduler,
     },
   });
-  const pairs = () => ({
-    method: 'dpo' as const,
-    dataset_version_id: values.preferences,
-    settings: {
-      ...(advice.stages[begin ? 0 : 1] as Settings),
-      ...both,
-      epochs: number('dpo_epochs'),
-      learning_rate: number('dpo_learning_rate'),
-      beta: number('dpo_beta'),
-    },
-  });
+  const pairs = () => {
+    const index = pairsOnly ? 0 : 1;
+    // KTO after a first part keeps its own batch: it needs at least 4 rows in one.
+    const ownBatch = values.pairs_method === 'kto' && index > 0;
+    return {
+      method: values.pairs_method,
+      dataset_version_id: values.preferences,
+      settings: {
+        ...((advice.stages[index] ?? advice.stages[0]) as Settings),
+        ...(ownBatch ? { max_length: both.max_length } : both),
+        epochs: number('dpo_epochs'),
+        learning_rate: number('dpo_learning_rate'),
+        beta: number('dpo_beta'),
+      },
+    };
+  };
   const precision = (bits: Bits) => ({
     ...advice.precision,
     weights_bits: Number(bits) as 16 | 8 | 4,
@@ -310,16 +367,19 @@ export function toChoices(
         ...(reason && { override_reason: reason }),
       };
     }),
-    stages: begin ? [pairs()] : [answers(), ...(values.preferences ? [pairs()] : [])],
+    stages: pairsOnly ? [pairs()] : [answers(), ...(values.preferences ? [pairs()] : [])],
     ...(begin && { start_from: { run_id: begin.run_id, adapter_digest: begin.adapter_digest } }),
     adapter: begin
       ? begin.adapter
-      : {
-          ...advice.adapter,
-          rank: number('rank'),
-          alpha: number('alpha'),
-          dropout: share('dropout'),
-        },
+      : values.tuning === 'none'
+        ? { ...advice.adapter, type: 'none' }
+        : {
+            ...advice.adapter,
+            type: values.tuning,
+            rank: number('rank'),
+            alpha: number('alpha'),
+            dropout: share('dropout'),
+          },
     precision: precision(values.bits),
     validation: {
       ...advice.validation,

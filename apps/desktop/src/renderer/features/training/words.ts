@@ -21,7 +21,16 @@ export const PHASE: Record<Extract<Event, { type: 'phase' }>['phase'], string> =
 export const METHOD: Record<string, string> = {
   sft: 'Learn from answers (SFT)',
   dpo: 'Learn from preferences (DPO)',
+  kto: 'Learn from good and bad answers (KTO)',
+  orpo: 'Learn answers and preferences together (ORPO)',
+  continued_pretraining: 'Continue the pretraining',
 };
+
+/** As the engine names it: LoRA, QLoRA, DoRA, QDoRA or Full tuning. */
+export function tuningName(tuning: string, bits: number): string {
+  if (tuning === 'none') return 'Full tuning';
+  return `${bits === 16 ? '' : 'Q'}${tuning === 'dora' ? 'DoRA' : 'LoRA'}`;
+}
 
 const loss = (value: number | null) =>
   value === null ? 'not a number' : formatNumber(value, { maximumFractionDigits: 4 });

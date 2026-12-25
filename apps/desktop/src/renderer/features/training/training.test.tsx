@@ -834,6 +834,207 @@ it('writes a share as a person would, and adds the second part only when it was 
   expect(both.stages[1]).toMatchObject({ method: 'dpo', settings: { beta: 0.1, epochs: 1 } });
 });
 
+type Offer = Recommendation['offers'][number];
+
+function offer(place: Offer['place'], value: string, name: string, more: Partial<Offer> = {}) {
+  return {
+    place,
+    value,
+    name,
+    when: `Use ${value} when it fits.`,
+    when_not: `Not ${value} when it does not.`,
+    source: { name: `A sample guide for ${value}`, url: `https://example.com/${value}` },
+    experimental: false,
+    chosen: false,
+    fits: true,
+    reason: null,
+    ...more,
+  } satisfies Offer;
+}
+
+// Made-up offers, as the engine makes them for data with conversations and pairs.
+const OFFERS: Offer[] = [
+  offer('first', 'sft', 'Learn from answers (SFT)', { chosen: true }),
+  offer('first', 'continued_pretraining', 'Continue the pretraining', {
+    fits: false,
+    reason: 'It has no plain text.',
+  }),
+  offer('pairs', 'dpo', 'Learn from preferences (DPO)', { chosen: true }),
+  offer('pairs', 'kto', 'Learn from good and bad answers (KTO)'),
+  offer('pairs', 'orpo', 'Learn answers and preferences together (ORPO)', { experimental: true }),
+  offer('tuning', 'lora', 'An adapter (LoRA)', { chosen: true }),
+  offer('tuning', 'dora', 'An adapter with separate sizes (DoRA)'),
+  offer('tuning', 'none', 'All weights (full tuning)'),
+];
+
+/** Advice with offers, and with values for preferences in the given stage. */
+function withPairs(stage: 0 | 1): Recommendation {
+  const { settings } = options.recommendation;
+  const [example] = settings;
+  if (!example) throw new Error('no settings');
+  const own = (name: string, value: number) => ({
+    ...example,
+    field: `stages[${stage}].settings.${name}`,
+    value,
+  });
+  const second = {
+    ...sft,
+    beta: 0.1,
+    epochs: 1,
+    learning_rate: 8e-6,
+    scheduler: 'cosine' as const,
+  };
+  return {
+    ...options.recommendation,
+    settings: [
+      ...settings.filter(
+        (it) => stage === 1 || !/epochs|learning_rate|warmup|scheduler/.test(it.field),
+      ),
+      own('epochs', 1),
+      own('learning_rate', 8e-6),
+      own('beta', 0.1),
+    ],
+    stages: stage === 1 ? [sft, second] : [second],
+    offers: OFFERS,
+  };
+}
+
+const withOffers = { ...options, recommendation: { ...options.recommendation, offers: OFFERS } };
+const pairsVersion = options.datasets.find((it) => it.kinds.includes('preference'))?.version_id;
+
+it('offers each method with when to use it and when not, and sends the chosen ones', async () => {
+  const asked = vi.fn((_body: unknown): Answer => [200, withPairs(1)]);
+  const planned = vi.fn((_body: unknown): Answer => [200, plan()]);
+  playEngine({
+    'GET /options': () => [200, withOffers],
+    'POST /recommendation': asked,
+    'POST /plan': planned,
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  const sftChoice = await screen.findByLabelText<HTMLInputElement>('Learn from answers (SFT)');
+  expect(sftChoice.checked).toBe(true);
+  expect(screen.getByText(/Use sft when it fits\. +Not sft when it does not\./)).toBeTruthy();
+  const text = screen.getByLabelText<HTMLInputElement>('Continue the pretraining');
+  expect(text.disabled).toBe(true);
+  expect(screen.getByText('Does not fit: It has no plain text.')).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText(/Then learn from preferences/), {
+    target: { value: pairsVersion },
+  });
+  const orpo = await screen.findByLabelText(
+    'Learn answers and preferences together (ORPO), experimental',
+  );
+  expect(screen.getByText(/The training library may still change or remove it/)).toBeTruthy();
+  fireEvent.click(orpo);
+  fireEvent.click(screen.getByLabelText('An adapter with separate sizes (DoRA)'));
+  await waitFor(() =>
+    expect(asked.mock.calls.at(-1)?.[0]).toMatchObject({
+      preference_version_id: pairsVersion,
+      preference_method: 'orpo',
+      adapter_type: 'dora',
+      method: 'sft',
+    }),
+  );
+  expect(screen.getByRole('radio', { name: '16 bits (DoRA)' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  const sent = planned.mock.calls[0]?.[0] as Choices;
+  expect(sent.stages.map((it) => it.method)).toEqual(['sft', 'orpo']);
+  expect(sent.stages[1]?.settings).toMatchObject({ learning_rate: 8e-6, beta: 0.1 });
+  expect(sent.adapter.type).toBe('dora');
+});
+
+it('trains every weight only in 16 bits, and without the settings of an adapter', async () => {
+  const planned = vi.fn((_body: unknown): Answer => [200, plan()]);
+  playEngine({ 'GET /options': () => [200, withOffers], 'POST /plan': planned });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  openSettings();
+  fireEvent.click(await screen.findByRole('radio', { name: '4 bits (QLoRA)' }));
+  expect(field('Rank')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('All weights (full tuning)'));
+  expect(
+    screen.getByRole<HTMLInputElement>('radio', { name: '16 bits (Full tuning)' }).checked,
+  ).toBe(true);
+  const fewer = screen.getByRole<HTMLInputElement>('radio', { name: '4 bits (Full tuning)' });
+  expect(fewer.disabled).toBe(true);
+  expect(screen.getAllByText('Full tuning trains every weight, and needs 16 bits.')).toHaveLength(
+    2,
+  );
+  for (const absent of ['Rank', 'Alpha', 'Dropout'])
+    expect(screen.queryByLabelText(absent)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  const sent = planned.mock.calls[0]?.[0] as Choices;
+  expect(sent.adapter.type).toBe('none');
+  expect(sent.precision.weights_bits).toBe(16);
+});
+
+it('learns from pairs alone with ORPO or KTO, and says that DPO needs a first part', async () => {
+  const planned = vi.fn((_body: unknown): Answer => [200, plan()]);
+  playEngine({
+    'GET /options': () => [200, withOffers],
+    'POST /recommendation': () => [200, withPairs(0)],
+    'POST /plan': planned,
+  });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  const dataset = await screen.findByLabelText('Dataset version');
+  fireEvent.change(dataset, { target: { value: 'none' } });
+  fireEvent.change(screen.getByLabelText('Preference pairs'), { target: { value: pairsVersion } });
+  const orpo = await screen.findByLabelText<HTMLInputElement>(
+    'Learn answers and preferences together (ORPO), experimental',
+  );
+  expect(orpo.checked).toBe(true);
+  expect(screen.queryByLabelText('Learn from answers (SFT)')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Learn from preferences (DPO)'));
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  expect(await screen.findByText(/DPO goes on from a first part/)).toBeTruthy();
+  expect(planned).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByLabelText('Learn answers and preferences together (ORPO), experimental'),
+  );
+  await waitFor(() => expect(field('Epochs').value).toBe('1'));
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  const sent = planned.mock.calls[0]?.[0] as Choices;
+  expect(sent.stages).toEqual([
+    expect.objectContaining({ method: 'orpo', dataset_version_id: pairsVersion }),
+  ]);
+  expect(sent.start_from).toBeUndefined();
+});
+
+it('warns that continued pretraining does not teach facts well', async () => {
+  const caution = {
+    text: 'Do not tune to teach facts. A sample of the warning.',
+    source: { name: 'A sample study', url: 'https://example.com/study' },
+  };
+  const warned = { ...options.recommendation, cautions: [caution] };
+  playEngine({ 'GET /options': () => [200, { ...options, recommendation: warned }] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  expect(await screen.findByText('Continued pretraining and facts')).toBeTruthy();
+  expect(screen.getByText(/A sample of the warning/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'A sample study' }).getAttribute('href')).toBe(
+    'https://example.com/study',
+  );
+});
+
+it('keeps the own batch of KTO after a first part', () => {
+  const place = { projectId: PROJECT, lineId: LINE };
+  const kto = { ...sft, beta: 0.1, epochs: 1, learning_rate: 1e-6, batch_size: 4 };
+  const values = {
+    ...startValues(options, 'today'),
+    preferences: 'pairs',
+    pairs_method: 'kto' as const,
+    dpo_epochs: '1',
+    dpo_learning_rate: '1e-6',
+    dpo_beta: '0.1',
+  };
+  const sent = toChoices(values, {}, { ...options.recommendation, stages: [sft, kto] }, place);
+  expect(sent.stages[0]?.settings?.batch_size).toBe(2);
+  expect(sent.stages[1]).toMatchObject({ method: 'kto', settings: { batch_size: 4 } });
+  const alone = problemsOf({ ...values, dataset: '', batch_size: '1' }, options);
+  expect(alone.batch_size).toContain('at least 2 rows');
+});
+
 it('shows each candidate live, and the place in the queue of the ones that wait', async () => {
   const waiting = run({
     id: '01900000-0000-7000-8000-0000000000f2',

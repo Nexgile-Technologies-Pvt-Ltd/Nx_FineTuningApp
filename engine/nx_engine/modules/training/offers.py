@@ -82,8 +82,8 @@ METHODS: dict[Method, _Words] = {
         name="Learn answers and preferences together (ORPO)",
         when="You have only pairs, and no conversations for a first part. It learns the better "
         "answer and the difference at the same time.",
-        when_not="You have conversations too, or you need the same method for years. The training "
-        "library may still change or remove it.",
+        when_not="You have conversations too. Then a first part learns from them, and DPO after "
+        "it.",
         source=ORPO,
     ),
 }

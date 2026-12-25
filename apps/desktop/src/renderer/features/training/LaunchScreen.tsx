@@ -29,6 +29,7 @@ import {
   type Bits,
   type OwnChoices,
   hasChecks,
+  onlyPairs,
   problemsOf,
   type SchedulerName,
   startValues,
@@ -45,10 +46,11 @@ import {
   type RunSettings,
   useAction,
 } from './data';
+import { MethodChoice } from './MethodChoice';
 import { ModelChoice } from './ModelChoice';
 import { PlanView } from './PlanView';
 import { WithLine } from './WithLine';
-import { fieldName, settingValue } from './words';
+import { fieldName, settingValue, tuningName } from './words';
 import './training.css';
 
 type DatasetOption = Options['datasets'][number];
@@ -128,6 +130,7 @@ function Launch(props: {
     toChoices(now, mine, advice.now, { projectId, lineId }, options.begin);
   const about = { advice, form };
   const { begin } = options;
+  const pairsOnly = onlyPairs(values, begin);
 
   /** A change for one candidate gives a new plan at once. */
   const changeOwn = (modelId: string, change: OwnChoices) => {
@@ -189,7 +192,7 @@ function Launch(props: {
               />
               <SelectField
                 label="Preference pairs"
-                hint="Each pair has a better and a worse answer. The model learns the difference (DPO)."
+                hint="Each pair has a better and a worse answer. The model learns the difference."
                 placeholder="Choose a dataset version"
                 options={pairs}
                 {...form.field('preferences')}
@@ -208,8 +211,19 @@ function Launch(props: {
                 label="Dataset version"
                 hint="All candidates learn from the same rows."
                 placeholder="Choose a dataset version"
-                options={chats}
+                options={
+                  pairs.length > 0
+                    ? [...chats, { value: 'none', label: 'None: learn only from preference pairs' }]
+                    : chats
+                }
                 {...form.field('dataset')}
+                value={values.dataset || (values.preferences ? 'none' : '')}
+                onChange={(value) => {
+                  form.set('dataset', value === 'none' ? '' : value);
+                  // DPO needs a first part, and ORPO learns from pairs alone.
+                  if (value === 'none' && values.pairs_method === 'dpo')
+                    form.set('pairs_method', 'orpo');
+                }}
               />
             </>
           )}
@@ -217,26 +231,34 @@ function Launch(props: {
           {target && <Limits target={target} />}
           {!begin && pairs.length > 0 && (
             <SelectField
-              label="Then learn from preferences"
-              optional
-              hint="A second part that starts from the first one. It learns which of two answers is better (DPO)."
+              label={values.dataset ? 'Then learn from preferences' : 'Preference pairs'}
+              optional={values.dataset !== ''}
+              hint={
+                values.dataset
+                  ? 'A second part that starts from the first one. It learns which of two answers is better.'
+                  : 'Each pair has a better and a worse answer.'
+              }
               options={[{ value: 'none', label: 'Leave it out' }, ...pairs]}
               {...form.field('preferences')}
               value={values.preferences || 'none'}
               onChange={(value) => form.set('preferences', value === 'none' ? '' : value)}
             />
           )}
+          <MethodChoice advice={advice} form={form} pairsOnly={pairsOnly} begin={begin !== null} />
           <MethodCard advice={advice} />
           <Setting name="bits" {...about}>
             {(what) => (
               <RadioField<Bits>
                 label="Weights"
                 hint={`${what} The plan shows the size for each model.`}
-                options={[
-                  { value: '16', label: '16 bits (LoRA)' },
-                  { value: '8', label: '8 bits (QLoRA)' },
-                  { value: '4', label: '4 bits (QLoRA)' },
-                ]}
+                options={(['16', '8', '4'] as const).map((bits) => ({
+                  value: bits,
+                  label: `${bits} bits (${tuningName(values.tuning, Number(bits))})`,
+                  ...(bits !== '16' &&
+                    values.tuning === 'none' && {
+                      blockedReason: 'Full tuning trains every weight, and needs 16 bits.',
+                    }),
+                }))}
                 inline
                 {...form.field('bits')}
               />
@@ -246,7 +268,7 @@ function Launch(props: {
             <summary>Settings</summary>
             <UseAll {...about} />
             <div className="tr-settings">
-              {!begin && (
+              {!pairsOnly && (
                 <>
                   <Setting name="epochs" {...about}>
                     {(what) => <NumberField label="Epochs" hint={what} {...form.field('epochs')} />}
@@ -301,7 +323,7 @@ function Launch(props: {
                   />
                 )}
               </Setting>
-              {!begin && (
+              {!begin && values.tuning !== 'none' && (
                 <>
                   <Setting name="rank" {...about}>
                     {(what) => <NumberField label="Rank" hint={what} {...form.field('rank')} />}
@@ -329,7 +351,7 @@ function Launch(props: {
                   <Setting name="dpo_epochs" {...about}>
                     {(what) => (
                       <NumberField
-                        label={begin ? 'Epochs' : 'Epochs for preferences'}
+                        label={pairsOnly ? 'Epochs' : 'Epochs for preferences'}
                         hint={what}
                         {...form.field('dpo_epochs')}
                       />
@@ -338,7 +360,7 @@ function Launch(props: {
                   <Setting name="dpo_learning_rate" {...about}>
                     {(what) => (
                       <NumberField
-                        label={begin ? 'Learning rate' : 'Learning rate for preferences'}
+                        label={pairsOnly ? 'Learning rate' : 'Learning rate for preferences'}
                         hint={what}
                         {...form.field('dpo_learning_rate')}
                       />
