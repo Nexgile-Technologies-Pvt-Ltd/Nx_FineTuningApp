@@ -316,6 +316,7 @@ class MonitoringService:
         return self._parts.evaluation.run(
             test_set_id,
             Subject.version(version.id, label=version.name),
+            ask_again=True,
             trigger="By hand" if check.by_hand else "The schedule of monitoring",
             idempotency_key=f"monitoring:{check.id}",
         )

@@ -77,7 +77,7 @@ from nx_engine.modules.registry.export_list import (
 from nx_engine.modules.registry.export_texts import folder_name
 from nx_engine.modules.registry.imports import MAX_CONFIG_BYTES
 from nx_engine.modules.registry.models import ExportRow
-from nx_engine.modules.registry.ports import Clock, FileStore, OpenSession, TestSetFiles, one_line
+from nx_engine.modules.registry.ports import Clock, FileStore, OpenSession, one_line
 from nx_engine.modules.registry.service import RegistryService, for_workspace
 
 _KIND = "exports"
@@ -119,8 +119,6 @@ class Choice:
     base: Part
     datasets: tuple[Part, ...]
     tests: tuple[TestSet, ...]
-    tests_reason: str | None
-    can_open_blind: bool
     licences: tuple[ListedLicence, ...]
 
 
@@ -213,8 +211,6 @@ class Exporter:
             ),
             datasets=tuple(self._dataset_part(ref) for ref in version.datasets),
             tests=tuple(self._test_sets(version, self._runs(version))),
-            tests_reason=None if self._test_files() else _NO_TESTS,
-            can_open_blind=self._can_open_blind(),
             licences=tuple(self._licences(version, entry)),
         )
 
@@ -224,14 +220,6 @@ class Exporter:
         except (DatasetsError, NotAvailableError) as error:
             return Part(name=ref.dataset_version_id, reason=error.detail)
         return Part(name=f"{found.dataset_name}, version {found.number}")
-
-    def _test_files(self) -> TestSetFiles | None:
-        """The calls that hand out test cases, when ``evaluation`` has them."""
-        found = getattr(self._evaluation, "export_test_set", None)
-        return cast(TestSetFiles, self._evaluation) if callable(found) else None
-
-    def _can_open_blind(self) -> bool:
-        return callable(getattr(self._test_files(), "open_blind", None))
 
     def _entry(self, version: Version) -> ModelEntry | None:
         try:
@@ -297,11 +285,6 @@ class Exporter:
             raise InvalidVersionError(
                 "The blind cases need the test sets and a reason.",
                 next_step="Write why the blind cases have to leave the app.",
-            )
-        if wanted.blind_reason is not None and not self._can_open_blind():
-            raise InvalidVersionError(
-                "The part for tests cannot open its blind cases for an export yet.",
-                next_step="Make the export without them. The open cases can be in it.",
             )
         version = self._registry.check_files(version_id)
         if version.health is Health.DAMAGED:
@@ -450,7 +433,6 @@ class Exporter:
     def _add_tests(
         self, bundle: _Bundle, test_sets: Iterable[TestSet], wanted: Wanted
     ) -> list[ListedTests]:
-        source = self._test_files()
         listed = []
         for test_set in test_sets:
             name = f"The test set {test_set.name}, version {test_set.version}"
@@ -458,18 +440,16 @@ class Exporter:
             path = None
             if not wanted.tests:
                 bundle.leave_out(name, "The person who made the export did not want it in there.")
-            elif source is None:
-                bundle.leave_out(name, _NO_TESTS)
             else:
                 if wanted.blind_reason is not None and not is_open:
-                    source.open_blind(
+                    self._evaluation.open_blind(
                         test_set.id, test_set.version, reason=wanted.blind_reason.strip()
                     )
                     is_open = True
                 path = f"tests/{folder_name(test_set.name, test_set.version)}.jsonl"
                 while any(file.path == path for file in bundle.files):
                     path = path.replace(".jsonl", "-2.jsonl")
-                lines = source.export_test_set(test_set.id, test_set.version)
+                lines = self._evaluation.export_test_set(test_set.id, test_set.version)
                 bundle.add_lines(path, lines, FileKind.TESTS)
                 if not is_open:
                     count = test_set.blind_cases
@@ -587,9 +567,6 @@ class Exporter:
             return lambda: self._files.open(digest)
         path = cast(Path, folder) / place
         return lambda: path.open("rb")
-
-
-_NO_TESTS = "The part for tests cannot hand out its cases yet."
 
 
 def _why_no_weights(entry: ModelEntry | None) -> str | None:

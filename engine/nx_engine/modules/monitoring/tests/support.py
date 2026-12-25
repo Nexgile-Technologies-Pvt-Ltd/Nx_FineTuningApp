@@ -88,17 +88,20 @@ class Exam(FakeEvaluation):
         *,
         test_set_version: int | None = None,
         include_blind: bool = False,
+        ask_again: bool = False,
         trigger: str = "",
         idempotency_key: str | None = None,
     ) -> EvaluationRun:
         if self.broken is not None:
             raise self.broken
         assert not include_blind, "a check at a set time never uses the blind cases"
+        assert ask_again, "stored answers of an earlier test would hide that it got worse"
         known = set(self.runs)
         run = super().run(
             test_set_id,
             subject,
             test_set_version=test_set_version,
+            ask_again=ask_again,
             trigger=trigger,
             idempotency_key=idempotency_key,
         )

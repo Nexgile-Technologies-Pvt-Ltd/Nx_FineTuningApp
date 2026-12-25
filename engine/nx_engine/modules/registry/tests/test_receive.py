@@ -36,6 +36,7 @@ from nx_engine.contracts.registry import (
     VersionStatus,
 )
 from nx_engine.fakes.datasets import FakeDatasets
+from nx_engine.fakes.evaluation import CLAIMS_LINE_ID, FakeEvaluation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID
 from nx_engine.modules.registry.archive import NotAnExportError
 from nx_engine.modules.registry.exports import Wanted
@@ -50,7 +51,7 @@ NOTE = "From the old computer."
 
 
 class WithPositions(FakeDatasets):
-    """Its export names the position of each row, as asked for on #11."""
+    """Its export names the position of each row, as the real module does."""
 
     def export(
         self, version_id: str, format: ExportFormat, *, splits: Iterable[Split] | None = None
@@ -88,12 +89,13 @@ def other(tmp_path: Path) -> World:
     return World(folder / "workspace.db")
 
 
-def receiver(world: World, tmp_path: Path) -> Receiver:
+def receiver(world: World, tmp_path: Path, evaluation: FakeEvaluation | None = None) -> Receiver:
     return Receiver(
         registry=world.service,
         files=world.files,
         projects=world.projects,
         datasets=world.datasets,
+        evaluation=evaluation or FakeEvaluation(),
         folder=tmp_path / "imports",
     )
 
@@ -198,6 +200,55 @@ def test_the_same_export_twice_is_one_version_and_one_dataset(
     second = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
     assert second.version.id == first.version.id
     assert len(other.datasets.list_versions()) == count
+
+
+def test_the_test_sets_come_along_and_only_once(
+    setting: Setting, other: World, tmp_path: Path
+) -> None:
+    data = exported(setting, setting.add(line_id=CLAIMS_LINE_ID))
+    exam = FakeEvaluation()
+    exam.test_sets.clear()
+    inbox = receiver(other, tmp_path, exam)
+    first = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    names = [it.name for it in exam.list_test_sets(SAMPLE_LINE_ID)]
+    assert names and len(set(names)) == len(names)
+    assert {it.test_set_id for it in first.tests} == set(exam.test_sets)
+    assert all(it.problem is None for it in first.tests)
+    second = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    assert [it.name for it in exam.list_test_sets(SAMPLE_LINE_ID)] == names
+    assert all("already" in (it.problem or "") for it in second.tests)
+
+
+def test_without_the_test_sets_none_is_made(setting: Setting, other: World, tmp_path: Path) -> None:
+    data = exported(setting, setting.add(line_id=CLAIMS_LINE_ID))
+    exam = FakeEvaluation()
+    exam.test_sets.clear()
+    inbox = receiver(other, tmp_path, exam)
+    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE, with_tests=False)
+    assert (done.tests, exam.test_sets) == ((), {})
+
+
+@pytest.mark.parametrize("cases", [b"no JSON", b"\xff\xfe{}"])
+def test_a_test_set_that_cannot_be_read_says_why_and_the_version_comes(
+    setting: Setting, other: World, tmp_path: Path, cases: bytes
+) -> None:
+    def damage(files: dict[str, bytes]) -> None:
+        content = json.loads(files["export.json"])
+        for listed in content["files"]:
+            if listed["path"].startswith("tests/"):
+                files[listed["path"]] = cases
+                listed["sha256"] = hashlib.sha256(cases).hexdigest()
+                listed["size_bytes"] = len(cases)
+        files["export.json"] = json.dumps(content).encode()
+
+    data = changed(exported(setting, setting.add(line_id=CLAIMS_LINE_ID)), damage)
+    exam = FakeEvaluation()
+    exam.test_sets.clear()
+    inbox = receiver(other, tmp_path, exam)
+    done = inbox.run(put(inbox, data), line_id=SAMPLE_LINE_ID, note=NOTE)
+    assert done.version.status is VersionStatus.CANDIDATE
+    assert done.tests and all(it.problem and it.test_set_id is None for it in done.tests)
+    assert exam.test_sets == {}
 
 
 def test_it_loads_only_after_the_user_confirmed_the_key(

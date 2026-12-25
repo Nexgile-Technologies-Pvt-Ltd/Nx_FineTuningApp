@@ -22,7 +22,7 @@ import itertools
 import json
 import math
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -365,6 +365,7 @@ class FakeEvaluation:
         *,
         test_set_version: int | None = None,
         include_blind: bool = False,
+        ask_again: bool = False,
         trigger: str = "",
         idempotency_key: str | None = None,
     ) -> EvaluationRun:
@@ -582,6 +583,38 @@ class FakeEvaluation:
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         return [t for t in self.test_sets.values() if t.line_id == line_id]
+
+    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+        """The head and three made-up cases, and one more after `open_blind`."""
+        test_set = self.get_test_set(test_set_id, version=version)
+        hidden = test_set.blind_cases if test_set.blind_state is BlindState.BLIND else 0
+        head = {
+            "format": "nx.test_set/v1",
+            "name": test_set.name,
+            "kind": test_set.kind.value,
+            "test_set_id": test_set.id,
+            "version": test_set.version,
+            "graders": [{"id": "same", "kind": "exact", "name": "Same text", "settings": {}}],
+            "blind_cases_left_out": hidden,
+        }
+        opened = test_set.blind_state is BlindState.OPENED
+        cases = [
+            {
+                "question": f"Sample question {number}?",
+                "reference": "Sample answer",
+                "slice": "Sample: Motor",
+            }
+            for number in range(1, 5 if opened else 4)
+        ]
+        return iter([json.dumps(line, ensure_ascii=False) for line in (head, *cases)])
+
+    def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
+        test_set = self.get_test_set(test_set_id, version=version)
+        if not reason.strip() or test_set.blind_cases == 0:
+            raise EvaluationError("Sample: this needs blind cases and a reason.")
+        current = replace(self.test_sets[test_set_id], blind_state=BlindState.OPENED)
+        self.test_sets[test_set_id] = current
+        return replace(current, version=version)
 
     def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:
         """Counts the cases, and keeps none of their text."""

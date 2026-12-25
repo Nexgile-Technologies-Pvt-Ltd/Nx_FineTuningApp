@@ -12,6 +12,7 @@ import pytest
 
 from nx_engine.contracts.evaluation import (
     BlindLimitReachedError,
+    BlindState,
     Difference,
     Evaluation,
     EvaluationError,
@@ -230,6 +231,23 @@ def test_an_exported_test_set_can_be_brought_in(make: Make) -> None:
             given.evaluation.import_test_set(line_id, wrong, note="Sample")
         assert refused.value.detail and refused.value.next_step
     assert len(given.evaluation.list_test_sets(line_id)) == before + 1
+
+
+def test_the_blind_cases_come_along_only_after_they_were_opened(make: Make) -> None:
+    given = make(GateStatus.NOT_MEASURED)
+    evaluation, test_set_id = given.evaluation, given.test_set_id
+    version = evaluation.get_test_set(test_set_id).version
+    head, *before = evaluation.export_test_set(test_set_id)
+    assert json.loads(head)["version"] == version and json.loads(head)["blind_cases_left_out"] > 0
+    with pytest.raises(EvaluationError):
+        evaluation.open_blind(test_set_id, version, reason="  ")
+    opened = evaluation.open_blind(test_set_id, version, reason="Sample: we leave the app")
+    assert (opened.version, opened.blind_state) == (version, BlindState.OPENED)
+    head, *after = evaluation.export_test_set(test_set_id, version)
+    assert json.loads(head)["blind_cases_left_out"] == 0
+    assert len(after) > len(before)
+    again = evaluation.import_test_set(opened.line_id, [head, *after], note="Sample")
+    assert again.open_cases == len(after)
 
 
 def test_a_failed_rule_names_its_value_and_limit(make: Make) -> None:

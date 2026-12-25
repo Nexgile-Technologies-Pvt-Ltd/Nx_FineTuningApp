@@ -69,7 +69,7 @@ export function ExportScreen({ params }: ScreenProps) {
 function Choose(props: { id: string; choice: Choice; onMade: (made: Export) => void }) {
   const { id, choice, onMade } = props;
   const datasets = choice.datasets.filter((it) => !it.reason);
-  const tests = choice.tests_reason ? [] : choice.tests;
+  const { tests } = choice;
   const blind = tests.filter((it) => it.can_open_blind);
   const form = useForm({
     initial: { base: false, datasets: true, tests: true, blind: false, reason: '' },
@@ -126,7 +126,6 @@ function Choose(props: { id: string; choice: Choice; onMade: (made: Export) => v
         {choice.datasets.map(
           (it) => it.reason && <LeftOut key={it.name} what={it.name} reason={it.reason} />,
         )}
-        {choice.tests_reason && <LeftOut what="The test cases" reason={choice.tests_reason} />}
         {tests.length > 0 && (
           <CheckboxField
             label="The open test cases"

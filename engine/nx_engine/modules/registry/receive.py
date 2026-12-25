@@ -1,4 +1,5 @@
-"""Reads an export back: the version, and the datasets that it was trained on (REG-9).
+"""Reads an export back: the version, the datasets that it was trained on, and its test sets
+(REG-9).
 
 The ZIP file is kept for a short time, so that the user can look at it first and then decide.
 Every file is compared with the list before it is used.
@@ -28,6 +29,7 @@ from nx_engine.contracts.datasets import (
     Split,
     VersionState,
 )
+from nx_engine.contracts.evaluation import Evaluation, EvaluationError
 from nx_engine.contracts.projects import ModelLine, Projects
 from nx_engine.contracts.registry import (
     BaseModel,
@@ -43,7 +45,13 @@ from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.registry import crypto
 from nx_engine.modules.registry.archive import Archive, NotAnExportError
-from nx_engine.modules.registry.export_list import FORMAT, ExportList, ListedDataset, ListedFile
+from nx_engine.modules.registry.export_list import (
+    FORMAT,
+    ExportList,
+    ListedDataset,
+    ListedFile,
+    ListedTests,
+)
 from nx_engine.modules.registry.imports import Importer, ImportRequest
 from nx_engine.modules.registry.ports import FileStore, is_plain_path
 from nx_engine.modules.registry.service import RegistryService, for_workspace
@@ -91,9 +99,18 @@ class ReceivedDataset:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReceivedTests:
+    name: str
+    test_set_id: str | None
+    """The test set in this workspace. ``None`` when it was not made."""
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Imported:
     version: Version
     datasets: tuple[ReceivedDataset, ...]
+    tests: tuple[ReceivedTests, ...]
 
 
 class Receiver:
@@ -104,12 +121,14 @@ class Receiver:
         files: FileStore,
         projects: Projects,
         datasets: Datasets,
+        evaluation: Evaluation,
         folder: Path,
     ) -> None:
         self._registry = registry
         self._importer = Importer(registry=registry, files=files)
         self._projects = projects
         self._datasets = datasets
+        self._evaluation = evaluation
         self._folder = folder
 
     # The file
@@ -170,7 +189,13 @@ class Receiver:
     # Taking it in
 
     def run(
-        self, import_id: str, *, line_id: str, note: str, with_datasets: bool = True
+        self,
+        import_id: str,
+        *,
+        line_id: str,
+        note: str,
+        with_datasets: bool = True,
+        with_tests: bool = True,
     ) -> Imported:
         """Registers the version as a candidate. The same export twice gives one version."""
         line = self._projects.require_writable(line_id)
@@ -182,8 +207,12 @@ class Receiver:
                 datasets = [self._dataset(line, it, extract) for it in content.datasets]
                 request = _with_datasets(request, content.datasets, datasets)
             version = self._importer.run(request)
+            # Last, because a version that is refused must not leave test sets behind.
+            # The newest version of a test set comes first, and the older ones are then left out.
+            newest = sorted(content.tests, key=lambda it: -it.version) if with_tests else ()
+            tests = [self._test_set(line, it, note, extract) for it in newest]
         self.forget(import_id)
-        return Imported(version=version, datasets=tuple(datasets))
+        return Imported(version=version, datasets=tuple(datasets), tests=tuple(tests))
 
     @contextmanager
     def _open(self, import_id: str) -> Iterator[tuple[ExportList, _Extract]]:
@@ -232,6 +261,31 @@ class Receiver:
             has_same_digest=same,
             problem=None if same else _why_different(listed),
         )
+
+    def _test_set(
+        self, line: ModelLine, listed: ListedTests, note: str, extract: _Extract
+    ) -> ReceivedTests:
+        name = f"{listed.name}, version {listed.version}"
+        if listed.path is None:
+            return ReceivedTests(
+                name=name, test_set_id=None, problem="Its cases are not in the export."
+            )
+        try:
+            for here in self._evaluation.list_test_sets(line.id):
+                if here.name == listed.name:
+                    return ReceivedTests(
+                        name=name,
+                        test_set_id=here.id,
+                        problem="The model line has a test set with this name already, so it "
+                        "was not added again.",
+                    )
+            with extract(listed.path).open(encoding="utf-8") as lines:
+                made = self._evaluation.import_test_set(line.id, lines, note=note)
+        except (EvaluationError, NotAvailableError, NotAnExportError) as error:
+            return ReceivedTests(name=name, test_set_id=None, problem=error.detail)
+        except UnicodeDecodeError:
+            return ReceivedTests(name=name, test_set_id=None, problem="The file is damaged.")
+        return ReceivedTests(name=name, test_set_id=made.id)
 
     def _drop(self, draft_id: str | None) -> None:
         if draft_id is None:
@@ -419,5 +473,6 @@ def receiver() -> Receiver:
         files=artifacts,
         projects=modules.get(Projects),
         datasets=modules.get(Datasets),
+        evaluation=modules.get(Evaluation),
         folder=host.workspace().temp / "imports",
     )

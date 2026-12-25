@@ -31,7 +31,6 @@ const choice: Schemas['ExportChoice'] = {
   tests: [
     { name: 'Sample tests', version: 1, open_cases: 80, blind_cases: 20, can_open_blind: true },
   ],
-  tests_reason: null,
   licences: [licence],
 };
 
@@ -70,7 +69,17 @@ const received: Schemas['ReceivedView'] = {
       rows_left_out: 0,
     },
   ],
-  tests: [],
+  tests: [
+    {
+      test_set_id: 't1',
+      name: 'Sample tests',
+      version: 2,
+      path: 'tests/sample-tests-v2.jsonl',
+      open_cases: 80,
+      blind_cases: 20,
+      has_blind_cases: false,
+    },
+  ],
   licences: [licence],
   key_fingerprint: 'SHA256:sample',
   key_state: 'unknown',
@@ -230,6 +239,7 @@ const IMPORT: Answers = {
         { name: 'Sample claims', version_id: 'n1', has_same_digest: true, problem: null },
         { name: 'Other', version_id: null, has_same_digest: false, problem: 'It has no rows.' },
       ],
+      tests: [{ name: 'Sample tests, version 2', test_set_id: 'n2', problem: null }],
     } satisfies Schemas['ImportedView'],
   ],
   'DELETE /imports/i1': [204, null],
@@ -275,7 +285,12 @@ it('adds the version to a line, with a note about where it came from', async () 
   });
   fireEvent.click(screen.getByRole('button', { name: 'Import the version' }));
   await screen.findByRole('heading', { name: 'v1 is imported' });
-  expect(sent(request)).toEqual([{ line_id: LINE, note: 'The team in Pune', with_datasets: true }]);
+  expect(sent(request)).toEqual([
+    { line_id: LINE, note: 'The team in Pune', with_datasets: true, with_tests: true },
+  ]);
+  expect(screen.getByRole('link', { name: 'Sample tests, version 2' }).getAttribute('href')).toBe(
+    '/evaluation/test-sets/n2',
+  );
   expect(screen.getByText(/It has no rows/)).toBeTruthy();
   expect(screen.getByText(/not loaded before you decide/)).toBeTruthy();
 });

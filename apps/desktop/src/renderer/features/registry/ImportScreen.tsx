@@ -163,9 +163,6 @@ function Decide({ received, projectId, onDone, onCancel }: DecideProps) {
             },
           ]}
         />
-        {received.tests.some((it) => it.path) && (
-          <p>The test cases stay in the file. Add them to your own test sets if you want them.</p>
-        )}
       </Card>
       <Licences licences={received.licences} />
       <Card title="Add it here">
@@ -233,8 +230,9 @@ function Add(props: {
   const { received, lines, onDone, onCancel } = props;
   const same = lines.find((it) => it.name === received.line_name);
   const hasRows = received.datasets.some((it) => it.folder);
+  const hasCases = received.tests.some((it) => it.path);
   const form = useForm({
-    initial: { line: same?.id ?? '', note: '', datasets: hasRows },
+    initial: { line: same?.id ?? '', note: '', datasets: hasRows, tests: hasCases },
     validate: (values) => ({
       line: values.line ? null : 'Choose the model line that the version belongs to.',
       note: values.note.trim() ? null : 'Write where the file comes from.',
@@ -248,6 +246,7 @@ function Add(props: {
               line_id: values.line,
               note: values.note.trim(),
               with_datasets: values.datasets,
+              with_tests: values.tests,
             },
           }),
         ),
@@ -278,6 +277,14 @@ function Add(props: {
           onChange={(checked) => form.set('datasets', checked)}
         />
       )}
+      {hasCases && (
+        <CheckboxField
+          label="Also add its test sets"
+          hint="Yours do not change. When the model line has none yet, the first one decides about its releases."
+          checked={form.values.tests}
+          onChange={(checked) => form.set('tests', checked)}
+        />
+      )}
     </Form>
   );
 }
@@ -301,6 +308,20 @@ function Done({ done }: { done: Imported }) {
               )}
               {it.problem && `: ${it.problem}`}
               {it.version_id && it.has_same_digest && ': exactly the rows of the training.'}
+            </li>
+          ))}
+        </ul>
+      )}
+      {done.tests.length > 0 && (
+        <ul aria-label="Test sets from the file">
+          {done.tests.map((it) => (
+            <li key={it.name}>
+              {it.test_set_id ? (
+                <Link to={`/evaluation/test-sets/${it.test_set_id}`}>{it.name}</Link>
+              ) : (
+                it.name
+              )}
+              {it.problem && `: ${it.problem}`}
             </li>
           ))}
         </ul>

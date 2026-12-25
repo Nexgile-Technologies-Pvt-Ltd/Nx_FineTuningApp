@@ -24,7 +24,7 @@ currency unit.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -574,6 +574,7 @@ class Evaluation(Protocol):
         *,
         test_set_version: int | None = None,
         include_blind: bool = False,
+        ask_again: bool = False,
         trigger: str = "",
         idempotency_key: str | None = None,
     ) -> EvaluationRun:
@@ -581,8 +582,9 @@ class Evaluation(Protocol):
 
         The version of the test set that is in use is taken, unless you name one.
         `include_blind` uses up one of the limited looks, so set it only for a
-        run that the gate needs, and not for scheduled checks. `trigger` says who
-        or what started it, for the run log. The same `idempotency_key` gives the
+        run that the gate needs, and not for scheduled checks. With `ask_again`,
+        the subject answers every case now, also when it answered them in an earlier
+        run. The references still use their stored answers. `trigger` says who or what started it, for the run log. The same `idempotency_key` gives the
         same run.
 
         Raises TestSetNotFoundError, BlindLimitReachedError or SubjectNotUsableError.
@@ -631,6 +633,18 @@ class Evaluation(Protocol):
 
     def list_test_sets(self, line_id: str) -> Sequence[TestSet]:
         """Each test set of a model line, in the version that is in use."""
+        ...
+
+    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
+        """JSON lines: a head with the version, then every case that may be shown.
+
+        Blind cases are left out, and the head says how many. Raises TestSetNotFoundError.
+        """
+        ...
+
+    def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
+        """Show the blind cases of a version. This cannot be taken back: they count as
+        blind in no version and for no gate from then on. Raises EvaluationError."""
         ...
 
     def import_test_set(self, line_id: str, lines: Iterable[str], *, note: str) -> TestSet:

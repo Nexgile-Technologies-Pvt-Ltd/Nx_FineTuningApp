@@ -59,7 +59,6 @@ class ExportChoice(ContractModel):
     base: PartView
     datasets: list[PartView]
     tests: list[TestSetChoice]
-    tests_reason: str | None
     licences: list[ListedLicence]
 
 
@@ -106,6 +105,7 @@ class ImportRequestBody(ContractModel):
     note: Reason
     """Where the file came from. The page of the version shows it."""
     with_datasets: bool = True
+    with_tests: bool = True
 
 
 class ReceivedDatasetView(ContractModel):
@@ -115,12 +115,20 @@ class ReceivedDatasetView(ContractModel):
     problem: str | None
 
 
+class ReceivedTestSetView(ContractModel):
+    name: str
+    test_set_id: str | None
+    """The test set in this workspace. ``null`` when it was not made."""
+    problem: str | None
+
+
 class ImportedView(ContractModel):
     version_id: str
     version_name: str
     needs_decision: bool
     """It is not loaded before the user confirms its key, or accepts it."""
     datasets: list[ReceivedDatasetView]
+    tests: list[ReceivedTestSetView]
 
 
 # Out
@@ -137,8 +145,7 @@ def get_export_choice(version_id: Id) -> ExportChoice:
         model=[_part(part) for part in choice.model],
         base=_part(choice.base),
         datasets=[_part(part) for part in choice.datasets],
-        tests=[_test_set(test_set, choice.can_open_blind) for test_set in choice.tests],
-        tests_reason=choice.tests_reason,
+        tests=[_test_set(test_set) for test_set in choice.tests],
         licences=list(choice.licences),
     )
 
@@ -218,9 +225,13 @@ def get_import(import_id: Id) -> ReceivedView:
     openapi_extra={"x-audit": ["registry.version_registered"]},
 )
 def run_import(import_id: Id, body: ImportRequestBody) -> ImportedView:
-    """Register the version as a candidate, and bring in its datasets."""
+    """Register the version as a candidate, and bring in its datasets and test sets."""
     done = receiver().run(
-        import_id, line_id=body.line_id, note=body.note, with_datasets=body.with_datasets
+        import_id,
+        line_id=body.line_id,
+        note=body.note,
+        with_datasets=body.with_datasets,
+        with_tests=body.with_tests,
     )
     signature = views.detail(real_registry(), done.version.id).signature
     return ImportedView(
@@ -235,6 +246,10 @@ def run_import(import_id: Id, body: ImportRequestBody) -> ImportedView:
                 problem=it.problem,
             )
             for it in done.datasets
+        ],
+        tests=[
+            ReceivedTestSetView(name=it.name, test_set_id=it.test_set_id, problem=it.problem)
+            for it in done.tests
         ],
     )
 
@@ -298,15 +313,13 @@ def _part(part: Part) -> PartView:
     return PartView(name=part.name, size_bytes=part.size_bytes, reason=part.reason)
 
 
-def _test_set(test_set: TestSet, can_open: bool) -> TestSetChoice:
+def _test_set(test_set: TestSet) -> TestSetChoice:
     return TestSetChoice(
         name=test_set.name,
         version=test_set.version,
         open_cases=test_set.open_cases,
         blind_cases=test_set.blind_cases,
-        can_open_blind=can_open
-        and test_set.blind_state is BlindState.BLIND
-        and test_set.blind_cases > 0,
+        can_open_blind=test_set.blind_state is BlindState.BLIND and test_set.blind_cases > 0,
     )
 
 

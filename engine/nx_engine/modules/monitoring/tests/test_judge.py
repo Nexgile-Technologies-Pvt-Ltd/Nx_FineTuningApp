@@ -23,7 +23,7 @@ def part(passed: int, cases: int, name: str | None = None) -> PartResult:
 def run_with(*parts: Part) -> tuple[Exam, EvaluationRun]:
     exam = Exam()
     exam.results["v"] = parts
-    run = exam.run(CLAIMS_TEST_SET_ID, Subject.version("v"))
+    run = exam.run(CLAIMS_TEST_SET_ID, Subject.version("v"), ask_again=True)
     return exam, exam.finish(run.id)
 
 

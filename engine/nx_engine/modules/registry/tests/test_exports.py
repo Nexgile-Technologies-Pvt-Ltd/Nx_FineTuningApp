@@ -6,7 +6,6 @@ import hashlib
 import json
 import struct
 import zipfile
-from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date
 from io import BytesIO
@@ -17,7 +16,7 @@ import pytest
 import yaml
 
 from nx_engine.contracts.catalogue import Licence, LicenceClass, LicenceCondition
-from nx_engine.contracts.evaluation import BlindState, Evaluation, Subject, TestSet
+from nx_engine.contracts.evaluation import BlindState, Evaluation, Subject
 from nx_engine.contracts.registry import (
     BaseModel,
     DatasetRef,
@@ -46,31 +45,13 @@ def safetensors(content: bytes = b"\0" * 64) -> bytes:
     return struct.pack("<Q", len(header)) + header + content
 
 
-class OpenTests(FakeEvaluation):
-    """The fake of ``evaluation`` with the two calls that were asked for on #16."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.opened: list[tuple[str, int, str]] = []
-
-    def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
-        yield json.dumps({"format": "nx.test_set/v1", "test_set_id": test_set_id})
-        yield json.dumps({"id": "open-1", "question": "Sample: is glass covered?"})
-        if self.opened:
-            yield json.dumps({"id": "blind-1", "question": "Sample: a blind case"})
-
-    def open_blind(self, test_set_id: str, version: int, *, reason: str) -> TestSet:
-        self.opened.append((test_set_id, version, reason))
-        return self.get_test_set(test_set_id, version=version)
-
-
 class Setting:
     """A version with real files, a base model in a folder, and an exporter."""
 
     def __init__(self, world: World, folder: Path) -> None:
         self.world = world
         self.catalogue = FakeCatalogue()
-        self.evaluation: FakeEvaluation = OpenTests()
+        self.evaluation = FakeEvaluation()
         self.base_folder = folder / "base model ä"
         self.base_folder.mkdir()
         (self.base_folder / "model.safetensors").write_bytes(safetensors(b"base" * 16))
@@ -261,50 +242,29 @@ def test_an_adapter_from_mlx_says_where_it_works(setting: Setting) -> None:
 
 def test_blind_cases_leave_only_with_a_reason_and_are_then_used_up(setting: Setting) -> None:
     version = setting.add(line_id=CLAIMS_LINE_ID)
-    evaluation = cast(OpenTests, setting.evaluation)
-    test_set = evaluation.get_test_set(CLAIMS_TEST_SET_ID)
-    assert test_set.blind_state is BlindState.BLIND
+
+    def state() -> BlindState:
+        return setting.evaluation.get_test_set(CLAIMS_TEST_SET_ID).blind_state
+
     normal = setting.zip(setting.exporter().prepare(version.id, Wanted()))
     path = "tests/sample-claims-triage-cases-v2.jsonl"
-    assert b"blind-1" not in normal.read(path)
-    assert evaluation.opened == []
+    open_cases = normal.read(path).splitlines()
+    assert json.loads(open_cases[0])["blind_cases_left_out"] == 100
     assert "100 blind cases" in normal.read("export.json").decode()
     with pytest.raises(InvalidVersionError, match="reason"):
         setting.exporter().prepare(version.id, Wanted(blind_reason="  "))
-    assert evaluation.opened == []
+    assert state() is BlindState.BLIND
     export = setting.exporter().prepare(version.id, Wanted(blind_reason="We leave the app."))
-    assert (CLAIMS_TEST_SET_ID, 2, "We leave the app.") in evaluation.opened
-    assert b"blind-1" in setting.zip(export).read(path)
+    assert state() is BlindState.OPENED
+    all_cases = setting.zip(export).read(path).splitlines()
+    assert json.loads(all_cases[0])["blind_cases_left_out"] == 0
+    assert len(all_cases) > len(open_cases)
     assert any(it.has_blind_cases and it.blind_cases == 100 for it in export.content.tests)
     entry = setting.world.security.audit.entries[-1]
     assert (entry.action, entry.details["reason"]) == (
         "registry.version_exported",
         "We leave the app.",
     )
-
-
-def test_the_cases_are_missing_as_long_as_evaluation_cannot_give_them(setting: Setting) -> None:
-    setting.evaluation = FakeEvaluation()
-    version = setting.add(line_id=CLAIMS_LINE_ID)
-    choice = setting.exporter().choice(version.id)
-    assert choice.tests_reason is not None
-    export = setting.exporter().prepare(version.id, Wanted())
-    assert all(it.path is None for it in export.content.tests)
-    assert any(it.reason == choice.tests_reason for it in export.content.left_out)
-
-
-def test_blind_cases_stay_as_long_as_evaluation_cannot_open_them(setting: Setting) -> None:
-    class OnlyOpenCases(FakeEvaluation):
-        def export_test_set(self, test_set_id: str, version: int | None = None) -> Iterator[str]:
-            yield "{}"
-
-    setting.evaluation = OnlyOpenCases()
-    version = setting.add(line_id=CLAIMS_LINE_ID)
-    assert setting.exporter().choice(version.id).can_open_blind is False
-    with pytest.raises(InvalidVersionError, match="cannot open its blind cases"):
-        setting.exporter().prepare(version.id, Wanted(blind_reason="We leave the app."))
-    export = setting.exporter().prepare(version.id, Wanted())
-    assert any(it.path is not None for it in export.content.tests)
 
 
 def test_the_size_is_known_before_the_file_is_sent(setting: Setting) -> None:
