@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import (
+    TOPIC_TERMS_CHANGED,
     CatalogueError,
     ModelEntry,
     UnknownModelError,
@@ -72,9 +73,6 @@ OLD_AFTER = timedelta(days=90)
 
 LOOK_EVERY = timedelta(days=1)
 """How often the app asks the address for a newer list (proposed)."""
-
-TOPIC = "catalogue.terms_changed"
-"""Somebody has to decide. Data: `change_id`, and `project_id` for the lines of one project."""
 
 _TIMEOUT = httpx.Timeout(30.0, connect=15.0)
 _NOTE = "Lists of models"
@@ -253,7 +251,7 @@ class TermsWatch:
                     session=session,
                 )
             for change, items in drafts:
-                self._tell(change, items)
+                self._tell(session, change, items)
         self._put_in_use(taken, known)
         self._load()
         return Taken(
@@ -340,11 +338,22 @@ class TermsWatch:
         store.settle(session, taken_back, ItemState.TAKEN_BACK, change.found_at)
         store.settle(session, newer, ItemState.NEWER_CHANGE, change.found_at)
 
-    def _tell(self, change: Change, items: Sequence[Item]) -> None:
-        self._publish(TOPIC, {"change_id": change.id})
+    def _tell(self, session: Session, change: Change, items: Sequence[Item]) -> None:
+        self._publish(TOPIC_TERMS_CHANGED, {"change_id": change.id})
         if change.is_warning:
             for project_id in sorted({one.affected.project_id or "" for one in items} - {""}):
-                self._publish(TOPIC, {"change_id": change.id, "project_id": project_id})
+                self._tell_project(session, change.id, project_id)
+
+    def _tell_project(self, session: Session, change_id: str, project_id: str) -> None:
+        waiting = [
+            one
+            for one in store.items(session, {ItemState.OPEN})
+            if one.affected.project_id == project_id
+        ]
+        self._publish(
+            TOPIC_TERMS_CHANGED,
+            {"change_id": change_id, "project_id": project_id, "open": len(waiting)},
+        )
 
     # --- what keeps its terms ------------------------------------------------
 
@@ -494,10 +503,10 @@ class TermsWatch:
                 project_id=about.project_id,
                 session=session,
             )
-            data = {"change_id": item.change_id}
-            self._publish(
-                TOPIC, data | ({"project_id": about.project_id} if about.project_id else {})
-            )
+            if about.project_id:
+                self._tell_project(session, item.change_id, about.project_id)
+            else:
+                self._publish(TOPIC_TERMS_CHANGED, {"change_id": item.change_id})
         return item
 
     # --- the address ---------------------------------------------------------

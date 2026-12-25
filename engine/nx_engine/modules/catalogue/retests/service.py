@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from nx_engine.contracts.catalogue import ModelEntry, RunsHere
+from nx_engine.contracts.catalogue import TOPIC_RETEST, ModelEntry, RunsHere
 from nx_engine.contracts.projects import (
     LineAction,
     LineBlocker,
@@ -46,9 +46,6 @@ from .records import (
 from .steps import MORE_THAN_SEEN, Steps, reason_of
 
 log = logging.getLogger(__name__)
-
-TOPIC = "catalogue.retest"
-"""A test of new base models changed. Data: `retest_id`, `line_id`, `project_id`, `state`."""
 
 MOST_MODELS = 5
 """In one test (proposed)."""
@@ -487,7 +484,7 @@ class Retests:
 
     def _tell(self, test: Retest) -> None:
         self._publish(
-            TOPIC,
+            TOPIC_RETEST,
             {
                 "retest_id": test.id,
                 "line_id": test.line_id,

@@ -29,6 +29,15 @@ NOT_LEGAL_ADVICE = (
     "This check follows the terms as we read them on the date shown. It is not legal advice."
 )
 
+TOPIC_TERMS_CHANGED = "catalogue.terms_changed"
+"""On `core.events`: somebody has to decide about a licence, terms or a day of retirement (CAT-6).
+The data holds change_id. When it is about the lines of one project, it also holds project_id and
+open: how many tasks of this project still wait for a decision."""
+
+TOPIC_RETEST = "catalogue.retest"
+"""On `core.events`: a test of new base models changed (CAT-7). The data holds retest_id, line_id,
+project_id and state. The state `asks` waits for a person."""
+
 
 class Purpose(StrEnum):
     """Why a model is used. The licence gate answers for exactly one of these."""

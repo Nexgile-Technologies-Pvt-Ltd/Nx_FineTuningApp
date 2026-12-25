@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import base64
 import json
+from collections import Counter
 from datetime import date, timedelta
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from nx_engine.contracts.catalogue import DecisionCode, LicenceClass, Purpose
+from nx_engine.contracts.catalogue import (
+    TOPIC_TERMS_CHANGED,
+    DecisionCode,
+    LicenceClass,
+    Purpose,
+)
 from nx_engine.contracts.router import ModelKind as RouteKind
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.core.db import Database
@@ -35,7 +41,6 @@ from nx_engine.modules.catalogue.updates.signed import (
 )
 from nx_engine.modules.catalogue.updates.terms import ChangeKind, TermsDirection, from_json, to_json
 from nx_engine.modules.catalogue.updates.watch import (
-    TOPIC,
     DecisionNotValidError,
     ItemNotFoundError,
     NoAddressError,
@@ -94,9 +99,20 @@ def test_a_changed_licence_lists_exactly_the_affected_lines(world: UpdatesWorld)
         assert item.state is ItemState.OPEN
         assert item.affected.before is DecisionCode.ALLOWED
         assert item.affected.after is DecisionCode.UNKNOWN_TERMS
-    assert (TOPIC, {"change_id": change.id}) in world.published
-    projects = {data.get("project_id") for _, data in world.published}
-    assert projects == {None, *(item.affected.project_id for item in items)}
+    assert (TOPIC_TERMS_CHANGED, {"change_id": change.id}) in world.published
+    told = {data["project_id"]: data["open"] for _, data in world.published if "project_id" in data}
+    waiting = Counter(item.affected.project_id for item in items)
+    assert told == waiting
+
+    world.published.clear()
+    mine = items[0].affected.project_id
+    world.updates.accept(items[0].id, "It is only a test.", "Dana Example")
+    assert world.published == [
+        (
+            TOPIC_TERMS_CHANGED,
+            {"change_id": change.id, "project_id": mine, "open": waiting[mine] - 1},
+        )
+    ]
 
 
 def test_a_version_that_answers_counts_for_the_model_it_is_built_on(world: UpdatesWorld) -> None:

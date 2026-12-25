@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -11,12 +12,19 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.registry import Registry
 from nx_engine.core import registry
+from nx_engine.core.settings import Settings
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 from nx_engine.modules.catalogue.service import CatalogueService
 
 RETESTS = "/api/v1/catalogue/retests"
 CLAIMS = f"{RETESTS}/lines/{CLAIMS_LINE_ID}"
 NEW = "ministral-3-3b"
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """The made-up test sets, also when the real `evaluation` is switched on."""
+    return replace(settings, disable_modules=settings.disable_modules | {"evaluation"})
 
 
 @pytest.fixture
