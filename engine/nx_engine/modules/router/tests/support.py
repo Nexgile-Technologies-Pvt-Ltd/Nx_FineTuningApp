@@ -110,8 +110,8 @@ class World:
 
     def add_agent(self, model: str | None, project_id: str = "", **values: Any) -> str:
         project_id = project_id or next(iter(self.projects.projects))
-        fields = AgentValues(name="Sample: Claims agent", model=model, **values)
-        return self.router.add_agent(project_id, fields).id
+        fields: dict[str, Any] = {"name": "Sample: Claims agent", "model": model}
+        return self.router.add_agent(project_id, AgentValues(**(fields | values))).id
 
 
 def own_process_client(purpose: EgressPurpose, **options: Any) -> httpx.Client:

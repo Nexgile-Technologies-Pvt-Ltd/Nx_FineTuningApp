@@ -23,7 +23,7 @@ from nx_engine.contracts.router import (
     RouterNotFoundError,
     TargetNotAllowedError,
 )
-from nx_engine.contracts.security import LOCAL_USER, THE_APP
+from nx_engine.contracts.security import THE_APP
 from nx_engine.contracts.serving import (
     EndpointState,
     ModelRef,
@@ -261,7 +261,7 @@ class Rollouts:
         reason = _checked_reason(reason)
         with self._lock:
             self._active(rollout_id)
-            return self._store.hold(rollout_id, reason, LOCAL_USER)
+            return self._store.hold(rollout_id, reason, self._parts.security.identity.current())
 
     def take_back(self, rollout_id: str, *, reason: str) -> Move:
         """When this returns, the gateway sends no new request of this task to the new model.
@@ -274,7 +274,9 @@ class Rollouts:
                     f"“{move.to_name}” is the live version of its model line already.",
                     next_step="Roll the model line back on the serving screen.",
                 )
-            move = self._store.end(rollout_id, RolloutState.TAKEN_BACK, reason, LOCAL_USER)
+            move = self._store.end(
+                rollout_id, RolloutState.TAKEN_BACK, reason, self._parts.security.identity.current()
+            )
             self._changed()
             try:
                 self._mark_as_canary(move.to_target_id, 0, reason)

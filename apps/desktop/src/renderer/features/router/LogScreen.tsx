@@ -108,10 +108,18 @@ const NO_FILTERS: Filters = { agent_id: '', task: '', target_id: '', result: '',
 
 export function LogScreen(props: ScreenProps) {
   const projectId = projectOf(props);
-  const [filters, setFilters] = useState(NO_FILTERS);
+  // The page with the alerts leads here, with what to look at.
+  const [filters, setFilters] = useState(() => ({
+    ...NO_FILTERS,
+    agent_id: props.query.get('agent') ?? '',
+    task: props.query.get('task') ?? '',
+  }));
   const [kind, setKind] = useState<LookFor>('request');
   const [text, setText] = useState('');
-  const [found, setFound] = useState<Found>({});
+  const [found, setFound] = useState<Found>(() => {
+    const user = props.query.get('user');
+    return user ? { user_digest: user } : {};
+  });
   const [opened, setOpened] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const state = useLogState();

@@ -22,7 +22,7 @@ from nx_engine.contracts.router import (
     RolloutStep,
     RouterNotFoundError,
 )
-from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, AuditCategory, Details
+from nx_engine.contracts.security import THE_APP, Actor, AuditCategory, Details
 from nx_engine.core.ids import new_id
 from nx_engine.modules.router.models import RolloutRow, RolloutStepRow
 from nx_engine.modules.router.parts import Parts
@@ -193,8 +193,14 @@ class RolloutStore:
                 stops_model=new.stops_model,
             )
             session.add(row)
-            self._add_step(session, row, 0, new.reason, LOCAL_USER)
-            self._record(session, "router.move_started", row, new.reason, LOCAL_USER)
+            self._add_step(session, row, 0, new.reason, self._parts.security.identity.current())
+            self._record(
+                session,
+                "router.move_started",
+                row,
+                new.reason,
+                self._parts.security.identity.current(),
+            )
             return self._changed(session, row)
 
     def go_to(self, rollout_id: str, position: int, reason: str) -> Move:
@@ -204,8 +210,15 @@ class RolloutStore:
             before = row.percent
             row.percent = json.loads(row.plan)[position]["percent"]
             row.state, row.state_reason = RolloutState.RUNNING, reason
-            self._add_step(session, row, position, reason, LOCAL_USER)
-            self._record(session, "router.move_step", row, reason, LOCAL_USER, before)
+            self._add_step(session, row, position, reason, self._parts.security.identity.current())
+            self._record(
+                session,
+                "router.move_step",
+                row,
+                reason,
+                self._parts.security.identity.current(),
+                before,
+            )
             return self._changed(session, row)
 
     def go_on(self, rollout_id: str, reason: str) -> Move:
@@ -213,7 +226,14 @@ class RolloutStore:
         with self._parts.session() as session:
             row = _row(session, rollout_id)
             row.state, row.state_reason = RolloutState.RUNNING, reason
-            self._record(session, "router.move_step", row, reason, LOCAL_USER, row.percent)
+            self._record(
+                session,
+                "router.move_step",
+                row,
+                reason,
+                self._parts.security.identity.current(),
+                row.percent,
+            )
             return self._changed(session, row)
 
     def hold(self, rollout_id: str, reason: str, actor: Actor) -> Move:

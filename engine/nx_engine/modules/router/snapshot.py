@@ -50,6 +50,7 @@ def put_together(
     fallback: RoutingFallback,
     moves: Sequence[Move] = (),
     budgets: Budgets | None,
+    expected_passages: frozenset[str] = frozenset(),
 ) -> Snapshot:
     """``models`` holds each model that an agent or the policy names, under that name."""
     targets: dict[str, Target] = {m.target.id: m.target for m in models.values()}
@@ -87,6 +88,7 @@ def put_together(
                 tasks=tasks_of(row),
                 requests_per_minute=row.requests_per_minute,
                 tokens_per_minute=row.tokens_per_minute,
+                expensive_per_hour=row.expensive_per_hour,
                 replaces=row.replaces,
             )
             for row in keys
@@ -94,5 +96,6 @@ def put_together(
         policy=policy,
         moves=tuple(moves),
         budgets=budgets,
+        expected_passages=expected_passages,
     )
     return Snapshot(Bundle(settings=settings, secrets=secrets))

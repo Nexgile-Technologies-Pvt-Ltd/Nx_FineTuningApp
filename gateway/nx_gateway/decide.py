@@ -212,13 +212,15 @@ def decide(
     key: Key | None = None,
     *,
     used: Mapping[str, int] | None = None,
+    expensive_later: bool = False,
     bond_for: Callable[[str | None], Bond] | None = None,
     signal: SignalKind | None = None,
 ) -> Decision:
     """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty.
 
     ``used`` says how much of each budget is used by now. Without it, the amounts in the
-    settings count. ``bond_for`` is there from the second request of a conversation on, and
+    settings count. ``expensive_later``: the key has used up its limit for the expensive
+    models. ``bond_for`` is there from the second request of a conversation on, and
     says which model the conversation is with, for a task. ``signal`` says that this request
     is a hard case. It never lifts a limit, a test or a budget.
     """
@@ -263,7 +265,9 @@ def decide(
         candidates.sort(key=lambda c: c.target_id == rule.last)
     candidates, moving, moving_reason = _in_steps(book, request, task, limits, candidates, bond)
     first = next((c.target_id for c in candidates if c.verdict is not Verdict.REFUSED), None)
-    stronger = _stronger(book, agent, request, task, limits, used or {}, bond)
+    limit = key.expensive_per_hour if key is not None and expensive_later else None
+    means = _Means(used or {}, limit)
+    stronger = _stronger(book, agent, request, task, limits, means, bond)
     if stronger is not None and stronger.stays:
         others = [c for c in candidates if c.target_id != stronger.candidate.target_id]
         candidates = [stronger.candidate, *others]
@@ -281,9 +285,7 @@ def decide(
             candidates = [gets_it, *others]
 
     wanted = [c.target_id for c in candidates if c.verdict is not Verdict.REFUSED]
-    candidates = [
-        _within_budgets(book, agent, request, candidate, used or {}) for candidate in candidates
-    ]
+    candidates = [_within_means(book, agent, request, candidate, means) for candidate in candidates]
     allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
     reason = moving_reason
     if not moving_reason or not allowed or allowed[0].reason_code in _GETS_HARD_CASES:
@@ -633,6 +635,7 @@ _HARD = {
     ),
 }
 GETS_HARD_CASES = "router.hard_cases"
+KEY_LIMIT = "router.key_expensive_limit"
 _GETS_HARD_CASES = {GETS_HARD_CASES, *(code for code, _ in _HARD.values())}
 
 
@@ -646,7 +649,7 @@ def _stronger(
     request: Request,
     task: str | None,
     limits: _Bounds,
-    used: Mapping[str, int],
+    means: _Means,
     bond: Bond | None,
 ) -> Stronger | None:
     """The model for hard cases, with everything that also counts for any other model."""
@@ -677,7 +680,7 @@ def _stronger(
         candidate = _refused(target.id, *too_long(target))
     return Stronger(
         rule_id=rule.id,
-        candidate=_within_budgets(book, agent, request, candidate, used),
+        candidate=_within_means(book, agent, request, candidate, means),
         stays=bond is not None
         and bond.ended is None
         and (bond.raised_by, bond.target_id) == (rule.id, rule.to),
@@ -835,6 +838,32 @@ BUDGET_SWITCH = "router.budget_switch"
 
 def month_of(at: datetime) -> str:
     return f"{at.astimezone(UTC):%Y-%m}"
+
+
+@dataclass(frozen=True, slots=True)
+class _Means:
+    used: Mapping[str, int]
+    """How much of each budget is used."""
+    reached_limit: int | None
+    """The limit of the key for the expensive models, when it is used up."""
+
+
+def _within_means(
+    book: Book, agent: Agent, request: Request, candidate: Candidate, means: _Means
+) -> Candidate:
+    limit = means.reached_limit
+    if (
+        limit is not None
+        and candidate.target_id in book.settings.expensive
+        and candidate.verdict is not Verdict.REFUSED
+    ):
+        return replace(
+            candidate,
+            verdict=Verdict.REFUSED,
+            reason_code=KEY_LIMIT,
+            reason=f"This key may ask expensive models {limit:,} times an hour, and it has.",
+        )
+    return _within_budgets(book, agent, request, candidate, means.used)
 
 
 def _within_budgets(

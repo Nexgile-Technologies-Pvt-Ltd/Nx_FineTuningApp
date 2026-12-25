@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.router import RouterError, RouterNotFoundError
-from nx_engine.contracts.security import LOCAL_USER, THE_APP, Actor, Details
+from nx_engine.contracts.security import THE_APP, Actor, Details
 from nx_engine.core.ids import new_id
 from nx_engine.modules.router.models import PolicyActivationRow, PolicyDraftRow, PolicyRow
 from nx_engine.modules.router.parts import Parts
@@ -183,7 +183,7 @@ class Policies:
             row.document = policy.text()
             row.based_on = based_on or row.based_on
             row.revision += 1
-            row.author = LOCAL_USER.name
+            row.author = self._parts.security.identity.current().name
             row.updated_at = self._parts.clock()
             self._record_draft(session, "router.policy_draft_saved", row)
             return _draft(row)
@@ -214,10 +214,17 @@ class Policies:
                     "Another version became active since this draft was begun."
                 )
             policy = RoutingPolicy.model_validate_json(draft.document)
-            row = self._add(session, policy, reason, draft.based_on, LOCAL_USER)
+            row = self._add(
+                session, policy, reason, draft.based_on, self._parts.security.identity.current()
+            )
             session.delete(draft)
             return self._activate(
-                session, row, reason, before, LOCAL_USER, "router.policy_activated"
+                session,
+                row,
+                reason,
+                before,
+                self._parts.security.identity.current(),
+                "router.policy_activated",
             )
 
     def replace_active(
@@ -243,14 +250,19 @@ class Policies:
             if version.is_active:
                 return before
             return self._activate(
-                session, row, reason, before, LOCAL_USER, "router.policy_returned"
+                session,
+                row,
+                reason,
+                before,
+                self._parts.security.identity.current(),
+                "router.policy_returned",
             )
 
     # The activity log
 
     def _record_draft(self, session: Session, action: str, row: PolicyDraftRow) -> None:
         details: Details = {"based_on": row.based_on, "revision": row.revision}
-        self._record(session, action, "draft", details, LOCAL_USER)
+        self._record(session, action, "draft", details, self._parts.security.identity.current())
 
     def _record(
         self, session: Session, action: str, object_id: str, details: Details, actor: Actor

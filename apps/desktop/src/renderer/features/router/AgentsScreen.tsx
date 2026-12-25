@@ -22,6 +22,7 @@ import {
 import { useState } from 'react';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { AlertsNotice } from './AlertsScreen';
 import { BudgetCard } from './BudgetCard';
 import { GatewayCard } from './GatewayCard';
 import { KeysCard } from './KeysCard';
@@ -53,6 +54,7 @@ export function AgentsScreen(props: ScreenProps) {
   const open = agents.status === 'ready' && agents.data.find((a) => a.agent.id === openId);
   return (
     <RouterFrame active="/router" projectId={projectId} actions={add}>
+      <AlertsNotice />
       <GatewayCard onChanged={agents.reload} />
       <Card title="Agents">
         <Load

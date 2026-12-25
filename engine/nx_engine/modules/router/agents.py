@@ -51,6 +51,8 @@ class KeyValues:
     """The only tasks this key is for. None means every task."""
     requests_per_minute: int | None = None
     tokens_per_minute: int | None = None
+    expensive_per_hour: int | None = None
+    """Requests for the expensive models. Above it, the other models get them."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -65,6 +67,7 @@ class KeyInfo:
     """The only tasks this key is for. None means every task."""
     requests_per_minute: int | None
     tokens_per_minute: int | None
+    expensive_per_hour: int | None
     replaces: str | None
     """The first key in a row of keys that replaced each other. They share their limits."""
     created_at: datetime
@@ -213,6 +216,7 @@ class Agents:
                 tasks=tasks_of(old),
                 requests_per_minute=old.requests_per_minute,
                 tokens_per_minute=old.tokens_per_minute,
+                expensive_per_hour=old.expensive_per_hour,
             )
             _check_key_values(values, now)
             row, key = self._new_key(session, agent, values, is_test=old.is_test)
@@ -350,10 +354,11 @@ def _check_key_values(values: KeyValues, now: datetime) -> None:
         raise AgentNotAllowedError(
             "The key would end before it starts.", next_step="Choose a later day."
         )
-    for limit in (values.requests_per_minute, values.tokens_per_minute):
+    limits = (values.requests_per_minute, values.tokens_per_minute, values.expensive_per_hour)
+    for limit in limits:
         if limit is not None and limit < 1:
             raise AgentNotAllowedError(
-                "A limit for one minute is 1 or more.",
+                "A limit is 1 or more.",
                 next_step="Enter a larger number, or leave the field empty for no limit.",
             )
 
@@ -364,6 +369,7 @@ def _fill_key(row: KeyRow, values: KeyValues) -> None:
     row.expires_at = values.expires_at
     row.requests_per_minute = values.requests_per_minute
     row.tokens_per_minute = values.tokens_per_minute
+    row.expensive_per_hour = values.expensive_per_hour
 
 
 def _key_details(row: KeyRow) -> dict[str, str | int | None]:
@@ -373,6 +379,7 @@ def _key_details(row: KeyRow) -> dict[str, str | int | None]:
         "tasks": ", ".join(tasks)[:300] if tasks is not None else None,
         "requests_per_minute": row.requests_per_minute,
         "tokens_per_minute": row.tokens_per_minute,
+        "expensive_per_hour": row.expensive_per_hour,
     }
 
 
@@ -389,6 +396,7 @@ def _key_info(row: KeyRow) -> KeyInfo:
         tasks=tasks_of(row),
         requests_per_minute=row.requests_per_minute,
         tokens_per_minute=row.tokens_per_minute,
+        expensive_per_hour=row.expensive_per_hour,
         replaces=row.replaces,
         created_at=row.created_at,
         expires_at=row.expires_at,

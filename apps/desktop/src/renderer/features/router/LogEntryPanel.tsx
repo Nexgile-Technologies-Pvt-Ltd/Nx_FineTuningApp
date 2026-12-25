@@ -125,5 +125,9 @@ function said({ details, unknown_details }: LogDetails) {
     if (value === true) return [{ label, value: 'Yes' }];
     return [{ label, value: typeof value === 'number' ? formatNumber(value) : value }];
   });
+  if (details.repeated_passage) {
+    const value = 'A passage of it repeats in many questions that count as hard cases';
+    items.push({ label: 'The question', value });
+  }
   return items;
 }

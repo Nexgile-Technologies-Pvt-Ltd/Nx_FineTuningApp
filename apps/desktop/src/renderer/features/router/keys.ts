@@ -39,7 +39,13 @@ export function limitWords(key: Key): string {
   if (key.tokens_per_minute !== null) {
     parts.push(plural(key.tokens_per_minute, 'token', 'tokens'));
   }
-  return parts.length > 0 ? `${parts.join(' and ')} a minute` : 'None';
+  const limits = parts.length > 0 ? [`${parts.join(' and ')} a minute`] : [];
+  if (key.expensive_per_hour !== null) {
+    limits.push(
+      `${plural(key.expensive_per_hour, 'request', 'requests')} an hour to expensive models`,
+    );
+  }
+  return limits.length > 0 ? limits.join(', ') : 'None';
 }
 
 /** Two currencies are never added up. */

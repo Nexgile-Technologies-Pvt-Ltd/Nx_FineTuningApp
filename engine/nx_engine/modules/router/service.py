@@ -88,6 +88,8 @@ from nx_engine.modules.router.price_paths import PricePaths
 from nx_engine.modules.router.rollout_store import RolloutStore
 from nx_engine.modules.router.rollouts import Rollouts
 from nx_engine.modules.router.routing import Routing
+from nx_engine.modules.router.share_alerts import ShareAlerts
+from nx_engine.modules.router.share_watch import ShareWatch
 from nx_engine.modules.router.snapshot import Snapshot
 from nx_engine.modules.router.targets import Targets
 
@@ -102,6 +104,7 @@ TIDY_SECONDS = 3600.0
 LOOK_SECONDS = 2.0
 LEDGER_RETRY_SECONDS = 10.0
 PROFILE_SECONDS = 10.0
+WATCH_SECONDS = 60.0
 
 _service: RouterService | None = None
 
@@ -177,7 +180,9 @@ class RouterService:
             changed=self.changed,
             in_flight=self._in_flight,
         )
-        self.log = DecisionLog(parts, self.rollout_store.count)
+        self.share_alerts = ShareAlerts(parts, self.changed)
+        self.share_watch = ShareWatch(parts, self.share_alerts)
+        self.log = DecisionLog(parts, self.rollout_store.count, self.share_watch.count)
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
         self.asking = Asking(parts, self.targets, self._ask)
@@ -215,6 +220,7 @@ class RouterService:
                 threading.Thread(
                     target=self._keep_profiles, name="router_profiles", daemon=True
                 ).start()
+                threading.Thread(target=self._keep_watch, name="router_watch", daemon=True).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -233,6 +239,7 @@ class RouterService:
         while not stopping.wait(wait):
             wait = TIDY_SECONDS
             try:
+                self.share_watch.forget_old()
                 self.history.summarise(may_go_on=lambda: not stopping.is_set())
             except Exception:
                 log.exception("Old entries of the decision log could not be summarised")
@@ -271,6 +278,14 @@ class RouterService:
                 self.learn_profiles()
             except Exception:
                 log.exception("The training data could not be looked at")
+
+    def _keep_watch(self) -> None:
+        """The share of the expensive models, see ``ShareWatch``."""
+        while not self._stopping.wait(WATCH_SECONDS):
+            try:
+                self.share_watch.look()
+            except Exception:
+                log.exception("The share of the expensive models could not be watched")
 
     def learn_profiles(self) -> None:
         if self.routing.asks_for_profiles() and self.targets.learn_profiles():
@@ -361,6 +376,9 @@ class RouterService:
                 self._link.push()
             except (GatewayUnreachableError, SettingsNotTakenError) as error:
                 log.warning("The gateway has not taken the change yet: %s", error)
+
+    def now(self) -> datetime:
+        return self._parts.clock()
 
     def snapshot(self) -> Snapshot:
         return self.routing.snapshot(self._listen())

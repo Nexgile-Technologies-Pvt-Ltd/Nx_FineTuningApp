@@ -1,4 +1,4 @@
-"""How much a key may ask for in one minute.
+"""How much a key may ask for in one minute, and in an hour from the expensive models.
 
 The minute slides: what counts is the last 60 seconds, not the minute on the clock. So
 nobody gets twice the limit around the full minute.
@@ -16,10 +16,12 @@ from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
+from nx_gateway.decide import KEY_LIMIT
 from nx_gateway.errors import GatewayError
 from nx_gateway.settings import Key
 
 WINDOW_SECONDS = 60.0
+HOUR_SECONDS = 3600.0
 
 
 @dataclass(slots=True)
@@ -32,10 +34,11 @@ class _Use:
 
 @dataclass(slots=True)
 class _Window:
-    """What was used in the last minute."""
+    """What was used in the last minute, or in the last hour."""
 
     uses: deque[_Use] = field(default_factory=deque)
     total: int = 0
+    seconds: float = WINDOW_SECONDS
 
     def add(self, now: float, amount: int) -> _Use:
         use = _Use(now, amount)
@@ -44,7 +47,7 @@ class _Window:
         return use
 
     def forget_old(self, now: float) -> None:
-        while self.uses and self.uses[0].at + WINDOW_SECONDS <= now:
+        while self.uses and self.uses[0].at + self.seconds <= now:
             old = self.uses.popleft()
             old.gone = True
             self.total -= old.amount
@@ -65,7 +68,7 @@ class _Window:
                 break
             too_much -= use.amount
             if too_much <= 0:
-                return use.at + WINDOW_SECONDS - now
+                return use.at + self.seconds - now
         return 0.0
 
 
@@ -73,6 +76,7 @@ class _Window:
 class _Counts:
     requests: _Window = field(default_factory=_Window)
     tokens: _Window = field(default_factory=_Window)
+    expensive: _Window = field(default_factory=lambda: _Window(seconds=HOUR_SECONDS))
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +129,22 @@ class RateLimits:
         counts.requests.add(now, 1)
         return Admission(self, (counts.tokens, counts.tokens.add(now, needed)))
 
+    def wait_for_expensive(self, key: Key) -> float:
+        """The seconds until this key may ask an expensive model again. Zero: it may now."""
+        counts = self._counts.get(key.counts_with)
+        if key.expensive_per_hour is None or counts is None:
+            return 0.0
+        now = self.clock()
+        counts.expensive.forget_old(now)
+        return counts.expensive.wait_for(1, key.expensive_per_hour, now)
+
+    def count_expensive(self, key: Key) -> None:
+        """Every key is counted, because it can get a limit in the middle of an hour."""
+        now = self.clock()
+        window = self._counts.setdefault(key.counts_with, _Counts()).expensive
+        window.forget_old(now)
+        window.add(now, 1)
+
 
 def _too_many(what: str, most: int, wait: float) -> GatewayError:
     seconds = max(1, math.ceil(wait))
@@ -135,6 +155,19 @@ def _too_many(what: str, most: int, wait: float) -> GatewayError:
         f"Wait {seconds} {'second' if seconds == 1 else 'seconds'}, then send it again.",
         kind="rate_limit_error",
         # The second one is for the clients of OpenAI. They prefer it, because it is exact.
+        headers={"retry-after": str(seconds), "retry-after-ms": str(math.ceil(wait * 1000))},
+    )
+
+
+def too_many_expensive(most: int, wait: float) -> GatewayError:
+    seconds = max(1, math.ceil(wait))
+    return GatewayError(
+        429,
+        KEY_LIMIT,
+        f"This key may ask expensive models {most:,} times an hour, and no other model may "
+        "answer this request.",
+        f"Wait {seconds} seconds, or change the limit of the key on the router screen.",
+        kind="rate_limit_error",
         headers={"retry-after": str(seconds), "retry-after-ms": str(math.ceil(wait * 1000))},
     )
 

@@ -31,5 +31,8 @@ class Digests:
     def conversation(self, value: str) -> str:
         return self._of("conversation", value)
 
+    def passage(self, value: str) -> str:
+        return self._of("passage", value)
+
     def _of(self, kind: str, value: str) -> str:
         return hmac.new(self._key, f"{kind}:{value}".encode(), hashlib.sha256).hexdigest()[:32]

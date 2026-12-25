@@ -90,6 +90,8 @@ class KeyRow(Base):
     """The only tasks this key is for, as a JSON list. None means every task."""
     requests_per_minute: Mapped[int | None]
     tokens_per_minute: Mapped[int | None]
+    expensive_per_hour: Mapped[int | None]
+    """Requests for the expensive models, see ``nx_gateway.settings.Settings.expensive``."""
     replaces: Mapped[str | None]
     """The first key in a row of keys that replaced each other. They share their limits."""
     created_at: Mapped[datetime]
@@ -385,6 +387,62 @@ class ConfidenceCheckRow(Base):
     """JSON: the confidence of each answer, and whether it was right. No text."""
     problem: Mapped[str | None]
     next_step: Mapped[str | None]
+
+
+class ShareCountRow(Base):
+    """How many requests of ten minutes went to an expensive model, for one key and task.
+    Kept for two weeks, to know what is usual."""
+
+    __tablename__ = "router_share_counts"
+    __table_args__ = ({"info": {"projects": "key_id in router_keys.id"}},)
+
+    slot: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    """The ten minutes, counted from 1970."""
+    key_id: Mapped[str] = mapped_column(primary_key=True)
+    """The first in a row of keys that replaced each other."""
+    task: Mapped[str] = mapped_column(primary_key=True)
+    """Empty for requests without a known task."""
+    requests: Mapped[int]
+    expensive: Mapped[int]
+    alert_id: Mapped[str | None] = mapped_column(index=True)
+    """They belong to this alert, so they do not say what is usual."""
+
+
+class ShareAlertRow(Base):
+    """More requests than usual went to expensive models, or a passage repeats in them."""
+
+    __tablename__ = "router_share_alerts"
+    __table_args__ = (
+        {"info": {"projects": "shared: only routes that need a role for every project show it"}},
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    scope: Mapped[str]
+    """``key``, ``task`` or ``all``."""
+    scope_id: Mapped[str]
+    """The key or the task. Empty for all, and for requests without a known task."""
+    state: Mapped[str] = mapped_column(index=True)
+    began_at: Mapped[datetime]
+    found_at: Mapped[datetime] = mapped_column(index=True)
+    last_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]
+    """The share is back at what is usual. None while it goes on."""
+    usual_share: Mapped[float]
+    is_new: Mapped[bool]
+    """The key or the task has too few earlier requests of its own. Then ``usual_share`` is
+    that of all requests."""
+    highest_share: Mapped[float]
+    requests: Mapped[int]
+    expensive: Mapped[int]
+    usual_per_hour: Mapped[int]
+    """The most expensive requests in one hour before the alert."""
+    allowed_share: Mapped[float | None]
+    """Set when a person called it expected: up to this share it is no news any more."""
+    digests: Mapped[str | None]
+    """JSON, for a passage that repeats. No text."""
+    decided_at: Mapped[datetime | None]
+    decided_by: Mapped[str | None]
 
 
 class LogGapRow(Base):

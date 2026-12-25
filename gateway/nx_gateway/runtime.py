@@ -19,6 +19,7 @@ from typing import Any
 import httpx2
 from pydantic import SecretStr, ValidationError
 
+from nx_gateway.additions import Additions
 from nx_gateway.budgets import Tally
 from nx_gateway.conversations import Conversations
 from nx_gateway.decide import Book
@@ -57,6 +58,7 @@ class Runtime:
         self.in_flight: Counter[str] = Counter()
         self.breaker = Breaker()
         self.limits = RateLimits()
+        self.additions = Additions(self.digests.passage)
         self.tally = Tally(self.log.instance)
         self.guard = Guard(self.log.notice)
         self.repeats = Repeats()

@@ -6,6 +6,7 @@ import csv
 import io
 import json
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.evaluation import GateStatus
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import Serving
+from nx_engine.core import db
 from nx_engine.core import registry as modules
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
@@ -23,6 +25,7 @@ from nx_engine.fakes.registry import (
     PASSED_VERSION_ID,
 )
 from nx_engine.modules.router.service import current
+from nx_engine.modules.router.share_math import slot_of
 
 from .test_log import decision, gap, item
 
@@ -345,3 +348,43 @@ def test_the_decision_log(client: TestClient) -> None:
     assert client.put(f"{URL}/log/time", json={"days": None}).json()["days"] is None
     refused = client.put(f"{URL}/log/time", json={"days": 1})
     assert refused.json()["code"] == "router.log_days_not_allowed"
+
+
+def test_the_alerts_about_expensive_models(client: TestClient) -> None:
+    empty = client.get(f"{URL}/share-alerts").json()
+    assert (empty["open"], empty["decided"], empty["exceptions"]) == ([], [], [])
+    assert (empty["requests_seen"], empty["requests_needed"], empty["days"]) == (0, 200, 14)
+    service = current()
+    body = {"name": "Sample: Claims agent", "project_id": CLAIMS_PROJECT_ID, "model": None}
+    agent_id = client.post(f"{URL}/agents", json=body).json()["agent"]["id"]
+    limits = {"expensive_per_hour": 20}
+    issued = client.post(f"{URL}/agents/{agent_id}/keys", json=limits).json()["info"]
+    assert issued["expensive_per_hour"] == 20
+    now = service.now()
+    usual = {(slot_of(now - timedelta(days=2)), issued["id"], "triage", False): 500}
+    rise = {(slot_of(now), issued["id"], "triage", True): 100}
+    with db.session() as session:
+        service.share_watch.add(session, usual | rise)
+    service.share_watch.look()
+
+    [alert] = client.get(f"{URL}/share-alerts").json()["open"]
+    assert (alert["kind"], alert["scope"], alert["task"]) == ("share", "key", None)
+    assert alert["key"] == {
+        "id": issued["id"],
+        "ending": issued["ending"],
+        "agent_id": agent_id,
+        "agent_name": "Sample: Claims agent",
+        "is_working": True,
+        "expensive_per_hour": 20,
+    }
+    assert (alert["percent"], alert["usual_percent"], alert["causes"]["looked_at"]) == (100, 0, 0)
+    assert client.post(f"{URL}/share-alerts/{alert['id']}/expected").status_code == 204
+    found = client.get(f"{URL}/share-alerts").json()
+    assert (found["open"], found["exceptions"][0]["allowed_percent"]) == ([], 100)
+    assert client.post(f"{URL}/share-alerts/{alert['id']}/watch-again").status_code == 204
+    refused = client.post(f"{URL}/share-alerts/{alert['id']}/watch-again")
+    assert (refused.status_code, refused.json()["code"]) == (400, "router.share_alert_not_changed")
+    assert client.post(f"{URL}/share-alerts/{alert['id']}/misuse").status_code == 204
+    [done] = client.get(f"{URL}/share-alerts").json()["decided"]
+    assert (done["state"], done["decided_by"]) == ("misuse", "Local user")
+    assert client.post(f"{URL}/share-alerts/sample-none/misuse").status_code == 404

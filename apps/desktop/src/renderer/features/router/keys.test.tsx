@@ -30,6 +30,7 @@ const key: Key = {
   tasks: ['Claims triage'],
   requests_per_minute: 60,
   tokens_per_minute: 100_000,
+  expensive_per_hour: null,
   replaces: null,
   created_at: '2026-12-01T09:00:00Z',
   expires_at: '2099-01-31T10:30:00Z',
@@ -173,6 +174,7 @@ it('changes the limits and keeps the hour at which the key ends', async () => {
         expires_at: '2099-01-31T10:30:00Z',
         requests_per_minute: 1000,
         tokens_per_minute: null,
+        expensive_per_hour: null,
       },
     },
   ]);

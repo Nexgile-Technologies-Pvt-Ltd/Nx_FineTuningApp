@@ -26,6 +26,7 @@ from nx_engine.modules.router import (
     log_api,
     price_api,
     rollout_api,
+    share_api,
 )
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
@@ -48,6 +49,7 @@ router.include_router(rollout_api.router)
 router.include_router(price_api.router)
 router.include_router(hard_case_api.router)
 router.include_router(confidence_api.router)
+router.include_router(share_api.router)
 
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]

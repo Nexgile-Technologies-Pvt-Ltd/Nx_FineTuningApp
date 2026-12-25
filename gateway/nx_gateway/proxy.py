@@ -29,6 +29,7 @@ from nx_gateway.conversations import Talk
 from nx_gateway.decide import (
     BUDGET_REACHED,
     BUDGET_SWITCH,
+    KEY_LIMIT,
     USUAL_OUTPUT_TOKENS,
     Book,
     Decision,
@@ -50,7 +51,7 @@ from nx_gateway.fallback import (
 )
 from nx_gateway.familiar import last_question
 from nx_gateway.ids import new_id
-from nx_gateway.limits import Admission
+from nx_gateway.limits import Admission, too_many_expensive
 from nx_gateway.log import Entry, Result
 from nx_gateway.repeats import SharedAnswer
 from nx_gateway.runtime import Runtime, key_in
@@ -147,6 +148,13 @@ class Exchange:
         """A sign of a hard case that was there before any model was asked."""
         self._waiting: Signal | None = None
         """A sign of a hard case for the next question of this conversation."""
+        self._question: tuple[str, str | None] | None = None
+        """The question of the user and its task, when a rule for hard cases looks at it."""
+        self._sign_is_old = False
+        """The sign comes from the answer to an earlier question."""
+        self._key: Key | None = None
+        self._is_counted = False
+        """The limit of the key for the expensive models knows about this request."""
         self._first_target: Target | None = None
         """The model whose answer nobody got, because a stronger one answered."""
         self._failed: dict[str, _Failure] = {}
@@ -166,8 +174,10 @@ class Exchange:
         entry = self.entry
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
+        self._key = key
         settings = self.runtime.settings
         entry.settings_revision = settings.revision
+        expensive = settings.expensive
         if settings.policy is not None:
             entry.policy_version_id = settings.policy.version_id
             entry.policy_number = settings.policy.number
@@ -205,6 +215,9 @@ class Exchange:
             if self._talk is not None and self.reply.status == 200:
                 self._keep_conversation(self._talk)
             if not self._is_repeat:
+                if entry.target_id in expensive:
+                    entry.details["expensive"] = True
+                self._look_for_additions()
                 number = self.runtime.log.add(entry)
                 self.runtime.tally.add(
                     entry,
@@ -348,12 +361,14 @@ class Exchange:
                 asked,
                 key,
                 used=self.runtime.tally.used(request.at),
+                expensive_later=self.runtime.limits.wait_for_expensive(key) > 0,
                 bond_for=self._talk.bond_for if self._talk is not None else None,
                 signal=signal.kind if signal is not None else None,
             )
 
         self._choose = choose
         signal = self._sign_of_last_answer(payload)
+        self._sign_is_old = signal is not None
         try:
             decision = choose(signal)
         except TaskNotAllowedError:
@@ -380,6 +395,8 @@ class Exchange:
         }
         self._signal = signal
         self._note_hard_case(decision, signal)
+        if decision.stronger is not None and is_new_question(payload.get("messages")):
+            self._question = (last_question(payload["messages"]), decision.task)
         if not decision.candidates:
             raise GatewayError(
                 503,
@@ -391,6 +408,9 @@ class Exchange:
         if not decision.plan:
             if any(c.reason_code in _BUDGET_IS_USED for c in decision.candidates):
                 raise _over_budget(book, decision)
+            if any(c.reason_code == KEY_LIMIT for c in decision.candidates):
+                wait = self.runtime.limits.wait_for_expensive(key)
+                raise too_many_expensive(key.expensive_per_hour or 0, wait)
             reasons = " ".join(
                 f"“{book.targets[c.target_id].name}”: {c.reason}" for c in decision.candidates
             )
@@ -413,6 +433,10 @@ class Exchange:
         self.entry.line_id, self.entry.version_id = target.line_id, target.version_id
         self.entry.endpoint_id = target.endpoint_id
         self.entry.kind = target.kind.value
+        if target.id in book.settings.expensive and not self._is_counted:
+            self._is_counted = True
+            assert self._key is not None
+            self.runtime.limits.count_expensive(self._key)
 
     def _keep_conversation(self, talk: Talk) -> None:
         """From now on it is with the model that answered. The log says why it is another one."""
@@ -476,6 +500,29 @@ class Exchange:
         if rule is None or not rule.unfamiliar or profile is None or not is_new_question(messages):
             return None
         return unlike_training(profile, last_question(messages))
+
+    def _look_for_additions(self) -> None:
+        """Only now, because the caller has the answer already and does not wait for it."""
+        hard = self.entry.details.get("hard_case") or {}
+        raised = "signal" in hard and not self._sign_is_old
+        answered = self.entry.result in (Result.ANSWERED, Result.ANSWERED_BY_FALLBACK)
+        if self._question is None or self.entry.is_test or not (raised or answered):
+            return
+        text, task = self._question
+        try:
+            found = self.runtime.additions.look(
+                text,
+                agent_id=self.entry.agent_id or "",
+                task=task,
+                raised=raised,
+                expected=self.runtime.settings.expected_passages,
+            )
+        except Exception as error:
+            # Its message could hold text.
+            logger.error("A question could not be compared: %s", type(error).__name__)
+            return
+        if found is not None:
+            self.entry.details["repeated_passage"] = found.as_dict()
 
     def _note_hard_case(
         self, decision: Decision, signal: Signal | None, *, error: GatewayError | None = None

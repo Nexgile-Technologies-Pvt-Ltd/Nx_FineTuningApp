@@ -58,6 +58,7 @@ from nx_engine.modules.router.policy_words import (
 )
 from nx_engine.modules.router.proofs import Proofs
 from nx_engine.modules.router.rollout_store import Move, RolloutStore
+from nx_engine.modules.router.share_alerts import expected_passages
 from nx_engine.modules.router.snapshot import Snapshot, put_together
 from nx_engine.modules.router.targets import LINE, NOT_RUNNING, STARTING, Resolved, Targets
 
@@ -193,8 +194,11 @@ class Routing:
                 projects=[row.project_id for row in agents],
                 lines=[line for line in lines if line is not None],
             )
+        with self._parts.read_session() as session:
+            passages = expected_passages(session)
         return put_together(
             budgets=budgets,
+            expected_passages=passages,
             listen=listen or Listen(),
             agents=agents,
             keys=self._agents.key_rows(),

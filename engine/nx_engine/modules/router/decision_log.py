@@ -69,9 +69,9 @@ class Count(Protocol):
 
 
 class DecisionLog:
-    def __init__(self, parts: Parts, count: Count) -> None:
+    def __init__(self, parts: Parts, *counts: Count) -> None:
         self._parts = parts
-        self._count = count
+        self._counts = counts
 
     # From the gateway
 
@@ -128,7 +128,8 @@ class DecisionLog:
             if gaps:
                 session.execute(insert(LogGapRow).on_conflict_do_nothing(), gaps)
             gateway.log_instance, gateway.log_number = instance, before
-            self._count(session, new)
+            for count in self._counts:
+                count(session, new)
         return new
 
     def _note(self, session: Session, notice: Mapping[str, Any]) -> None:
@@ -261,9 +262,11 @@ def _explain(entry: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _row(entry: Mapping[str, Any], position: int, explanation: str, costs: str) -> dict[str, Any]:
-    decision, details = entry["decision"] or {}, entry["details"]
+    decision, details = entry["decision"] or {}, dict(entry["details"])
     hard = details.get("hard_case") or {}
     no_confidence = "confidence" in details and details["confidence"] is None
+    if (passage := details.get("repeated_passage")) is not None:
+        details["repeated_passage"] = passage["id"]
     return {
         "position": position,
         "id": entry["id"],

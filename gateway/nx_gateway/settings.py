@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import StrEnum
+from functools import cached_property
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
@@ -219,6 +220,9 @@ class Key(_Frozen):
     requests_per_minute: Annotated[int, Field(ge=1)] | None = None
     tokens_per_minute: Annotated[int, Field(ge=1)] | None = None
     """In and out together."""
+    expensive_per_hour: Annotated[int, Field(ge=1)] | None = None
+    """Requests for the expensive models, see ``Settings.expensive``. Above it, the other
+    models get them."""
     replaces: Id | None = None
     """The first key in a row of keys that replaced each other. While the old one and the
     new one both work, their requests count as those of one key."""
@@ -421,6 +425,8 @@ class Settings(_Frozen):
     budgets: Budgets | None = Budgets()
     """None: the ledger cannot be read now. The gateway goes on with the amounts that it
     has. When it has none, no model gets a request that costs money."""
+    expected_passages: frozenset[str] = frozenset()
+    """Digests of passages that repeat, and a person said that this is right."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -449,6 +455,13 @@ class Settings(_Frozen):
             if unknown := {move.from_target_id, move.to_target_id} - targets:
                 raise ValueError(f"move {move.id} names unknown targets {sorted(unknown)}")
         return self
+
+    @cached_property
+    def expensive(self) -> frozenset[str]:
+        """The models whose use is watched: all frontier models, and those to which a rule
+        sends the hard cases."""
+        frontier = {t.id for t in self.targets if t.kind is ModelKind.FRONTIER}
+        return frozenset(frontier | {h.to for h in (self.policy.hard_cases if self.policy else ())})
 
 
 class Bundle(_Frozen):

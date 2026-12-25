@@ -86,6 +86,7 @@ const key = {
   tasks: null,
   requests_per_minute: null,
   tokens_per_minute: null,
+  expensive_per_hour: null,
   replaces: null,
   last_used_at: null,
   created_at: '2026-12-25T09:00:00Z',
@@ -211,6 +212,7 @@ it('adds an agent, opens it, and shows a new key once', async () => {
     expires_at: null,
     requests_per_minute: null,
     tokens_per_minute: null,
+    expensive_per_hour: null,
   });
   fireEvent.click(screen.getByRole('button', { name: 'I have stored it' }));
   expect(screen.queryByText('nx-sample-key-wxyz')).toBeNull();

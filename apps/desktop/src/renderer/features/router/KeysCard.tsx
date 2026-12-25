@@ -263,7 +263,7 @@ function dayOf(iso: string | null): string {
 
 const endOf = (day: string) => (day ? new Date(`${day}T23:59:59`).toISOString() : null);
 
-function KeyForm(props: {
+export function KeyForm(props: {
   agentId: string;
   /** Left out for a new key. */
   value?: Key;
@@ -281,12 +281,14 @@ function KeyForm(props: {
       last_day: dayOf(key?.expires_at ?? null),
       requests: String(key?.requests_per_minute ?? ''),
       tokens: String(key?.tokens_per_minute ?? ''),
+      expensive: String(key?.expensive_per_hour ?? ''),
     },
-    validate: ({ requests, tokens }) => ({
+    validate: ({ requests, tokens, expensive }) => ({
       requests: limitProblem(requests),
       tokens: limitProblem(tokens),
+      expensive: limitProblem(expensive),
     }),
-    onSubmit: async ({ tasks, last_day, requests, tokens }) => {
+    onSubmit: async ({ tasks, last_day, requests, tokens, expensive }) => {
       const sameDay = key && last_day === dayOf(key.expires_at);
       const body = {
         tasks: tasks.length > 0 ? tasks : null,
@@ -294,6 +296,7 @@ function KeyForm(props: {
         expires_at: sameDay ? key.expires_at : endOf(last_day),
         requests_per_minute: toLimit(requests),
         tokens_per_minute: toLimit(tokens),
+        expensive_per_hour: toLimit(expensive),
       };
       if (key) {
         const params = { path: { key_id: key.id } };
@@ -333,6 +336,12 @@ function KeyForm(props: {
               hint="Text in and out together."
               optional
               {...form.field('tokens')}
+            />
+            <NumberField
+              label="Most requests to expensive models in an hour"
+              hint="These are all frontier models, and the models for hard cases. Above it, a cheaper model answers, if one may do the task."
+              optional
+              {...form.field('expensive')}
             />
             <TextField label="Last day" type="date" optional {...form.field('last_day')} />
           </Form>
