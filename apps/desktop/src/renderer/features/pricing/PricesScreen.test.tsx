@@ -34,7 +34,7 @@ const price = {
     },
   ],
   hourly: null,
-  summary: '4.00 USD input and 20.00 USD output for 1M tokens',
+  summary: '4.00 USD in, 20.00 USD out',
 };
 const entry = {
   price,

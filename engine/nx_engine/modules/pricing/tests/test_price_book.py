@@ -140,7 +140,7 @@ def test_two_prices_on_the_same_day_need_a_choice(empty: PriceBook, audit: FakeA
     with pytest.raises(SameDayError) as refused:
         empty.add(second)
     assert refused.value.existing == first
-    assert "4.00 USD input" in refused.value.detail
+    assert "4.00 USD in" in refused.value.detail
 
     with pytest.raises(PricingError) as no_reason:
         empty.add(second, replace_id=first.id)
@@ -484,7 +484,7 @@ def test_the_routes_of_the_price_book(client: TestClient) -> None:
     again = client.post(f"{url}/prices", json={**body, "rates": [{"input": "3", "output": "15"}]})
     assert again.status_code == 409
     assert again.json()["code"] == "pricing.price_same_day"
-    assert "4.00 USD input" in again.json()["detail"]
+    assert "4.00 USD in" in again.json()["detail"]
 
     start = {**query, "item": "made-up-model", "starts_on": today, "kind": "token"}
     assert client.get(f"{url}/same-day", params=start).json()["price"]["id"] == price["id"]

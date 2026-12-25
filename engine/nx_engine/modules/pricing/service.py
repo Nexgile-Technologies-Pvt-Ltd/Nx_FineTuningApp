@@ -494,8 +494,8 @@ def describe(price: AnyPrice) -> str:
         return f"{price.hourly.show()} an hour"
     rate = price.rates[0]
     return (
-        f"{Money(rate.input_micros, price.currency).show()} input and "
-        f"{Money(rate.output_micros, price.currency).show()} output for 1M tokens"
+        f"{Money(rate.input_micros, price.currency).show()} in, "
+        f"{Money(rate.output_micros, price.currency).show()} out"
     )
 
 
