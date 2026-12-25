@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import statistics
 import time
 from collections.abc import Iterator, Mapping
@@ -123,8 +124,8 @@ def _ask(client: httpx.Client, path: str, params: Mapping[str, Any]) -> httpx.Re
 
 
 def _p95(took: list[float]) -> float:
-    ordered = sorted(took)
-    return ordered[min(len(ordered) - 1, round(0.95 * len(ordered)))]
+    """The smallest time that at least 95% of them stay within."""
+    return sorted(took)[math.ceil(0.95 * len(took)) - 1]
 
 
 def table(found: list[Took]) -> str:

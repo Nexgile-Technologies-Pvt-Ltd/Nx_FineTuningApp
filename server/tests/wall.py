@@ -10,6 +10,7 @@ import datetime
 import json
 import socket
 import struct
+import sys
 
 ALL = 0x0003
 IPV4, IPV6, ARP = 0x0800, 0x86DD, 0x0806
@@ -57,6 +58,8 @@ def asked(question: bytes) -> tuple[str, int]:
 
 def main() -> None:
     """Listen until the container ends."""
+    if sys.platform != "linux":
+        raise SystemExit("This reads the network of a Linux container.")
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ALL)) as wire:
         wire.bind(("wall", 0))
         while True:
