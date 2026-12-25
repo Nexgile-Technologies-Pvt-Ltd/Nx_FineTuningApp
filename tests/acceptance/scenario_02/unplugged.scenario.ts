@@ -193,6 +193,46 @@ test('a person approves the dataset, and a model learns from it on this computer
   evidence.note('SmolLM2 135M Instruct learned on the processor for one epoch');
 });
 
+test('the preview of tokens has the same numbers as the log of the training (#106)', async ({
+  screens,
+  goTo,
+  engine,
+  evidence,
+}) => {
+  const { id: line_id } = await theLine(engine);
+  const [run] = await unwrap(
+    engine.GET('/api/v1/training/runs', { params: { query: { line_id } } }),
+  );
+  const path = { run_id: run?.id ?? '' };
+  const { events } = await unwrap(
+    engine.GET('/api/v1/training/runs/{run_id}/events', { params: { path } }),
+  );
+  const { parts } = await unwrap(
+    engine.GET('/api/v1/training/runs/{run_id}/settings', { params: { path } }),
+  );
+  const log = events.find((it) => it.type === 'rows');
+  const max_length = parts[0]?.settings.max_length ?? 0;
+
+  const { id: version_id } = await theVersion(engine);
+  await goTo(`/datasets/versions/${version_id}?part=tokens`);
+  await screens.getByLabel('Base model').selectOption({ label: STUDENT });
+  await screens.getByLabel('Length limit').fill(String(max_length));
+  await screens.getByRole('button', { name: 'Count all rows' }).click();
+  await expect(screens.getByText(/^Counted /)).toBeVisible({ timeout: 2 * MINUTE });
+  const { totals } = await unwrap(
+    engine.GET('/api/v1/datasets/versions/{version_id}/tokens', {
+      params: { path: { version_id }, query: { model_id: run?.model_id ?? '', max_length } },
+    }),
+  );
+  const numbers = ['train_rows', 'validation_rows', 'cut_rows', 'dropped_rows'] as const;
+  const tokens = ['longest_tokens', 'total_tokens', 'answer_tokens'] as const;
+  expect(totals).toHaveLength(1);
+  for (const name of [...numbers, ...tokens]) expect(totals[0]?.[name], name).toBe(log?.[name]);
+  evidence.note(
+    `the training and the preview both counted ${log?.total_tokens} tokens, and ${log?.answer_tokens} of them in answers`,
+  );
+});
+
 test('the tuned model and its base answer the same question', async ({ screens, goTo, engine }) => {
   test.setTimeout(20 * MINUTE);
   const line = await theLine(engine);
