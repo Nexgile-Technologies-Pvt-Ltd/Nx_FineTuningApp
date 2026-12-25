@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -22,6 +22,7 @@ from nx_engine.contracts.cost import (
     BudgetDecision,
     BudgetScope,
     BudgetState,
+    Cost,
     CostEntry,
     CostFilter,
     CostScope,
@@ -32,15 +33,16 @@ from nx_engine.contracts.cost import (
     Reservation,
     Totals,
 )
-from nx_engine.contracts.pricing import Money, Pricing
+from nx_engine.contracts.pricing import PRICES_CHANGED, Money, Pricing
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import Audit, AuditCategory, Security
-from nx_engine.core import db, registry
+from nx_engine.core import db, events, registry
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
 from . import budgets, ledger, rules
+from .line import CostOfALine
 from .models import BudgetRow, EntryRow, ReservationRow
 
 type Publish = Callable[[str, dict[str, Any]], None]
@@ -51,9 +53,34 @@ log = logging.getLogger(__name__)
 CANNOT_READ = (SQLAlchemyError, NotAvailableError)
 
 
+_stop_listening: Callable[[], None] | None = None
+
+
 def create() -> CostService:
     """Return the implementation of this module's contract. The registry calls this once."""
-    return CostService(registry.get(Pricing), registry.get(Projects), registry.get(Security).audit)
+    return CostService(
+        registry.get(Pricing),
+        registry.get(Projects),
+        registry.get(Security).audit,
+        publish=events.publish,
+    )
+
+
+def start() -> None:
+    """The engine calls this when the workspace is open."""
+    global _stop_listening
+    cost = registry.get(Cost)
+    if not isinstance(cost, CostService):
+        return
+    registry.get(Projects).register(CostOfALine(cost))
+    _stop_listening = events.subscribe(PRICES_CHANGED, cost.on_events)
+
+
+def stop() -> None:
+    global _stop_listening
+    if _stop_listening is not None:
+        _stop_listening()
+        _stop_listening = None
 
 
 class CostService:
@@ -148,6 +175,14 @@ class CostService:
         if price is not None:
             item = getattr(price, "model", None) or getattr(price, "gpu", "")
             self.reprice(item, str(price.path))
+
+    def on_events(self, group: Sequence[events.Event]) -> None:
+        """One price that fails here does not hold up the others."""
+        for event in group:
+            try:
+                self.on_prices_changed(event.data)
+            except Exception:
+                log.exception("The costs at the price %s are not up to date", event.data)
 
     def get(self, entry_id: str) -> LedgerEntry | None:
         with db.read_session() as session:

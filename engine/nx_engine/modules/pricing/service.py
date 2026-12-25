@@ -38,7 +38,7 @@ from nx_engine.contracts.pricing import (
     price_needs_check,
 )
 from nx_engine.contracts.security import Audit, Security
-from nx_engine.core import db, registry
+from nx_engine.core import db, events, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 
@@ -53,7 +53,7 @@ _LINK = re.compile(r"https?://[^\s/]+\S*")
 
 def create() -> PriceBook:
     """Return the implementation of this module's contract. The registry calls this once."""
-    return PriceBook(registry.get(Security).audit)
+    return PriceBook(registry.get(Security).audit, publish=events.publish)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
