@@ -24,7 +24,7 @@ from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import FakeProjects
-from nx_engine.fakes.registry import FakeRegistry
+from nx_engine.fakes.registry import FakeGates, FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.serving import FakeServing
 from nx_engine.fakes.traces import FakeTraces
@@ -65,6 +65,7 @@ class World:
         self.projects = FakeProjects()
         self.serving = FakeServing()
         self.registry = FakeRegistry()
+        self.gates = FakeGates()
         self.catalogue = FakeCatalogue()
         self.pricing = FakePricing()
         self.evaluation = FakeEvaluation()
@@ -88,6 +89,7 @@ class World:
                 projects=self.projects,
                 serving=self.serving,
                 registry=self.registry,
+                gates=self.gates,
                 catalogue=self.catalogue,
                 pricing=self.pricing,
                 evaluation=self.evaluation,

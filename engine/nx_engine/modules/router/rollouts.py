@@ -28,6 +28,7 @@ from nx_engine.contracts.serving import (
     ServingError,
     SwitchState,
 )
+from nx_engine.modules.router.approval import Approval
 from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.rollout_store import Move, NewMove, RolloutStore
@@ -84,6 +85,7 @@ class Rollouts:
         targets: Targets,
         routing: Routing,
         servers: ModelServers,
+        approval: Approval,
         *,
         changed: Callable[[], None],
     ) -> None:
@@ -94,6 +96,7 @@ class Rollouts:
         self._routing = routing
         self._changed = changed
         self._servers = servers
+        self._approval = approval
         servers.used_by(lambda: {move.to_target_id for move in store.active()})
         # A person and the app itself never change a move at the same time.
         self._lock = threading.RLock()
@@ -162,6 +165,8 @@ class Rollouts:
             to_model = self.model_of(to_target_id)
             new = self.allowed(to_model, task)
             from_model, old = self._old_model(task, new, from_target_id)
+            earlier = sum(move.task == task for move in self._store.every())
+            self._approval.of_move(task, old.target, new.target, plan, earlier)
             has_server = self._targets.endpoint_of(to_target_id) is not None
             refusal = self._servers.start(to_model, new.target.refusal)
             if refusal is not None and refusal.code != STARTING:
