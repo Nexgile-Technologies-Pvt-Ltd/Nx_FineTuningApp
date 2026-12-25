@@ -5,7 +5,7 @@ import {
   Card,
   DataTable,
   EmptyState,
-  formatDate,
+  formatDateTime,
   formatNumber,
   Load,
   Notice,
@@ -204,8 +204,8 @@ function Found({ found }: { found: Replay }) {
         ]}
       />
       <p className="nx-hint">
-        {plural(found.replayed, 'request', 'requests')} from {formatDate(found.since)} to{' '}
-        {formatDate(found.until)}. “Known” is what the log has, because the same model gets the
+        {plural(found.replayed, 'request', 'requests')} from {formatDateTime(found.since)} to{' '}
+        {formatDateTime(found.until)}. “Known” is what the log has, because the same model gets the
         request. “Estimated” takes the tokens of then with the price of the other model, and the
         times of other requests that this model has answered. {leftOut(found).join(' ')}
       </p>

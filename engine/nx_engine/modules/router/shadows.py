@@ -11,13 +11,13 @@ from __future__ import annotations
 import logging
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
 from nx_gateway import settings as gateway
 from nx_gateway.decide import cost_picos, price_at
-from sqlalchemy import func, select
+from sqlalchemy import Row, func, select
 
 from nx_engine.contracts.cost import (
     Budget,
@@ -58,6 +58,9 @@ MOST_SAMPLED = 20_000
 _NO_MONEY = "router.budget_reached"
 
 _PER_DAY = 86_400
+
+#: Tokens in and out, and the cost: micros, picos, currency.
+type _Asked = Row[int | None, int | None, int | None, int | None, str | None]
 
 
 class ShadowNotPossibleError(RouterError):
@@ -197,7 +200,6 @@ class Shadows:
             each = sum(cost_picos(price, given or 0, back) for given, back in counted)
             whole = each * len(rows) / len(counted) * per_day * percent / 100
             cost = Money.from_picos(round(whole), price.currency)
-        before = real[cost.currency] * per_day if cost is not None else 0
         return ShadowEstimate(
             days=days,
             requests=count,
@@ -210,7 +212,7 @@ class Shadows:
             without_cost=sum(row.cost_micros is None for row in rows),
             is_free=is_free,
             cost_per_day=cost,
-            adds_percent=100 * cost.total_picos / before if cost is not None and before else None,
+            adds_percent=0.0 if is_free else _adds(rows, price, percent),
             currency=price.currency if price is not None and not is_free else None,
         )
 
@@ -419,6 +421,20 @@ class Shadows:
                 registry.set_status(shadow.target_id, now, reason=reason)
         except RegistryError as error:
             log.warning("The registry did not take the state of a shadow: %s", error.detail)
+
+
+def _adds(rows: Sequence[_Asked], price: gateway.Price | None, percent: int) -> float | None:
+    """In percent of what the same requests cost now. A request whose cost nobody knows says
+    nothing about that, so only the others count."""
+    if price is None:
+        return None
+    real = shadow = 0
+    for row in rows:
+        known = row.cost_micros is not None and row.output_tokens is not None
+        if known and row.currency == price.currency:
+            real += Money(row.cost_micros, row.currency, row.cost_picos).total_picos
+            shadow += cost_picos(price, row.input_tokens or 0, row.output_tokens)
+    return percent * shadow / real if real else None
 
 
 def _is_free(target: gateway.Target) -> bool:

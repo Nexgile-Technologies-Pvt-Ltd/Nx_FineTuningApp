@@ -85,6 +85,7 @@ it('asks the engine only when somebody wants it, and says what is known and what
   // Without the texts, quality and time are no measurement of these requests.
   screen.getByText('Quality and time were not measured on these requests.');
   screen.getByText(/The texts of these requests were not stored/);
+  screen.getByText(/50 requests from Nov 25, 2026, .* to Dec 25, 2026/);
   expect(request.mock.calls[0]?.[0].path).toContain('days=30&prices=then');
 });
 

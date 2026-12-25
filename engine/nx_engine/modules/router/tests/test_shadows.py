@@ -210,6 +210,19 @@ def test_a_shadow_of_all_requests_with_the_same_price_doubles_the_cost(trial: Tr
     assert trial.world.router.shadows.estimate(CLAIMS, twin, 100).adds_percent == pytest.approx(100)
 
 
+def test_requests_without_a_known_cost_are_no_reason_to_look_cheap_or_expensive(
+    trial: Trial,
+) -> None:
+    trial.had(trial.strong, 2)
+    unpriced = trial.add_small(name="Sample: Unpriced", model_id=SAMPLE_UNPRICED)
+    trial.had(unpriced, 38)
+    twin = trial.add_small(name="Sample: Twin", model_id="sample-large")
+    found = trial.world.router.shadows.estimate(CLAIMS, twin, 100)
+    assert (found.requests, found.without_cost) == (40, 38)
+    # Compared with the two known costs alone, 40 requests would look like twenty times as much.
+    assert found.adds_percent == pytest.approx(100)
+
+
 def test_when_nobody_can_say_what_it_costs(trial: Trial) -> None:
     estimate = trial.world.router.shadows.estimate
     before = estimate(CLAIMS, trial.small, 100)
