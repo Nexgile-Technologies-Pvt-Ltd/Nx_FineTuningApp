@@ -10,55 +10,16 @@ tests that use it say nothing about the quality of any real model.
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from nx_engine.contracts.training import (
-    BaseModelRef,
-    DatasetRef,
-    Event,
-    EventReader,
-    Method,
-    RowsFile,
-    RunFolder,
-    RunInputs,
-    RunSpec,
-    Settings,
-    Stage,
-    StageInputs,
-    Target,
-    TargetKind,
-    dump_run_file,
-    file_digest,
-    write_atomic,
-)
+from nx_engine.contracts.training import Event, EventReader, RunFolder
+from nx_trainer.testing import make_run_folder, sample_texts
 
 from .mini_model import build
-
-BASE = BaseModelRef(id="sample/mini", commit="0" * 40)
-
-COLOURS = ["red", "blue", "green", "white", "black", "yellow", "brown", "grey"]
-
-
-def chat(question: str, answer: str, row_id: str = "r") -> dict[str, Any]:
-    return {
-        "row_id": row_id,
-        "messages": [
-            {"role": "user", "content": question},
-            {"role": "assistant", "content": answer},
-        ],
-    }
-
-
-def sample_rows(count: int = 16) -> list[dict[str, Any]]:
-    """Which colour belongs to which made-up form. The answer needs the question."""
-    return [
-        chat(f"Sample form {i}: which colour?", f"The colour is {COLOURS[i % 8]}.", f"row-{i}")
-        for i in range(count)
-    ]
 
 
 @pytest.fixture(scope="session")
@@ -69,8 +30,7 @@ def mini(tmp_path_factory: pytest.TempPathFactory) -> Path:
         reason="needs the environment of the worker: cd workers/trainer, uv run --extra cpu pytest",
     )
     folder = tmp_path_factory.mktemp("models") / "mini model ä"
-    texts = [message["content"] for row in sample_rows(64) for message in row["messages"]]
-    build(folder, texts)
+    build(folder, sample_texts())
     return folder
 
 
@@ -81,78 +41,9 @@ def tokenizer(mini: Path) -> Any:
     return AutoTokenizer.from_pretrained(mini)
 
 
-def _write(folder: RunFolder, name: str, rows: Sequence[dict[str, Any]]) -> RowsFile:
-    path = folder.data / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as file:
-        file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
-    return RowsFile(path=f"data/{name}", sha256=file_digest(path), rows=len(rows))
-
-
 @pytest.fixture
 def make_run(tmp_path: Path) -> Callable[..., RunFolder]:
-    """Prepares a run folder as the engine does. Each stage is (method, rows, validation rows,
-    settings)."""
-
-    def make(
-        rows: Sequence[dict[str, Any]] | None = None,
-        validation: Sequence[dict[str, Any]] | None = None,
-        *,
-        name: str = "run 1 ä",
-        settings: dict[str, Any] | None = None,
-        stages: Sequence[tuple[Method, Any, Any, dict[str, Any]]] | None = None,
-        inputs: dict[str, Any] | None = None,
-        **spec: Any,
-    ) -> RunFolder:
-        folder = RunFolder(tmp_path / name)
-        rows = sample_rows() if rows is None else rows
-        validation = rows if validation is None else validation
-        plan = stages or [(Method.SFT, rows, validation, settings or {})]
-        defaults: dict[str, Any] = {
-            "epochs": 3,
-            "learning_rate": 0.01,
-            "batch_size": 4,
-            "gradient_accumulation": 1,
-            "max_length": 64,
-        }
-        made = RunSpec(
-            **{
-                "name": "Sample",
-                "base_model": BASE,
-                "target": Target(kind=TargetKind.LOCAL_CPU),
-                "stages": tuple(
-                    Stage(
-                        method=method,
-                        dataset=DatasetRef(version_id=f"sample-{i}", digest="0" * 64),
-                        settings=Settings(**(defaults | chosen)),
-                    )
-                    for i, (method, _, _, chosen) in enumerate(plan)
-                ),
-            }
-            | spec
-        )
-        files = tuple(
-            StageInputs(
-                train=_write(folder, f"stage-{i}/train.jsonl", train),
-                validation=_write(folder, f"stage-{i}/validation.jsonl", check) if check else None,
-            )
-            for i, (_, train, check, _) in enumerate(plan)
-        )
-        write_atomic(folder.run_file, dump_run_file(made))
-        prepared = RunInputs(
-            **{
-                "run_id": folder.path.name,
-                "run_file_digest": made.digest,
-                "stages": files,
-                "code_version": "test",
-                "sample": True,
-            }
-            | (inputs or {})
-        )
-        write_atomic(folder.inputs, prepared.model_dump_json(by_alias=True))
-        return folder
-
-    return make
+    return partial(make_run_folder, tmp_path)
 
 
 @pytest.fixture
@@ -166,7 +57,3 @@ def train(mini: Path) -> Callable[..., tuple[int, list[Event]]]:
         return code, EventReader(folder.events).read()
 
     return run
-
-
-def of[T](kind: type[T], events: Sequence[Event]) -> list[T]:
-    return [event for event in events if isinstance(event, kind)]

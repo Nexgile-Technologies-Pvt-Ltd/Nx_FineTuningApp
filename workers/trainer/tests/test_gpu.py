@@ -28,8 +28,7 @@ from nx_engine.contracts.training import (
     TargetKind,
     read_record,
 )
-
-from .conftest import of
+from nx_trainer.testing import of
 
 MODEL = os.environ.get("NX_GPU_MODEL_DIR", "")
 

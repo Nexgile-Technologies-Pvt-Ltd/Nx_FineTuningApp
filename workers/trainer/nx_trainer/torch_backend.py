@@ -38,7 +38,7 @@ from trl.trainer.sft_trainer import SFTTrainer
 from nx_trainer import __version__
 from nx_trainer.checkpoints import Found
 from nx_trainer.failures import WorkerFailure, out_of_memory
-from nx_trainer.rows import ChatRow
+from nx_trainer.rows import IGNORED, ChatRow
 from nx_trainer.session import Result, Session
 from nx_trainer.stage import (
     Prepared,
@@ -238,6 +238,8 @@ class TorchStage(StageRun):
         super().__init__(session, prepared, number)
         self.backend = backend
         self.tokenizer = tokenizer
+        self.checked_loss, self.checked_tokens = 0.0, 0
+        """The validation check that is running: the sum over its answer tokens."""
 
     def train(self, found: Found) -> None:
         set_seed(self.session.spec.seed)
@@ -338,8 +340,15 @@ class _Watched:
         return super().training_step(model, inputs, *args, **kwargs)  # type: ignore[misc]
 
     def prediction_step(self, model: Any, inputs: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        self.stage_run.session.forward_tokens += int(inputs["attention_mask"].sum())
-        return super().prediction_step(model, inputs, *args, **kwargs)  # type: ignore[misc]
+        run = self.stage_run
+        run.session.forward_tokens += int(inputs["attention_mask"].sum())
+        out = super().prediction_step(model, inputs, *args, **kwargs)  # type: ignore[misc]
+        # Transformers takes the mean of the batches. Then a short answer counts more in a batch
+        # of short ones, and two candidates with other batch sizes cannot be compared.
+        answers = int((inputs["labels"][:, 1:] != IGNORED).sum())
+        run.checked_loss += float(out[0]) * answers
+        run.checked_tokens += answers
+        return out
 
     def create_model_card(self, *args: Any, **kwargs: Any) -> None:
         """TRL would write a web page about the model with paths of this computer in it."""
@@ -411,11 +420,11 @@ class Watcher(TrainerCallback):
     def on_evaluate(
         self, args: Any, state: Any, control: Any, metrics: dict[str, Any] | None = None, **_: Any
     ) -> None:
-        metrics = metrics or {}
-        after = self.run.report_check(
-            state.global_step,
-            _number(metrics.get("eval_loss")),
-            _number(metrics.get("eval_rewards/margins")),
+        run, metrics = self.run, metrics or {}
+        loss = run.checked_loss / run.checked_tokens if run.checked_tokens else None
+        run.checked_loss, run.checked_tokens = 0.0, 0
+        after = run.report_check(
+            state.global_step, loss, _number(metrics.get("eval_rewards/margins"))
         )
         control.should_save = control.should_save or after.save
         control.should_training_stop = control.should_training_stop or after.stop

@@ -22,8 +22,7 @@ from nx_trainer.rows import (
     padding_token,
     read_rows,
 )
-
-from .conftest import chat
+from nx_trainer.testing import chat
 
 
 def templates_of_trl() -> Path:

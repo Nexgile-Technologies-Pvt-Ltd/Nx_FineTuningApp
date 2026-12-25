@@ -33,8 +33,7 @@ from nx_engine.contracts.training import (
     file_digest,
     read_record,
 )
-
-from .conftest import chat, of, sample_rows
+from nx_trainer.testing import chat, of, sample_rows
 
 HERE = Path(__file__).parent
 PATHS = os.pathsep.join([str(HERE.parents[2] / "engine"), str(HERE.parent)])
