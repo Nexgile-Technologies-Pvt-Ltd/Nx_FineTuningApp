@@ -107,3 +107,9 @@ a.ds-way:hover {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* A file can have two hundred categories. */
+.ds-categories {
+  max-block-size: 22rem;
+  overflow-y: auto;
+}

@@ -25,7 +25,7 @@ import { useLiveReload } from '../../app/live';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { type Run, useAction } from './data';
 import { OverruleDialog, Overruled } from './Overrule';
-import { points, promptsInWords } from './words';
+import { partInWords, points, promptsInWords } from './words';
 
 export type TestView = Schemas['DistilTestView'];
 type Result = Schemas['DistilTestResult'];
@@ -55,7 +55,7 @@ export function TestPart({ run, onChanged }: { run: Run; onChanged: () => void }
     return () => clearInterval(timer);
   }, [goesOn, reload]);
   return (
-    <Card title="Test of both models">
+    <Card title={run.teachers.length > 1 ? 'Test of all models' : 'Test of both models'}>
       <Load state={test} loadingLabel="Loading the test">
         {(data) => (
           <Details
@@ -98,7 +98,7 @@ function Details(props: { run: Run; test: TestView; onChanged: () => void }) {
       <Both run={run} test={test} />
       {result && result.categories.length > 0 && (
         <DataTable
-          label="Both models by category"
+          label={test.teachers.length > 1 ? 'All models by category' : 'Both models by category'}
           layout="fit"
           columns={CATEGORY_COLUMNS}
           rows={result.categories}
@@ -168,6 +168,7 @@ const TONES: Record<Result['outcome'], 'good' | 'warn' | 'bad'> = {
 };
 
 interface SideRow {
+  id: string;
   role: string;
   name: string;
   run: TestView['teacher'];
@@ -177,14 +178,27 @@ interface SideRow {
 function Both({ run, test }: { run: Run; test: TestView }) {
   const evaluation = useFirstOpenPath()('/evaluation');
   const { result } = test;
+  const several = test.teachers.length > 1;
   const rows: SideRow[] = [
+    ...(several
+      ? test.teachers.map((it) => ({
+          id: it.name,
+          role: `Teacher for ${partInWords(it)}`,
+          name: it.name,
+          run: it.test,
+          score: result && scoreOf(it.name, result),
+        }))
+      : [
+          {
+            id: 'teacher',
+            role: 'Teacher',
+            name: run.teacher_name,
+            run: test.teacher,
+            score: result?.teacher ?? null,
+          },
+        ]),
     {
-      role: 'Teacher',
-      name: run.teacher_name,
-      run: test.teacher,
-      score: result?.teacher ?? null,
-    },
-    {
+      id: 'student',
       role: 'Untuned student',
       name: run.student_name,
       run: test.student,
@@ -213,14 +227,32 @@ function Both({ run, test }: { run: Run; test: TestView }) {
         ),
     });
   return (
-    <DataTable
-      label="Test of both models"
-      layout="fit"
-      columns={columns}
-      rows={rows}
-      rowId={(it) => it.role}
-    />
+    <>
+      <DataTable
+        label={several ? 'Test of all models' : 'Test of both models'}
+        layout="fit"
+        columns={columns}
+        rows={rows}
+        rowId={(it) => it.id}
+      />
+      {several && result && (
+        <p>
+          Each teacher answered the whole test set, and counts only in its own categories. Together
+          they passed {passed(result.teacher)}.
+        </p>
+      )}
+    </>
   );
+}
+
+/** What a teacher passed in its own categories. */
+function scoreOf(teacher: string, result: Result): Score | null {
+  const own = result.categories.filter((it) => it.teacher_name === teacher);
+  const sum = (part: 'cases' | 'passed' | 'errors') =>
+    own.reduce((all, it) => all + it.teacher[part], 0);
+  const cases = sum('cases');
+  if (cases === 0) return null;
+  return { cases, passed: sum('passed'), errors: sum('errors'), rate: sum('passed') / cases };
 }
 
 function HowItGoes({ it }: { it: TestView['teacher'] }) {
@@ -259,7 +291,16 @@ const CATEGORY_COLUMNS: ReadonlyArray<Column<Category>> = [
       <StatusLabel tone={FINDINGS[it.finding].tone}>{FINDINGS[it.finding].text}</StatusLabel>
     ),
   },
-  { id: 'teacher', header: 'Teacher', cell: (it) => passed(it.teacher) },
+  {
+    id: 'teacher',
+    header: 'Teacher',
+    cell: (it) => (
+      <>
+        {passed(it.teacher)}
+        {it.teacher_name !== null && <div className="nx-hint">{it.teacher_name}</div>}
+      </>
+    ),
+  },
   { id: 'student', header: 'Untuned student', cell: (it) => passed(it.student) },
   {
     id: 'gap',
@@ -301,8 +342,8 @@ function CategoriesDialog(props: {
         onCancel={onClose}
       >
         <p>
-          The teacher then answers only prompts of these categories. In them the test shows that it
-          is clearly better than the student.
+          Only prompts of these categories are then answered. In them the test shows that the
+          teacher is clearly better than the student.
         </p>
         {result.offer.map((name) => (
           <CheckboxField

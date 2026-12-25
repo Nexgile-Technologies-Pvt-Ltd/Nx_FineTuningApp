@@ -22,6 +22,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { big, type Cost, type Estimate, type Plan } from './data';
+import { TeachersOfPlan } from './TeachersTable';
 import { NO_ORDINARY } from './values';
 import { aboutModel, costRange, promptsInWords, timeRange, whereItRuns } from './words';
 
@@ -51,6 +52,8 @@ export function PlanView(props: {
 }) {
   const { plan, onChange } = props;
   const [open, setOpen] = useState<'file' | 'override' | null>(null);
+  const several = plan.teachers.length > 1;
+  const teacher = several ? 'several teachers' : plan.teacher.name;
   return (
     <div className="nx-stack" aria-busy={props.busy || undefined}>
       {plan.sample && (
@@ -68,19 +71,28 @@ export function PlanView(props: {
           <>
             On {plan.target_name}, <strong>{plan.student.name}</strong> answers{' '}
             {promptsInWords(plan.estimate.teacher.prompts)}, and{' '}
-            <strong>{plan.teacher.name}</strong> scores each word.
+            {several ? (
+              <>
+                each word is scored by one of <strong>{teacher}</strong>.
+              </>
+            ) : (
+              <>
+                <strong>{teacher}</strong> scores each word.
+              </>
+            )}
           </>
         ) : (
           <>
-            <strong>{plan.student.name}</strong> learns from <strong>{plan.teacher.name}</strong> on{' '}
+            <strong>{plan.student.name}</strong> learns from <strong>{teacher}</strong> on{' '}
             {plan.target_name}, with {promptsInWords(plan.estimate.teacher.prompts)}.
           </>
         )}{' '}
         {plan.test_set_name !== null &&
           (props.isRepair
             ? `At the end it answers the test set “${plan.test_set_name}” and the test of general skills again.`
-            : `First, both of them answer the test set “${plan.test_set_name}”.`)}
+            : `First, ${several ? 'all' : 'both'} of them answer the test set “${plan.test_set_name}”.`)}
       </p>
+      {several && <TeachersOfPlan plan={plan} scores={props.scores} />}
       {plan.experts && (
         <p>
           It also learns from {plural(plan.experts.rows, 'row', 'rows')} of{' '}
@@ -166,8 +178,10 @@ function Stop(props: {
   const connections = useFirstOpenPath()('/catalogue/connections');
   const { budget } = plan.estimate;
   // Only the model from before any tuning can bring back what it could do.
+  // With several teachers the table in the form says which one is meant.
   const aboutTeacher =
     !props.isRepair &&
+    plan.teachers.length === 0 &&
     (problem.code.startsWith('distill.teacher_') ||
       ABOUT_THE_PAIR.has(problem.code) ||
       plan.teacher.blocked_reason === problem.detail);

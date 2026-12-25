@@ -54,6 +54,7 @@ function view(values: Partial<ReportView> = {}): ReportView {
       open_entries: 0,
       hosting: 'A provider runs Sample teacher. The price of its tokens includes the hosting.',
     },
+    teachers: [],
     can_do_without_ordinary: false,
     ...values,
   };

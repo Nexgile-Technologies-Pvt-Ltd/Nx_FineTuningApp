@@ -58,6 +58,7 @@ function view(values: Partial<ReportView>): ReportView {
       open_entries: 0,
       hosting: 'Sample.',
     },
+    teachers: [],
     can_do_without_ordinary: false,
     ...values,
   };

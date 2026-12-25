@@ -49,6 +49,7 @@ it('opens the answers behind a reason, and one of them with its whole text', asy
     prompt: 'Sample question 4?',
     answer: 'I cannot help with that.',
     characters: 24,
+    teacher_id: 'sample-open-teacher',
     why: 'refused',
     detail: 'The teacher says that it cannot answer.',
   };
@@ -132,6 +133,7 @@ it('says what went into the dataset, and which rows were not checked', async () 
         validation_rows: 15,
         questions: 0,
         questions_in_test_data: 0,
+        contradictions: 0,
         experts_not_supported: 1,
         check_run_id: null,
       },

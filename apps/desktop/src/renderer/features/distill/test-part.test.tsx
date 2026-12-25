@@ -29,6 +29,7 @@ function view(values: Partial<TestView> = {}): TestView {
     test_set_version: 1,
     teacher: testRun(),
     student: testRun({ run_id: '01900000-0000-7000-9000-000000000002' }),
+    teachers: [],
     result: null,
     can_test_again: false,
     can_be_overruled: false,

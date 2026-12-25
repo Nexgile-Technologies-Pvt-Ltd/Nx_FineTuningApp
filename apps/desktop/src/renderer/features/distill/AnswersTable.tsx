@@ -11,7 +11,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import type { AnswerItem, Why } from './data';
+import type { AnswerItem, Run, Why } from './data';
 import { WHY } from './words';
 
 export interface AnswerFilter {
@@ -22,10 +22,20 @@ export interface AnswerFilter {
   last?: number;
 }
 
-const COLUMNS: ReadonlyArray<Column<AnswerItem>> = [
+const columnsOf = (run: Run): ReadonlyArray<Column<AnswerItem>> => [
   { id: 'number', header: 'Prompt', minWidth: 5, grow: 0, cell: (it) => formatNumber(it.number) },
   { id: 'prompt', header: 'Question', minWidth: 14, grow: 2, cell: (it) => it.prompt },
   { id: 'answer', header: 'Answer', minWidth: 16, grow: 3, cell: (it) => it.answer || 'None' },
+  ...(run.teachers.length > 1
+    ? [
+        {
+          id: 'teacher',
+          header: 'Teacher',
+          minWidth: 9,
+          cell: (it: AnswerItem) => teacherOf(run, it),
+        },
+      ]
+    : []),
   {
     id: 'characters',
     header: 'Characters',
@@ -42,14 +52,20 @@ const COLUMNS: ReadonlyArray<Column<AnswerItem>> = [
   },
 ];
 
-export function AnswersTable({ runId, filter }: { runId: string; filter: AnswerFilter }) {
+/** Nobody was asked when there is none. */
+function teacherOf(run: Run, answer: AnswerItem): string {
+  if (answer.teacher_id === null) return 'nobody';
+  return run.teachers.find((it) => it.id === answer.teacher_id)?.name ?? answer.teacher_id;
+}
+
+export function AnswersTable({ run, filter }: { run: Run; filter: AnswerFilter }) {
   const [opened, setOpened] = useState<AnswerItem | null>(null);
   const rows = useCursorRows<AnswerItem>(
     async ({ cursor, limit, signal }) => {
       const page = await unwrap(
         engine.GET('/api/v1/distill/runs/{run_id}/answers/list', {
           params: {
-            path: { run_id: runId },
+            path: { run_id: run.id },
             query: { ...filter, limit, ...(cursor ? { after: Number(cursor) } : {}) },
           },
           signal,
@@ -57,7 +73,7 @@ export function AnswersTable({ runId, filter }: { runId: string; filter: AnswerF
       );
       return { items: page.items, nextCursor: page.next_after };
     },
-    [runId, filter.kept, filter.why, filter.first, filter.last],
+    [run.id, filter.kept, filter.why, filter.first, filter.last],
   );
   if (opened)
     return (
@@ -70,6 +86,7 @@ export function AnswersTable({ runId, filter }: { runId: string; filter: AnswerF
         <KeyValueList
           items={[
             { label: 'Prompt', value: `${formatNumber(opened.number)}, answer ${opened.sample}` },
+            { label: 'Teacher', value: teacherOf(run, opened) },
             { label: 'Result', value: opened.why ? WHY[opened.why].name : 'Kept' },
             ...(opened.detail ? [{ label: 'Why', value: opened.detail }] : []),
           ]}
@@ -87,7 +104,7 @@ export function AnswersTable({ runId, filter }: { runId: string; filter: AnswerF
   return (
     <DataTable
       label="Answers of the teacher"
-      columns={COLUMNS}
+      columns={columnsOf(run)}
       rows={rows}
       rowId={(it) => it.key}
       onOpenRow={setOpened}

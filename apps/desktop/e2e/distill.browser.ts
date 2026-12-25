@@ -124,7 +124,7 @@ test('a teacher, a student, prompts and a budget: plan, one confirmation and the
   await expect(page.getByText(/covers 97 of 400 prompts and the training/)).toBeVisible();
   await page.getByRole('button', { name: 'Use a sample of 97' }).press('Enter');
   await expect(page.getByText(/^97 prompts are few/)).toBeVisible();
-  await expect(page.getByText('$1.13 to $6.97')).toBeVisible();
+  await expect(page.getByText('$1.39 to $17.21')).toBeVisible();
   await page.getByRole('button', { name: 'Show the run file' }).press('Enter');
   await expect(page.getByText('schema: nx.run/v1')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -248,4 +248,64 @@ test('to the end: four models on the same test, and what the teacher cost', asyn
   await expect(page.getByRole('grid', { name: 'Cost of the teacher' })).toContainText(
     'Writing the training data',
   );
+});
+
+test('two teachers, each for its own category: plan, test, answers and report', async ({
+  page,
+}) => {
+  test.setTimeout(100_000);
+  await page.goto(`${url}/distill/new?${LINE}`);
+  await expect(page.getByRole('button', { name: 'Add prompts' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add prompts' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add prompts' });
+  const lines = questions(200).map((it, number) =>
+    number < 120
+      ? `Travel,${it}`
+      : number < 125
+        ? // Nearly the same as five questions about travel, so the teachers can contradict each other.
+          `Motor,Sample question ${number - 120} about one claim?`
+        : `Motor,${it}`,
+  );
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: 'Sample questions.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(['category,prompt', ...lines].join('\n')),
+  });
+  await dialog.getByRole('button', { name: 'Add prompts' }).press('Enter');
+  await expect(page.getByText('200 prompts. Nothing was left out.')).toBeVisible();
+
+  await page.getByText('Other teachers for single categories').press('Enter');
+  await page.getByLabel('Teacher for Motor').selectOption({ label: 'Sample Locked Teacher' });
+  await page.getByLabel('Budget', { exact: true }).fill('25');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  const plan = page.getByRole('grid', { name: 'Teachers' });
+  await expect(plan.getByRole('row', { name: /^Sample Open Teacher 30B/ })).toContainText(
+    'Everything else',
+  );
+  await expect(plan.getByRole('row', { name: /^Sample Locked Teacher/ })).toContainText('“Motor”');
+  await page.getByRole('button', { name: 'Start the distillation' }).press('Enter');
+
+  const step = page.locator('li', { hasText: 'The student is tested and compared' });
+  await expect(step).toContainText('Done', { timeout: 80_000 });
+
+  // Both answered the whole test set, and each counts only in its own category: 190 and 194 cases.
+  await expect(
+    page.getByText('Together, the teachers are clearly better than the untuned student.'),
+  ).toBeVisible();
+  await expect(page.getByText(/Together they passed 384 of 400/)).toBeVisible();
+  const motor = page.getByRole('region', { name: 'Sample Locked Teacher' });
+  const travel = page.getByRole('region', { name: 'Sample Open Teacher 30B' });
+  await expect(motor.getByRole('row', { name: /^Motor/ })).toContainText('194 of 200 (97%)');
+  await expect(motor.getByRole('row', { name: /^Motor/ })).toContainText('71 of 80');
+  await expect(travel.getByRole('row', { name: /^Travel/ })).toContainText('190 of 200 (95%)');
+  await expect(travel.getByRole('row', { name: /^Travel/ })).toContainText('107 of 120');
+
+  // Both teachers got nearly the same five questions, and their days are not the same.
+  await expect(
+    page.getByText('3 pairs of answers from two teachers may contradict each other'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Show these answers' }).press('Enter');
+  const pairs = page.getByRole('dialog', { name: 'Answers that may contradict each other' });
+  await expect(pairs.getByText('Sample question 3 about a claim?')).toBeVisible();
+  await expect(pairs.getByText('Sample question 3 about one claim?')).toBeVisible();
 });

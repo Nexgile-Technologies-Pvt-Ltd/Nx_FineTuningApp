@@ -29,6 +29,7 @@ import {
   useAction,
 } from './data';
 import { against, costOfAnswers, passed, ROLES, reportChart, timeOfAnswer } from './reportChart';
+import { EachTeacher } from './EachTeacher';
 import { GeneralPart, RepairPart } from './GeneralPart';
 import { TeacherCost } from './TeacherCost';
 
@@ -61,6 +62,7 @@ export function ReportPart({ run, onChanged }: { run: Run; onChanged: () => void
           )}
           {view.repair && <RepairPart run={run} report={view.repair} onChanged={changed} />}
           <GeneralPart run={run} view={view} />
+          <EachTeacher run={run} teachers={view.teachers} />
           <TeacherCost run={run} cost={view.teacher_cost} />
         </>
       )}
@@ -342,7 +344,15 @@ function Categories({ report }: { report: Report }) {
       minWidth: 9,
       cell: (it: Category) => {
         const score = it.scores[role];
-        return score ? passed(score) : 'not tested';
+        if (!score) return 'not tested';
+        return (
+          <>
+            {passed(score)}
+            {role === 'teacher' && it.teacher_name !== null && (
+              <div className="nx-hint">{it.teacher_name}</div>
+            )}
+          </>
+        );
       },
     })),
   ];

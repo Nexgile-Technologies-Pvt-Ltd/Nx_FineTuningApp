@@ -193,6 +193,7 @@ it('puts the part of the teacher into the costs', async () => {
         general: null,
         can_repair: false,
         repairs: [],
+        teachers: [],
         teacher_cost: {
           answers: { ...spent(0, '0'), amounts: [] },
           scoring: spent(1, '500000'),

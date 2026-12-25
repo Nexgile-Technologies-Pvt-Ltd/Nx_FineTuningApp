@@ -37,6 +37,7 @@ import {
   type RepairOffer,
   useAction,
 } from './data';
+import { CategoryTeachers } from './CategoryTeachers';
 import { ModelPicker } from './ModelPicker';
 import { type PlanChange, PlanView } from './PlanView';
 import { PromptsView } from './PromptsView';
@@ -210,6 +211,7 @@ function Start(props: {
     toChoices(values, given, options, {
       projectId,
       lineId,
+      set: sets.find((it) => it.id === values.prompts),
       ...(repair && { repairs: repair.first_run_id }),
     });
 
@@ -288,8 +290,16 @@ function Start(props: {
               onChange={(method) => {
                 form.set('method', method);
                 const teacher = options.teachers.find((it) => it.id === values.teacher);
-                if (method === 'on_policy' && teacher && !canScore(teacher))
-                  form.set('teacher', '');
+                if (method === 'written_answers') return;
+                if (teacher && !canScore(teacher)) form.set('teacher', '');
+                form.set(
+                  'category_teachers',
+                  Object.fromEntries(
+                    Object.entries(values.category_teachers).filter(([, id]) =>
+                      options.teachers.some((it) => it.id === id && canScore(it)),
+                    ),
+                  ),
+                );
               }}
             />
           )}
@@ -360,6 +370,14 @@ function Start(props: {
             )}
           </div>
           {general.problem && <ErrorState problem={general.problem} compact />}
+          {!repair && set && (
+            <CategoryTeachers
+              set={set}
+              models={teachers}
+              forTheRest={values.teacher}
+              {...form.field('category_teachers')}
+            />
+          )}
           {repair && (
             <SelectField
               label="Rows of its task"
