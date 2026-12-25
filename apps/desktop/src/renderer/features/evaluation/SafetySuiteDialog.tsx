@@ -63,12 +63,14 @@ export function SafetySuiteDialog(props: {
         </>
       }
     >
-      <p>
-        Harmless training data can make a model less safe. So the same cases go to the model before
-        tuning and after it, and a clear drop is not ready for release.
-      </p>
-      {problem && <ErrorState problem={problem} compact />}
-      <SuiteFacts />
+      <div className="nx-stack">
+        <p>
+          Even harmless training data can make a model less safe. So the same cases go to the model
+          before tuning and after it, and the app compares the two.
+        </p>
+        {problem && <ErrorState problem={problem} compact />}
+        <SuiteFacts />
+      </div>
     </Dialog>
   );
 }
