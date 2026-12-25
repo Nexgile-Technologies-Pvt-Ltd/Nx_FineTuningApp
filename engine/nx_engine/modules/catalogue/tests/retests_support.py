@@ -140,18 +140,6 @@ class LineTests(FakeEvaluation):
         )
 
 
-class Fit(FakeFit):
-    """With the call that E12.6 asked for in issue #6."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.asked: list[tuple[str, str]] = []
-
-    def check_again(self, line_id: str, *, because: str) -> Any:
-        self.asked.append((line_id, because))
-        return self.latest_verdict(line_id)
-
-
 class LineWorld(FilesWorld):
     """`retests` is the part under test."""
 
@@ -161,7 +149,7 @@ class LineWorld(FilesWorld):
         self.datasets = FakeDatasets()
         self.compute = FakeCompute()
         self.cost = FakeCost()
-        self.fit: FakeFit = Fit()
+        self.fit = FakeFit()
         self.told: list[dict[str, object]] = []
         super().__init__(hub, place)
         self.offer(NEW)
