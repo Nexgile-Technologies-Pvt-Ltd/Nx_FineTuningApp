@@ -34,6 +34,7 @@ from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.registry import Version, VersionStatus
 from nx_engine.contracts.security import LOCAL_USER
 from nx_engine.core.db import Database
+from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, FakeEvaluation, make_score
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID, FakeProjects
@@ -218,6 +219,7 @@ class World:
         self.serving = PlayedServing(self.registry, self.clock)
         self.stored = StoredRequests()
         self.cost = FakeCost(now=self.clock)
+        self.compute = FakeCompute()
         self.judge = Judge(self.cost, self.clock)
         self.library = Library(self.registry)
         self.school = School(self.registry, self.clock)
@@ -245,6 +247,7 @@ class World:
                 curation=later(lambda: self.library.curation),
                 sources=self.library.sources,
                 cost=self.cost,
+                compute=self.compute,
                 traces=self.stored,
                 scoring=self.judge,
                 audit=self.security.audit,

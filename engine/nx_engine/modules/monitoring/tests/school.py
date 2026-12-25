@@ -29,6 +29,8 @@ class School(FakeTraining):
         self.now = clock
         self.runs: dict[str, Run] = {}
         self.refuses: Exception | None = None
+        self.has_no_adapter: Exception | None = None
+        """What the module says when the adapter of the earlier run cannot be used."""
         self.forgets = False
         """The engine stops right after a training was started, before it could note that."""
         live = registry.get(LIVE_VERSION_ID)
@@ -50,8 +52,6 @@ class School(FakeTraining):
         line_id: str,
         override_reason: str | None = None,
     ) -> Run:
-        if self.refuses is not None:
-            raise self.refuses
         run = Run(
             id=new_id(),
             project_id=project_id,
@@ -61,6 +61,11 @@ class School(FakeTraining):
             created_at=self.now(),
         )
         self.runs[run.id] = run
+        refuses = self.refuses or (self.has_no_adapter if run_spec.start_from else None)
+        if refuses is not None:
+            # As in the real one: a run that may not start stays in the list, with its reason.
+            self.change(run.id, state=RunState.FAILED, reason=str(refuses))
+            raise refuses
         if self.forgets:
             self.forgets = False
             raise RuntimeError("the engine stopped here")

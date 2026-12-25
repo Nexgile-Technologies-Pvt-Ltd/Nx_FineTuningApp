@@ -19,9 +19,10 @@ from pydantic import TypeAdapter
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.curation import Curation
-from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.datasets import TOPIC_VERSION_CHANGED, Datasets
 from nx_engine.contracts.evaluation import (
     Evaluation,
     EvaluationRun,
@@ -161,6 +162,7 @@ class Parts:
     curation: Curation
     sources: Sources
     cost: Cost
+    compute: Compute
     traces: LiveTraces
     scoring: LiveScoring
     audit: Audit
@@ -230,6 +232,8 @@ class MonitoringService:
                 evaluation=parts.evaluation,
                 training=parts.training,
                 serving=parts.serving,
+                compute=parts.compute,
+                cost=parts.cost,
                 data=DataParts(
                     registry=parts.registry,
                     datasets=parts.datasets,
@@ -1107,7 +1111,7 @@ _OF_A_LINE = (
 
 _service: MonitoringService | None = None
 _tickers: tuple[Ticker, ...] = ()
-_stop_listening: Callable[[], None] | None = None
+_stop_listening: tuple[Callable[[], None], ...] = ()
 
 
 def create() -> Monitoring:
@@ -1137,7 +1141,11 @@ def start() -> None:
     _service.wake, _service.live_traffic.wake = checks.wake, traffic.wake
     _service.step_backs.wake = steps.wake
     _service.refreshes.wake = refreshes.wake
-    _stop_listening = events.subscribe(TOPIC_GATE_DECIDED, _service.refreshes.look_again)
+    look_again = _service.refreshes.look_again
+    _stop_listening = (
+        events.subscribe(TOPIC_GATE_DECIDED, look_again),
+        events.subscribe(TOPIC_VERSION_CHANGED, look_again),
+    )
     modules.get(Projects).register(MonitorStage(_service))
     for ticker in _tickers:
         ticker.start()
@@ -1145,9 +1153,9 @@ def start() -> None:
 
 def stop() -> None:
     global _service, _tickers, _stop_listening
-    if _stop_listening is not None:
-        _stop_listening()
-        _stop_listening = None
+    for stop_one in _stop_listening:
+        stop_one()
+    _stop_listening = ()
     if _service is not None:
         _service.live_traffic.close()
     for ticker in _tickers:
@@ -1171,6 +1179,7 @@ def _make() -> MonitoringService:
             curation=later(lambda: modules.get(Curation)),
             sources=later(lambda: modules.get(Sources)),
             cost=later(lambda: modules.get(Cost)),
+            compute=later(lambda: modules.get(Compute)),
             traces=NoTraces(),
             scoring=later(lambda: modules.get(Evaluation)),
             audit=later(lambda: modules.get(Security).audit),

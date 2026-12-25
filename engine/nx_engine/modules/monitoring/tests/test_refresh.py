@@ -11,8 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from nx_engine.contracts.cost import BudgetAction, BudgetDecision, BudgetRefusedError
-from nx_engine.contracts.datasets import RowKind, Split
+from nx_engine.contracts.cost import (
+    Budget,
+    BudgetAction,
+    BudgetDecision,
+    BudgetRefusedError,
+    BudgetScope,
+)
+from nx_engine.contracts.datasets import DatasetVersion, RowKind, Split
 from nx_engine.contracts.evaluation import (
     Difference,
     GateStatus,
@@ -33,11 +39,18 @@ from nx_engine.contracts.monitoring import (
     RefreshStep,
     RefreshTrigger,
 )
-from nx_engine.contracts.registry import GateKind, GateState, VersionStatus
+from nx_engine.contracts.pricing import Money
+from nx_engine.contracts.registry import (
+    GateKind,
+    GateRequest,
+    GateState,
+    GateSubject,
+    VersionStatus,
+)
 from nx_engine.contracts.security import LOCAL_USER, THE_APP
 from nx_engine.contracts.sources import DocumentState
-from nx_engine.contracts.training import Method, RunState, Settings, Stage
-from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
+from nx_engine.contracts.training import Method, RunState, Settings, Stage, TrainingError
+from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, SAMPLE_PROJECT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, sample_new_version
@@ -150,7 +163,7 @@ def test_one_changed_document_from_end_to_end(bench: Bench) -> None:
 def test_the_log_proves_that_it_was_no_full_rebuild(bench: Bench) -> None:
     bench.change_and_write()
     bench.start()
-    assert "1 of 11 documents behind v3 changed. 1 of 110 rows do not hold any more." in (
+    assert "1 of 11 documents behind v3 changed. 1 of 110 rows does not hold any more." in (
         bench.notes()
     )
     assert "The dataset has 23 rows. 22 of the 110 earlier ones are in it" in bench.notes()
@@ -368,7 +381,95 @@ def test_it_waits_while_the_budget_is_used_up(bench: Bench) -> None:
     assert bench.now().state is S.WAITING, "it asks once an hour"
     bench.wait(minutes=31)
     assert bench.now().state is S.RUNNING
+
+
+def test_it_asks_the_budget_before_it_starts_another_training(bench: Bench) -> None:
+    """A training that is refused stays in the list as a failed run."""
+    cost = bench.world.cost
+    limit = Budget(
+        name="Sample", scope=BudgetScope.PROJECT, scope_id=SAMPLE_PROJECT_ID, limit=Money(1, "USD")
+    )
+    cost.set_budget(limit)
+    bench.change_and_write()
+    bench.school.refuses = no_money()
+    bench.start()
+    for _ in range(5):
+        bench.wait(hours=2)
+    assert bench.now().state is S.WAITING
+    assert "The budget “Sample” has a limit of" in (bench.now().reason or "")
     assert len(bench.school.started) == 1
+    bench.school.refuses = None
+    cost.set_budget(replace(limit, limit=Money(50_000_000, "USD")), reason="More work")
+    bench.wait(hours=2)
+    assert bench.now().state is S.RUNNING
+    assert [run.state for run in bench.school.started] == [RunState.FAILED, RunState.RUNNING]
+
+
+def test_a_project_can_want_a_decision_about_the_new_dataset(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gates, datasets = bench.world.gates, bench.library.datasets
+    without_gate = datasets.require_trainable
+
+    def require_trainable(version_id: str) -> DatasetVersion:
+        version = without_gate(version_id)
+        gates.require(
+            GateRequest(
+                kind=GateKind.DATASET,
+                project_id=version.project_id,
+                line_id=version.line_id,
+                title="Use it for training",
+                subjects=(
+                    GateSubject(type="dataset_version", id=version.id, name="Rows", version="1"),
+                ),
+            )
+        )
+        return version
+
+    monkeypatch.setattr(datasets, "require_trainable", require_trainable)
+    bench.change_and_write()
+    now = bench.start()
+    (gate,) = gates.list_gates(kinds=(GateKind.DATASET,)).items
+    assert (now.state, now.step) == (S.WAITING, RefreshStep.TRAINING)
+    assert now.screen_path == f"/registry/gates/{gate.id}"
+    for _ in range(5):
+        bench.wait(hours=1)
+    assert (bench.now().state, bench.now().tries) == (S.WAITING, 0), "a question is no failure"
+    assert bench.school.started == [], "no run that failed is left in the list"
+    gates.decide(gate.id, seen=gate.request.digest, approve=True, reason="Looked at the rows")
+    bench.service.look_again()
+    bench.tick()
+    assert (bench.now().state, len(bench.school.started)) == (S.RUNNING, 1)
+
+
+def test_it_looks_at_once_when_somebody_freezes_the_rows(bench: Bench) -> None:
+    bench.change()
+    assert bench.start().step is RefreshStep.PAIRS
+    bench.library.add_rows(3, 4)
+    bench.tick()
+    assert bench.now().step is RefreshStep.PAIRS, "it looks every 10 minutes"
+    bench.service.look_again()
+    bench.tick()
+    assert bench.now().step is RefreshStep.TRAINING
+
+
+def test_without_the_adapter_it_starts_from_the_base_model(bench: Bench) -> None:
+    """Somebody removed the files of the earlier training. The digest is still in its record."""
+    bench.school.has_no_adapter = TrainingError(
+        "The adapter of “v3” is not on this computer any more.",
+        code="training.adapter_not_found",
+        next_step="Choose another run to start from.",
+    )
+    bench.change_and_write()
+    now = bench.start()
+    assert (now.state, now.step, now.tries) == (S.RUNNING, RefreshStep.TRAINING, 0)
+    assert now.goes_on is False
+    assert bench.school.started[-1].spec.start_from is None
+    assert bench.rows().total() == 110, "all rows that hold, and the new one"
+    assert "So the training starts from the base model" in bench.notes()
+    bench.train()
+    bench.test()
+    assert bench.now().state is S.CANDIDATE
 
 
 def test_a_training_that_was_paused_says_why(bench: Bench) -> None:

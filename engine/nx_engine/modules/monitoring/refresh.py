@@ -20,10 +20,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from nx_engine.contracts.cost import BudgetRefusedError
+from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.cost import Activity, BudgetRefusedError, Cost, CostScope
 from nx_engine.contracts.datasets import (
     DatasetVersion,
     NewRow,
@@ -60,6 +61,7 @@ from nx_engine.contracts.monitoring import (
     RefreshTrigger,
     RefreshWatch,
 )
+from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.projects import (
     LineEvent,
     ModelLine,
@@ -122,6 +124,7 @@ PERSON_AGAIN = timedelta(minutes=10)
 """So often the app looks whether a person has done their part, when that takes some reading."""
 REGISTERED_WITHIN = timedelta(minutes=10)
 MOST_RULES_SHOWN = 3
+_BUDGET_PAGE = "/cost"
 _RULES = TypeAdapter(RefreshRules)
 _ACTOR = TypeAdapter(Actor)
 _STEPS = tuple(RefreshStep)
@@ -167,7 +170,14 @@ class End:
     path: str | None = None
 
 
-type _Outcome = Go | Busy | Wait | End
+@dataclass(frozen=True, slots=True)
+class FromTheBase:
+    """The adapter to go on from cannot be used. The dataset is made again, with all rows."""
+
+    why: str
+
+
+type _Outcome = Go | Busy | Wait | End | FromTheBase
 
 
 class _StepFailedError(Exception):
@@ -187,6 +197,8 @@ class RefreshParts:
     evaluation: Evaluation
     training: Training
     serving: Serving
+    compute: Compute
+    cost: Cost
     data: DataParts
     audit: Audit
     publish: Publish
@@ -251,7 +263,7 @@ class Refreshes:
             except Exception as error:
                 outcome = self._after(error, row)
             self._settle(refresh_id, step, outcome)
-            if not isinstance(outcome, Go):
+            if not isinstance(outcome, Go | FromTheBase):
                 return
 
     def _after(self, error: Exception, row: RefreshRow) -> _Outcome:
@@ -265,7 +277,7 @@ class Refreshes:
             return Wait(
                 reason=reason,
                 next_step=next_step or "Raise the budget, or wait until it starts again.",
-                path="/cost",
+                path=_BUDGET_PAGE,
                 again_in=BUDGET_AGAIN,
             )
         if isinstance(error, GateOpenError):
@@ -320,6 +332,10 @@ class Refreshes:
                     row.screen_path, row.can_go_on = outcome.path, outcome.can_go_on
                     row.next_at = None if outcome.again_in is None else now + outcome.again_in
                     row.tries += outcome.is_try
+                case FromTheBase(why=why):
+                    row.step, row.from_the_start = RefreshStep.DATASET, True
+                    row.dataset_version_id, row.has_rows, row.was_checked = None, False, False
+                    self._note(session, row, step, why)
                 case End():
                     self._end(session, row, outcome)
             session.flush()
@@ -587,8 +603,8 @@ class Refreshes:
         said = (
             f"{len(choice.documents):,} of {amount(choice.documents_total, 'document')} behind "
             f"{row.from_version_name} changed. {choice.rows_out:,} of "
-            f"{amount(choice.rows_total, 'row')} do not hold any more. The other rows stay as "
-            "they are, and are not made again."
+            f"{amount(choice.rows_total, 'row')} {'does' if choice.rows_out == 1 else 'do'} not "
+            "hold any more. The other rows stay as they are, and are not made again."
         )
         if not choice.uncut or row.may_go_on:
             return Go(said)
@@ -722,9 +738,17 @@ class Refreshes:
             dataset = self._parts.data.datasets.get_version(row.dataset_version_id or "")
             run = self._already_launched(row, dataset)
             if run is None:
-                run = training.launch(
-                    self._spec(row, dataset), project_id=row.project_id, line_id=row.line_id
-                )
+                spec = self._spec(row, dataset)
+                self._ask_first(row, dataset, spec)
+                try:
+                    run = training.launch(spec, project_id=row.project_id, line_id=row.line_id)
+                except TrainingError as error:
+                    if spec.start_from is None or not error.code.startswith("training.adapter_"):
+                        raise
+                    return FromTheBase(
+                        f"{error.detail} So the training starts from the base model, and needs "
+                        "all rows that still hold."
+                    )
             row.run_id = run.id
             with self._session() as session:
                 kept = session.get_one(RefreshRow, row.id)
@@ -771,12 +795,26 @@ class Refreshes:
         self._keep(row.id, version_id=version.id)
         return Go(f"The candidate is {version.name}.")
 
+    def _ask_first(self, row: RefreshRow, dataset: DatasetVersion, spec: RunSpec) -> None:
+        """What would refuse the training. One that was refused stays in the list of runs as a
+        failed one, and a refresh that waits would add another at each look."""
+        self._parts.data.datasets.require_trainable(dataset.id)
+        if row.screen_path != _BUDGET_PAGE:
+            return
+        cost = self._parts.compute.estimate(spec.model_dump(mode="json", by_alias=True)).cost
+        is_known = cost.high_micros is not None and cost.currency is not None
+        self._parts.cost.check_budget(
+            CostScope(activity=Activity.TRAINING, project_id=row.project_id, line_id=row.line_id),
+            Money(cost.high_micros or 0, cost.currency or "") if is_known else Money.zero("USD"),
+        ).require()
+
     def _already_launched(self, row: RefreshRow, dataset: DatasetVersion) -> Any:
         """The engine stopped between the start of a training and the note about it. Only this
-        refresh trains on this dataset."""
+        refresh trains on this dataset. One that failed is started again."""
         for run in self._parts.training.list_runs(row.line_id):
             uses = {stage.dataset.version_id for stage in run.spec.stages}
-            if dataset.id in uses and run.id not in row.tried_runs:
+            is_known = run.id in row.tried_runs or run.state is RunState.FAILED
+            if dataset.id in uses and not is_known:
                 return run
         return None
 
@@ -821,7 +859,7 @@ class Refreshes:
         """Where the training begins, and why there."""
         if from_the_start:
             return None, (
-                "The training starts from the base model, because somebody asked for it. A model "
+                "The training starts from the base model, and not from the live version. A model "
                 "that goes on does not forget what it has learnt."
             )
         if not is_new:
@@ -1103,9 +1141,14 @@ class Refreshes:
         return self.get(refresh_id)
 
     def look_again(self, _events: object = None) -> None:
-        """Somebody decided about something. A refresh may wait for just that."""
+        """Somebody decided about something, or froze a dataset. A refresh may wait for just
+        that."""
         waits = select(RefreshRow).where(
-            RefreshRow.ended_at.is_(None), RefreshRow.screen_path.startswith("/registry/gates/")
+            RefreshRow.ended_at.is_(None),
+            or_(
+                RefreshRow.screen_path.startswith("/registry/gates/"),
+                RefreshRow.screen_path.startswith("/datasets"),
+            ),
         )
         with self._session() as session:
             for row in session.scalars(waits):
