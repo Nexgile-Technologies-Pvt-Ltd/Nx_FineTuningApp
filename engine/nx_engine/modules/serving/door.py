@@ -36,7 +36,7 @@ type Receive = Callable[[], Awaitable[Message]]
 type Send = Callable[[Message], Awaitable[None]]
 
 HOST = "127.0.0.1"
-OPEN = ("chat/completions", "completions", "embeddings")
+OPEN = ("chat/completions", "completions", "embeddings")  # llm: passes requests on, makes none
 CONTROLS = ("lora", "lora_request", "id_slot", "slot_id")
 """Fields that choose adapters or the inner places of a server. Only the door sets them."""
 

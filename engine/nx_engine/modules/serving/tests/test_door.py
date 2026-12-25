@@ -30,7 +30,7 @@ def start_server(tmp_path: Path) -> Iterator[StartServer]:
     def start(slots: int = 2, **adapters: str) -> Upstream:
         (tmp_path / "base.gguf").write_text("a made-up model")
         for name, text in adapters.items():
-            (tmp_path / f"{name}.gguf").write_text(text)
+            (tmp_path / f"{name}.gguf").write_text(f"made up, says: {text}")
         port = free_port()
         scaled = ",".join(f"{name}.gguf:0.0" for name in adapters)
         process = subprocess.Popen(

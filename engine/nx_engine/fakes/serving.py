@@ -82,7 +82,9 @@ class FakeServing:
             self._check_released(model_ref.version_id)
         for endpoint in self.endpoints():
             if endpoint.model == model_ref and endpoint.purpose is purpose:
-                return endpoint
+                if endpoint.state is not EndpointState.FAILED:
+                    return endpoint
+                self.stop(endpoint.id)
         endpoint_id = self._new_id()
         broken = model_ref.id in self.broken
         endpoint = Endpoint(
@@ -98,6 +100,7 @@ class FakeServing:
             ready_at=None if broken else _NOW,
             context_tokens=4096,
             memory_bytes=5_000_000_000,
+            precision="4 bit",
             reason="Sample: this version does not load." if broken else None,
         )
         self.servers[endpoint_id] = endpoint
@@ -132,8 +135,7 @@ class FakeServing:
         return [
             e
             for e in reversed(self.servers.values())
-            if e.state not in (EndpointState.STOPPED, EndpointState.FAILED)
-            and (line_id is None or e.line_id == line_id)
+            if e.state is not EndpointState.STOPPED and (line_id is None or e.line_id == line_id)
         ]
 
     def switch(

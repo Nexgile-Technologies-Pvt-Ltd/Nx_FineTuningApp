@@ -27,6 +27,10 @@ def main() -> int:
         if "breaks the server" in Path(name).read_text(encoding="utf-8"):
             print("llama_model_load: error loading model: made-up trouble")
             return 1
+
+    def words_of(name: str) -> str:
+        return Path(name).read_text(encoding="utf-8").partition(" says: ")[2]
+
     slots = threading.Semaphore(options.np)
 
     class Handler(BaseHTTPRequestHandler):
@@ -52,7 +56,7 @@ def main() -> int:
             if text == "fall over":
                 os._exit(3)
             on = [files[one["id"]] for one in body.get("lora", []) if one["scale"]]
-            said = " + ".join(Path(name).read_text(encoding="utf-8") for name in on) or "the base"
+            said = " + ".join(words_of(name) for name in on or [options.model]) or "the base"
             with slots:
                 if body.get("stream"):
                     self.stream(said, text)

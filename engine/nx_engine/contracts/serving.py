@@ -109,6 +109,20 @@ class NotTrustedError(ServingError):
     next_step = "Do not use this file. Restore it from a backup, or train it again."
 
 
+class LicenceRefusedError(ServingError):
+    """The licence gate of the catalogue does not allow this model."""
+
+    code = "serving.licence_refused"
+    next_step = "Look at the licence of this model in the catalogue."
+
+
+class ModelNotFoundError(ServingError):
+    """There is no such version or model, or its files are not on this computer."""
+
+    code = "serving.model_not_found"
+    next_step = "Load the model in the catalogue, then try again."
+
+
 class NotEnoughMemoryError(ServingError):
     code = "serving.not_enough_memory"
     next_step = "Stop another model first, or choose a smaller one."
@@ -180,6 +194,12 @@ class Endpoint:
     line_id: str | None = None
     context_tokens: int | None = None
     memory_bytes: int | None = None
+    """What the server needs, by our own calculation. Several endpoints can share it."""
+    precision: str | None = None
+    """How exact the weights are: "16 bit", "8 bit" or "4 bit". It is the same each time
+    on one computer, so an evaluation and the release measure the same model."""
+    step: str | None = None
+    """What it is doing while it starts, for example "Preparing the model"."""
     restarts: int = 0
     reason: str | None = None
     """Why it failed or stopped, in words a user can act on."""
@@ -294,7 +314,8 @@ class Serving(Protocol):
         ...
 
     def endpoints(self, *, line_id: str | None = None) -> Sequence[Endpoint]:
-        """All that are not stopped, newest first."""
+        """All that are not stopped, newest first. One that failed stays on the list with
+        its reason, until `stop` takes it off or the same model starts again."""
         ...
 
     def switch(

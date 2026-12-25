@@ -35,3 +35,14 @@ class ModelFileRow(Base):
     changed_ns: Mapped[int]
     """When the file was written. If this is the same, the content is not read again."""
     created_at: Mapped[datetime]
+
+
+class ProcessRow(Base):
+    """A model server that runs. A row that is still here at the next start of the app names
+    one that was left behind, for example after a power cut. It is ended then."""
+
+    __tablename__ = "serving_processes"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    """For `compute.find_program`."""
+    started_at: Mapped[datetime]

@@ -139,6 +139,10 @@ class Converter:
             key, "model", source.weights_digest, None, precision, pack, make, is_cancelled
         )
 
+    def known_model(self, weights_digest: str, precision: Precision) -> ModelFile | None:
+        """The file from before, without a look at the safetensors files."""
+        return self._known(_key("model", weights_digest, None, precision, self._pack()))
+
     def adapter(
         self,
         source: AdapterSource,
@@ -317,7 +321,7 @@ class Converter:
                 raise CancelledError
             time.sleep(self._look_every)
         if running.exit_code != 0:
-            raise explain(running.exit_code, _tail(log))
+            raise explain(running.exit_code, tail(log))
 
 
 def check_source(
@@ -402,6 +406,18 @@ _SENTENCES = (
 )
 
 
+_MEMORY = re.compile(
+    rb"MemoryError|bad_alloc|not enough memory|out of (device )?memory|OutOfDeviceMemory"
+    rb"|(failed|unable) to allocate",
+    re.I,
+)
+
+
+def has_no_memory(exit_code: int | None, log: bytes) -> bool:
+    """Linux ends the largest program with signal 9 when the memory is used up."""
+    return exit_code in (-9, 137) or _MEMORY.search(log) is not None
+
+
 def explain(exit_code: int | None, log: bytes) -> ServingError:
     """Known patterns only. The log is never copied, because it names files of the user."""
     if tool.REFUSED.encode() in log:
@@ -414,7 +430,7 @@ def explain(exit_code: int | None, log: bytes) -> ServingError:
             return NotSupportedError(sentence)
     if b"No space left on device" in log or b"not enough space on the disk" in log:
         return _full_disk()
-    if exit_code in (-9, 137) or b"MemoryError" in log or b"not enough memory" in log:
+    if has_no_memory(exit_code, log):
         return ServingError(
             "The memory was not enough to prepare this model.",
             next_step="Close other programs, then try again.",
@@ -459,7 +475,8 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def _tail(log: Path) -> bytes:
+def tail(log: Path) -> bytes:
+    """The end of a log. A program that crashes writes the reason last."""
     try:
         with log.open("rb") as file:
             file.seek(max(0, file.seek(0, os.SEEK_END) - LOG_BYTES))

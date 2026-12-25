@@ -26,7 +26,9 @@ def main() -> int:
             source = Path(arguments[arguments.index("--base") - 1])
         names = ",".join(sorted(p.name for p in source.iterdir()))
         target = Path(arguments[arguments.index("--outfile") + 1])
-        target.write_text(f"GGUF made up from {names}")
+        said = b"".join(p.read_bytes() for p in sorted(source.glob("*.safetensors")))
+        said = said[said.rfind(b" says: ") :] if b" says: " in said else b""
+        target.write_text(f"GGUF made up from {names}{said.decode()}")
     else:
         source, target = Path(arguments[-3]), Path(arguments[-2])
         target.write_text(f"{source.read_text()} as {arguments[-1]}")
