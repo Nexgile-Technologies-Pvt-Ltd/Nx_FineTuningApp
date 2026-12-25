@@ -18,7 +18,7 @@ import hashlib
 import io
 import itertools
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import BinaryIO
@@ -26,6 +26,8 @@ from typing import BinaryIO
 from nx_engine.contracts.curation import Chunk
 from nx_engine.contracts.datasets import (
     Audience,
+    AudienceCheck,
+    AudienceGap,
     CheckResult,
     Citation,
     DatasetExport,
@@ -44,9 +46,12 @@ from nx_engine.contracts.datasets import (
     OverlapCause,
     OverlapOpenError,
     OverlapReport,
+    Party,
+    PartyKind,
     Preference,
     PreferenceReport,
     RowKind,
+    RowNotFoundError,
     RowOrigin,
     Split,
     SupportCounts,
@@ -85,6 +90,7 @@ SAMPLE_TEACHER = TeacherRecord(
     approver="Sample Owner",
 )
 
+_CLAIMS_TEAM = Party(kind=PartyKind.GROUP, name="Sample: Claims team", login="sample-claims-team")
 _START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _TOPICS = ("Water damage", "Broken glass", "Lost luggage", "Storm damage", "Theft", "Fire")
 
@@ -200,6 +206,8 @@ class FakeDatasets:
         # The passages that `start_pairs` can use. Add those of your test.
         self.passages: dict[str, Chunk] = {it.id: it for it in sample_chunks()}
         self.runs: dict[str, DatasetWork] = {}
+        # Who can call the models of a line, see `check_audience`.
+        self.callers: dict[str, list[Party]] = {}
         self._left_out: Counter[str] = Counter()
         self._cases: dict[str, tuple[str, list[TestCase]]] = {}
         for version_id, name, rows in (
@@ -370,10 +378,40 @@ class FakeDatasets:
             version_id=version.id,
             known=known,
             everyone=False,
-            groups=("Sample: Claims team",) if known else (),
+            groups=(_CLAIMS_TEAM.name,) if known else (),
             people=(),
+            rules=((_CLAIMS_TEAM,) if known else (),),
+            is_empty=not known,
             limited_by=("Sample guide 1.pdf",),
             computed_at=_START,
+        )
+
+    def check_audience(self, version_id: str, line_id: str) -> AudienceCheck:
+        """Allowed, until a test puts callers into `callers`:
+
+        datasets.callers[line_id] = [Party(kind=PartyKind.COMPANY, name="Everybody at the company")]
+        """
+        self.get_version(version_id)
+        callers = tuple(self.callers.get(line_id, ()))
+        gaps = tuple(
+            AudienceGap(party=party, documents=("Sample guide 1.pdf",), document_count=1)
+            for party in callers
+            if party.kind is not PartyKind.PROJECT
+            and not (version_id == CHAT_VERSION_ID and party.login == _CLAIMS_TEAM.login)
+        )
+        return AudienceCheck(
+            version_id=version_id,
+            line_id=line_id,
+            allowed=not gaps,
+            reasons=tuple(
+                f"{gap.party.name} can call the model, and may not see “Sample guide 1.pdf”. The model learned "
+                "from it."
+                for gap in gaps
+            ),
+            next_step="Choose who can call the model, or allow it with a reason." if gaps else None,
+            callers=callers or (Party(kind=PartyKind.PROJECT, name="The people of this project"),),
+            is_stated=bool(callers),
+            gaps=gaps,
         )
 
     def create_draft(
@@ -383,17 +421,27 @@ class FakeDatasets:
         name: str | None = None,
         line_id: str | None = None,
         parent_version_id: str | None = None,
+        without_rows: Collection[str] = (),
     ) -> DatasetVersion:
         parent = None if parent_version_id is None else self.get_version(parent_version_id)
+        known = set() if parent is None else {row.row_id for row in self.rows[parent.id]}
+        if not known.issuperset(without_rows):
+            raise RowNotFoundError(
+                "This row is not in this version.",
+                next_step="Go back to the table and choose a row that is there.",
+            )
         if parent is not None:
             name, project_id, line_id = parent.dataset_name, parent.project_id, parent.line_id
         if name is None or not name.strip():
             raise DatasetsError(
                 "A new dataset needs a name.", next_step="Give it a name and try again."
             )
-        return self._add_version(
+        version = self._add_version(
             self._new_id(), name, project_id, line_id, parent, datetime.now(UTC)
         )
+        without = frozenset(without_rows)
+        self.rows[version.id] = [r for r in self.rows[version.id] if r.row_id not in without]
+        return self._recount(version.id)
 
     def add_rows(self, version_id: str, rows: Iterable[NewRow]) -> int:
         self._draft(version_id)
@@ -404,7 +452,7 @@ class FakeDatasets:
             target.append(
                 DatasetRow(
                     row_id=self._new_id(),
-                    position=len(target),
+                    position=target[-1].position + 1 if target else 0,
                     kind=new.kind,
                     messages=new.messages,
                     chosen=new.chosen,
@@ -448,10 +496,10 @@ class FakeDatasets:
         self.versions[version_id] = frozen
         return frozen
 
-    def delete_version(self, version_id: str) -> None:
+    def delete_version(self, version_id: str, *, although_in_use: bool = False) -> None:
         version = self.get_version(version_id)
         names = [name for _, _, name in self.uses.get(version_id, [])]
-        if names:
+        if names and not although_in_use:
             raise VersionInUseError(
                 f"Version {version.number} of “{version.dataset_name}” cannot be deleted, "
                 f"because it is used by {', '.join(names)}.",

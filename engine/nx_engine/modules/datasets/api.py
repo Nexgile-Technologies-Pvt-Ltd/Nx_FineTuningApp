@@ -27,6 +27,7 @@ from nx_engine.modules.datasets.refusals import RefusalSettings
 from nx_engine.modules.datasets.review import SampleSettings
 from nx_engine.modules.datasets.service import DatasetsService, LeftOutReason, RowFilter
 from nx_engine.modules.datasets.support import SupportSettings
+from nx_engine.modules.datasets.token_service import DEFAULT_LIMIT
 from nx_engine.modules.datasets.worse import WorseSettings
 
 router = APIRouter()
@@ -293,7 +294,7 @@ def reopen_dataset_overlaps(version_id: Id, body: v.ReopenDatasetOverlaps) -> v.
 def get_dataset_copies(version_id: Id) -> v.DatasetCopies:
     """Return what the last look for copies and contradictions found."""
     copies = _service().copies
-    return v.copies_view(copies.status(version_id), copies.can_send_back)
+    return v.copies_view(copies.status(version_id))
 
 
 @router.post(
@@ -307,7 +308,7 @@ def get_dataset_copies(version_id: Id) -> v.DatasetCopies:
 def find_dataset_copies(version_id: Id) -> v.DatasetCopies:
     """Look for copies and contradictions again, when something changed."""
     copies = _service().copies
-    return v.copies_view(copies.check(version_id), copies.can_send_back)
+    return v.copies_view(copies.check(version_id))
 
 
 @router.get("/versions/{version_id}/copies/groups", openapi_extra={"x-right": "read_content"})
@@ -881,3 +882,106 @@ def review_dataset_row(
 def skip_dataset_row(version_id: Id, sample_id: Id, row_id: Id) -> None:
     """Leave a row of a sample for later."""
     _service().reviews.skip(version_id, sample_id, row_id)
+
+
+# Who may see the documents, and who can call the models
+
+
+@router.get("/versions/{version_id}/audience", openapi_extra={"x-right": "look"})
+def get_dataset_audience(version_id: Id) -> v.DatasetAudience:
+    """Who may see every document behind this version, and which documents limit it."""
+    return v.audience_view(_service().audiences.report(version_id))
+
+
+@router.get("/versions/{version_id}/audience/parties", openapi_extra={"x-right": "look"})
+def list_dataset_parties(version_id: Id) -> list[v.DatasetParty]:
+    """The groups and people behind the documents, and the groups of the login service."""
+    return [v.party_view(party) for party in _service().audiences.choices(version_id)]
+
+
+@router.get("/versions/{version_id}/audience/check", openapi_extra={"x-right": "look"})
+def check_dataset_audience(version_id: Id, line_id: Id) -> v.DatasetAudienceCheck:
+    """May the people who can call the models of this line see everything behind this version?"""
+    return v.audience_check_view(_service().audiences.check(version_id, line_id))
+
+
+@router.post(
+    "/versions/{version_id}/audience/overrides",
+    openapi_extra=_logs("datasets.audience_overridden", right="approve"),
+)
+def allow_dataset_audience(version_id: Id, body: v.NewDatasetOverride) -> v.DatasetAudienceCheck:
+    """Allow with a reason that people call a model although they may not see all of its documents."""
+    check = _service().audiences.override(version_id, body.line_id, body.reason)
+    return v.audience_check_view(check)
+
+
+@router.post(
+    "/audience/overrides/{override_id}/end",
+    openapi_extra=_logs("datasets.audience_override_ended", right="approve"),
+)
+def end_dataset_override(override_id: Id) -> v.DatasetOverride:
+    """Take such a decision back. A live model stays on."""
+    return v.override_view(_service().audiences.end_override(override_id))
+
+
+@router.get("/lines/{line_id}/callers", openapi_extra={"x-right": "look"})
+def get_dataset_callers(line_id: Id) -> v.DatasetCallers:
+    """Who can call the models of a line, and what was allowed for them."""
+    audiences = _service().audiences
+    return v.callers_view(audiences.callers(line_id), audiences.overrides(line_id))
+
+
+@router.put(
+    "/lines/{line_id}/callers",
+    openapi_extra=_logs("datasets.callers_said", "datasets.audience_overridden", right="build"),
+)
+def set_dataset_callers(line_id: Id, body: v.NewDatasetCallers) -> v.DatasetCallers:
+    """Say who can call the models of a line. While one of them is live, a wider circle needs a reason."""
+    audiences = _service().audiences
+    parties = [party.to_contract() for party in body.parties]
+    callers = audiences.say_who_calls(line_id, parties, reason=body.reason)
+    return v.callers_view(callers, audiences.overrides(line_id))
+
+
+# Tokens
+
+ModelId = Annotated[str, Query(min_length=1, max_length=300)]
+MaxLength = Annotated[int, Query(ge=8, le=1_048_576)]
+
+
+@router.get(
+    "/versions/{version_id}/rows/{row_id}/tokens", openapi_extra={"x-right": "read_content"}
+)
+def preview_dataset_tokens(
+    version_id: Id,
+    row_id: Id,
+    model_id: ModelId,
+    max_length: MaxLength = DEFAULT_LIMIT,
+    skip: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=v.MOST_TOKENS)] = 2000,
+) -> v.DatasetTokenPreview:
+    """Show a row as the training gives it to this model: token by token, with the cut and what counts."""
+    look = _service().tokens.look(version_id, row_id, model_id, max_length)
+    return v.token_preview_view(look, skip, limit)
+
+
+@router.get("/versions/{version_id}/tokens", openapi_extra={"x-right": "look"})
+def get_dataset_token_count(
+    version_id: Id, model_id: ModelId, max_length: MaxLength = DEFAULT_LIMIT
+) -> v.DatasetTokenCount:
+    """Return the last totals of a version for this model and this length limit."""
+    return v.token_count_view(_service().tokens.count(version_id, model_id, max_length), max_length)
+
+
+@router.post(
+    "/versions/{version_id}/tokens",
+    status_code=202,
+    openapi_extra={
+        "x-audit": "Changes nothing. It counts in the background.",
+        "x-right": "look",
+    },
+)
+def count_dataset_tokens(version_id: Id, body: v.NewDatasetTokenCount) -> v.DatasetTokenCount:
+    """Count the tokens of all rows to train and to validate with, as the log of a training does."""
+    count = _service().tokens.start(version_id, body.model_id, body.max_length)
+    return v.token_count_view(count, body.max_length)

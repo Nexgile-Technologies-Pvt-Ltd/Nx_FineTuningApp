@@ -774,3 +774,34 @@ class GroupCheckRecord(Base):
     # False when a question had too many different answers to compare all of them.
     complete: Mapped[bool] = mapped_column(Boolean)
     checked_at: Mapped[datetime]
+
+
+class CallersRecord(Base):
+    """Who can call the models of a line, as a person said it."""
+
+    __tablename__ = "datasets_callers"
+
+    line_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    # People and groups with their names and logins, as JSON.
+    parties: Mapped[str]
+    said_by: Mapped[str]
+    said_at: Mapped[datetime]
+
+
+class OverrideRecord(Base):
+    """A person allowed that people can call a model although they may not see all of its documents."""
+
+    __tablename__ = "datasets_override"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    line_id: Mapped[str] = mapped_column(String(36), index=True)
+    version_id: Mapped[str] = mapped_column(String(36))
+    reason: Mapped[str]
+    # The kind and login of each caller, with the digest of each list that leaves them out, as JSON.
+    allowed: Mapped[str]
+    # What the person saw: the callers and the names of the documents, as JSON.
+    shown: Mapped[str]
+    made_by: Mapped[str]
+    made_at: Mapped[datetime]
+    ended_by: Mapped[str | None]
+    ended_at: Mapped[datetime | None]

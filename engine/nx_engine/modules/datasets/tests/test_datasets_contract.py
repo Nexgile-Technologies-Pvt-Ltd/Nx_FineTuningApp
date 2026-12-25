@@ -22,6 +22,7 @@ from nx_engine.contracts.datasets import (
     OverlapCause,
     Preference,
     RowKind,
+    RowNotFoundError,
     RowNotValidError,
     RowOrigin,
     Split,
@@ -136,6 +137,44 @@ def test_a_new_draft_starts_with_the_rows_of_its_parent(make: Callable[[], Datas
     ]
 
 
+def test_a_new_draft_can_begin_without_some_rows_of_its_parent(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    first = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(first.id, [chat(question=f"Question {i}?") for i in range(4)])
+    rows = list(datasets.iter_rows(first.id))
+    freeze(datasets, first.id)
+    second = datasets.create_draft(
+        project_id=PROJECT,
+        parent_version_id=first.id,
+        without_rows=[rows[1].row_id, rows[2].row_id, rows[1].row_id],
+    )
+    assert second.row_count == 2
+    left = list(datasets.iter_rows(second.id))
+    assert [(r.row_id, r.position) for r in left] == [(rows[0].row_id, 0), (rows[3].row_id, 3)]
+    assert datasets.get_version(first.id).row_count == 4
+    datasets.add_rows(second.id, [chat(question="Another one?")])
+    assert [r.position for r in datasets.iter_rows(second.id)] == [0, 3, 4]
+
+
+def test_a_draft_cannot_leave_out_a_row_that_its_parent_does_not_have(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    first = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(first.id, [chat()])
+    [row] = datasets.iter_rows(first.id)
+    before = len(datasets.list_versions(project_id=PROJECT))
+    with pytest.raises(RowNotFoundError):
+        datasets.create_draft(
+            project_id=PROJECT, parent_version_id=first.id, without_rows=[row.row_id, "nothing"]
+        )
+    with pytest.raises(RowNotFoundError):
+        datasets.create_draft(name="Other", project_id=PROJECT, without_rows=[row.row_id])
+    assert len(datasets.list_versions(project_id=PROJECT)) == before
+
+
 def test_freezing_the_same_content_points_to_the_existing_version(
     make: Callable[[], Datasets],
 ) -> None:
@@ -179,6 +218,19 @@ def test_a_version_that_a_model_uses_is_not_deleted(make: Callable[[], Datasets]
     with pytest.raises(VersionInUseError, match="Sample model 3"):
         datasets.delete_version(draft.id)
     assert datasets.get_version(draft.id).row_count == 1
+
+
+def test_a_person_can_delete_a_version_although_a_model_uses_it(
+    make: Callable[[], Datasets],
+) -> None:
+    datasets = make()
+    draft = datasets.create_draft(name="Sample", project_id=PROJECT)
+    datasets.add_rows(draft.id, [chat()])
+    freeze(datasets, draft.id)
+    datasets.record_use(draft.id, user_kind="model", user_id="m1", user_name="Sample model 3")
+    datasets.delete_version(draft.id, although_in_use=True)
+    with pytest.raises(VersionNotFoundError):
+        datasets.get_version(draft.id)
 
 
 def test_an_unused_version_can_be_deleted(make: Callable[[], Datasets]) -> None:
@@ -270,6 +322,11 @@ def test_the_audience_names_its_version(make: Callable[[], Datasets]) -> None:
     assert audience.version_id == draft.id
     # Nobody recorded permissions for this document, so it counts as restricted.
     assert (audience.known, audience.everyone) == (False, False)
+    # Until somebody says who can call the models, only the people of the project count.
+    check = datasets.check_audience(draft.id, LINE)
+    assert (check.allowed, check.is_stated) == (True, False)
+    with pytest.raises(VersionNotFoundError):
+        datasets.check_audience("01900000-0000-7000-8000-999999999999", LINE)
 
 
 def test_the_fake_says_that_its_data_is_made_up() -> None:

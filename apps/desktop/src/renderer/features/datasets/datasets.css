@@ -95,3 +95,29 @@
   padding: 0;
   list-style: none;
 }
+
+/* Tokens. Each stretch has a heading, so its colour and its line say nothing new. */
+.ds-stretch {
+  display: grid;
+  gap: var(--nx-1);
+}
+
+.ds-stretch-cut .ds-tokens {
+  text-decoration: line-through;
+}
+
+.ds-tokens {
+  margin: 0;
+  font-family: var(--nx-font-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ds-token {
+  border-inline-end: 1px solid var(--nx-line);
+}
+
+.ds-token-mark {
+  color: var(--nx-quiet);
+  background: var(--nx-sunken);
+}

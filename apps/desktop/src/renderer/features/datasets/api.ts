@@ -46,6 +46,16 @@ export type ReviewHint = Schemas['DatasetReviewHint'];
 export type ReviewMethod = Schemas['ReviewMethod'];
 export type Decision = Schemas['ReviewDecision'];
 export type Share = Schemas['DatasetShare'];
+export type Party = Schemas['DatasetParty'];
+export type Audience = Schemas['DatasetAudience'];
+export type AudienceLimit = Schemas['DatasetAudienceLimit'];
+export type AudienceGap = Schemas['DatasetAudienceGap'];
+export type AudienceCheck = Schemas['DatasetAudienceCheck'];
+export type Callers = Schemas['DatasetCallers'];
+export type TokenPreview = Schemas['DatasetTokenPreview'];
+export type TokenSide = Schemas['DatasetTokenSide'];
+export type TokenCount = Schemas['DatasetTokenCount'];
+export type TokenTotals = Schemas['DatasetTokenTotals'];
 export type Side = Row['split'];
 
 /** One page of the engine, as the tables want it. */

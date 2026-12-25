@@ -29,7 +29,6 @@ const copies: Copies = {
   complete: true,
   checked_at: '2026-12-25T09:00:00Z',
   out_of_date: false,
-  can_send_back: false,
 };
 
 const said = (id: string, text: string): Row => ({
@@ -185,8 +184,8 @@ it('asks when each answer is right if both stay', async () => {
   );
 });
 
-it('offers to send a document back only when the app can do that', async () => {
-  const request = play({}, { can_send_back: true });
+it('offers to send a document back', async () => {
+  const request = play();
   start();
   const shown = await conflict();
   fireEvent.click(shown.getByRole('button', { name: 'Decide' }));

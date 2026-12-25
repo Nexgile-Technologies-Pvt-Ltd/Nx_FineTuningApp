@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
 
 from nx_engine.contracts.datasets import (
+    AudienceCheck,
+    AudienceGap,
     CheckResult,
     DatasetRow,
     DatasetVersion,
@@ -19,6 +21,8 @@ from nx_engine.contracts.datasets import (
     Message,
     Mistake,
     OverlapCause,
+    Party,
+    PartyKind,
     Preference,
     PreferenceReport,
     ReviewState,
@@ -33,6 +37,12 @@ from nx_engine.contracts.datasets import (
 from nx_engine.core.jobs import JobState
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
 from nx_engine.modules.datasets import answers
+from nx_engine.modules.datasets.audience_service import (
+    MOST_CALLERS,
+    AudienceReport,
+    Callers,
+    Override,
+)
 from nx_engine.modules.datasets.compare import Change
 from nx_engine.modules.datasets.comparisons import Comparison, RowChange
 from nx_engine.modules.datasets.copies import (
@@ -69,6 +79,9 @@ from nx_engine.modules.datasets.shapes import ColumnMap, Shape
 from nx_engine.modules.datasets.split import Shares
 from nx_engine.modules.datasets.split_service import SplitResult
 from nx_engine.modules.datasets.support import SampleRow, SupportDetails, SupportStatus
+from nx_engine.modules.datasets.token_preview import Fate, Finding, Form
+from nx_engine.modules.datasets.token_service import DEFAULT_LIMIT, Count
+from nx_engine.modules.datasets.token_service import Look as TokenLook
 from nx_engine.modules.datasets.trail import RowDetails
 from nx_engine.modules.datasets.worse import MOST_PER_PROMPT, WorsePreview
 
@@ -613,11 +626,10 @@ class DatasetCopies(ContractModel):
     complete: bool
     checked_at: UtcDatetime | None
     out_of_date: bool
-    can_send_back: bool = Field(description="Whether a document can go back to the review queue")
 
 
-def copies_view(status: CopiesStatus, can_send_back: bool) -> DatasetCopies:
-    return DatasetCopies(**asdict(status), can_send_back=can_send_back)
+def copies_view(status: CopiesStatus) -> DatasetCopies:
+    return DatasetCopies(**asdict(status))
 
 
 class DatasetSource(ContractModel):
@@ -1520,3 +1532,323 @@ class DatasetDecisionResult(ContractModel):
 
 def messages_of(messages: list[DatasetMessage] | None) -> tuple[Message, ...] | None:
     return None if messages is None else tuple(m.to_contract() for m in messages)
+
+
+# Who may see the documents, and who can call the models
+
+
+class DatasetParty(ContractModel):
+    """A person, a group or everybody."""
+
+    kind: PartyKind
+    name: Annotated[str, StringConstraints(min_length=1, max_length=300, strip_whitespace=True)]
+    login: Annotated[str, StringConstraints(max_length=300, strip_whitespace=True)] | None = Field(
+        default=None,
+        description="The email address of a person, or the ID or name of a group at the login service",
+    )
+
+    def to_contract(self) -> Party:
+        return Party(kind=self.kind, name=self.name, login=self.login)
+
+
+def party_view(party: Party) -> DatasetParty:
+    return DatasetParty(kind=party.kind, name=party.name, login=party.login)
+
+
+class DatasetAudienceLimit(ContractModel):
+    """One list of people and groups that narrows the audience."""
+
+    parties: list[DatasetParty] = Field(description="Empty: only the people of the project")
+    is_unknown: bool = Field(description="Nobody knows who may see these documents")
+    without_login: list[str] = Field(description="Names that the app cannot match with a login")
+    documents: list[str]
+    document_count: int
+
+
+class DatasetAudience(ContractModel):
+    """Who may see every document behind a version."""
+
+    known: bool
+    everyone: bool
+    outside_too: bool
+    is_empty: bool = Field(description="Nobody besides the people of the project")
+    groups: list[str]
+    people: list[str]
+    people_count: int | None = Field(description="Empty when a source does not name the members")
+    limits: list[DatasetAudienceLimit]
+    limit_count: int
+    limited_by: list[str]
+    document_count: int
+    unknown_count: int
+    rows_without_document: int
+    computed_at: UtcDatetime
+
+
+def audience_view(report: AudienceReport) -> DatasetAudience:
+    audience = report.audience
+    return DatasetAudience(
+        known=audience.known,
+        everyone=audience.everyone,
+        outside_too=audience.outside_too,
+        is_empty=audience.is_empty,
+        groups=list(audience.groups),
+        people=list(audience.people),
+        people_count=report.people_count,
+        limits=[
+            DatasetAudienceLimit(
+                parties=[party_view(party) for party in limit.parties],
+                is_unknown=limit.is_unknown,
+                without_login=list(limit.without_login),
+                documents=list(limit.documents),
+                document_count=limit.document_count,
+            )
+            for limit in report.limits
+        ],
+        limit_count=report.limit_count,
+        limited_by=list(audience.limited_by),
+        document_count=report.document_count,
+        unknown_count=report.unknown_count,
+        rows_without_document=report.rows_without_document,
+        computed_at=audience.computed_at,
+    )
+
+
+class DatasetAudienceGap(ContractModel):
+    party: DatasetParty
+    documents: list[str]
+    document_count: int
+    override_id: Id | None
+
+
+def gap_view(gap: AudienceGap) -> DatasetAudienceGap:
+    return DatasetAudienceGap(
+        party=party_view(gap.party),
+        documents=list(gap.documents),
+        document_count=gap.document_count,
+        override_id=gap.override_id,
+    )
+
+
+class DatasetAudienceCheck(ContractModel):
+    """May the people who can call the models of a line see everything behind this version?"""
+
+    allowed: bool
+    reasons: list[str]
+    next_step: str | None
+    is_stated: bool = Field(description="False when nobody has said who can call the models")
+    gaps: list[DatasetAudienceGap]
+    narrowed: list[str] = Field(
+        description="Documents that somebody may not see any more since the freeze"
+    )
+
+
+def audience_check_view(check: AudienceCheck) -> DatasetAudienceCheck:
+    return DatasetAudienceCheck(
+        allowed=check.allowed,
+        reasons=list(check.reasons),
+        next_step=check.next_step,
+        is_stated=check.is_stated,
+        gaps=[gap_view(gap) for gap in check.gaps],
+        narrowed=list(check.narrowed),
+    )
+
+
+class DatasetOverride(ContractModel):
+    """A person allowed that people can call a model although they may not see all of its documents."""
+
+    id: Id
+    version_id: Id
+    reason: str
+    allowed: list[DatasetAudienceGap]
+    made_by: str
+    made_at: UtcDatetime
+    ended_by: str | None
+    ended_at: UtcDatetime | None
+
+
+def override_view(override: Override) -> DatasetOverride:
+    return DatasetOverride(
+        id=override.id,
+        version_id=override.version_id,
+        reason=override.reason,
+        allowed=[gap_view(gap) for gap in override.allowed],
+        made_by=override.made_by,
+        made_at=override.made_at,
+        ended_by=override.ended_by,
+        ended_at=override.ended_at,
+    )
+
+
+class DatasetCallers(ContractModel):
+    """Who can call the models of a line."""
+
+    parties: list[DatasetParty]
+    said_by: str | None
+    said_at: UtcDatetime | None
+    overrides: list[DatasetOverride]
+
+
+def callers_view(callers: Callers, overrides: Sequence[Override]) -> DatasetCallers:
+    return DatasetCallers(
+        parties=[party_view(party) for party in callers.parties],
+        said_by=callers.said_by,
+        said_at=callers.said_at,
+        overrides=[override_view(one) for one in overrides],
+    )
+
+
+class NewDatasetCallers(ContractModel):
+    parties: list[DatasetParty] = Field(min_length=1, max_length=MOST_CALLERS)
+    reason: Annotated[str, StringConstraints(max_length=2000, strip_whitespace=True)] | None = (
+        Field(
+            default=None,
+            description="Needed when a live model learned from documents that they may not see",
+        )
+    )
+
+
+class NewDatasetOverride(ContractModel):
+    line_id: Id
+    reason: Annotated[str, StringConstraints(min_length=1, max_length=2000, strip_whitespace=True)]
+
+
+# Tokens
+
+MOST_TOKENS = 5000
+
+
+class DatasetToken(ContractModel):
+    text: str = Field(description="Empty when the token is only a part of the character before it")
+    counts: bool = Field(description="The model learns to write this token")
+    mark: bool = Field(description="A sign of the model, for example the end of an answer")
+
+
+class DatasetTokenPart(ContractModel):
+    """A stretch of tokens that count, usually one answer. `end` is the first token behind it."""
+
+    start: int
+    end: int
+
+
+class DatasetTokenSide(ContractModel):
+    """One text that the model reads. A pair has a better and a worse one."""
+
+    name: Literal["conversation", "chosen", "rejected", "text"]
+    count: int
+    counted: int
+    parts: list[DatasetTokenPart]
+    tokens: list[DatasetToken] = Field(description="From `skip` on, at most `limit`")
+
+
+class DatasetTokenPreview(ContractModel):
+    """A row as the training gives it to the model."""
+
+    form: Form
+    fate: Fate = Field(description="What the length limit does to the row")
+    max_length: int
+    reason: str | None = Field(description="Why the training leaves the row out")
+    findings: list[Finding]
+    marks_twice: list[str]
+    added_by_template: str | None = Field(
+        description="Words that the chat template writes before the first message by itself"
+    )
+    exact: bool = Field(description="False when the training can mark a token more or less")
+    why_not_exact: str | None
+    sides: list[DatasetTokenSide]
+
+
+def token_preview_view(look: TokenLook, skip: int, limit: int) -> DatasetTokenPreview:
+    preview = look.preview
+    return DatasetTokenPreview(
+        form=preview.form,
+        fate=preview.fate,
+        max_length=preview.limit,
+        reason=preview.reason,
+        findings=list(preview.findings),
+        marks_twice=list(preview.twice),
+        added_by_template=preview.added,
+        exact=look.exact,
+        why_not_exact=look.why_not,
+        sides=[
+            DatasetTokenSide(
+                name=side.name,
+                count=len(side.tokens),
+                counted=sum(end - start for start, end in side.parts),
+                parts=[DatasetTokenPart(start=start, end=end) for start, end in side.parts],
+                tokens=[
+                    DatasetToken(text=token.text, counts=token.counts, mark=token.is_mark)
+                    for token in side.tokens[skip : skip + limit]
+                ],
+            )
+            for side in preview.sides
+        ],
+    )
+
+
+class NewDatasetTokenCount(ContractModel):
+    model_id: str = Field(min_length=1, max_length=300)
+    max_length: int = Field(default=DEFAULT_LIMIT, ge=8, le=1_048_576)
+
+
+class DatasetTokenProblem(ContractModel):
+    row_id: Id
+    reason: str
+
+
+class DatasetTokenTotals(ContractModel):
+    """The numbers that the log of a training shows for the rows of one form."""
+
+    form: Form
+    train_rows: int
+    validation_rows: int
+    cut_rows: int
+    dropped_rows: int = Field(description="Nothing in them counts, so nobody learns from them")
+    split_rows: int = Field(description="Plain texts that became several rows")
+    longest_tokens: int
+    total_tokens: int
+    answer_tokens: int = Field(description="Only these count")
+    only_last_answer: int = Field(
+        description="Conversations in which earlier answers do not count, because of the template"
+    )
+    marks_twice: int
+    dropped: list[DatasetTokenProblem] = Field(description="The first 50")
+    twice: list[Id] = Field(description="The first 50 rows with a start or end mark twice in a row")
+
+
+class DatasetTokenCount(ContractModel):
+    max_length: int
+    rows: int = Field(description="Rows to train and to validate with")
+    job_id: Id | None = Field(description="None when nobody has counted yet")
+    state: JobState | None
+    percent: int | None
+    detail: str | None = Field(description="Why the count failed")
+    next_step: str | None
+    is_current: bool = Field(description="False when the draft or the model changed since")
+    counted_at: UtcDatetime | None
+    totals: list[DatasetTokenTotals]
+
+
+def token_count_view(count: Count, max_length: int) -> DatasetTokenCount:
+    job = count.job
+    return DatasetTokenCount(
+        max_length=max_length,
+        rows=count.rows,
+        job_id=None if job is None else job.id,
+        state=None if job is None else job.state,
+        percent=None if job is None or not job.total else 100 * (job.done or 0) // job.total,
+        detail=None if job is None else job.reason,
+        next_step=None if job is None else job.next_step,
+        is_current=count.is_current,
+        counted_at=None if job is None else job.finished_at,
+        totals=[
+            DatasetTokenTotals(
+                form=form,
+                dropped=[
+                    DatasetTokenProblem(row_id=row_id, reason=reason)
+                    for row_id, reason in totals.dropped
+                ],
+                **{key: value for key, value in asdict(totals).items() if key != "dropped"},
+            )
+            for form, totals in count.totals.items()
+        ],
+    )

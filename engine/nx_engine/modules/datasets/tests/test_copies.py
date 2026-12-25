@@ -18,7 +18,7 @@ from nx_engine.contracts.datasets import (
     VersionNotReadyError,
 )
 from nx_engine.contracts.llm import GenerateRequest
-from nx_engine.contracts.sources import Document
+from nx_engine.contracts.sources import Document, DocumentState
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID
 from nx_engine.fakes.sources import Line
 from nx_engine.modules.datasets import alike
@@ -452,31 +452,30 @@ def test_a_changed_source_opens_the_group_again(world: World, conditions: bool) 
     assert ended == "“SAMPLE guide for assistants.pdf” has a new version since this decision."
 
 
-def test_a_badly_read_document_goes_back(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_badly_read_document_goes_back(world: World) -> None:
     sample = Sample(world, ["hotel-1", "hotel-4"])
     group = sample.about("hotel-1")
-    sent: list[tuple[str, str]] = []
-    if not sample.copies.can_send_back:
-        # Until `sources` has the method (#8), the person gets told what to do instead.
-        with pytest.raises(DecisionNotPossibleError) as error:
-            sample.decide(group, "hotel-1", send_back=True)
-        assert "correct it or read it again" in error.value.next_step
-        assert sample.groups(GroupKind.CONTRADICTION)
-    monkeypatch.setattr(
-        type(world.sources),
-        "send_to_review",
-        lambda self, document_id, reason: sent.append((document_id, reason)),
-        raising=False,
-    )
-    assert sample.copies.can_send_back
     with pytest.raises(DecisionNotPossibleError, match="No answer is left out"):
         sample.decide(group, conditions={"hotel-1": "a", "hotel-4": "b"}, send_back=True)
-    ruling = sample.decide(group, "hotel-1", send_back=True, comment="The 4 was read as a 2.")
+    comment = "The 4 was read as a 2. " * 20
+    ruling = sample.decide(group, "hotel-1", send_back=True, comment=comment)
     assert ruling.sent_back
-    assert sent == [(sample.documents["assistants"].id, "The 4 was read as a 2.")]
+    document = world.sources.get_document(sample.documents["assistants"].id)
+    assert document.state is DocumentState.NEEDS_REVIEW
+    assert "The 4 was read as a 2." in str(document.state_reason)
     # After the text was corrected the document has a new version, and the group opens again.
     sample.change("assistants")
     assert sample.about("hotel-1")
+
+
+def test_a_document_that_is_not_in_use_cannot_be_sent_back(world: World) -> None:
+    sample = Sample(world, ["hotel-1", "hotel-4"])
+    group = sample.about("hotel-1")
+    world.sources.set_state(sample.documents["assistants"].id, DocumentState.EXCLUDED, "Sample")
+    with pytest.raises(DecisionNotPossibleError, match="no text that is in use") as refused:
+        sample.decide(group, "hotel-1", send_back=True)
+    assert refused.value.next_step
+    assert not sample.out()
 
 
 def test_a_dismissed_contradiction_does_not_come_back(world: World) -> None:

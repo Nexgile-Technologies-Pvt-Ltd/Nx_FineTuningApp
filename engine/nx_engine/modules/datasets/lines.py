@@ -29,10 +29,12 @@ from nx_engine.contracts.registry import VersionNotFoundError as ModelNotFoundEr
 from nx_engine.contracts.training import RunNotFoundError, Training
 from nx_engine.modules.datasets import store
 from nx_engine.modules.datasets.models import (
+    CallersRecord,
     DatasetRecord,
     ImportRecord,
     MemberRecord,
     MixRecord,
+    OverrideRecord,
     RubricRecord,
     RunRecord,
     TestCaseRecord,
@@ -117,8 +119,22 @@ class DatasetsOfALine:
             if frozen is None and draft is not None and not active:
                 blockers = self._datasets.blockers(session, draft)
             next_step: str | None = None
+            narrowed = None if active else self._narrowed(session, versions, frozen)
             if active:
                 state, reason = StageState.RUNNING, f"{active[0].name}."
+            elif narrowed is not None:
+                version, documents = narrowed
+                frozen = version
+                more = f" and {len(documents) - 1:,} more" if len(documents) > 1 else ""
+                state = StageState.NEEDS_ATTENTION
+                reason = (
+                    f"Somebody may not see “{documents[0]}”{more} any more, and {names[version.key]} was made "
+                    "from it."
+                )
+                next_step = (
+                    "Open the audience of the version and look at who can call the models. A live model stays on "
+                    "until you decide."
+                )
             elif frozen is not None:
                 rows = self._datasets.count_rows(session, frozen)
                 state, reason = StageState.DONE, f"{names[frozen.key]} has {rows:,} rows."
@@ -144,6 +160,28 @@ class DatasetsOfALine:
                 changed_at=None if frozen is None else frozen.frozen_at,
                 active_runs=active,
             )
+
+    def _narrowed(
+        self,
+        session: Session,
+        versions: Sequence[tuple[VersionRecord, DatasetRecord]],
+        newest: VersionRecord | None,
+    ) -> tuple[VersionRecord, tuple[str, ...]] | None:
+        """The newest version whose documents fewer people may see now than when it was frozen. Versions that
+        nothing was built on do not matter, except the last one, which comes next."""
+        used = set(
+            session.scalars(
+                select(UseRecord.version_key).where(
+                    UseRecord.version_key.in_([v.key for v, _ in versions])
+                )
+            )
+        )
+        for version, _ in versions:
+            if version.frozen_at is not None and (version is newest or version.key in used):
+                documents = self._datasets.audiences.narrowed(session, version)
+                if documents:
+                    return version, documents
+        return None
 
     @staticmethod
     def _active(
@@ -266,7 +304,8 @@ class DatasetsOfALine:
                 session.execute(delete(table).where(table.scope == scope))
             self._datasets.copies.forget_scope(session, scope)
             if line_id is not None:
-                session.execute(delete(TestCaseRecord).where(TestCaseRecord.line_id == line_id))
+                for of_line in (TestCaseRecord, CallersRecord, OverrideRecord):
+                    session.execute(delete(of_line).where(of_line.line_id == line_id))
         self._datasets.clean_up()
 
     # Where rows were lost

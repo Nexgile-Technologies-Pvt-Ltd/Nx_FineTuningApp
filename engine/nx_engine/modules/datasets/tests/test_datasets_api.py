@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -10,12 +11,19 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.datasets import Datasets, RowPurpose, TestCase
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.core import registry
+from nx_engine.core.settings import Settings
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.modules.datasets.service import DatasetsService
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, passage
 
 BASE = "/api/v1/datasets"
 SECRET = "the secret word is heliotrope"
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """The stand-in for test sets, also when the real `evaluation` is switched on."""
+    return replace(settings, disable_modules=settings.disable_modules | {"evaluation"})
 
 
 @pytest.fixture
@@ -150,8 +158,10 @@ def test_every_route_that_changes_something_refuses_a_frozen_version(client: Tes
         # They change nothing in a frozen version.
         "/copies/check",
         "/copies/note",
+        "/audience/overrides",
         "/exports",
         "/package",
+        "/tokens",
         "",
     }
     start = f"{BASE}/versions/{{version_id}}"

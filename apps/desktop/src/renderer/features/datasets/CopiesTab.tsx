@@ -440,7 +440,6 @@ function Contradictions(props: {
             versionId={version.id}
             group={group}
             draft={version.state === 'draft'}
-            canSendBack={copies.can_send_back}
             onDecided={onChanged}
           />
         ))}

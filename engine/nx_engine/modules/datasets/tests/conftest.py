@@ -38,6 +38,7 @@ class World:
         self.catalogue = FakeCatalogue()
         self.llm = FakeLlm(self.catalogue)
         self.gates = FakeGates()
+        self.compute = FakeCompute()
         if like is not None:
             # The same surroundings, as after a new start of the app.
             self.curation, self.sources = like.curation, like.sources
@@ -53,7 +54,7 @@ class World:
             catalogue=lambda: self.catalogue,
             llm=lambda: self.llm,
             gates=lambda: self.gates,
-            compute=FakeCompute,
+            compute=lambda: self.compute,
         )
 
     def store(self, data: bytes | str, name: str = "SAMPLE.jsonl") -> str:

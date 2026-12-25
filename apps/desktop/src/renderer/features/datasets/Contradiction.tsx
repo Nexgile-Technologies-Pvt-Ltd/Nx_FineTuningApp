@@ -121,11 +121,10 @@ interface Values {
 function DecideForm(props: {
   versionId: string;
   group: RowGroup;
-  canSendBack: boolean;
   onDecided: () => void;
   onCancel: () => void;
 }) {
-  const { versionId, group, canSendBack } = props;
+  const { versionId, group } = props;
   const form = useForm<Values>({
     initial: { comment: '', sendBack: false, says: {}, conditions: {} },
     validate: ({ says, conditions, sendBack }) => {
@@ -205,20 +204,13 @@ function DecideForm(props: {
         maxLength={2000}
         {...form.field('comment')}
       />
-      {canSendBack ? (
-        <CheckboxField
-          label="The wrong answer comes from a document that was read badly"
-          hint="Its documents go back to the documents that a person has to check. When the text is corrected, this question opens again."
-          checked={form.field('sendBack').value}
-          error={form.field('sendBack').error}
-          onChange={form.field('sendBack').onChange}
-        />
-      ) : (
-        <p>
-          Was a document read badly? Open it above, and correct its text there. This question then
-          opens again.
-        </p>
-      )}
+      <CheckboxField
+        label="The wrong answer comes from a document that was read badly"
+        hint="Its documents go back to the documents that a person has to check. When the text is corrected, this question opens again."
+        checked={form.field('sendBack').value}
+        error={form.field('sendBack').error}
+        onChange={form.field('sendBack').onChange}
+      />
     </Form>
   );
 }
@@ -227,7 +219,6 @@ export function Contradiction(props: {
   versionId: string;
   group: RowGroup;
   draft: boolean;
-  canSendBack: boolean;
   onDecided: () => void;
 }) {
   const { versionId, group, draft, onDecided } = props;
