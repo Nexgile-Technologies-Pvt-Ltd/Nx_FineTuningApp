@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, func, select, tuple_
@@ -56,7 +56,9 @@ class Reading:
         return TracePage(items=items, next_cursor=_cursor(items[-1]) if len(rows) > limit else None)
 
     def one(self, trace_id: str) -> AgentTrace:
-        row = self.row(trace_id)
+        return self.with_side(self.row(trace_id))
+
+    def with_side(self, row: TraceRow) -> AgentTrace:
         with self._ports.read_session() as session:
             sides = _sides(session, [row.conversation_id])
         return trace_of(row, sides[row.conversation_id])
@@ -68,6 +70,34 @@ class Reading:
         if row is None:
             raise TraceNotFoundError("This trace is not here any more.")
         return row
+
+    def some(self, trace_ids: Sequence[str]) -> dict[str, AgentTrace]:
+        """Those of them that are still here, by their ID."""
+        query = select(TraceRow).where(TraceRow.id.in_(trace_ids), is_shown(self._ports.now()))
+        with self._ports.read_session() as session:
+            rows = list(session.scalars(query))
+            sides = _sides(session, {row.conversation_id for row in rows})
+        return {row.id: trace_of(row, sides[row.conversation_id]) for row in rows}
+
+    def choices(self, project_id: str) -> dict[str, list[str]]:
+        """The models, versions, lines and tasks that the traces of a project have."""
+        found = {}
+        with self._ports.read_session() as session:
+            for name in ("model", "version_id", "line_id", "task"):
+                column = getattr(TraceRow, name)
+                query = (
+                    select(column)
+                    .where(
+                        TraceRow.project_id == project_id,
+                        column.is_not(None),
+                        is_shown(self._ports.now()),
+                    )
+                    .group_by(column)
+                    .order_by(func.count().desc(), column)
+                    .limit(MAX_LIMIT)
+                )
+                found[name] = list(session.scalars(query))
+        return found
 
     def conversation(self, conversation_id: str) -> list[tuple[str, datetime, str]]:
         """Its first 200 requests with their questions, the oldest first."""

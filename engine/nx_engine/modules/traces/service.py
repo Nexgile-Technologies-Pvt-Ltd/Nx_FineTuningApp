@@ -86,11 +86,14 @@ class TracesService:
     def change_capture(self, agent_id: str, choice: CaptureChoice) -> None:
         self.capture.change(agent_id, choice)
 
-    def open_trace(self, trace_id: str) -> tuple[TraceRow, list[tuple[str, datetime, str]]]:
+    def open_trace(
+        self, trace_id: str
+    ) -> tuple[AgentTrace, TraceRow, list[tuple[str, datetime, str]]]:
         """A person reads it, so the activity log says so. With the conversation around it."""
         row = self.reading.row(trace_id)
         self._security.audit.record_read("trace", trace_id, project_id=row.project_id)
-        return row, self.reading.conversation(row.conversation_id)
+        trace = self.reading.with_side(row)
+        return trace, row, self.reading.conversation(row.conversation_id)
 
     def delete_trace(self, trace_id: str) -> None:
         self.forgetting.delete_one(trace_id)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, cast
+from typing import Annotated
 
 import anyio.to_thread
 from fastapi import APIRouter, Query, Request
@@ -14,18 +14,28 @@ from pydantic import Field as Limits
 from nx_engine.contracts.traces import (
     AgentTrace,
     AnswerState,
-    ConsentBasis,
+    CaseSide,
     LeftOut,
     Origin,
     Part,
     PartKind,
     TraceFilter,
     TraceMessage,
-    Traces,
 )
-from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
+from nx_engine.modules.traces.api_cases import router as cases_router
+from nx_engine.modules.traces.api_shared import (
+    LOOK,
+    READ,
+    TraceSide,
+    TraceState,
+    TraceSummary,
+    service,
+    shortened,
+    summary_of,
+    summary_values,
+)
 from nx_engine.modules.traces.capture import (
     LONGEST_REASON,
     MOST_KEEP_DAYS,
@@ -37,31 +47,15 @@ from nx_engine.modules.traces.imports.entries import Field, Unit
 from nx_engine.modules.traces.imports.files import MAX_BYTES, FileTooLargeError
 from nx_engine.modules.traces.imports.work import ImportState, Look
 from nx_engine.modules.traces.models import ImportRow, TraceRow
-from nx_engine.modules.traces.reading import trace_of
-from nx_engine.modules.traces.service import TracesService
 from nx_engine.modules.traces.upload import in_form
 
 router = APIRouter()
-
-LOOK = {"x-right": "look"}
-READ = {"x-right": "read_content"}
-_SHORT = 200
-
-
-def _service() -> TracesService:
-    return cast(TracesService, registry.get(Traces))
-
+router.include_router(cases_router)
 
 # What goes over the wire
 
 # The description of the API names a type by its class, and other modules have an ``AnswerState``
 # and a ``LeftOut`` too. So these two have names of their own, with the values of the contract.
-
-
-class TraceState(StrEnum):
-    COMPLETE = "complete"
-    CUT_OFF = "cut_off"
-    FAILED = "failed"
 
 
 class TraceLeftOut(StrEnum):
@@ -112,22 +106,6 @@ class TracePart(ContractModel):
 class MessageView(ContractModel):
     role: str
     parts: list[TracePart]
-
-
-class TraceSummary(ContractModel):
-    id: str
-    project_id: str
-    agent_id: str
-    at: UtcDatetime
-    question: str
-    """The start of it."""
-    answer: str
-    """The start of it. Empty when the model called a tool, or gave no answer."""
-    state: TraceState
-    origin: Origin
-    consent: ConsentBasis
-    keep_until: UtcDatetime
-    is_text_only: bool
 
 
 class SameConversation(ContractModel):
@@ -230,10 +208,10 @@ class TraceImport(ContractModel):
 @router.get("/agents", openapi_extra=LOOK)
 def list_captured_agents(project_id: str | None = None) -> CaptureOverview:
     """Every agent, and what is captured of it."""
-    service = _service()
+    here = service()
     return CaptureOverview(
-        problem=service.capture.problem(),
-        agents=[_agent(it) for it in service.agents(project_id)],
+        problem=here.capture.problem(),
+        agents=[_agent(it) for it in here.agents(project_id)],
     )
 
 
@@ -243,9 +221,9 @@ def list_captured_agents(project_id: str | None = None) -> CaptureOverview:
 )
 def change_capture(agent_id: Id, body: CaptureSettings) -> CapturedAgent:
     """Switch capture on or off. A shorter time also counts for the traces that are there."""
-    service = _service()
-    service.change_capture(agent_id, CaptureChoice(**body.model_dump()))
-    return next(_agent(it) for it in service.agents() if it.agent_id == agent_id)
+    here = service()
+    here.change_capture(agent_id, CaptureChoice(**body.model_dump()))
+    return next(_agent(it) for it in here.agents() if it.agent_id == agent_id)
 
 
 # Traces
@@ -259,11 +237,11 @@ def count_traces(
     until: UtcDatetime | None = None,
 ) -> TraceNumbers:
     """How many are stored, and how many were left out for which reason."""
-    service = _service()
-    found = service.counts(
+    here = service()
+    found = here.counts(
         TraceFilter(project_id=project_id, agent_id=agent_id, since=since, until=until)
     )
-    why = service.why_none(project_id) if project_id is not None else None
+    why = here.why_none(project_id) if project_id is not None else None
     return TraceNumbers(stored=found.stored, left_out=_left_out(found.left_out), why_none=why)
 
 
@@ -276,9 +254,14 @@ def list_traces(
     until: UtcDatetime | None = None,
     state: Annotated[list[TraceState], Query()] = [],  # noqa: B006 - FastAPI copies it
     origin: Annotated[list[Origin], Query()] = [],  # noqa: B006
+    side: Annotated[list[TraceSide], Query()] = [],  # noqa: B006
+    model: str | None = None,
+    version_id: str | None = None,
+    line_id: str | None = None,
+    task: str | None = None,
 ) -> Page[TraceSummary]:
     """The newest first, with the start of each question and answer."""
-    found = _service().list_traces(
+    found = service().list_traces(
         TraceFilter(
             project_id=project_id,
             agent_id=agent_id,
@@ -286,19 +269,24 @@ def list_traces(
             until=until,
             states=frozenset(AnswerState(it) for it in state),
             origins=frozenset(origin),
+            sides=frozenset(CaseSide(it) for it in side),
+            model=model,
+            version_id=version_id,
+            line_id=line_id,
+            task=task,
         ),
         cursor=page.cursor,
         limit=page.limit,
     )
-    items = [TraceSummary(**_summary(trace)) for trace in found.items]
+    items = [summary_of(trace) for trace in found.items]
     return Page(items=items, next_cursor=found.next_cursor)
 
 
 @router.get("/items/{trace_id}", openapi_extra=READ)
 def get_trace(trace_id: Id) -> TraceDetails:
     """One trace with everything that is stored of it."""
-    row, conversation = _service().open_trace(trace_id)
-    return _details(row, conversation)
+    trace, row, conversation = service().open_trace(trace_id)
+    return _details(trace, row, conversation)
 
 
 @router.delete(
@@ -308,7 +296,7 @@ def get_trace(trace_id: Id) -> TraceDetails:
 )
 def delete_trace(trace_id: Id) -> None:
     """Delete one trace, for example because something personal is still in it."""
-    _service().delete_trace(trace_id)
+    service().delete_trace(trace_id)
 
 
 # Import
@@ -355,7 +343,7 @@ async def choose_trace_file(
         parts.clear()
         if content_type.lower().startswith("multipart/form-data"):
             file_name, data = in_form(content_type, data)
-        imports = _service().imports
+        imports = service().imports
         import_id = imports.add(agent_id, file_name, data)
         return _file(imports.row(import_id), imports.look(import_id))
 
@@ -365,13 +353,13 @@ async def choose_trace_file(
 @router.get("/imports", openapi_extra=LOOK)
 def list_trace_imports(project_id: str | None = None) -> list[TraceImport]:
     """The last 100, the newest first."""
-    return [_import(row) for row in _service().imports.rows(project_id)]
+    return [_import(row) for row in service().imports.rows(project_id)]
 
 
 @router.get("/imports/{import_id}", openapi_extra=LOOK)
 def get_trace_import(import_id: Id) -> TraceImport:
     """How far one import is, and what it stored and left out."""
-    return _import(_service().imports.row(import_id))
+    return _import(service().imports.row(import_id))
 
 
 @router.post(
@@ -383,7 +371,7 @@ def get_trace_import(import_id: Id) -> TraceImport:
 )
 def try_trace_import(import_id: Id, body: TraceImportSettings) -> ImportTrial:
     """Read the whole file with these fields, and show three entries without personal data."""
-    trial = _service().imports.try_out(import_id, _choice(body))
+    trial = service().imports.try_out(import_id, _choice(body))
     return ImportTrial(
         total=trial.total,
         left_out=_left_out(trial.left_out),
@@ -410,7 +398,7 @@ def try_trace_import(import_id: Id, body: TraceImportSettings) -> ImportTrial:
 )
 def start_trace_import(import_id: Id, body: TraceImportSettings) -> TraceImport:
     """Store the traces of the file, in the background."""
-    imports = _service().imports
+    imports = service().imports
     imports.start(import_id, _choice(body))
     return _import(imports.row(import_id))
 
@@ -425,7 +413,7 @@ def start_trace_import(import_id: Id, body: TraceImportSettings) -> TraceImport:
 )
 def cancel_trace_import(import_id: Id) -> None:
     """Let go of the file, or stop the import. What it has stored stays."""
-    _service().imports.forget(import_id)
+    service().imports.forget(import_id)
 
 
 # From the module to the wire
@@ -453,35 +441,15 @@ def _left_out(counts: Mapping[LeftOut, int]) -> dict[TraceLeftOut, int]:
     return {TraceLeftOut(reason): count for reason, count in counts.items()}
 
 
-def _short(text: str) -> str:
-    text = " ".join(text[: _SHORT * 3].split())
-    return text if len(text) <= _SHORT else f"{text[: _SHORT - 1]}…"
-
-
-def _summary(trace: AgentTrace) -> dict[str, Any]:
-    return {
-        "id": trace.id,
-        "project_id": trace.project_id,
-        "agent_id": trace.agent_id,
-        "at": trace.at,
-        "question": _short(trace.question),
-        "answer": _short(trace.answer_text),
-        "state": TraceState(trace.state),
-        "origin": trace.origin,
-        "consent": trace.consent,
-        "keep_until": trace.keep_until,
-        "is_text_only": trace.is_text_only,
-    }
-
-
-def _details(row: TraceRow, conversation: list[tuple[str, datetime, str]]) -> TraceDetails:
-    trace = trace_of(row)
+def _details(
+    trace: AgentTrace, row: TraceRow, conversation: list[tuple[str, datetime, str]]
+) -> TraceDetails:
     return TraceDetails(
-        **_summary(trace),
+        **summary_values(trace),
         messages=[_message(message) for message in trace.messages],
         full_answer=_message(trace.answer) if trace.answer is not None else None,
         conversation=[
-            SameConversation(id=trace_id, at=at, question=_short(question))
+            SameConversation(id=trace_id, at=at, question=shortened(question))
             for trace_id, at, question in conversation
         ],
         local_only=trace.local_only,

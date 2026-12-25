@@ -82,6 +82,16 @@ class Assigned:
 
 
 @dataclass(frozen=True, slots=True)
+class CaseGroup:
+    """One case with those that ask nearly the same."""
+
+    row: ConversationRow
+    copies: int
+    is_used: bool
+    """One of them is in a dataset or in a test set, so the side is final."""
+
+
+@dataclass(frozen=True, slots=True)
 class CaseNumbers:
     """How many cases there are by side. Those without any trace left are counted apart."""
 
@@ -460,18 +470,17 @@ class Cases:
             )
         return CaseNumbers(+here, +used, +gone, agents, waiting or 0)
 
-    def group_of(self, case_id: str) -> tuple[ConversationRow, int]:
-        """A case, and how many others ask nearly the same."""
+    def group_of(self, case_id: str) -> CaseGroup:
         with self._ports.read_session() as session:
             row = session.get(ConversationRow, case_id)
             if row is None:
                 raise CaseNotFoundError("This case is not here any more.")
-            count = session.scalar(
-                select(func.count())
-                .select_from(ConversationRow)
-                .where(ConversationRow.group_id == row.group_id)
-            )
-        return row, (count or 1) - 1
+            count, used = session.execute(
+                select(func.count(), func.count(ConversationRow.used_for)).where(
+                    ConversationRow.group_id == row.group_id
+                )
+            ).one()
+        return CaseGroup(row, count - 1, used > 0)
 
 
 def _check_side(side: CaseSide) -> None:
@@ -503,6 +512,7 @@ def _load(session: Session, project_id: str, case_ids: Sequence[str]) -> list[Co
 
 __all__ = [
     "Assigned",
+    "CaseGroup",
     "CaseNotFoundError",
     "CaseNumbers",
     "CaseUsedError",

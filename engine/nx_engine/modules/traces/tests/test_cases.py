@@ -173,8 +173,9 @@ def test_copies_that_come_later_follow_the_first(world: World) -> None:
         world.traces.use_for([later], TRAINING, used_by="dataset 1")
     assert side_of(world, later) is TESTING
     assert world.actions()[-1] == "traces.cases_followed"
-    row, copies = world.traces.cases.group_of(case_of(world, later))
-    assert (row.side_by, row.used_at, copies) == (None, None, 1)
+    group = world.traces.cases.group_of(case_of(world, later))
+    assert (group.row.side_by, group.row.used_at, group.copies) == (None, None, 1)
+    assert group.is_used, "the first of them was used"
 
 
 def test_a_greeting_ties_nothing(world: World) -> None:
@@ -239,7 +240,7 @@ def test_a_used_talk_that_gets_like_the_other_side(world: World, is_deleted: boo
     for side in (TRAINING, TESTING):
         with pytest.raises(CaseTakenError):
             world.traces.use_for([roof], side, used_by="either")
-    row, _ = world.traces.cases.group_of(case_of(world, roof))
+    row = world.traces.cases.group_of(case_of(world, roof)).row
     assert (row.side, row.used_for) == (KEPT_OUT, TRAINING)
     if is_deleted:
         withdrawal = Withdrawal(agent_id=AGENT, project_id=PROJECT, conversation_digest="roof")
