@@ -245,7 +245,8 @@ def _prepare(start: Start, engine: Engine) -> None:
     store: artifacts.Store = artifacts.FolderStore(start.workspace.artifacts)
     if start.settings.server:
         store = storage_of(start.settings.server)
-    artifacts.open_store(store, start.folder)
+    is_server = start.settings.server is not None
+    artifacts.open_store(store, start.folder, is_separate=is_server, project_id=start.project_id)
     artifacts.use_cipher(bridge.unpack(start.cipher))
     registry.use(_RegistryOfJob(start.enabled, allow_fakes=start.settings.allow_fakes))
 

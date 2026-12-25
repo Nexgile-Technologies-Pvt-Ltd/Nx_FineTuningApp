@@ -182,7 +182,9 @@ class Host:
         db.use(opened.database)
         info = opened.info
         events.open_hub()
-        artifacts.open_store(store, info.temp / "incoming")
+        artifacts.open_store(
+            store, info.temp / "incoming", is_separate=self._settings.server is not None
+        )
         self._use_registry()
         names = [module.name for module in self._modules]
         self.since = utc_now()

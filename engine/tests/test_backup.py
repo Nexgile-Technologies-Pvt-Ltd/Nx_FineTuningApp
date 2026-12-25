@@ -414,7 +414,7 @@ def test_a_file_that_is_gone_makes_the_backup_incomplete(
     with pytest.raises(AppError, match="no complete backup"):
         place.find("latest")
     report = try_out(settings.server, place, head)
-    assert [file["digest"] for file in report.missing] == [lost]
+    assert [file["name"] for file in report.missing] == [lost]
     assert "NOT COMPLETE" in report.text()
     # From now on the app knows that this file is gone. No backup can change that, so the next one is complete.
     artifacts.look_for_missing()

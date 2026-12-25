@@ -87,8 +87,13 @@ def test_a_server_keeps_everything_when_its_folder_is_new(
         digest = artifacts.put(io.BytesIO(b"a made-up document"), "documents")
         artifacts.use(digest, "tests.thing", "1", label="A thing")
         # The process of a job reads and writes in the same storage.
-        copied = jobs.wait(jobs.submit("test.core", {"digest": digest}))
+        project = "01900000-0000-7000-8000-00000000000a"
+        copied = jobs.wait(jobs.submit("test.core", {"digest": digest}, project_id=project))
         assert copied.state is jobs.JobState.SUCCEEDED, copied.reason
+        # What it stores belongs to its project.
+        assert settings.server
+        stored = {name for name, _ in server.storage_of(settings.server).listed()}
+        assert {digest, f"{project}/{copied.result['stored']}"} <= stored
         assert not any((host.workspace().artifacts).rglob("*"))
     with running(replace(settings, data_dir=tmp_path / "another pod")) as client:
         assert ready(client) == "ready"

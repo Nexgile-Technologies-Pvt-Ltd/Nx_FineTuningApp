@@ -31,6 +31,7 @@ from botocore.exceptions import (  # egress: only errors
 )
 
 from . import outside
+from .artifacts import name_at, path_of
 from .errors import NotAvailableError
 from .settings import ServerSettings
 
@@ -89,33 +90,39 @@ class RemoteStore(ABC):
         self._bucket = bucket
         self._prefix = prefix.strip("/") + "/"
 
-    def _key(self, digest: str) -> str:
-        return f"{self._prefix}{digest[:2]}/{digest}"
+    def _key(self, name: str) -> str:
+        return f"{self._prefix}{path_of(name)}"
+
+    def _name(self, key: str) -> str | None:
+        """The opposite of `_key`. None for something that others keep in the same bucket."""
+        path = key.removeprefix(self._prefix)
+        folder, _, last = path.rpartition("/")
+        return name_at(path) or (last if folder == last[:2] else None)
 
     @abstractmethod
-    def add(self, file: Path, digest: str) -> None:
+    def add(self, file: Path, name: str) -> None:
         """Move a finished file into the storage. Others see it only when all of it has arrived."""
 
     @abstractmethod
-    def open(self, digest: str) -> BinaryIO:
+    def open(self, name: str) -> BinaryIO:
         """Return a file that loads what is read, from any place."""
 
-    def read(self, digest: str) -> bytes:
+    def read(self, name: str) -> bytes:
         """Return all of a small file. Raises `FileNotFoundError`."""
-        with self.open(digest) as file:
+        with self.open(name) as file:
             return file.read()
 
     @abstractmethod
-    def size(self, digest: str) -> int | None:
+    def size(self, name: str) -> int | None:
         """Return the size as it is stored, or None when the content is not there."""
 
     @abstractmethod
-    def delete(self, digest: str) -> None:
+    def delete(self, name: str) -> None:
         """Remove the content. It is fine when it is not there."""
 
     @abstractmethod
     def listed(self) -> Iterator[tuple[str, datetime]]:
-        """Yield every digest that is there, and when it was added."""
+        """Yield every name that is there, and when it was added."""
 
     @abstractmethod
     def explained(self) -> AbstractContextManager[None]:
@@ -230,11 +237,11 @@ class ObjectStore(RemoteStore):
         super().__init__(bucket, prefix)
         self._client = client
 
-    def _where(self, digest: str) -> dict[str, str]:
-        return {"Bucket": self._bucket, "Key": self._key(digest)}
+    def _where(self, name: str) -> dict[str, str]:
+        return {"Bucket": self._bucket, "Key": self._key(name)}
 
-    def add(self, file: Path, digest: str) -> None:
-        where = self._where(digest)
+    def add(self, file: Path, name: str) -> None:
+        where = self._where(name)
         size = file.stat().st_size
         with file.open("rb") as content:
             if size <= PART:
@@ -259,31 +266,31 @@ class ObjectStore(RemoteStore):
             self._client.abort_multipart_upload(**upload)
             raise
 
-    def open(self, digest: str) -> BinaryIO:
-        size = self.size(digest)
+    def open(self, name: str) -> BinaryIO:
+        size = self.size(name)
         if size is None:
-            raise FileNotFoundError(digest)
-        reader = _ObjectReader(self._client, self._where(digest), size)
+            raise FileNotFoundError(name)
+        reader = _ObjectReader(self._client, self._where(name), size)
         return cast(BinaryIO, io.BufferedReader(reader, READ_AHEAD))
 
-    def read(self, digest: str) -> bytes:
+    def read(self, name: str) -> bytes:
         try:
-            return bytes(self._client.get_object(**self._where(digest))["Body"].read())
+            return bytes(self._client.get_object(**self._where(name))["Body"].read())
         except ClientError as error:
             if error.response["Error"].get("Code") == "NoSuchKey":
-                raise FileNotFoundError(digest) from None
+                raise FileNotFoundError(name) from None
             raise
 
-    def size(self, digest: str) -> int | None:
+    def size(self, name: str) -> int | None:
         try:
-            return int(self._client.head_object(**self._where(digest))["ContentLength"])
+            return int(self._client.head_object(**self._where(name))["ContentLength"])
         except ClientError as error:
             if error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
                 return None
             raise
 
-    def delete(self, digest: str) -> None:
-        self._client.delete_object(**self._where(digest))
+    def delete(self, name: str) -> None:
+        self._client.delete_object(**self._where(name))
 
     def listed(self) -> Iterator[tuple[str, datetime]]:
         where = {"Bucket": self._bucket, "Prefix": self._prefix}
@@ -291,7 +298,8 @@ class ObjectStore(RemoteStore):
         while True:
             page = self._client.list_objects_v2(**where, **more)
             for item in page.get("Contents", ()):
-                yield item["Key"].rpartition("/")[2], item["LastModified"]
+                if name := self._name(item["Key"]):
+                    yield name, item["LastModified"]
             if not page.get("IsTruncated"):
                 return
             more = {"ContinuationToken": page["NextContinuationToken"]}

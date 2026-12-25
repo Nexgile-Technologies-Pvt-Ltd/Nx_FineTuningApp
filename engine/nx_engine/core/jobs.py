@@ -386,7 +386,7 @@ def submit(
             session.add(row)
             session.flush()
             for digest in files:
-                artifacts.use(digest, FILE_USER, row.id, label=row.title)
+                artifacts.use(digest, FILE_USER, row.id, label=row.title, project_id=row.project_id)
             tell(row)
             db.after_commit(lambda: runner().added(row.id, kind))
     except sa.exc.IntegrityError:
