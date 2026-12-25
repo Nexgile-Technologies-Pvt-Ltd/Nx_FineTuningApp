@@ -13,11 +13,12 @@ from typing import Any
 import httpx2
 
 from nx_gateway import errors, sse
+from nx_gateway.decide import Book, Decision, Request, TaskNotAllowedError, decide
 from nx_gateway.errors import GatewayError, model_error
 from nx_gateway.ids import new_id
 from nx_gateway.log import Entry, Result
 from nx_gateway.runtime import Runtime
-from nx_gateway.settings import Limits, Target
+from nx_gateway.settings import Agent, Key, Limits, Target
 from nx_gateway.timing import Stopwatch
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,12 @@ type Send = Callable[[Message], Awaitable[None]]
 CHAT = "chat/completions"
 EMBEDDINGS = "embeddings"
 OPERATIONS = (CHAT, EMBEDDINGS)
+
+#: The name to send as ``model``. The router then chooses.
+AUTO = "auto"
+
+#: For the price before the model has counted: an estimate, and it is only used to compare.
+BYTES_PER_TOKEN = 4
 
 #: Errors that the caller can correct. They go back as the model wrote them.
 _CALLER_CAN_CORRECT = (400, 409, 413, 415, 422)
@@ -92,9 +99,13 @@ class Exchange:
         entry = self.entry
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
-        entry.settings_revision = self.runtime.settings.revision
+        settings = self.runtime.settings
+        entry.settings_revision = settings.revision
+        if settings.policy is not None:
+            entry.policy_version_id = settings.policy.version_id
+            entry.policy_number = settings.policy.number
         try:
-            await self._handle(agent_target=self.runtime.target_for(agent), headers=headers)
+            await self._handle(agent, key, headers)
         except CallerGoneError:
             entry.result = Result.CANCELLED
         except GatewayError as error:
@@ -118,18 +129,77 @@ class Exchange:
                 self.runtime.added_times.add(entry.added_ms)
             self.runtime.log.add(entry)
 
-    async def _handle(self, *, agent_target: Target, headers: dict[str, str]) -> None:
-        body = await self._read_body(headers, self.runtime.settings.limits)
+    async def _handle(self, agent: Agent, key: Key, headers: dict[str, str]) -> None:
+        # One request uses one set of settings, also when new ones arrive meanwhile.
+        book = self.runtime.book
+        body = await self._read_body(headers, book.settings.limits)
         payload = _parse(body)
         self.entry.streamed = payload.get("stream") is True
-        self._note_target(agent_target)
-        with self.runtime.answering(agent_target):
-            await self._until_caller_leaves(self._ask(agent_target, payload))
+        decision = self._decide(book, agent, key, headers, payload, len(body))
+        target = book.targets[decision.plan[0]]
+        self._note_target(target)
+        with self.runtime.answering(target):
+            await self._until_caller_leaves(self._ask(target, payload))
+
+    def _decide(
+        self,
+        book: Book,
+        agent: Agent,
+        key: Key,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        size: int,
+    ) -> Decision:
+        name = headers.get("x-nx-task") or payload["model"]
+        longest = payload.get("max_completion_tokens", payload.get("max_tokens"))
+        request = Request(
+            agent_id=agent.id,
+            at=self.entry.at,
+            named_task=None if name == AUTO else name,
+            data_class=headers.get("x-nx-data-class") or None,
+            region=headers.get("x-nx-region") or None,
+            user_group=headers.get("x-nx-user-group") or None,
+            has_tools=bool(payload.get("tools") or payload.get("functions")),
+            input_tokens=size // BYTES_PER_TOKEN,
+            max_output_tokens=_count(longest),
+        )
+        try:
+            decision = decide(book, request, key)
+        except TaskNotAllowedError:
+            raise GatewayError(
+                403,
+                "router.task_not_allowed",
+                "The key of this agent is not for this task.",
+                "Name a task that the key is for, or allow this task on the router screen.",
+                kind="permission_error",
+            ) from None
+        self.entry.task, self.entry.decision = decision.task, decision.as_dict(book)
+        if not decision.candidates:
+            raise GatewayError(
+                503,
+                "router.no_model",
+                decision.reason,
+                "Choose a model for this agent on the router screen.",
+                kind="api_error",
+            )
+        if not decision.plan:
+            reasons = " ".join(
+                f"“{book.targets[c.target_id].name}”: {c.reason}" for c in decision.candidates
+            )
+            raise GatewayError(
+                403,
+                "router.no_model_allowed",
+                f"{decision.reason} {reasons}".strip(),
+                "Look at the rules and the tests on the router screen.",
+                kind="permission_error",
+            )
+        return decision
 
     def _note_target(self, target: Target) -> None:
         self.entry.target_id = target.id
         self.entry.line_id, self.entry.version_id = target.line_id, target.version_id
-        self.entry.kind = target.kind
+        self.entry.endpoint_id = target.endpoint_id
+        self.entry.kind = target.kind.value
 
     async def _fail(self, error: GatewayError) -> None:
         self.entry.error_code = error.code
@@ -248,7 +318,7 @@ class Exchange:
         # Built by hand, not by the client, so that no cookie of an earlier answer goes out.
         request = httpx2.Request(
             "POST",
-            f"{target.base_url.rstrip('/')}/{self.entry.operation}",
+            f"{(target.base_url or '').rstrip('/')}/{self.entry.operation}",
             headers=headers,
             content=json.dumps(payload, separators=(",", ":")).encode("ascii"),
             extensions={

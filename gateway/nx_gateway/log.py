@@ -37,8 +37,14 @@ class Entry:
     target_id: str | None = None
     line_id: str | None = None
     version_id: str | None = None
+    endpoint_id: str | None = None
     kind: str | None = None
     settings_revision: int = 0
+    policy_version_id: str | None = None
+    policy_number: int | None = None
+    task: str | None = None
+    decision: dict[str, Any] | None = None
+    """Why this model got the request. It holds no text of the request."""
     result: Result = Result.FAILED
     status: int | None = None
     error_code: str | None = None

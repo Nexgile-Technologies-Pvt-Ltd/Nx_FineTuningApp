@@ -1,0 +1,267 @@
+"""The service together with a real gateway process and a stand-in model."""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import httpx
+import psutil
+import pytest
+
+from nx_engine.contracts.router import DecisionFilter, GatewayState, Result
+from nx_engine.contracts.serving import RequestOutcome
+from nx_engine.fakes.projects import CLAIMS_LINE_ID
+from nx_engine.fakes.registry import LIVE_VERSION_ID
+from nx_engine.modules.router.agents import AgentValues
+
+from .support import World, free_port, until
+
+#: Words that can only come from a request or an answer.
+ASKED, ANSWERED = "marker-question-zebra", "marker-answer-giraffe"
+
+
+class Model(BaseHTTPRequestHandler):
+    """Answers like an OpenAI-compatible service. It counts no real tokens."""
+
+    def do_POST(self) -> None:
+        size = int(self.headers["content-length"])
+        asked = json.loads(self.rfile.read(size))
+        server = self.server
+        assert isinstance(server, ModelServer)
+        server.asked.append((self.headers.get("authorization"), asked))
+        body = json.dumps(
+            {
+                "id": "sample",
+                "object": "chat.completion",
+                "created": 0,
+                "model": server.name,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": f"{server.name} {ANSWERED}"},
+                    }
+                ],
+                "usage": {"prompt_tokens": 1_000, "completion_tokens": 100, "total_tokens": 1_100},
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+class ModelServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, name: str) -> None:
+        super().__init__(("127.0.0.1", 0), Model)
+        self.name = name
+        self.asked: list[tuple[str | None, dict[str, Any]]] = []
+        self.base_url = f"http://127.0.0.1:{self.server_address[1]}/v1"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def models() -> Iterator[tuple[ModelServer, ModelServer]]:
+    servers = ModelServer("first"), ModelServer("second")
+    yield servers
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def ask(world: World, agent_id: str, key: str) -> httpx.Response:
+    return httpx.post(
+        f"{world.router.get_agent(agent_id).address}/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": ASKED}]},
+        headers={"authorization": f"Bearer {key}"},
+        trust_env=False,
+        timeout=20,
+    )
+
+
+def running(world: World) -> int:
+    """Wait until the gateway answers, and return its process ID."""
+    until(lambda: world.router.status().state is GatewayState.RUNNING)
+    return pid(world)
+
+
+def pid(world: World) -> int:
+    link = world.router._link
+    assert link is not None
+    return int(link.raw_status()["pid"])
+
+
+def test_a_request_goes_through_and_its_entry_is_stored(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    first, second = models
+    one = world.add_model(first.base_url, price_path="direct:sample-provider")
+    two = world.add_model(second.base_url, name="Sample: Another")
+    world.router.set_target_key(one, "sample-service-key-marker")
+    agent_id = world.add_agent(one)
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    running(world)
+
+    assert "first" in ask(world, agent_id, key).text
+    # The agent changes nothing, and from the next request on another model answers.
+    world.router.change_agent(agent_id, AgentValues(name="Sample", model=two))
+    assert "second" in ask(world, agent_id, key).text
+    assert [a[0] for a in first.asked] == ["Bearer sample-service-key-marker"]
+    assert [a[0] for a in second.asked] == [None]
+
+    entries = until(lambda: _entries(world, 2))
+    assert [e.decision.target_id for e in entries] == [two, one]
+    assert {e.result for e in entries} == {Result.ANSWERED}
+    assert entries[1].input_tokens == 1_000
+    assert entries[1].added_ms is not None
+    assert entries[1].decision.candidates[0].target_name == "Sample: A model"
+    status = world.router.status()
+    assert status.measured_requests == 2
+    assert status.added_ms_p95 is not None
+    assert until(lambda: world.router.status().waiting_entries == 0)
+
+    # Nothing of the request, the answer or a key is anywhere in the folder.
+    world.router.stop()
+    for path in world.folder.rglob("*"):
+        content = path.read_bytes() if path.is_file() else b""
+        for marker in (ASKED, ANSWERED, key, "sample-service-key-marker"):
+            assert marker.encode() not in content, path
+
+
+def _entries(world: World, count: int) -> list[Any]:
+    found = list(world.router.list_decisions(DecisionFilter(include_tests=True)).items)
+    return found if len(found) >= count else []
+
+
+def test_serving_gets_the_figures_of_its_model(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    world.serving.switch(CLAIMS_LINE_ID, LIVE_VERSION_ID)
+    endpoint = world.serving.lines[CLAIMS_LINE_ID].endpoint
+    object.__setattr__(endpoint, "base_url", models[0].base_url)
+    agent_id = world.add_agent(f"line:{CLAIMS_LINE_ID}")
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    running(world)
+    assert ask(world, agent_id, key).status_code == 200
+    assert models[0].asked[0][0] == f"Bearer {endpoint.api_key}"
+    record = until(lambda: world.serving.requests)[0]
+    assert (record.endpoint_id, record.outcome) == (endpoint.id, RequestOutcome.OK)
+    entry = _entries(world, 1)[0]
+    assert (entry.version_id, entry.line_id) == (LIVE_VERSION_ID, CLAIMS_LINE_ID)
+    assert entry.cost is not None
+    assert entry.cost.total_picos == 0
+
+
+def test_the_gateway_goes_on_while_the_engine_restarts(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    agent_id = world.add_agent(world.add_model(models[0].base_url))
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    before = running(world)
+
+    # The engine ends without a word. Its threads end with it.
+    link = world.router._link
+    assert link is not None
+    link.stop(stop_gateway=False)
+    world.router._link = None
+    assert ask(world, agent_id, key).status_code == 200
+
+    world.router = world.service()
+    assert world.router.status().state is GatewayState.STOPPED
+    world.router.start()
+    assert running(world) == before
+    # The entry from the time in between is not lost, and no entry comes twice.
+    assert ask(world, agent_id, key).status_code == 200
+    assert len(until(lambda: _entries(world, 2))) == 2
+
+    world.router.stop()
+    assert not psutil.pid_exists(before)
+
+
+def test_a_gateway_that_crashes_is_started_again(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    agent_id = world.add_agent(world.add_model(models[0].base_url))
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    first = running(world)
+    psutil.Process(first).kill()
+
+    def another() -> int:
+        try:
+            found = pid(world)
+        except Exception:
+            return 0
+        return found if found != first else 0
+
+    until(another)
+    running(world)
+    assert ask(world, agent_id, key).status_code == 200
+
+
+def test_a_revoked_key_stops_at_once(
+    world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
+) -> None:
+    agent_id = world.add_agent(world.add_model(models[0].base_url))
+    info, key = world.router.add_key(agent_id)
+    world.router.start()
+    running(world)
+    assert ask(world, agent_id, key).status_code == 200
+    world.router.revoke_key(info.id)
+    assert ask(world, agent_id, key).status_code == 401
+
+
+def test_the_user_sees_that_another_program_has_the_port(world: World) -> None:
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        world.router.change_listen(port, network_access=False)
+        world.router.start()
+        status = until(lambda: (s := world.router.status()).state is GatewayState.PORT_TAKEN and s)
+        assert status
+        assert str(port) in status.reason
+        assert status.next_step
+        assert status.address.endswith(f":{port}")
+    # When the other program ends, the gateway takes its port by itself.
+    running(world)
+
+
+def test_a_token_from_another_start_is_refused_and_the_old_gateway_ends(
+    world: World, gateway_port: int
+) -> None:
+    world.router.start()
+    before = running(world)
+    link = world.router._link
+    assert link is not None
+    link.stop(stop_gateway=False)
+    world.router._link = None
+    # A computer without a secret store: the token is gone after a crash of the engine.
+    world.security.secrets.delete("router/gateway/control_token")
+    world.router = world.service()
+    world.router.start()
+    assert running(world) != before
+    assert not psutil.pid_exists(before)
+
+
+def test_the_port_can_change_while_it_runs(world: World, gateway_port: int) -> None:
+    world.router.start()
+    running(world)
+    port = free_port()
+    world.router.change_listen(port, network_access=False)
+    running(world)
+    assert httpx.get(f"http://127.0.0.1:{port}/health", trust_env=False).json() == {"status": "ok"}

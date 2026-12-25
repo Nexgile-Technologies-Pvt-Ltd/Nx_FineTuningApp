@@ -19,6 +19,7 @@ import httpx2
 from pydantic import SecretStr, ValidationError
 
 from nx_gateway import errors
+from nx_gateway.decide import Book
 from nx_gateway.log import EntryLog
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
 from nx_gateway.timing import AddedTimes
@@ -39,13 +40,13 @@ class SettingsRefusedError(Exception):
 class Runtime:
     def __init__(self) -> None:
         self.settings = Settings()
+        self.book = Book(self.settings)
         self.log = EntryLog()
         self.added_times = AddedTimes()
         self.in_flight: Counter[str] = Counter()
         self._secrets: dict[str, SecretStr] = {}
         self._agents: dict[str, Agent] = {}
         self._keys: dict[str, Key] = {}
-        self._targets: dict[str, Target] = {}
         limits = httpx2.Limits(
             max_connections=None,
             max_keepalive_connections=100,
@@ -64,9 +65,8 @@ class Runtime:
         settings = bundle.settings
         self._agents = {agent.slug: agent for agent in settings.agents}
         self._keys = {key.digest: key for key in settings.keys}
-        self._targets = {target.id: target for target in settings.targets}
         self._secrets = dict(bundle.secrets)
-        self.settings = settings
+        self.settings, self.book = settings, Book(settings)
 
     def authenticate(self, slug: str, authorization: str | None) -> tuple[Agent, Key]:
         match = _BEARER.fullmatch(authorization or "")
@@ -79,9 +79,6 @@ class Runtime:
         if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
             raise errors.key_refused()
         return agent, key
-
-    def target_for(self, agent: Agent) -> Target:
-        return self._targets[agent.target_id]
 
     def client_for(self, target: Target) -> httpx2.AsyncClient:
         return self._local if target.is_local else self._outside

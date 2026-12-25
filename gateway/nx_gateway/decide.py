@@ -1,0 +1,436 @@
+"""Which model gets a request, and why.
+
+This file does no input or output, and it asks no clock. The gateway uses it for real
+requests, and the engine for its test field, so both always give the same answer.
+
+The order never changes: hard limits, then passed tests, then price. A request that no
+rule fits, or whose task nobody recognises, stays with the model of its agent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from nx_gateway.settings import (
+    LOCAL_REGION,
+    Agent,
+    Choose,
+    HardLimit,
+    Key,
+    Match,
+    ModelKind,
+    Policy,
+    Price,
+    Proof,
+    Rates,
+    Rule,
+    Settings,
+    Target,
+)
+
+#: The answer length to compare prices with, when the request states no limit (proposed).
+USUAL_OUTPUT_TOKENS = 500
+
+PICOS_PER_MICRO = 1_000_000
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Request:
+    """What a decision depends on. It holds no text of the request."""
+
+    agent_id: str
+    at: datetime
+    named_task: str | None = None
+    """What the agent says. The key decides if it may."""
+    data_class: str | None = None
+    region: str | None = None
+    user_group: str | None = None
+    has_tools: bool = False
+    input_tokens: int | None = None
+    max_output_tokens: int | None = None
+
+
+class Verdict(StrEnum):
+    CHOSEN = "chosen"
+    NOT_NEEDED = "not_needed"
+    REFUSED = "refused"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Candidate:
+    target_id: str
+    verdict: Verdict
+    reason_code: str
+    reason: str
+    proof: Proof | None = None
+    cost_picos: int | None = None
+    """The estimate for this request, in millionths of a micro-unit."""
+    currency: str | None = None
+    price_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Decision:
+    policy_version_id: str | None
+    policy_number: int | None
+    task: str | None
+    unknown_task: bool
+    """The agent named a task that the policy does not know."""
+    rule_ids: tuple[str, ...]
+    """Every rule that fits, in the written order. The first one decided."""
+    limit_ids: tuple[str, ...]
+    """The hard limits that counted for this request."""
+    candidates: tuple[Candidate, ...]
+    plan: tuple[str, ...]
+    """The allowed models, in the order in which they are tried."""
+    reason: str
+
+    def as_dict(self, book: Book) -> dict[str, Any]:
+        """For the log. The names go along, because a model can get another one later."""
+        values = asdict(self)
+        for candidate in values["candidates"]:
+            target = book.targets[candidate["target_id"]]
+            candidate["target_name"], candidate["kind"] = target.name, target.kind.value
+            candidate["version_id"] = target.version_id
+            if (proof := candidate["proof"]) is not None:
+                at = proof.decided_at
+                candidate["proof"] = {
+                    "evaluation_id": proof.evaluation_id,
+                    "decided_at": at.isoformat() if at is not None else None,
+                }
+        return values
+
+
+class TaskNotAllowedError(Exception):
+    """The key is not for the task that the agent names."""
+
+
+@dataclass(frozen=True, slots=True)
+class Book:
+    """The settings, ready to look things up in."""
+
+    settings: Settings
+    targets: Mapping[str, Target] = field(init=False)
+    agents: Mapping[str, Agent] = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "targets", {t.id: t for t in self.settings.targets})
+        object.__setattr__(self, "agents", {a.id: a for a in self.settings.agents})
+
+
+def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
+    """Raises TaskNotAllowedError. When nothing is allowed, ``plan`` is empty."""
+    agent = book.agents[request.agent_id]
+    # What the user has set for an agent counts more than what the agent says.
+    request = replace(
+        request,
+        data_class=agent.data_class or request.data_class,
+        region=agent.region or request.region,
+        user_group=agent.user_group or request.user_group,
+    )
+    policy = book.settings.policy or Policy(version_id="", number=0)
+    task, unknown = _recognise(policy, request, key)
+    limits = [limit for limit in policy.limits if _counts(policy, limit, request, task)]
+    fitting = [rule for rule in policy.rules if _fits(rule.when, request, task)]
+    rule = fitting[0] if fitting else None
+
+    candidates = _by_rule(book, rule, request, task, limits) if rule is not None else []
+    if agent.target_id is not None and agent.target_id not in {
+        c.target_id for c in candidates if c.verdict is not Verdict.REFUSED
+    }:
+        # A model without proof is no candidate of the rule. As the usual model of the agent
+        # it still answers, because that is where the traffic is today.
+        candidates = [c for c in candidates if c.target_id != agent.target_id]
+        candidates.append(_usual(book.targets[agent.target_id], request, task, limits))
+
+    allowed = [c for c in candidates if c.verdict is not Verdict.REFUSED]
+    if allowed:
+        chosen = replace(allowed[0], verdict=Verdict.CHOSEN)
+        candidates[candidates.index(allowed[0])] = chosen
+    return Decision(
+        policy_version_id=policy.version_id or None,
+        policy_number=policy.number or None,
+        task=task,
+        unknown_task=unknown,
+        rule_ids=tuple(r.id for r in fitting),
+        limit_ids=tuple(limit.id for limit in limits),
+        candidates=tuple(candidates),
+        plan=tuple(c.target_id for c in allowed),
+        reason=_summary(book, rule, fitting, task, unknown, allowed, candidates),
+    )
+
+
+# The task
+
+
+def _recognise(policy: Policy, request: Request, key: Key | None) -> tuple[str | None, bool]:
+    allowed = key.tasks if key is not None else None
+    if allowed is not None and len(allowed) == 1:
+        # The key is for one task only, so that is the task, whatever the agent says.
+        return allowed[0], False
+    named = request.named_task
+    if named is not None and named in policy.tasks:
+        if allowed is not None and named not in allowed:
+            raise TaskNotAllowedError(named)
+        return named, False
+    for rule in policy.task_rules:
+        if (
+            (not rule.agents or request.agent_id in rule.agents)
+            and (not rule.names or named in rule.names)
+            and (rule.has_tools is None or rule.has_tools is request.has_tools)
+            and (allowed is None or rule.task in allowed)
+        ):
+            return rule.task, False
+    if allowed is not None:
+        raise TaskNotAllowedError(named or "")
+    return None, named is not None
+
+
+# Limits and rules
+
+
+def _values(request: Request, task: str | None) -> tuple[tuple[str, str | None], ...]:
+    return (
+        ("agents", request.agent_id),
+        ("tasks", task),
+        ("data_classes", request.data_class),
+        ("regions", request.region),
+        ("user_groups", request.user_group),
+    )
+
+
+def _fits(when: Match, request: Request, task: str | None) -> bool:
+    """A rule gives something, so a value that is missing does not fit."""
+    return all(
+        not (wanted := getattr(when, name)) or value in wanted
+        for name, value in _values(request, task)
+    )
+
+
+def _counts(policy: Policy, limit: HardLimit, request: Request, task: str | None) -> bool:
+    """A limit protects something, so a value that is missing counts as the strictest.
+    So does a value that the policy does not know: it could be a misspelt one."""
+
+    def counts(name: str, value: str | None) -> bool:
+        wanted = getattr(limit.when, name)
+        if not wanted or value is None or value in wanted:
+            return True
+        return name != "agents" and value not in getattr(policy, name)
+
+    return all(counts(name, value) for name, value in _values(request, task))
+
+
+def _broken_limit(
+    target: Target, request: Request, limits: Iterable[HardLimit]
+) -> tuple[str, str] | None:
+    """The first hard limit that forbids this model, as a code and a sentence."""
+    where = f"“{target.region}”" if target.region else "an unknown region"
+    if target.region != LOCAL_REGION:
+        if request.region is not None and target.region != request.region:
+            return (
+                "router.region_not_allowed",
+                f"The request must stay in “{request.region}”, and this model runs in {where}.",
+            )
+        for limit in limits:
+            if limit.regions is not None and target.region not in limit.regions:
+                return (
+                    "router.region_not_allowed",
+                    f"The limit “{limit.name}” does not allow {where}.",
+                )
+    for limit in limits:
+        if limit.kinds is not None and target.kind not in limit.kinds:
+            return (
+                "router.kind_not_allowed",
+                f"The limit “{limit.name}” does not allow {target.kind} models.",
+            )
+    return None
+
+
+# The candidates
+
+
+def _refused(target_id: str, code: str, reason: str) -> Candidate:
+    return Candidate(target_id=target_id, verdict=Verdict.REFUSED, reason_code=code, reason=reason)
+
+
+def _forbidden(target: Target, request: Request, limits: Sequence[HardLimit]) -> Candidate | None:
+    if (broken := _broken_limit(target, request, limits)) is not None:
+        return _refused(target.id, *broken)
+    if target.refusal is not None:
+        return _refused(target.id, target.refusal.code, target.refusal.reason)
+    return None
+
+
+def _proof(target: Target, task: str | None) -> Proof | None:
+    return next((p for p in target.proofs if p.task == task), None)
+
+
+def _not_passed(target_id: str, task: str) -> Candidate:
+    reason = f"This model has not passed the tests for “{task}”."
+    return _refused(target_id, "router.not_passed", reason)
+
+
+def _by_rule(
+    book: Book, rule: Rule, request: Request, task: str | None, limits: Sequence[HardLimit]
+) -> list[Candidate]:
+    """The models of a rule: the allowed ones in the order to try them, then the others."""
+    allowed: list[Candidate] = []
+    refused: list[Candidate] = []
+    for target_id in rule.candidates:
+        target = book.targets[target_id]
+        if (forbidden := _forbidden(target, request, limits)) is not None:
+            refused.append(forbidden)
+            continue
+        proof = _proof(target, task)
+        if task is None:
+            reason = "Nobody recognised the task, so no test speaks for this model."
+            refused.append(_refused(target_id, "router.task_unknown", reason))
+        elif proof is None:
+            refused.append(_not_passed(target_id, task))
+        else:
+            allowed.append(_priced(target, request, proof))
+    if rule.choose is Choose.IN_ORDER:
+        return [
+            replace(c, reason_code="router.in_order", reason=f"Number {n} in the written order.")
+            for n, c in enumerate(allowed, 1)
+        ] + refused
+    return _cheapest_first(allowed) + refused
+
+
+def _cheapest_first(allowed: list[Candidate]) -> list[Candidate]:
+    """Known prices first, the lowest at the top. The written order decides between
+    equals, and between prices in two currencies, which nobody can compare."""
+    currencies = {c.currency for c in allowed if c.currency is not None}
+    if len(currencies) > 1:  # A model that costs nothing has no currency, and always fits in.
+        reason = "The prices are in different currencies, so the written order decides."
+        return [replace(c, reason_code="router.currencies_differ", reason=reason) for c in allowed]
+    priced = sorted(
+        (c for c in allowed if c.cost_picos is not None), key=lambda c: c.cost_picos or 0
+    )
+    unpriced = [c for c in allowed if c.cost_picos is None]
+    result = []
+    for number, candidate in enumerate(priced, 1):
+        reason = f"It passed the tests, and is number {number} by price."
+        if number == 1:
+            reason = "It passed the tests, and has the lowest known price."
+        result.append(replace(candidate, reason_code="router.price", reason=reason))
+    reason = "It passed the tests, but its price is not known, so it comes after the others."
+    return result + [
+        replace(c, reason_code="router.price_unknown", reason=reason) for c in unpriced
+    ]
+
+
+def _usual(
+    target: Target, request: Request, task: str | None, limits: Sequence[HardLimit]
+) -> Candidate:
+    if (forbidden := _forbidden(target, request, limits)) is not None:
+        return forbidden
+    proof = _proof(target, task)
+    if target.kind is ModelKind.TUNED and task is not None and proof is None:
+        # A tuned model knows one task. It never gets another one, not even as the usual model.
+        return _not_passed(target.id, task)
+    return replace(
+        _priced(target, request, proof),
+        reason_code="router.usual_model",
+        reason="It is the usual model of this agent.",
+    )
+
+
+# Prices
+
+
+def price_at(target: Target, at: datetime) -> Price | None:
+    """The price that counts at this time. Two that start on the same day are no price:
+    a person has to choose."""
+    day = at.astimezone(UTC).date()
+    started = [p for p in target.prices if p.starts_on <= day]
+    if not started:
+        return None
+    newest = max(p.starts_on for p in started)
+    latest = [p for p in started if p.starts_on == newest]
+    return latest[0] if len(latest) == 1 else None
+
+
+def rates_for(price: Price, input_tokens: int | None) -> Rates:
+    chosen = price.rates[0]
+    for rates in price.rates[1:]:
+        if input_tokens is not None and input_tokens > rates.over_input_tokens:
+            chosen = rates
+    return chosen
+
+
+def cost_picos(
+    price: Price, input_tokens: int, output_tokens: int, cached_input_tokens: int = 0
+) -> int:
+    """Exact: tokens × micro-units for 1M tokens is a whole number of picos."""
+    rates = rates_for(price, input_tokens)
+    cached = min(cached_input_tokens, input_tokens)
+    cached_rate = rates.cached_input_micros
+    if cached_rate is None:
+        cached_rate = rates.input_micros
+    return (
+        (input_tokens - cached) * rates.input_micros
+        + cached * cached_rate
+        + output_tokens * rates.output_micros
+    )
+
+
+def _priced(target: Target, request: Request, proof: Proof | None) -> Candidate:
+    price = None if target.is_free else price_at(target, request.at)
+    candidate = Candidate(
+        target_id=target.id,
+        verdict=Verdict.NOT_NEEDED,
+        reason_code="router.allowed",
+        reason="It is allowed.",
+        proof=proof,
+        cost_picos=0 if target.is_free else None,
+    )
+    if price is None:
+        return candidate
+    output_tokens = request.max_output_tokens
+    if output_tokens is None:
+        output_tokens = USUAL_OUTPUT_TOKENS
+    return replace(
+        candidate,
+        cost_picos=cost_picos(price, request.input_tokens or 0, output_tokens),
+        currency=price.currency,
+        price_id=price.id,
+    )
+
+
+# In words
+
+
+def _summary(
+    book: Book,
+    rule: Rule | None,
+    fitting: Sequence[Rule],
+    task: str | None,
+    unknown: bool,
+    allowed: Sequence[Candidate],
+    candidates: Sequence[Candidate],
+) -> str:
+    if not candidates:
+        return "This agent has no model behind its address."
+    if not allowed:
+        return "No model is allowed for this request."
+    first = allowed[0]
+    name = book.targets[first.target_id].name
+    if first.reason_code == "router.usual_model":
+        if unknown:
+            why = "the agent named a task that the policy does not know"
+        elif task is None:
+            why = "no task was named or recognised"
+        elif rule is None:
+            why = f"no rule fits the task “{task}”"
+        else:
+            why = f"no model of the rule “{rule.name}” may answer"
+        return f"“{name}” is the usual model of this agent, and {why}."
+    also = f" {len(fitting) - 1} more fit." if len(fitting) > 1 else ""
+    assert rule is not None
+    return f"The rule “{rule.name}” decided for “{name}”.{also} {first.reason}"

@@ -8,14 +8,11 @@ from urllib.parse import urlsplit
 
 from nx_gateway.errors import GatewayError
 from nx_gateway.ids import new_id
-from nx_gateway.proxy import OPERATIONS, Exchange, Message, Receive, Reply, Send
+from nx_gateway.proxy import AUTO, OPERATIONS, Exchange, Message, Receive, Reply, Send
 from nx_gateway.runtime import Runtime
 from nx_gateway.timing import Stopwatch
 
 _OWN_NAMES = ("127.0.0.1", "localhost", "::1")
-
-#: The name to send as ``model``. The router then chooses.
-AUTO = "auto"
 
 
 class PublicApp:

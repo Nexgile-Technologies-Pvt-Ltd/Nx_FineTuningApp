@@ -6,7 +6,7 @@ out quietly could mean that a rule from a newer engine is not followed.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
@@ -60,18 +60,67 @@ class Timeouts(_Frozen):
     total_seconds: Annotated[float, Field(gt=0)] = 1800
 
 
+class Refusal(_Frozen):
+    """Why the engine does not let this model answer now, whatever the rules say."""
+
+    code: str
+    reason: str
+    """One plain sentence. The screen and the log show it."""
+
+
+class Proof(_Frozen):
+    """The model passed the tests of this task."""
+
+    task: str
+    evaluation_id: str | None = None
+    decided_at: datetime | None = None
+
+
+class Rates(_Frozen):
+    """Whole micro-units for 1M tokens, for prompts longer than ``over_input_tokens``."""
+
+    over_input_tokens: Annotated[int, Field(ge=0)] = 0
+    input_micros: Annotated[int, Field(ge=0)]
+    output_micros: Annotated[int, Field(ge=0)]
+    cached_input_micros: Annotated[int, Field(ge=0)] | None = None
+
+
+class Price(_Frozen):
+    """The gateway gets the coming prices too, so a price can change without the engine."""
+
+    id: str
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    starts_on: date
+    """From 00:00 UTC on this day."""
+    rates: Annotated[tuple[Rates, ...], Field(min_length=1)]
+    """The ordinary rate first, then the rates for longer prompts."""
+
+
+#: Where the data does not leave this computer. It satisfies every region limit.
+LOCAL_REGION = "local"
+
+
 class Target(_Frozen):
     """One way to reach one model."""
 
     id: Id
     name: str
     kind: ModelKind
-    base_url: str
-    upstream_model: str
+    base_url: str | None
+    """None only for a model that cannot answer now. Then ``refusal`` says why."""
+    upstream_model: str = ""
     model_id: str | None = None
     line_id: str | None = None
     version_id: str | None = None
+    endpoint_id: str | None = None
+    """The model server, for a model that the app runs itself."""
     region: str | None = None
+    """Where the data is processed. None means that nobody knows."""
+    refusal: Refusal | None = None
+    proofs: tuple[Proof, ...] = ()
+    prices: tuple[Price, ...] = ()
+    is_free: bool = False
+    """A model on this computer: each request costs nothing extra."""
     secret: str | None = None
     """The name of the key in ``Bundle.secrets``. Never the key itself."""
     stream_usage: bool = True
@@ -81,6 +130,10 @@ class Target(_Frozen):
 
     @model_validator(mode="after")
     def _address(self) -> Self:
+        if self.base_url is None:
+            if self.refusal is None:
+                raise ValueError("a model without an address needs a refusal")
+            return self
         parts = urlsplit(self.base_url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("base_url must start with http:// or https:// and name a computer")
@@ -90,7 +143,7 @@ class Target(_Frozen):
 
     @property
     def is_local(self) -> bool:
-        return urlsplit(self.base_url).hostname in ("127.0.0.1", "::1", "localhost")
+        return urlsplit(self.base_url or "").hostname in ("127.0.0.1", "::1", "localhost")
 
 
 class Agent(_Frozen):
@@ -99,8 +152,13 @@ class Agent(_Frozen):
     """Part of the agent's address. It never changes, also not with a new name."""
     name: str
     project_id: str
-    target_id: Id
-    """The model behind the address."""
+    target_id: Id | None
+    """The model for everything that no rule sends elsewhere: where the traffic was
+    before. None when that model is not there now."""
+    data_class: str | None = None
+    region: str | None = None
+    user_group: str | None = None
+    """When one of these is set, it counts, whatever the request says."""
 
 
 class Key(_Frozen):
@@ -110,6 +168,77 @@ class Key(_Frozen):
     """The SHA-256 of the key. The key itself is nowhere."""
     expires_at: datetime | None = None
     is_test: bool = False
+    tasks: tuple[str, ...] | None = None
+    """The only tasks this key is for. None means every task."""
+
+
+class Match(_Frozen):
+    """Which requests something is for. An empty list means every value."""
+
+    agents: tuple[str, ...] = ()
+    tasks: tuple[str, ...] = ()
+    data_classes: tuple[str, ...] = ()
+    regions: tuple[str, ...] = ()
+    user_groups: tuple[str, ...] = ()
+
+
+class HardLimit(_Frozen):
+    """A limit that no price and no rule can lift. When the request leaves out a value
+    that ``when`` asks about, or says one that the policy does not know, the limit
+    counts: the strictest reading."""
+
+    id: Id
+    name: str
+    when: Match = Match()
+    regions: tuple[str, ...] | None = None
+    """Where the data may be processed. A model on this computer is always allowed."""
+    kinds: tuple[ModelKind, ...] | None = None
+
+    @model_validator(mode="after")
+    def _limits_something(self) -> Self:
+        if self.regions is None and self.kinds is None:
+            raise ValueError("a hard limit needs regions or kinds")
+        return self
+
+
+class TaskRule(_Frozen):
+    """How to recognise a task that the agent does not name."""
+
+    id: Id
+    task: str
+    agents: tuple[str, ...] = ()
+    names: tuple[str, ...] = ()
+    """What the agent sends as ``model``."""
+    has_tools: bool | None = None
+
+
+class Choose(StrEnum):
+    CHEAPEST = "cheapest"
+    IN_ORDER = "in_order"
+
+
+class Rule(_Frozen):
+    id: Id
+    name: str
+    when: Match = Match()
+    candidates: Annotated[tuple[Id, ...], Field(min_length=1)]
+    choose: Choose = Choose.CHEAPEST
+
+
+class Policy(_Frozen):
+    version_id: str
+    number: int
+    tasks: tuple[str, ...] = ()
+    """Every task that an agent can name."""
+    data_classes: tuple[str, ...] = ()
+    regions: tuple[str, ...] = ()
+    user_groups: tuple[str, ...] = ()
+    """The values that this policy knows. Any other value, such as "Personal" instead of
+    "personal", counts as missing."""
+    limits: tuple[HardLimit, ...] = ()
+    task_rules: tuple[TaskRule, ...] = ()
+    rules: tuple[Rule, ...] = ()
+    """In the written order. The first one that fits decides."""
 
 
 class Settings(_Frozen):
@@ -120,6 +249,8 @@ class Settings(_Frozen):
     targets: tuple[Target, ...] = ()
     agents: tuple[Agent, ...] = ()
     keys: tuple[Key, ...] = ()
+    policy: Policy | None = None
+    """None: every request goes to the model of its agent."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -131,11 +262,14 @@ class Settings(_Frozen):
         _unique("key", [k.id for k in self.keys])
         _unique("key digest", [k.digest for k in self.keys])
         for agent in self.agents:
-            if agent.target_id not in targets:
+            if agent.target_id is not None and agent.target_id not in targets:
                 raise ValueError(f"agent {agent.id} names the unknown target {agent.target_id}")
         for key in self.keys:
             if key.agent_id not in agents:
                 raise ValueError(f"key {key.id} names the unknown agent {key.agent_id}")
+        for rule in self.policy.rules if self.policy else ():
+            if unknown := set(rule.candidates) - targets:
+                raise ValueError(f"rule {rule.id} names unknown targets {sorted(unknown)}")
         return self
 
 

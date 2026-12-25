@@ -14,6 +14,7 @@ dependencies = [
     "keyring>=25.7",
     "msal>=1.40",
     "numpy>=2.4",
+    "nx-gateway",
     "platformdirs>=4.16",
     "psutil>=7.2",
     "pyarrow>=23",
@@ -29,6 +30,9 @@ dependencies = [
 
 [project.scripts]
 nx-engine = "nx_engine.__main__:main"
+
+[tool.uv.sources]
+nx-gateway = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.9.0,<0.13.0"]

@@ -1,5 +1,510 @@
 """What `router` does.
 
-Add a function `create()` that returns the class behind this module's contract. The registry calls it once,
-when another part of the app asks for the contract. See `modules/hello/service.py`.
+The gateway is a process of its own. This service keeps the agents, the models and the
+log in the workspace, and sends the gateway its settings each time something changes.
 """
+
+from __future__ import annotations
+
+import atexit
+import logging
+import os
+import secrets
+import threading
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any
+
+from nx_gateway import decide as rules
+from nx_gateway.settings import DEFAULT_PORT, Listen
+
+from nx_engine.contracts.catalogue import Catalogue
+from nx_engine.contracts.cost import Cost
+from nx_engine.contracts.evaluation import Evaluation
+from nx_engine.contracts.pricing import Money, Pricing, PricingError, TokenUsage, token_cost
+from nx_engine.contracts.projects import ModelLine, Projects
+from nx_engine.contracts.registry import Registry
+from nx_engine.contracts.router import (
+    DEFAULT_LIMIT,
+    DEFAULT_STEPS,
+    LOCAL_REGION,
+    TOPIC_DECISIONS_LOGGED,
+    TOPIC_GATEWAY_CHANGED,
+    Agent,
+    Decision,
+    DecisionEntry,
+    DecisionFilter,
+    DecisionPage,
+    GatewayStatus,
+    LatencySummary,
+    Rollout,
+    RolloutStep,
+    Router,
+    RouteRequest,
+    RouterError,
+    Target,
+    TargetInUseError,
+    TargetSpec,
+    TargetUse,
+    UsageGroup,
+    UsageRow,
+)
+from nx_engine.contracts.security import (
+    AuditCategory,
+    EgressPurpose,
+    SecretNeedsEntryError,
+    SecretNotFoundError,
+    SecretStoreLockedError,
+    SecretStoreUnavailableError,
+    Security,
+)
+from nx_engine.contracts.serving import RequestOutcome, RequestRecord, Serving
+from nx_engine.core import db
+from nx_engine.core import registry as modules
+from nx_engine.modules.router.agents import Agents, AgentValues, KeyInfo, as_agent
+from nx_engine.modules.router.decision_log import (
+    FREE_CURRENCY,
+    GATEWAY_ROW,
+    DecisionLog,
+    as_candidate,
+)
+from nx_engine.modules.router.link import (
+    GatewayLink,
+    GatewayUnreachableError,
+    LinkOptions,
+    SettingsNotTakenError,
+)
+from nx_engine.modules.router.models import GatewayRow
+from nx_engine.modules.router.parts import Parts, later
+from nx_engine.modules.router.snapshot import Snapshot, put_together
+from nx_engine.modules.router.targets import Targets
+
+log = logging.getLogger(__name__)
+
+CONTROL_TOKEN = "router/gateway/control_token"
+
+_service: RouterService | None = None
+
+
+def create() -> Router:
+    """The router of the open workspace. It does not start the gateway, see ``start``."""
+    global _service
+    security = later(lambda: modules.get(Security))
+    _service = RouterService(
+        Parts(
+            session=db.session,
+            read_session=db.read_session,
+            projects=later(lambda: modules.get(Projects)),
+            serving=later(lambda: modules.get(Serving)),
+            registry=later(lambda: modules.get(Registry)),
+            catalogue=later(lambda: modules.get(Catalogue)),
+            pricing=later(lambda: modules.get(Pricing)),
+            evaluation=later(lambda: modules.get(Evaluation)),
+            cost=later(lambda: modules.get(Cost)),
+            security=security,
+            publish=_publish,
+            folder=lambda: db.current().path.parent / "gateway",
+        )
+    )
+    return _service
+
+
+def current() -> RouterService:
+    """The same router with everything that the screens need."""
+    router = modules.get(Router)
+    if not isinstance(router, RouterService):
+        raise RouterError("The router is not switched on in this version of the app.")
+    return router
+
+
+def start() -> None:
+    """Start the gateway. Called when the workspace opens."""
+    current().start()
+
+
+def stop() -> None:
+    """Called when the app closes in the normal way."""
+    if _service is not None:
+        _service.stop()
+
+
+def _publish(topic: str, data: Mapping[str, object]) -> None:
+    """Nobody can listen before ``core.events`` (#28) is there. These messages only make a
+    screen show a change earlier."""
+    log.debug("%s: %s", topic, data)
+
+
+class RouterService:
+    def __init__(self, parts: Parts) -> None:
+        self._parts = parts
+        self.agents = Agents(parts)
+        self.targets = Targets(parts)
+        self.log = DecisionLog(parts, self._cost_of)
+        self._link: GatewayLink | None = None
+        self._lock = threading.Lock()
+
+    # The gateway
+
+    def start(self) -> None:
+        """Returns at once. The gateway starts in the background."""
+        with self._lock:
+            if self._link is None:
+                self._listen()
+                self._link = GatewayLink(
+                    self._link_options(), build=lambda: self.snapshot().bundle, entries=self
+                )
+                # Until the core calls stop() (#25), this covers the normal end of the engine.
+                atexit.register(self.stop)
+            self._link.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            link, self._link = self._link, None
+        if link is not None:
+            atexit.unregister(self.stop)
+            link.stop()
+
+    def _link_options(self) -> LinkOptions:
+        egress = self._parts.security.egress
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("NX_ENGINE_")}
+        return LinkOptions(
+            folder=self._parts.folder(),
+            token=self._control_token(),
+            environment=environment | dict(egress.worker_environment()),
+            client=lambda: egress.client(EgressPurpose.LOCAL_PROCESS),
+        )
+
+    def _control_token(self) -> str:
+        """Kept, so that the next start of the engine can still talk to this gateway."""
+        store = self._parts.security.secrets
+        try:
+            return store.get(CONTROL_TOKEN).reveal()
+        except (SecretNotFoundError, SecretNeedsEntryError):
+            pass
+        except (SecretStoreLockedError, SecretStoreUnavailableError):
+            log.warning("The control token of the gateway only counts until the app closes")
+            return secrets.token_urlsafe(32)
+        token = secrets.token_urlsafe(32)
+        label = "Control token of the gateway, made by the app"
+        try:
+            store.put(CONTROL_TOKEN, token, label=label)
+        except (SecretStoreLockedError, SecretStoreUnavailableError):
+            # The app made this token itself. Without a store, the next engine starts a new
+            # gateway instead of taking over the running one.
+            store.put(CONTROL_TOKEN, token, label=label, session_only=True)
+        return token
+
+    def _listen(self) -> Listen:
+        with self._parts.read_session() as session:
+            row = session.get(GatewayRow, GATEWAY_ROW)
+        if row is None:
+            with self._parts.session() as session:
+                row = session.get(GatewayRow, GATEWAY_ROW) or GatewayRow(
+                    id=GATEWAY_ROW,
+                    port=DEFAULT_PORT,
+                    network_access=False,
+                    log_number=0,
+                    lost_entries=0,
+                )
+                session.add(row)
+        return Listen(port=row.port, network_access=row.network_access)
+
+    def change_listen(self, port: int, network_access: bool) -> GatewayStatus:
+        wanted = Listen(port=port, network_access=network_access)
+        before = self._listen()
+        if wanted != before:
+            with self._parts.session() as session:
+                row = session.get_one(GatewayRow, GATEWAY_ROW)
+                row.port, row.network_access = port, network_access
+                self._parts.security.audit.record(
+                    "router.gateway_changed",
+                    "gateway",
+                    "gateway",
+                    {
+                        "port": port,
+                        "network_access": network_access,
+                        "port_before": before.port,
+                        "network_access_before": before.network_access,
+                    },
+                    category=AuditCategory.SECURITY,
+                    session=session,
+                )
+            self.changed()
+        return self.status()
+
+    def status(self) -> GatewayStatus:
+        listen = self._listen()
+        if self._link is None:
+            return GatewayLink.not_started(listen.port, listen.network_access)
+        return self._link.status(listen.port, listen.network_access)
+
+    def changed(self) -> None:
+        """Something changed that the gateway has to know. It knows it when this returns,
+        or as soon as it answers again."""
+        self._parts.publish(TOPIC_GATEWAY_CHANGED, {})
+        if self._link is not None:
+            try:
+                self._link.push()
+            except (GatewayUnreachableError, SettingsNotTakenError) as error:
+                log.warning("The gateway has not taken the change yet: %s", error)
+
+    def snapshot(self) -> Snapshot:
+        agents = self.agents.rows()
+        named = {row.model for row in agents if row.model is not None}
+        return put_together(
+            listen=self._listen(),
+            agents=agents,
+            keys=self.agents.key_rows(),
+            models={model: self.targets.resolve(model) for model in sorted(named)},
+        )
+
+    # Entries of the gateway
+
+    def position(self) -> tuple[str | None, int]:
+        return self.log.position()
+
+    def store(self, instance: str, entries: Sequence[Mapping[str, Any]]) -> None:
+        new = self.log.store(instance, entries)
+        if not new:
+            return
+        self._parts.publish(TOPIC_DECISIONS_LOGGED, {"count": len(new)})
+        for entry in new:
+            self._report(entry)
+
+    def _report(self, entry: Mapping[str, Any]) -> None:
+        """Tell `serving` how its model did. The log is already safe."""
+        if entry["endpoint_id"] is None:
+            return
+        outcome = {
+            "answered": RequestOutcome.OK,
+            "cancelled": RequestOutcome.CANCELLED,
+        }.get(entry["result"], RequestOutcome.ERROR)
+        try:
+            self._parts.serving.record_request(
+                RequestRecord(
+                    endpoint_id=entry["endpoint_id"],
+                    at=datetime.fromisoformat(entry["at"]),
+                    agent=entry["agent_id"],
+                    first_token_ms=entry["first_token_ms"],
+                    total_ms=entry["total_ms"],
+                    input_tokens=entry["input_tokens"],
+                    output_tokens=entry["output_tokens"],
+                    outcome=outcome,
+                )
+            )
+        except Exception:
+            log.exception("The figures of a request could not be handed to serving")
+
+    def _cost_of(self, entry: Mapping[str, Any]) -> tuple[Money, str | None] | None:
+        """By the price at the time of arrival. None when no price is known."""
+        tokens_in, tokens_out = entry["input_tokens"], entry["output_tokens"]
+        if tokens_in is None or tokens_out is None or entry["target_id"] is None:
+            return None
+        target = self.snapshot_target(entry["target_id"])
+        if target is None:
+            return None
+        if target.region == LOCAL_REGION and target.version_id is not None:
+            return Money.zero(FREE_CURRENCY), None
+        if target.price_path is None or target.model_id is None:
+            return None
+        at = datetime.fromisoformat(entry["at"])
+        try:
+            answer = self._parts.pricing.price(target.model_id, target.price_path, at)
+            if answer.price is None:
+                return None
+            usage = TokenUsage(tokens_in, tokens_out, entry["cached_input_tokens"])
+            result = token_cost(answer.price, usage)
+        except (PricingError, TypeError):
+            return None
+        return result.amount, result.price_id
+
+    def snapshot_target(self, target_id: str) -> Target | None:
+        try:
+            return self.targets.get(target_id)
+        except RouterError:
+            return None
+
+    # The contract: agents
+
+    def get_agent(self, agent_id: str) -> Agent:
+        return as_agent(self.agents.get(agent_id), self._address())
+
+    def list_agents(self, project_id: str | None = None) -> list[Agent]:
+        address = self._address()
+        return [as_agent(row, address) for row in self.agents.rows(project_id)]
+
+    def _address(self) -> str:
+        return f"http://127.0.0.1:{self._listen().port}"
+
+    def add_agent(self, project_id: str, values: AgentValues) -> Agent:
+        self._check_model(values.model)
+        row = self.agents.add(project_id, values)
+        self.changed()
+        return as_agent(row, self._address())
+
+    def change_agent(self, agent_id: str, values: AgentValues) -> Agent:
+        self._check_model(values.model)
+        row = self.agents.change(agent_id, values)
+        self.changed()
+        return as_agent(row, self._address())
+
+    def archive_agent(self, agent_id: str) -> None:
+        self.agents.archive(agent_id)
+        self.changed()
+
+    def add_key(
+        self, agent_id: str, *, expires_at: datetime | None = None, is_test: bool = False
+    ) -> tuple[KeyInfo, str]:
+        issued = self.agents.add_key(agent_id, expires_at=expires_at, is_test=is_test)
+        self.changed()
+        return issued
+
+    def revoke_key(self, key_id: str) -> KeyInfo:
+        info = self.agents.revoke_key(key_id)
+        self.changed()
+        return info
+
+    def _check_model(self, model: str | None) -> None:
+        """It has to exist. It may be switched off or not ready."""
+        if model is not None:
+            self.targets.require(model)
+
+    def lines(self, project_id: str) -> Sequence[ModelLine]:
+        return self._parts.projects.list_lines(project_id)
+
+    # The contract: models
+
+    def register_target(self, spec: TargetSpec, *, target_id: str | None = None) -> Target:
+        target = self.targets.register(spec, target_id)
+        self.changed()
+        return target
+
+    def set_target_key(self, target_id: str, key: str, *, session_only: bool = False) -> None:
+        """The key of the service. It goes into the store of the operating system."""
+        target = self.targets.get(target_id)
+        name = f"router/{target_id}/api_key"
+        self._parts.security.secrets.put(
+            name,
+            key,
+            label=f"Key of the model service “{target.name}”",
+            screen_path="/router/models",
+            session_only=session_only,
+        )
+        self.targets.set_secret_name(target_id, name)
+        self.changed()
+
+    def get_target(self, target_id: str) -> Target:
+        return self.targets.get(target_id)
+
+    def list_targets(self, *, line_id: str | None = None) -> list[Target]:
+        return self.targets.every(line_id)
+
+    def remove_target(self, target_id: str) -> None:
+        target = self.targets.get(target_id)
+        if not self.target_use(target_id).can_stop:
+            raise TargetInUseError(f"“{target.name}” still gets requests.")
+        self.targets.remove(target_id)
+        self._parts.security.secrets.delete(f"router/{target_id}/api_key")
+        self.changed()
+
+    def target_use(self, target_id: str) -> TargetUse:
+        self.targets.get(target_id)
+        in_flight = 0
+        if self._link is not None:
+            try:
+                # First make sure that the gateway knows the latest routes.
+                self._link.push()
+                in_flight = self._link.raw_status()["in_flight"].get(target_id, 0)
+            except (GatewayUnreachableError, SettingsNotTakenError):
+                log.warning("The gateway does not answer, so its open requests are not known")
+        return TargetUse(
+            target_id=target_id,
+            gets_new_requests=self.snapshot().gets_requests(target_id),
+            in_flight=in_flight,
+        )
+
+    # The contract: decisions
+
+    def decide(self, request: RouteRequest) -> Decision:
+        self.agents.get(request.agent_id)
+        book = self.snapshot().book
+        decision = rules.decide(
+            book,
+            rules.Request(
+                agent_id=request.agent_id,
+                at=self._parts.clock(),
+                named_task=request.task,
+                data_class=request.data_class,
+                region=request.region,
+                user_group=request.user_group,
+                input_tokens=request.input_tokens,
+                max_output_tokens=request.max_output_tokens,
+            ),
+        )
+        candidates = decision.as_dict(book)["candidates"]
+        return Decision(
+            policy_version_id=decision.policy_version_id or "",
+            policy_number=decision.policy_number or 0,
+            agent_id=request.agent_id,
+            task=decision.task,
+            rule_ids=decision.rule_ids,
+            candidates=tuple(as_candidate(c, decision.task, c["cost_picos"]) for c in candidates),
+            reason=decision.reason,
+            target_id=decision.plan[0] if decision.plan else None,
+        )
+
+    def list_decisions(
+        self,
+        where: DecisionFilter | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> DecisionPage:
+        return self.log.page(where, cursor=cursor, limit=limit)
+
+    def get_decision(self, entry_id: str) -> DecisionEntry:
+        return self.log.get(entry_id)
+
+    def usage(
+        self, where: DecisionFilter | None = None, *, by: Sequence[UsageGroup] = ()
+    ) -> list[UsageRow]:
+        return self.log.usage(where, by)
+
+    def latency(self, where: DecisionFilter | None = None) -> LatencySummary:
+        return self.log.latency(where)
+
+    # The contract: moving traffic (E19.4)
+
+    def start_rollout(
+        self,
+        task: str,
+        to_target_id: str,
+        *,
+        reason: str,
+        steps: Sequence[RolloutStep] = DEFAULT_STEPS,
+    ) -> Rollout:
+        raise _not_there_yet()
+
+    def get_rollout(self, rollout_id: str) -> Rollout:
+        raise _not_there_yet()
+
+    def list_rollouts(self, *, active_only: bool = True) -> list[Rollout]:
+        return []
+
+    def next_step(
+        self, rollout_id: str, *, reason: str | None = None, percent: int | None = None
+    ) -> Rollout:
+        raise _not_there_yet()
+
+    def hold(self, rollout_id: str, *, reason: str) -> Rollout:
+        raise _not_there_yet()
+
+    def take_back(self, rollout_id: str, *, reason: str) -> Rollout:
+        raise _not_there_yet()
+
+
+def _not_there_yet() -> RouterError:
+    return RouterError(
+        "Moving traffic in steps is not built yet (#174).",
+        next_step="Switch the model line on the serving screen.",
+    )

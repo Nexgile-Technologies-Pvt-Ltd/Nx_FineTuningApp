@@ -1,0 +1,357 @@
+"""Starts the gateway, finds it again, and keeps the two sides in step.
+
+The gateway is a process of its own. It stays when the engine crashes, so the next
+engine looks for it first. All calls go from the engine to the gateway.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import httpx
+import psutil
+from nx_gateway import __version__ as GATEWAY_VERSION
+from nx_gateway.settings import Bundle
+
+from nx_engine.contracts.router import GatewayState, GatewayStatus
+
+log = logging.getLogger(__name__)
+
+START_SECONDS = 20.0
+CALL_SECONDS = 5.0
+#: While nothing happens, one call waits this long at the gateway for new entries.
+WAIT_SECONDS = 20.0
+#: Entries are fetched in groups, about once a second.
+GROUP_SECONDS = 0.5
+#: How often the engine looks if another module changed something that the gateway needs.
+REFRESH_SECONDS = 5.0
+RESTART_WAITS = (0.5, 1.0, 2.0, 5.0, 10.0, 30.0)
+MAX_LOG_BYTES = 5_000_000
+
+_KEEPS_TRYING = "The app keeps trying. If this stays, create a diagnostics file for support."
+
+
+class EntryStore(Protocol):
+    """Keeps the gateway's entries. It must have stored them when it returns."""
+
+    def position(self) -> tuple[str | None, int]:
+        """The gateway instance of the last stored entry, and its number."""
+        ...
+
+    def store(self, instance: str, entries: Sequence[Mapping[str, Any]]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class LinkOptions:
+    folder: Path
+    token: str
+    environment: Mapping[str, str]
+    client: Callable[[], httpx.Client]
+    """Makes an HTTP client for a process of this app on this computer."""
+
+
+class GatewayUnreachableError(Exception):
+    """The gateway does not run, or does not answer."""
+
+
+class GatewayLink:
+    def __init__(
+        self, options: LinkOptions, *, build: Callable[[], Bundle], entries: EntryStore
+    ) -> None:
+        self._options = options
+        self._build = build
+        self._entries = entries
+        self._lock = threading.RLock()
+        """Held while the gateway is started or gets new settings."""
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._address: str | None = None
+        self._pid: int | None = None
+        self._sent: str | None = None
+        self._revision = 0
+        self._problem: str | None = None
+        self._call = options.client()
+
+    # Start and stop
+
+    def start(self) -> None:
+        """Returns at once. The work happens in the background."""
+        with self._lock:
+            if self._threads or self._stop.is_set():
+                return
+            for work in (self._keep_running, self._fetch_entries):
+                thread = threading.Thread(target=work, name=f"router{work.__name__}", daemon=True)
+                self._threads.append(thread)
+                thread.start()
+
+    def stop(self, *, stop_gateway: bool = True, drain_seconds: float = 5.0) -> None:
+        self._stop.set()
+        address, pid = self._address, self._pid
+        if stop_gateway and address is not None and pid is not None:
+            try:
+                self._request("POST", "/control/stop", json={"drain_seconds": drain_seconds})
+                psutil.Process(pid).wait(timeout=drain_seconds + 5)
+            except (GatewayUnreachableError, psutil.NoSuchProcess):
+                pass
+            except psutil.TimeoutExpired:
+                _end(pid)
+        for thread in self._threads:
+            thread.join(timeout=CALL_SECONDS)
+        self._call.close()
+
+    # What the service uses
+
+    def push(self) -> None:
+        """Send the settings now, if they changed. When this returns, the gateway uses
+        them for every new request. Raises GatewayUnreachableError."""
+        with self._lock:
+            if self._address is None:
+                raise GatewayUnreachableError(self._problem or "The gateway is starting.")
+            self._push(force=False)
+
+    @staticmethod
+    def not_started(port: int, network_access: bool) -> GatewayStatus:
+        return GatewayStatus(
+            state=GatewayState.STOPPED,
+            address=f"http://127.0.0.1:{port}",
+            reason="The gateway is not started yet.",
+            next_step="Open the router screen. The app starts the gateway then.",
+            network_access=network_access,
+        )
+
+    def status(self, port: int, network_access: bool) -> GatewayStatus:
+        address = f"http://127.0.0.1:{port}"
+        try:
+            found = self.raw_status()
+        except GatewayUnreachableError:
+            if self._stop.is_set():
+                state, reason, step = GatewayState.STOPPED, "The gateway has stopped.", None
+            elif self._problem is None:
+                state, reason, step = GatewayState.STARTING, "The gateway is starting.", None
+            else:
+                state, reason = GatewayState.FAILED, self._problem
+                step = _KEEPS_TRYING
+            return GatewayStatus(
+                state=state,
+                address=address,
+                reason=reason,
+                next_step=step,
+                network_access=network_access,
+            )
+        # It answers requests, and still something can be wrong with the latest settings.
+        problem = self._problem
+        return GatewayStatus(
+            state=GatewayState(found["state"]),
+            address=address,
+            reason=problem or found["reason"],
+            next_step=_KEEPS_TRYING if problem else found["next_step"],
+            network_access=found["network_access"],
+            added_ms_p50=found["added_ms_p50"],
+            added_ms_p95=found["added_ms_p95"],
+            measured_requests=found["measured_requests"],
+            waiting_entries=found["waiting_entries"],
+            lost_entries=found["lost_entries"],
+        )
+
+    def raw_status(self) -> dict[str, Any]:
+        """What the gateway says about itself. Raises GatewayUnreachableError."""
+        found: dict[str, Any] = self._request("GET", "/control/status")
+        return found
+
+    # In the background
+
+    def _keep_running(self) -> None:
+        failures = 0
+        while not self._stop.is_set():
+            try:
+                with self._lock:
+                    if not self._alive():
+                        self._find_or_start()
+                    self._push(force=False)
+                self._problem = None
+                failures = 0
+                wait = REFRESH_SECONDS
+            except Exception as error:
+                # Whatever it is, agents wait for the gateway. So say it, and try again.
+                self._problem = _in_words(error)
+                log.warning("The gateway is not ready: %s", self._problem)
+                if not isinstance(error, GatewayUnreachableError | GatewayStartError):
+                    log.exception("Unexpected error while keeping the gateway running")
+                wait = RESTART_WAITS[min(failures, len(RESTART_WAITS) - 1)]
+                failures += 1
+            self._stop.wait(wait)
+
+    def _fetch_entries(self) -> None:
+        while not self._stop.is_set():
+            try:
+                more = self._fetch_once()
+            except GatewayUnreachableError:
+                self._stop.wait(1.0)
+            except Exception:
+                # They stay at the gateway until they are stored, and it counts them.
+                log.exception("The entries of the gateway could not be stored")
+                self._stop.wait(2.0)
+            else:
+                if not more:
+                    self._stop.wait(GROUP_SECONDS)
+
+    def _fetch_once(self) -> bool:
+        instance, number = self._entries.position()
+        query = {"instance": instance or "", "after": number, "wait": WAIT_SECONDS}
+        found = self._request(
+            "GET", "/control/entries", params=query, timeout=WAIT_SECONDS + CALL_SECONDS
+        )
+        if found["entries"]:
+            self._entries.store(found["instance"], found["entries"])
+        return bool(found["waiting"])
+
+    # The process
+
+    def _alive(self) -> bool:
+        if self._address is None:
+            return False
+        try:
+            self.raw_status()
+        except GatewayUnreachableError:
+            self._address = self._pid = self._sent = None
+            return False
+        return True
+
+    def _find_or_start(self) -> None:
+        state = _read_state(self._options.folder)
+        if state is not None:
+            self._address = f"http://127.0.0.1:{state['control_port']}"
+            try:
+                found = self.raw_status()
+                if found["version"] == GATEWAY_VERSION:
+                    self._pid, self._revision = found["pid"], found["settings_revision"]
+                    log.info("Found the running gateway again")
+                    return
+                # After an update of the app, the old gateway must not go on.
+                self._request("POST", "/control/stop", json={"drain_seconds": 5})
+                psutil.Process(found["pid"]).wait(timeout=10)
+            except (GatewayUnreachableError, psutil.Error):
+                _end(state["pid"])
+            self._address = None
+        self._start_process()
+
+    def _start_process(self) -> None:
+        folder = self._options.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        errors = folder / "gateway.log"
+        if errors.exists() and errors.stat().st_size > MAX_LOG_BYTES:
+            errors.replace(folder / "gateway.old.log")
+        own_group: dict[str, Any] = {"start_new_session": True}
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            own_group = {"creationflags": flags}
+        with errors.open("ab") as error_file:
+            process = subprocess.Popen(
+                [sys.executable, "-I", "-m", "nx_gateway"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=error_file,
+                env=dict(self._options.environment),
+                **own_group,
+            )
+        assert process.stdin is not None
+        assert process.stdout is not None
+        first = json.dumps({"token": self._options.token, "folder": str(folder)}) + "\n"
+        late = threading.Timer(START_SECONDS, process.kill)
+        late.start()
+        try:
+            process.stdin.write(first.encode())
+            process.stdin.close()
+            state = json.loads(process.stdout.readline())
+        except (OSError, ValueError):
+            process.kill()
+            raise GatewayStartError("The gateway did not start.") from None
+        finally:
+            late.cancel()
+            process.stdout.close()
+        # Collect the process when it ends, so that it does not stay as a dead entry.
+        threading.Thread(target=process.wait, daemon=True).start()
+        self._address = f"http://127.0.0.1:{state['control_port']}"
+        self._pid, self._revision, self._sent = process.pid, 0, None
+
+    # Calls
+
+    def _push(self, *, force: bool) -> None:
+        bundle = self._build()
+        secrets = {name: value.get_secret_value() for name, value in bundle.secrets.items()}
+        settings = bundle.settings.model_dump(mode="json", by_alias=True)
+        content = json.dumps([settings, secrets], sort_keys=True)
+        if content == self._sent and not force:
+            return
+        self._revision += 1
+        body = {"settings": settings | {"revision": self._revision}, "secrets": secrets}
+        answer = self._request("PUT", "/control/settings", json=body)
+        self._sent = content
+        if not answer["saved"]:
+            log.warning("The gateway uses the new settings but could not store them")
+
+    def _request(self, method: str, path: str, **options: Any) -> dict[str, Any]:
+        address = self._address
+        if address is None:
+            raise GatewayUnreachableError(self._problem or "The gateway is starting.")
+        headers = {"authorization": f"Bearer {self._options.token}"}
+        options.setdefault("timeout", CALL_SECONDS)
+        try:
+            answer = self._call.request(method, address + path, headers=headers, **options)
+        except (httpx.HTTPError, RuntimeError):
+            raise GatewayUnreachableError("The gateway does not answer.") from None
+        if answer.status_code == 422:
+            raise SettingsNotTakenError(answer.json()["detail"])
+        if answer.status_code != 200:
+            raise GatewayUnreachableError("The gateway belongs to another start of the app.")
+        found: dict[str, Any] = answer.json()
+        return found
+
+
+class GatewayStartError(Exception):
+    pass
+
+
+class SettingsNotTakenError(Exception):
+    """A mistake in our own code. The gateway keeps the settings from before."""
+
+
+def _in_words(error: Exception) -> str:
+    if isinstance(error, GatewayUnreachableError | GatewayStartError):
+        return str(error)
+    if isinstance(error, SettingsNotTakenError):
+        return "The gateway did not take the new settings. It goes on with the ones before."
+    return "The app could not prepare the settings of the gateway."
+
+
+def _read_state(folder: Path) -> dict[str, int] | None:
+    try:
+        state = json.loads((folder / "gateway.json").read_text(encoding="utf-8"))
+        return {"pid": int(state["pid"]), "control_port": int(state["control_port"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _end(pid: int) -> None:
+    """End an old gateway, and make sure that it really is one: the system gives the
+    number of an ended process to another program."""
+    try:
+        process = psutil.Process(pid)
+        if "nx_gateway" not in process.cmdline():
+            return
+        process.terminate()
+        process.wait(timeout=5)
+    except psutil.TimeoutExpired:
+        process.kill()
+        time.sleep(0.2)
+    except psutil.Error:
+        pass
