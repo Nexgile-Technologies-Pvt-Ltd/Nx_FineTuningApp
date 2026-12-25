@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import type { Preview, Row, Run, SupportStatus } from './api';
+import feature from './feature';
 import {
   type Answer,
   details,
@@ -35,6 +36,38 @@ it('names the first step when there is no dataset, and creates one', async () =>
   await waitFor(() => expect(router.state.location.pathname).toBe(`/datasets/versions/${ID}`));
   const sent = request.mock.calls.find(([call]) => call.method === 'POST')?.[0];
   expect(JSON.parse(String(sent?.body))).toMatchObject({ name: 'Sample questions' });
+});
+
+it('finds a dataset by its name from the search box, with its newest version', async () => {
+  const other = { ...version, dataset_id: 'other', dataset_name: 'Letters' };
+  const older = { ...version, id: 'older', number: 1 };
+  let page = 0;
+  const request = playEngine({
+    'GET /versions': () => {
+      page += 1;
+      return [
+        200,
+        page === 1
+          ? { items: [other, version], next_cursor: '2' }
+          : { items: [older], next_cursor: null },
+      ];
+    },
+  });
+  const signal = new AbortController().signal;
+  const projectId = version.project_id;
+  expect(await feature.search?.('QUESTIONS', { projectId, signal })).toEqual([
+    {
+      kind: 'Dataset',
+      label: 'Sample questions',
+      note: 'Version 2, 1 row',
+      path: `/datasets/versions/${ID}`,
+    },
+  ]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[0]?.[0].path).toContain(`project_id=${projectId}`);
+  // Without a project there is nothing to look in.
+  expect(await feature.search?.('questions', { projectId: null, signal })).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it('says why a dataset cannot be made without a project', async () => {
