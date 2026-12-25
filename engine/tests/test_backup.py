@@ -6,6 +6,7 @@ import io
 import os
 import random
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -763,10 +764,32 @@ def test_old_backups_do_not_fill_the_list_of_jobs(settings: Settings, client: Te
 # --- After a restore -----------------------------------------------------------------------------------------------------
 
 
+def wait_until_quiet() -> dict[tuple[str, str], int]:
+    """Wait for the first test after a restore, and return how the jobs since then have ended."""
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        with db.read_session() as session:
+            restored = session.scalars(sa.select(ServerRow.restored_at)).one()
+            rows = session.execute(
+                sa.select(JobRow.kind, JobRow.state, sa.func.count())
+                .where(JobRow.created_at > restored, JobRow.kind.like("core.%"))
+                .group_by(JobRow.kind, JobRow.state)
+            )
+            found = {(kind, state): count for kind, state, count in rows}
+        if any(kind == TEST and state in jobs.FINAL for kind, state in found):
+            return found
+        host.current()._backups.wake()  # type: ignore[union-attr]
+        time.sleep(0.2)
+    raise AssertionError(found)
+
+
 def test_a_restored_server_starts_no_work_until_an_admin_says_so(
     settings: Settings, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert settings.server
+    long_ago = datetime.now(UTC) - timedelta(days=2)
+    for kind in (BACKUP, TEST):
+        _pretend(kind, JobState.SUCCEEDED, long_ago, result={"snapshot_at": long_ago.isoformat()})
     waiting = jobs.submit(TEST)
     # A job of a module that waited when the backup was made. The old server may do it as well.
     _pretend("hello.greet_all", JobState.QUEUED, datetime.now(UTC))
@@ -787,7 +810,10 @@ def test_a_restored_server_starts_no_work_until_an_admin_says_so(
             assert restored.post(f"{API}/start-work").status_code == 204
             assert jobs.wait(made["id"], seconds=60).state is JobState.SUCCEEDED
             assert not jobs.on_hold()
-            assert restored.get(f"{API}/backups").json()["on_hold_since"] is None
+            # The tests and backups of the old server say nothing about those of this one, which come one by one.
+            assert wait_until_quiet() == {(BACKUP, "succeeded"): 1, (TEST, "succeeded"): 1}
+            status = restored.get(f"{API}/backups").json()
+            assert (status["on_hold_since"], status["problems"]) == (None, [])
         with running(other):
             assert not jobs.on_hold()
 

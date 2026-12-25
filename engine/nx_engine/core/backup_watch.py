@@ -204,8 +204,14 @@ class _History:
 
 
 def _history(kind: str) -> _History:
+    # What ended before a restore says something about the backups of the old server.
+    restored = sa.select(ServerRow.restored_at).scalar_subquery()
+    counts = sa.or_(JobRow.finished_at.is_(None), restored.is_(None), JobRow.finished_at > restored)
+
     def newest(*states: JobState) -> jobs.Job | None:
-        query = sa.select(JobRow).where(JobRow.kind == kind).order_by(JobRow.id.desc()).limit(1)
+        query = (
+            sa.select(JobRow).where(JobRow.kind == kind, counts).order_by(JobRow.id.desc()).limit(1)
+        )
         if states:
             query = query.where(JobRow.state.in_(states))
         with db.read_session() as session:

@@ -10,6 +10,7 @@ import os
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -217,9 +218,15 @@ def test_a_backup_comes_back_in_an_empty_cluster(
         start = ("--mode", "server", "--start-work")
         site.cluster.kubectl("-n", fresh.namespace, *engine, *start)
         eventually(lambda: state_of(fresh, job["id"]), lambda it: it == "succeeded")
-        assert fresh.call(BACKUPS)[1]["problems"] == []
+        # Then it tries by itself whether that backup can be restored.
+        eventually(lambda: fresh.call(BACKUPS)[1], a_test_and_no_problems)
     finally:
         site.cluster.remove_namespace("nx-test-restored")
+
+
+def a_test_and_no_problems(status: dict[str, Any]) -> bool:
+    """Whether the newest backup has been restored as a test, and all is well."""
+    return bool(status["last_test"]) and not status["problems"]
 
 
 def state_of(nx: Installation, job_id: str) -> str:
