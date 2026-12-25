@@ -76,3 +76,35 @@ def test_an_unexpected_error_hides_its_text(
         answer = client.get("/api/v1/boom")
     assert _is_problem(answer, 500, "core.unexpected_error")
     assert "secret text" not in answer.text
+
+
+def test_secrets_are_hidden_in_error_texts(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nx_engine.core import web
+
+    monkeypatch.setattr(web, "_mask", str)  # puts the old one back after the test
+    web.use_mask(lambda text: text.replace("hunter2", "•••"))
+    answer = client.get("/api/v1/hunter2")
+    assert "hunter2" not in answer.text
+    assert "•••" in answer.json()["detail"]
+
+
+def test_every_kind_of_refusal_has_a_code_a_sentence_and_a_next_step(client: TestClient) -> None:
+    answers = [
+        client.get("/api/v1/nothing"),
+        client.delete("/api/v1/core/health"),
+        client.post("/api/v1/hello/greetings", json={}),
+        client.post(
+            "/api/v1/hello/greetings", content="{", headers={"content-type": "application/json"}
+        ),
+        client.get("/api/v1/hello/greetings/0190b5a0-0000-7000-8000-000000000000"),
+        client.get("/api/v1/core/health", headers={"Authorization": "Bearer wrong"}),
+    ]
+    assert [answer.status_code for answer in answers] == [404, 405, 422, 422, 404, 401]
+    for answer in answers:
+        assert answer.headers["content-type"] == "application/problem+json"
+        problem = answer.json()
+        assert "." in problem["code"]
+        assert problem["detail"].endswith(".")
+        assert problem["next_step"].endswith(".")

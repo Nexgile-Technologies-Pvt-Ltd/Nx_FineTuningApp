@@ -117,7 +117,7 @@ def _test_paths(scope: Scope) -> list[str]:
     paths = [f"{ENGINE}/modules/{name}/tests" for name in sorted(scope.modules)]
     if scope.modules:
         # Small tests that look at every module, such as "each stand-in fits its contract".
-        paths.append("engine/tests/test_modules.py")
+        paths += ["engine/tests/test_modules.py", "engine/tests/test_contracts.py"]
     return [path for path in [*paths, *sorted(scope.packages)] if (ROOT / path).exists()]
 
 
@@ -139,10 +139,12 @@ def _web_steps(scope: Scope) -> list[Step]:
             build_client()
         except TaskError as error:
             return str(error)
-        problems = [
-            _command([*pnpm(), "exec", "tsc", "-p", str(project)])()
+        commands = [
+            _command([*pnpm(), "exec", "tsc", "-p", str(project)])
             for project in TYPESCRIPT_PROJECTS
         ]
+        with ThreadPoolExecutor(len(commands)) as pool:
+            problems = list(pool.map(lambda command: command(), commands))
         return "\n".join(problem for problem in problems if problem)
 
     steps = [

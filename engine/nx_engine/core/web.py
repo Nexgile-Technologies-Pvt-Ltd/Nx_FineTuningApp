@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, Query
@@ -25,9 +26,20 @@ class Problem(ContractModel):
     next_step: str = Field(description="What the person can do about it.")
 
 
+_mask: Callable[[str], str] = str
+
+
+def use_mask(mask: Callable[[str], str]) -> None:
+    """Let `mask` hide secrets in every error text. The module `security` calls this when it starts."""
+    global _mask
+    _mask = mask
+
+
 def problem(status: int, title: str, code: str, detail: str, next_step: str) -> JSONResponse:
     """Return an error in the one format that every route uses."""
-    body = Problem(title=title, status=status, code=code, detail=detail, next_step=next_step)
+    body = Problem(
+        title=title, status=status, code=code, detail=_mask(detail), next_step=_mask(next_step)
+    )
     return JSONResponse(body.model_dump(mode="json"), status_code=status, media_type=PROBLEM_JSON)
 
 

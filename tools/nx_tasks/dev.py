@@ -140,11 +140,16 @@ def e2e(*, need_window: bool = False) -> int:
             "NX_E2E_WINDOW": "1" if window else "0",
         }
         env["NX_CHROMIUM"] = browser
-        tests = start([*pnpm(), "--dir", DESKTOP, "run", "e2e"], env=env)
+        suites = [start([*pnpm(), "--dir", DESKTOP, "run", "e2e"], env=env)]
+        if window:
+            # The tests of the desktop app itself bring a made-up engine, so they must not see this one.
+            shell = ["exec", "playwright", "test", "-c", "src/main/e2e"]
+            suites.append(start([*pnpm(), "--dir", DESKTOP, *shell]))
         try:
-            return tests.wait()
+            return max(suite.wait() for suite in suites)
         finally:
-            stop(tests)
+            for suite in suites:
+                stop(suite)
 
 
 def _test_browser() -> str:

@@ -5,8 +5,9 @@ from __future__ import annotations
 import importlib
 import logging
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
+from types import ModuleType
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
@@ -17,7 +18,7 @@ from starlette.exceptions import HTTPException
 
 from .. import __version__
 from . import db, registry, routes
-from .modules import ModuleInfo, enabled_modules
+from .modules import ModuleInfo, enabled_modules, in_start_order
 from .settings import Settings
 from .web import PROBLEM_JSON, Problem, problem, problem_from
 
@@ -46,7 +47,11 @@ def create_app(settings: Settings) -> FastAPI:
             registry.use(
                 registry.Registry([m.name for m in modules], allow_fakes=settings.allow_fakes)
             )
-            yield
+            started = _start(modules)
+            try:
+                yield
+            finally:
+                _stop(started)
         finally:
             db.use(None)
             database.close()
@@ -81,6 +86,33 @@ def _router_of(module: ModuleInfo) -> APIRouter:
     if not isinstance(router, APIRouter):
         raise TypeError(f"{module.package}.api.router must be a fastapi.APIRouter")
     return router
+
+
+def _start(modules: Collection[ModuleInfo]) -> list[ModuleInfo]:
+    """Call `start()` in each module's `service.py` that has one. The modules it depends on come first."""
+    started = []
+    for module in in_start_order(modules):
+        try:
+            if start := getattr(_service_of(module), "start", None):
+                start()
+            started.append(module)
+        except Exception:
+            log.exception("The part `%s` could not start. The others go on.", module.name)
+    return started
+
+
+def _stop(started: list[ModuleInfo]) -> None:
+    """Call `stop()` in the reverse order."""
+    for module in reversed(started):
+        try:
+            if stop := getattr(_service_of(module), "stop", None):
+                stop()
+        except Exception:
+            log.exception("The part `%s` could not stop cleanly.", module.name)
+
+
+def _service_of(module: ModuleInfo) -> ModuleType:
+    return importlib.import_module(f"{module.package}.service")
 
 
 def _operation_id(route: APIRoute) -> str:

@@ -47,6 +47,11 @@ def _check_file(file: Path, kind: str, owner: str) -> Iterator[str]:
             )
         if kind == "core" and parts[:2] in (["nx_engine", "contracts"], ["nx_engine", "fakes"]):
             yield f"{where}:{line}: imports `{name}`. The core may not depend on a module. See {RULES}."
+        if kind == "modules" and parts[1:2] == ["fakes"] and "tests" not in file.parts:
+            yield (
+                f"{where}:{line}: imports `{name}`. Ask `registry.get()` for the contract instead, so that the "
+                f"app can say when data is made up. See {RULES}."
+            )
     if kind == "modules":
         for line, table in _foreign_keys(tree):
             if not table.startswith(f"{owner}_"):

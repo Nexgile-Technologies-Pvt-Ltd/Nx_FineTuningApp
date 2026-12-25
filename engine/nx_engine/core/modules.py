@@ -63,6 +63,22 @@ def all_modules() -> tuple[ModuleInfo, ...]:
     return tuple(read_module(file.parent) for file in sorted(MODULES_DIR.glob("*/module.toml")))
 
 
+def in_start_order(modules: Collection[ModuleInfo]) -> tuple[ModuleInfo, ...]:
+    """Put each module after the modules it depends on. Modules that depend on each other stay by name."""
+    by_name = {module.name: module for module in modules}
+    ordered: dict[str, ModuleInfo] = {}
+
+    def add(module: ModuleInfo, waiting: tuple[str, ...]) -> None:
+        for need in module.depends_on:
+            if need in by_name and need not in ordered and need not in waiting:
+                add(by_name[need], (*waiting, need))
+        ordered.setdefault(module.name, module)
+
+    for module in sorted(modules, key=lambda module: module.name):
+        add(module, (module.name,))
+    return tuple(ordered.values())
+
+
 def enabled_modules(
     enable: Collection[str] = frozenset(), disable: Collection[str] = frozenset()
 ) -> tuple[ModuleInfo, ...]:
