@@ -46,7 +46,7 @@ from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 
-from . import budgets, gpu_time, ledger, rules
+from . import budgets, gpu_time, ledger, rules, sums
 from .finance.live import LiveTimes
 from .finance.month import Month
 from .finance.service import Finance
@@ -98,11 +98,13 @@ def start() -> None:
     if not isinstance(cost, CostService):
         return
     registry.get(Projects).register(CostOfALine(cost))
-    live = cost.finance.live
+    live, keeper = cost.finance.live, sums.Keeper(utc_now)
     _stop_listening[:] = [
         events.subscribe(PRICES_CHANGED, cost.on_events),
         events.subscribe(TOPIC_STATUS_CHANGED, live.on_events),
+        keeper.stop,
     ]
+    keeper.start()
     try:
         live.catch_up()
     except Exception:  # the ledger and the budgets work without it, and closing a month tries again
