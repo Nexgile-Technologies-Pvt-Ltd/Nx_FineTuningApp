@@ -351,7 +351,7 @@ class TrainingProfileRow(Base):
     text."""
 
     __tablename__ = "router_training_profiles"
-    __table_args__ = {"info": {"projects": "version_id in registry_versions.id"}}
+    __table_args__ = ({"info": {"projects": "version_id in registry_versions.id"}},)
 
     version_id: Mapped[str] = mapped_column(primary_key=True)
     made_at: Mapped[datetime]
