@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import csv
 import json
 import zipfile
 from collections.abc import Callable
@@ -515,8 +516,12 @@ def test_an_attached_chart_is_in_the_next_pack_with_its_table(
 def test_a_chart_that_cannot_be_kept(
     world: World, version: Version, changes: dict[str, str]
 ) -> None:
-    with pytest.raises(InvalidVersionError):
-        world.service.packs.attach(version.id, chart(**changes))
+    before = csv.field_size_limit(10**6)  # As other parts of the engine set it.
+    try:
+        with pytest.raises(InvalidVersionError):
+            world.service.packs.attach(version.id, chart(**changes))
+    finally:
+        csv.field_size_limit(before)
     assert world.service.packs.charts(version.id) == ()
 
 

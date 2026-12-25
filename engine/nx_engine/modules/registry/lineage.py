@@ -420,6 +420,8 @@ class Lineage:
             rows = session.scalars(select(VersionRow)).all()
             names = {row.id: _version_name(row, name_of) for row in rows}
             parents = {row.id: row.parent_version_id for row in rows if row.parent_version_id}
+        if not names:  # In a new workspace a part that is not there yet hides nothing.
+            gaps = [gap for gap in gaps if gap.id]
         for id, parent in parents.items():
             if parent not in names:
                 what = f"The version that {names[id]} was made from"

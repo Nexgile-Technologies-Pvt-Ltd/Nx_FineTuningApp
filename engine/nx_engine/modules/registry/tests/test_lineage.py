@@ -37,6 +37,7 @@ from nx_engine.contracts.registry import (
     VersionOrigin,
 )
 from nx_engine.contracts.sources import DocumentState
+from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, SAMPLE_PROJECT_ID
 from nx_engine.fakes.registry import SAMPLE_START, sample_digest, sample_new_version
 
@@ -324,6 +325,19 @@ def test_the_check_finds_nothing_when_all_is_well(world: World) -> None:
     assert report.errors == ()
     assert report.versions == 1
     assert world.service.lineage.last_check() == report
+
+
+def test_the_check_needs_the_datasets_only_when_there_is_a_version(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def not_there() -> None:
+        raise ModuleNotAvailableError("Datasets")
+
+    monkeypatch.setattr(world.datasets, "list_versions", not_there)
+    assert world.service.check_links().gaps == ()
+    version(world, "run-1", dataset(world, "Claims", [[passage("policy", 1)]]))
+    [gap] = world.service.check_links().errors
+    assert "“Datasets” is not available" in gap.reason
 
 
 def test_the_check_reports_a_dataset_that_is_gone(world: World) -> None:

@@ -61,6 +61,7 @@ CHECK_PAGE = Path(__file__).with_name("check_evidence.html")
 NOTES_FORMAT = "nx.evidence-notes/v1"
 MAX_PICTURE = 3 * 1024 * 1024
 MAX_TABLE = 1024 * 1024
+MAX_CELL = 10_000
 MAX_CHARTS = 50
 _KIND = "evidence"
 _PNG = b"\x89PNG\r\n\x1a\n"
@@ -367,9 +368,12 @@ class Packs:
         if len(new.table_csv.encode()) > MAX_TABLE:
             raise InvalidVersionError("The table of the chart is larger than 1 MB.")
         try:
-            read_table(new.table_csv)
+            about, table = read_table(new.table_csv)
         except csv.Error as error:
             raise InvalidVersionError("The numbers of the chart are not a table.") from error
+        # The limit of `csv` itself is one for the whole engine, and other parts change it.
+        if any(len(cell) > MAX_CELL for row in [about, *table] for cell in row):
+            raise InvalidVersionError("The numbers of the chart are not a table.")
         with self._session() as session:
             if session.get(VersionRow, version_id) is None:
                 raise PackNotFoundError(f"There is no version with the ID {version_id}.")
