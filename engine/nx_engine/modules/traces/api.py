@@ -370,6 +370,7 @@ def list_trace_imports(project_id: str | None = None) -> list[TraceImport]:
 
 @router.get("/imports/{import_id}", openapi_extra=LOOK)
 def get_trace_import(import_id: Id) -> TraceImport:
+    """How far one import is, and what it stored and left out."""
     return _import(_service().imports.row(import_id))
 
 
