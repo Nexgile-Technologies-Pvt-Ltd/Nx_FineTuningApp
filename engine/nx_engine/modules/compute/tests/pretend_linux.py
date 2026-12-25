@@ -17,8 +17,10 @@ FILES = {
     "/etc/os-release": 'PRETTY_NAME="Made-up Linux"\n',
     "/proc/cpuinfo": "processor : 0\nmodel name : Sample Processor\nflags : fpu sse avx2\n",
     "/proc/meminfo": "MemTotal: 67108864 kB\nMemFree: 1000000 kB\nMemAvailable: 50331648 kB\n",
-    "/proc/sys/kernel/random/boot_id": f"{psutil.boot_time():.0f}\n",
+    "/proc/sys/kernel/random/boot_id": "made-up-start\n",
 }
+_SINCE = psutil.boot_time() if sys.platform == "linux" else 0
+"""Linux counts from its start, and moves that when it sets its clock."""
 _STATES = {psutil.STATUS_ZOMBIE: "Z", psutil.STATUS_DEAD: "X"}
 _open, _listdir, _stat = builtins.open, os.listdir, os.stat
 
@@ -29,7 +31,7 @@ def _process(number: int, what: str) -> str:
         if what == "status":
             return f"VmHWM: {process.memory_info().rss // 1024} kB\n"
         state = _STATES.get(process.status(), "S")
-        started = int(process.create_time() * 100)
+        started = round((process.create_time() - _SINCE) * 100)
         return f"{number} (sample) {state} 1 1 {os.getsid(number)} {'0 ' * 15}{started} 0\n"
     except (psutil.Error, ProcessLookupError, PermissionError):
         raise FileNotFoundError(errno.ENOENT, "It has ended", str(number)) from None
@@ -45,7 +47,11 @@ def _pretended(file: Any) -> str | None:
 
 
 def _open_here(file: Any, mode: str = "r", *others: Any, **more: Any) -> Any:
-    text = _pretended(file)
+    builtins.open = _open  # On Linux, `psutil` reads the real files.
+    try:
+        text = _pretended(file)
+    finally:
+        builtins.open = _open_here
     if text is None:
         return _open(file, mode, *others, **more)
     return io.BytesIO(text.encode()) if "b" in mode else io.StringIO(text)
