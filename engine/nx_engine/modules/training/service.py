@@ -690,7 +690,7 @@ class TrainingService:
         self._hold(self.row(row.id), running=False)
 
     def _estimate(self, spec: RunSpec, target_id: str) -> Estimate:
-        return self._compute.estimate(spec.model_dump(mode="json", by_alias=True), target_id)
+        return self.planner.estimate(spec, target_id)
 
     def _hold(self, row: RunRow, *, running: bool) -> None:
         if values := money.hold(self._cost, row, running=running):

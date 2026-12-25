@@ -63,6 +63,7 @@ from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .data import contents_of, name_of
 from .downloads import with_downloads
+from .estimates import estimate
 from .pairs import report_of, warnings_of
 from .prepare import check_dataset
 from .rules import (
@@ -476,6 +477,10 @@ class Planner:
             check_dataset(stage, number, self._datasets)
         return spec, model
 
+    def estimate(self, spec: RunSpec, target_id: str) -> Estimate:
+        """Memory, disk, time and cost, for every method."""
+        return estimate(self._compute, self._datasets, spec, target_id)
+
     def _target_of(self, target: ComputeTarget, model: ModelEntry) -> Target:
         """What the run file says about the place. It has no names or addresses."""
         if target.kind is not ComputeTargetKind.LOCAL:
@@ -535,9 +540,7 @@ class Planner:
             spec, _ = self.spec(choices, candidate, versions, target, start)
             check_target(spec, model, folder)
             check_length(spec, model)
-            estimate = self._compute.estimate(
-                spec.model_dump(mode="json", by_alias=True), choices.target_id
-            )
+            estimate = self.estimate(spec, choices.target_id)
         except Exception as error:
             found = problem_of(error)
             if found is None:
@@ -612,9 +615,7 @@ class Planner:
             try:
                 one = candidate.model_copy(update={"model_id": other.id})
                 spec, _ = self.spec(choices, one, versions, target)
-                found = self._compute.estimate(
-                    spec.model_dump(mode="json", by_alias=True), choices.target_id
-                )
+                found = self.estimate(spec, choices.target_id)
             except Exception as error:
                 if problem_of(error) is None:
                     raise

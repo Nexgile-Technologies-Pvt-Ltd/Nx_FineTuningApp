@@ -131,6 +131,8 @@ class Contents:
     rows: dict[Form, int] = field(default_factory=dict)
     longest_tokens: dict[Form, int] = field(default_factory=dict)
     """An estimate from the characters."""
+    text_tokens: tuple[int, ...] = ()
+    """The same for each plain text that was read."""
 
     def of(self, form: Form) -> int:
         return self.rows.get(form, 0)
@@ -172,16 +174,19 @@ def _look(version: DatasetVersion, datasets: Datasets) -> Contents:
     rows = iter(datasets.iter_rows(version.id, split=Split.TRAIN))
     counts: dict[Form, int] = {}
     longest: dict[Form, int] = {}
+    texts: list[int] = []
     for row in islice(rows, ROWS_READ):
         form = form_of(row)
         counts[form] = counts.get(form, 0) + 1
-        longest[form] = max(longest.get(form, 0), tokens_of(row))
+        tokens = tokens_of(row)
+        longest[form] = max(longest.get(form, 0), tokens)
+        if form is Form.TEXT:
+            texts.append(tokens)
     if len(counts) == 1 and len(version.kinds) == 1:
-        return Contents(
-            {form: version.rows_by_split.get(Split.TRAIN, 0) for form in counts}, longest
-        )
+        every = version.rows_by_split.get(Split.TRAIN, 0)
+        return Contents(dict.fromkeys(counts, every), longest, tuple(texts))
     for row in rows:
         form = form_of(row)
         counts[form] = counts.get(form, 0) + 1
         longest.setdefault(form, tokens_of(row))
-    return Contents(counts, longest)
+    return Contents(counts, longest, tuple(texts))

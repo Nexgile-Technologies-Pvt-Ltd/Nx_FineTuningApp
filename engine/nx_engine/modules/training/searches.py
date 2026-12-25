@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets, Split
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
@@ -599,9 +598,7 @@ class Searches:
     def _seconds_left(self, row: SearchRow, trials: Trials, spec: RunSpec) -> int:
         """For the next trial. The price is asked for again, because it can have changed since
         the plan, and because others spend from the budget of the project too."""
-        estimate = registry.get(Compute).estimate(
-            spec.model_dump(mode="json", by_alias=True), row.target_id
-        )
+        estimate = self._training.planner.estimate(spec, row.target_id)
         cost, seconds = estimate.cost.high_micros, estimate.time.high_seconds
         amount = upper_amount(
             cost, estimate.cost.currency, self._training.planner.target(row.target_id)
