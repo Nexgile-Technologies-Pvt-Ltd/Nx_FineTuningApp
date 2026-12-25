@@ -47,6 +47,7 @@ from nx_engine.modules.router.learned_store import (
     settings_of,
     store_trained,
 )
+from nx_engine.modules.router.learned_use import Use, use_of
 from nx_engine.modules.router.models import LearnedRow
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.policy_words import requests_for
@@ -83,6 +84,8 @@ class LearnedTask:
     material: Material
     newest: RouterModel | None
     active: RouterModel | None
+    currency: str | None
+    """The one of the prices, when it is the same for all of these models."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -117,16 +120,20 @@ class LearnedModels:
 
     def tasks(self) -> list[LearnedTask]:
         book = self._routing.without_moves().book
-        rows = self._store.every()
-        return [
-            LearnedTask(
-                task=task.name,
-                material=self._cases.material(task, book),
-                newest=next((row for row in rows if row.task == task.name), None),
-                active=next((row for row in rows if row.task == task.name and row.is_on), None),
+        rows, found = self._store.every(), []
+        for task in self._routing.policies.active().intact().tasks:
+            material = self._cases.material(task, book)
+            currencies = _currencies(material, book)
+            found.append(
+                LearnedTask(
+                    task=task.name,
+                    material=material,
+                    newest=next((row for row in rows if row.task == task.name), None),
+                    active=next((row for row in rows if row.task == task.name and row.is_on), None),
+                    currency=currencies[0] if len(currencies) == 1 else None,
+                )
             )
-            for task in self._routing.policies.active().intact().tasks
-        ]
+        return found
 
     def get(self, learned_id: str) -> RouterModel:
         return self._store.get(learned_id)
@@ -134,6 +141,13 @@ class LearnedModels:
     def compared(self, learned_id: str) -> list[Compared]:
         """The exam against the rules and the prices of today."""
         return self._store.compared(learned_id, self._routing.without_moves().book)
+
+    def use_of(self, model: RouterModel, exams: Sequence[Compared]) -> Use | None:
+        """What it did with the newest requests. None: it is not on."""
+        if model.turned_on_at is None or not model.is_on:
+            return None
+        with self._parts.read_session() as session:
+            return use_of(session, model.id, model.task, model.turned_on_at, exams)
 
     # Training
 
@@ -152,14 +166,10 @@ class LearnedModels:
         book = self._routing.without_moves().book
         material = self._cases.material(task, book)
         self._require_material(material)
-        currencies = {
-            price.currency
-            for model in material.known
-            for price in book.targets[model.target_id].prices
-        }
-        if currencies - {wrong.currency}:
+        currencies = _currencies(material, book)
+        if {*currencies} - {wrong.currency}:
             raise TrainingNotPossibleError(
-                f"The models have prices in {' and '.join(sorted(currencies))}, and a wrong "
+                f"The models have prices in {' and '.join(currencies)}, and a wrong "
                 f"answer in {wrong.currency}. Nobody can compare them.",
                 next_step="Use one currency for all of them.",
             )
@@ -362,6 +372,11 @@ class LearnedModels:
             project_id=self._parts.projects.get_line(row.line_id).project_id,
             session=session,
         )
+
+
+def _currencies(material: Material, book: Book) -> list[str]:
+    models = (book.targets[model.target_id] for model in material.known)
+    return sorted({price.currency for model in models for price in model.prices})
 
 
 # What the job does in its own process

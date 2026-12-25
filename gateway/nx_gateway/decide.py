@@ -163,7 +163,7 @@ class Advice:
     decided: bool
     """False: it was not sure enough, so the rule decided."""
     chances: Mapping[str, float]
-    """How likely a good answer is, for each model that it could choose."""
+    """How likely a good answer is, for each model that it knows, also a forbidden one."""
 
     def as_dict(self) -> dict[str, Any]:
         values = {**asdict(self), "confidence": round(self.confidence, 3)}
@@ -709,7 +709,7 @@ def _advised(
     def with_mistakes(target_id: str, chance: float) -> float:
         return costs[target_id] + (1 - chance) * learned.wrong_picos
 
-    means = {t: sum(found.of[t]) / learned.votes for t in costs}
+    means = {name: sum(votes) / len(votes) for name, votes in found.of.items()}
     chosen = min(costs, key=lambda t: with_mistakes(t, means[t]))
     of_rule = next(c.target_id for c in candidates if c.target_id in costs)
     votes = zip(found.of[chosen], found.of[of_rule], strict=True)

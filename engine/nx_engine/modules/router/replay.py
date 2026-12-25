@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import Any, cast
 
 from nx_gateway import settings as gateway
@@ -35,6 +36,8 @@ from nx_gateway.decide import (
     decide,
     price_at,
 )
+from nx_gateway.learned import Chances
+from nx_gateway.settings import Learned
 from nx_gateway.signals import SignalKind
 from nx_gateway.timing import percentile
 from sqlalchemy import Row, func, select
@@ -42,6 +45,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.pricing import PICOS_PER_MICRO, Money
 from nx_engine.contracts.router import DecisionFilter, HardCaseOutcome, Result
+from nx_engine.modules.router.decision_log import ROUTER_MODEL
 from nx_engine.modules.router.log_queries import IS_REQUEST, narrow
 from nx_engine.modules.router.model_results import ModelResult, ModelResults
 from nx_engine.modules.router.models import DecisionRow, ExplanationRow
@@ -210,8 +214,11 @@ class Replays:
         with self._parts.read_session() as session:
             past = _read(session, since)
         active = self._routing.policies.active().intact()
-        drafted = _Player(self._routing.book_of(policy), policy, now, prices)
-        today = _Player(self._routing.without_moves().book, active, now, prices)
+        books = (self._routing.book_of(policy), self._routing.without_moves().book)
+        # A router model that is on goes on after a change of the policy, if it beats its rules.
+        draft_book, book = (self._routing.with_router_models(book) for book in books)
+        drafted = _Player(draft_book, policy, now, prices)
+        today = _Player(book, active, now, prices)
         lines = {task.name: task.line_id for task in (*active.tasks, *policy.tasks)}
         tests = _Tests(self._tests, lines)
         times = _Times(past)
@@ -336,6 +343,18 @@ def _as_request(
     )
 
 
+def _what_it_said(row: Row[Any], learned: Learned) -> Chances | None:
+    """The question is gone, and what the router model said about it is in the log. Another
+    router model could have said something else, so then the rule decides."""
+    said = json.loads(row.details).get(ROUTER_MODEL)
+    if said is None or said["learned_id"] != learned.id:
+        return None
+    chances = {name: (chance,) * learned.votes for name, chance in said["chances"].items()}
+    if chances.keys() != {model.target_id for model in learned.models}:
+        return None
+    return Chances(chances, is_familiar=said["decided"])
+
+
 # One request
 
 
@@ -411,12 +430,19 @@ class _Player:
     def play(self, asked: Request, row: Row[Any], then: _Answers) -> _Answers | None:
         """None: no model may answer it."""
         key = self._keys.get(row.key_id or "")
-        bond_for = self._bond_for(row)
+        again = partial(
+            decide,
+            self.book,
+            asked,
+            key,
+            bond_for=self._bond_for(row),
+            chances_for=partial(_what_it_said, row),
+        )
         try:
-            decision = decide(self.book, asked, key, bond_for=bond_for)
+            decision = again()
             if self._is_a_sign(row, decision, then):
                 signal = SignalKind(row.signal)
-                raised = decide(self.book, asked, key, bond_for=bond_for, signal=signal)
+                raised = again(signal=signal)
                 if raised.plan[0] != decision.plan[0]:
                     is_before = signal is SignalKind.UNFAMILIAR
                     first = () if is_before else (decision.plan[0],)

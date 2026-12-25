@@ -23,6 +23,7 @@ from nx_engine.modules.router import (
     confidence_api,
     hard_case_api,
     key_api,
+    learned_api,
     log_api,
     price_api,
     replay_api,
@@ -54,6 +55,7 @@ router.include_router(hard_case_api.router)
 router.include_router(replay_api.router)
 router.include_router(confidence_api.router)
 router.include_router(share_api.router)
+router.include_router(learned_api.router)
 
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]

@@ -257,8 +257,8 @@ class Routing:
                 if _may_run(models[shadow.model])
             ],
         )
-        if with_router_models and (learned := self._learned.for_gateway(snapshot.book)):
-            settings = snapshot.bundle.settings.model_copy(update={"learned": learned})
+        if with_router_models:
+            settings = self.with_router_models(snapshot.book).settings
             return Snapshot(snapshot.bundle.model_copy(update={"settings": settings}))
         return snapshot
 
@@ -287,6 +287,11 @@ class Routing:
     def book_of(self, policy: RoutingPolicy) -> rules.Book:
         """The settings with this policy, without moves in steps and without budgets."""
         return self._snapshot(policy, None).book
+
+    def with_router_models(self, book: rules.Book) -> rules.Book:
+        """The same settings with the router models that are on, where they beat these rules."""
+        learned = self._learned.for_gateway(book)
+        return rules.Book(book.settings.model_copy(update={"learned": learned}))
 
     def models_of_task(self, task: str, snapshot: Snapshot | None = None) -> list[str]:
         """The IDs of the models that get this task by the policy alone, the most usual one

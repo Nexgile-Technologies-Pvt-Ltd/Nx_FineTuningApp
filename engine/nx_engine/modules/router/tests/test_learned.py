@@ -13,20 +13,22 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
-from nx_gateway.decide import LEARNED, Book, Request, decide
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from nx_gateway.decide import LEARNED, Book, Decision, Request, decide
 from nx_gateway.learned import chances_for
 from nx_gateway.settings import Learned, Settings
 
 from nx_engine.contracts.evaluation import CaseResult, EvaluationRun, Performance, Subject
 from nx_engine.contracts.pricing import Money, TokenRates
-from nx_engine.contracts.router import ModelKind, RouterNotFoundError
-from nx_engine.core import jobs
+from nx_engine.contracts.router import DecisionFilter, ModelKind, Router, RouterNotFoundError
+from nx_engine.core import jobs, registry
 from nx_engine.core.jobs import Job, JobState
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID, OTHER_STUDENT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_TOKEN_PRICES
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
-from nx_engine.modules.router import tasks
+from nx_engine.modules.router import learned_api, tasks
 from nx_engine.modules.router.learned import (
     JOB,
     NotBetterError,
@@ -38,12 +40,15 @@ from nx_engine.modules.router.learned import (
 from nx_engine.modules.router.learned_cases import LEAST_CASES, LEAST_DIFFERENT, TrainingCases
 from nx_engine.modules.router.learned_exam import Compared, ExamResult, _interval, compare
 from nx_engine.modules.router.learned_math import StoppedError
-from nx_engine.modules.router.learned_store import RouterModel
+from nx_engine.modules.router.learned_store import RouterModel, Trained
+from nx_engine.modules.router.learned_use import LEAST_REQUESTS, ChangeOfUse
 from nx_engine.modules.router.policy import RoutingLimit, RoutingMatch, RoutingPolicy, RoutingTask
+from nx_engine.modules.router.service import RouterService
 
 from .known_routes import BEST, LEGAL, MODELS, SIMPLE, SUMS, KnownCase, known_cases
-from .support import World
+from .support import World, until
 from .test_confidence import InThisProcess
+from .test_log import item
 from .test_policy import CLAIMS, FRAUD, activate, ask, policy, rule
 
 DOLLAR = 1_000_000
@@ -63,6 +68,7 @@ class Stage:
         self.world = world
         self.learned = world.router.learned
         self.submitted: list[dict[str, Any]] = []
+        self.numbers = 0
         self.known: list[KnownCase] = known_cases(900)
         self.ungraded: set[tuple[str, int]] = set()
         monkeypatch.setattr(tasks, "_router", lambda: world.router)
@@ -135,12 +141,37 @@ class Stage:
         """What the gateway gets now."""
         return self.world.router.snapshot().bundle.settings
 
-    def route(self, question: str, **values: Any) -> str | None:
-        """As the gateway decides it."""
-        book = self.world.router.snapshot().book
+    def decide(self, book: Book, question: str, **values: Any) -> Decision:
+        """As the gateway does it."""
         fields: dict[str, Any] = {"named_task": CLAIMS, "input_tokens": 60} | values
-        request = Request(agent_id=self.agent, at=datetime.now(UTC), **fields)
-        found = decide(book, request, chances_for=lambda one: chances_for(one, question)).plan
+        request = Request(agent_id=self.agent, at=self.world.now or datetime.now(UTC), **fields)
+        return decide(book, request, chances_for=lambda one: chances_for(one, question))
+
+    def ask(self, questions: Sequence[str]) -> None:
+        """These requests came and were answered. Now they are in the log."""
+        book, items = self.world.router.snapshot().book, []
+        for question in questions:
+            decision = self.decide(book, question)
+            details: dict[str, Any] = {"task_known_by": "name", "request_tokens": 60}
+            if decision.advice is not None:
+                details["router_model"] = decision.advice.as_dict()
+            values: dict[str, Any] = {
+                "agent_id": self.agent,
+                "target_id": decision.plan[0],
+                "task": CLAIMS,
+                "input_tokens": 60,
+                "output_tokens": 100,
+                "decision": decision.as_dict(book),
+                "details": details,
+            }
+            self.numbers += 1
+            at = self.world.now or datetime.now(UTC)
+            items.append(item(self.numbers, at, **values))
+        self.world.router.store("start-1", items)
+        self.world.router.ledger.catch_up()
+
+    def route(self, question: str, **values: Any) -> str | None:
+        found = self.decide(self.world.router.snapshot().book, question, **values).plan
         names = {target_id: name for name, target_id in self.models.items()}
         return names.get(found[0]) if found else None
 
@@ -492,6 +523,73 @@ def test_a_new_model_gets_no_traffic_until_it_has_results(stage: Stage) -> None:
     )
 
 
+# When the kinds of request change
+
+
+def test_requests_like_those_of_the_exam_change_nothing(stage: Stage) -> None:
+    trained = stage.learned.turn_on(stage.train().id)
+    stage.ask([case.question for case in known_cases(300, seed=7)])
+    use = stage.learned.use_of(trained, stage.learned.compared(trained.id))
+    assert use is not None and use.changes == ()
+    assert (use.requests, use.familiar > 0.95, use.decided > 0.8) == (300, True, True)
+
+
+def test_other_kinds_of_requests_suggest_a_new_check(stage: Stage) -> None:
+    trained = stage.learned.turn_on(stage.train().id)
+    exams = stage.learned.compared(trained.id)
+    only_legal = [case.question for case in known_cases(120, seed=7, kinds=(LEGAL,))]
+    stage.ask(only_legal[: LEAST_REQUESTS - 1])
+    use = stage.learned.use_of(trained, exams)
+    # So few requests say nothing yet.
+    assert use is not None and use.changes == ()
+    stage.ask(only_legal)
+    use = stage.learned.use_of(trained, exams)
+    assert use is not None
+    kinds = {(change.kind, change.target_id) for change in use.changes}
+    assert (ChangeOfUse.OTHER_MODELS, stage.models["large"]) in kinds
+    assert (ChangeOfUse.OTHER_MODELS, stage.models["small"]) in kinds
+
+
+def test_questions_that_it_does_not_know_suggest_a_new_check(stage: Stage) -> None:
+    trained = stage.learned.turn_on(stage.train().id)
+    known = [case.question for case in known_cases(150, seed=7)]
+    stage.ask([*known, *(f"Translate paragraph {n} into good Japanese please" for n in range(60))])
+    use = stage.learned.use_of(trained, stage.learned.compared(trained.id))
+    assert use is not None
+    [change] = [change for change in use.changes if change.target_id is None]
+    assert change.kind is ChangeOfUse.UNKNOWN_QUESTIONS
+    assert change.now == pytest.approx(60 / 210, abs=0.02)
+    assert change.in_exam < 0.03
+
+
+# The log and the replay
+
+
+def test_the_log_says_what_the_router_model_said(stage: Stage) -> None:
+    trained = stage.learned.turn_on(stage.train().id)
+    legal = next(case.question for case in known_cases(50, seed=9) if case.kind == LEGAL)
+    stage.ask([legal])
+    [entry] = stage.world.router.list_decisions(DecisionFilter()).items
+    kept = json.loads(str(entry.details["router_model"]))
+    assert (kept["learned_id"], kept["decided"]) == (trained.id, True)
+    assert kept["target_id"] == entry.decision.target_id == stage.models["large"]
+    assert set(kept["chances"]) == set(stage.models.values())
+
+
+def test_a_replay_knows_what_the_router_model_decided(stage: Stage) -> None:
+    """Without that, each of its choices would look like a move by the draft."""
+    stage.learned.turn_on(stage.train().id)
+    questions = [case.question for case in known_cases(60, seed=11)]
+    stage.ask([*questions, "Translate this whole paragraph into good Japanese please"])
+    replays = stage.world.router.replays
+    same = replays.replay(stage.policy(), days=1).total
+    assert (same.requests, same.moved, same.refused) == (61, 0, 0)
+    # Only the small one is left for all, so the others move by this draft.
+    other = replays.replay(stage.policy("small"), days=1).total
+    expected = sum(stage.route(question) != "small" for question in questions)
+    assert 30 < other.moved == expected
+
+
 # When it is not sure
 
 
@@ -627,3 +725,61 @@ def test_the_settings_of_the_gateway_take_a_trained_router_model(stage: Stage) -
     [learned] = Settings.model_validate(sent).learned
     assert isinstance(learned, Learned) and learned.task == CLAIMS
     assert stage.learned.get(learned.id).line_id == CLAIMS_LINE_ID
+
+
+# From the screen
+
+
+def test_the_screen_shows_it_from_the_test_results_to_the_switch(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("nx_engine.modules.router.web.current", lambda: stage.world.router)
+    monkeypatch.setattr(stage.world.router, "start_if_used", lambda: None)
+    app = FastAPI()
+    app.include_router(learned_api.router)
+    client = TestClient(app)
+    before = client.get("/router-models").json()
+    claims, _ = before["tasks"]
+    assert (before["least_cases"], claims["cases"], claims["missing"]) == (LEAST_CASES, 900, [])
+    assert (claims["currency"], claims["newest"], claims["active"]) == ("USD", None, None)
+
+    trained = stage.train()
+    found = client.get("/router-models").json()["tasks"][0]["newest"]
+    assert (found["id"], found["state"], found["is_on"]) == (trained.id, "done", False)
+    [exam] = found["exams"]
+    assert (exam["result"], exam["best_name"]) == ("better", "Sample: Large")
+    assert exam["rule"]["models"][0] == {
+        "target_id": stage.models["small"],
+        "name": "Sample: Small",
+        "percent": 100.0,
+    }
+    # 500 tokens for an answer, and 0.40 dollars for a million of them.
+    cost = int(exam["rule"]["answers_cost"]["amount_micros"])
+    assert cost == pytest.approx(203_000, rel=0.02)
+    assert int(exam["saves_at_least"]["amount_micros"]) > 0
+
+    on = client.post(f"/router-models/{trained.id}/on").json()
+    assert (on["is_on"], on["works_with"], on["use"]["requests"]) == (True, ["Claims"], 0)
+    legal = next(case.question for case in known_cases(50, seed=9) if case.kind == LEGAL)
+    tried = client.post(f"/router-models/{trained.id}/questions", json={"question": legal}).json()
+    assert (tried["target_name"], tried["rule_target_name"]) == ("Sample: Large", "Sample: Small")
+    assert tried["decided"]
+    assert [guess["good_percent"] > 80 for guess in tried["guesses"]] == [False, False, True]
+    assert not client.post(f"/router-models/{trained.id}/off").json()["is_on"]
+
+
+def test_a_real_job_trains_a_router_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a process of its own, as in the app."""
+    del client
+    service = cast(RouterService, registry.get(Router))
+    cases = _training_cases(known_cases(300))
+    stored: list[Trained] = []
+    monkeypatch.setattr(service.learned, "cases", lambda _: cases)
+    monkeypatch.setattr(service.learned, "finish", lambda _, trained: stored.append(trained))
+    job_id = jobs.submit(JOB, {"learned_id": "learned"}, CLAIMS_PROJECT_ID)
+    over = (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED)
+    until(lambda: jobs.get(job_id).state in over, 60)
+    assert jobs.get(job_id).state is JobState.SUCCEEDED, jobs.get(job_id).reason
+    assert stored == [learn_from(cases)]

@@ -79,6 +79,10 @@ class Compared:
     other_choices: int
     decided: float
     """The share of the cases in which the router model was sure enough."""
+    familiar: float
+    """The share of the cases that are like those of the training."""
+    wanted: Mapping[str, float]
+    """How often it finds each model the best one, sure or not."""
     rule: Way
     best: Way
     best_target_id: str
@@ -136,7 +140,7 @@ def _exam(
     decides = rule_of(book, better.rule_id)
     places = {model.target_id: at for at, model in enumerate(learned.models)}
     each: list[tuple[ExamCase, Mapping[str, float]]] = []
-    by_rule, by_router, sure = [], [], 0
+    by_rule, by_router, wanted, sure = [], [], Counter[str](), 0
     for case in cases:
         asked = replace(request, input_tokens=case.tokens)
         chances = Chances(
@@ -144,7 +148,9 @@ def _exam(
         )
         rule = decide(book, asked)
         router = decide(book, asked, chances_for=lambda _, said=chances: said)  # type: ignore[misc]
-        sure += router.advice is not None and router.advice.decided
+        assert router.advice is not None  # The rule has at least two models to choose from.
+        sure += router.advice.decided
+        wanted[router.advice.target_id] += 1
         each.append((case, costs_to_choose(book, learned, decides, asked, rule.candidates)))
         by_rule.append(rule.plan[0])
         by_router.append(router.plan[0])
@@ -196,6 +202,8 @@ def _exam(
         cases=len(cases),
         other_choices=others,
         decided=sure / len(cases),
+        familiar=fmean(case.is_familiar for case in cases),
+        wanted={name: wanted[name] / len(cases) for name in better.target_ids},
         rule=rule_way,
         best=best_way,
         best_target_id=best,
