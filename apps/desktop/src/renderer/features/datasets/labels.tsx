@@ -56,6 +56,13 @@ export const MISTAKE: Record<Mistake, string> = {
   wrong_rule: 'A rule is applied in the wrong way',
 };
 
+/** Who wrote something, inside a sentence. */
+export const WRITER: Record<Row['origin'], string> = {
+  person: 'a person',
+  import: 'an imported file',
+  teacher: 'a model',
+};
+
 export const FLAG: Record<NonNullable<Row['flag']>, string> = {
   available: 'Document is there',
   changed: 'Document has changed',
@@ -123,8 +130,10 @@ const ROLE: Record<string, string> = {
   tool: 'Tool result',
 };
 
-export function roleName(role: string): string {
-  return ROLE[role] ?? role;
+/** The name of a role. `which` says which answer it is, for example "Better". */
+export function roleName(role: string, which = ''): string {
+  const name = ROLE[role] ?? role;
+  return which ? `${which} ${name.toLowerCase()}` : name;
 }
 
 /** A message as text. A call of a tool has no text of its own. */
@@ -156,12 +165,16 @@ export function origin(row: Row): string {
 /** Everything a row says, for a comparison line by line. */
 export function wholeText(row: Row): string {
   if (row.hidden) return BLIND;
-  const parts = (messages: readonly Message[], prefix = '') =>
-    messages.map((message) => `${prefix}${roleName(message.role)}:\n${messageText(message)}`);
+  const parts = (messages: readonly Message[], which = '') =>
+    messages.map((message) => `${roleName(message.role, which)}:\n${messageText(message)}`);
   return [
     ...parts(row.messages),
-    ...parts(row.chosen, 'Better '),
-    ...parts(row.rejected, 'Worse '),
+    ...parts(row.chosen, 'Better'),
+    ...parts(row.rejected, 'Worse'),
+    ...(row.preference
+      ? [`Why the better answer is better: ${row.preference.reason ?? 'not said'}`]
+      : []),
+    ...(row.preference?.harmful ? ['The worse answer has harmful content.'] : []),
     `Category: ${row.category ?? 'none'}`,
     `Side: ${SIDE[row.split]}`,
   ].join('\n\n');

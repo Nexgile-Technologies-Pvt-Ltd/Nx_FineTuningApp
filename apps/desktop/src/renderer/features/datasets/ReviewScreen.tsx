@@ -60,17 +60,21 @@ export function nextPlace(items: readonly ReviewItem[], after: number): number |
 }
 
 const PARTS = [
-  { name: 'messages', prefix: '' },
-  { name: 'chosen', prefix: 'Better ' },
-  { name: 'rejected', prefix: 'Worse ' },
+  { name: 'messages', which: '' },
+  { name: 'chosen', which: 'Better' },
+  { name: 'rejected', which: 'Worse' },
 ] as const;
 
-type Texts = Record<(typeof PARTS)[number]['name'], Message[]>;
+type Texts = Record<(typeof PARTS)[number]['name'], Message[]> & {
+  /** For a pair: why its better answer is better. */
+  reason: string | null;
+};
 
 const textsOf = (details: RowDetails): Texts => ({
   messages: details.row.messages,
   chosen: details.row.chosen,
   rejected: details.row.rejected,
+  reason: details.row.preference?.reason ?? null,
 });
 
 /** The reason for an edit or a rejection, and the new text of an edit. */
@@ -143,11 +147,11 @@ function ReasonForm(props: {
       }}
     >
       {kind === 'edit' &&
-        PARTS.flatMap(({ name, prefix }) =>
+        PARTS.flatMap(({ name, which }) =>
           texts[name].map((message, index) => (
             <TextAreaField
               key={`${name}-${index}`}
-              label={`${prefix}${roleName(message.role)}`}
+              label={roleName(message.role, which)}
               value={message.content ?? ''}
               onChange={(content) =>
                 setTexts((old) => ({
@@ -160,6 +164,14 @@ function ReasonForm(props: {
             />
           )),
         )}
+      {kind === 'edit' && details.row.kind === 'preference' && (
+        <TextField
+          label="Why is the better answer better?"
+          maxLength={5000}
+          value={texts.reason ?? ''}
+          onChange={(reason) => setTexts((old) => ({ ...old, reason: reason || null }))}
+        />
+      )}
       <fieldset className="nx-field nx-fieldset">
         <legend className="nx-label">
           {kind === 'edit'
@@ -310,7 +322,11 @@ function RowToReview(props: {
           <>
             {data.review && <ReviewNote review={data.review} />}
             <div className="ds-side-by-side">
-              <Card title="Question and answer">
+              <Card
+                title={
+                  data.row.kind === 'preference' ? 'Better and worse answer' : 'Question and answer'
+                }
+              >
                 <div className="nx-stack">
                   <RowText row={data.row} />
                   <div className="nx-row">

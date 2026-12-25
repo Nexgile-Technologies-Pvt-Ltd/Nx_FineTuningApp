@@ -106,6 +106,36 @@ export const rowDetails: RowDetails = {
 
 export type Answer = [status: number, body: unknown];
 
+/** The whole path of a request to another module, because `playEngine` shortens only ours. */
+const CATALOGUE = '/api/v1/catalogue';
+
+/** The answers of the catalogue for one teacher, which the licence gate allows or refuses. */
+export function teacher(allowed: boolean) {
+  return {
+    [`GET ${CATALOGUE}/models`]: [
+      200,
+      {
+        items: [{ id: 'sample-teacher', name: 'Sample teacher', sample_data: true }],
+        released_on: '2026-12-25',
+        blocked_count: 0,
+      },
+    ] as Answer,
+    [`POST ${CATALOGUE}/check`]: [
+      200,
+      {
+        allowed,
+        reason: allowed ? 'The licence allows it.' : 'The terms forbid it.',
+        next_step: 'Attach an approval.',
+        terms_name: 'Sample terms',
+        terms_version: '1',
+        approved_by: null,
+        warnings: [],
+        note: 'This is not legal advice.',
+      },
+    ] as Answer,
+  };
+}
+
 /** Play the engine. Each key is a method and a path without what comes after the question mark. */
 export function playEngine(answers: Record<string, Answer | (() => Answer)>) {
   const request = vi.fn<Bridge['request']>(async ({ method, path }) => {

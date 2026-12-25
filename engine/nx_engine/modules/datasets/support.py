@@ -131,6 +131,8 @@ class SupportStatus:
     waiting: int
     # Rows that cite no passage, such as rows typed by hand. There is nothing to check.
     without_passage: int
+    # Those of them that are pairs. A judge can compare their two answers, and the rules cannot.
+    only_for_judge: int
     # Rows that the check left out: no passage supports them, or the better answer is not better.
     rejected: int
     accuracy: Accuracy
@@ -446,10 +448,23 @@ class Support:
             rejected = session.scalar(
                 select(func.count()).where(m.version_key == key, m.left_out.in_(BY_CHECK))
             )
+            only_for_judge = session.scalar(
+                select(func.count())
+                .select_from(m)
+                .join(RowRecord, RowRecord.rev == m.rev)
+                .where(
+                    m.version_key == key,
+                    m.left_out.is_(None),
+                    m.check == CheckResult.NOT_CHECKED.value,
+                    RowRecord.kind == RowKind.PREFERENCE.value,
+                    ~self._has_passage(),
+                )
+            )
             return SupportStatus(
                 results={k: v for k, v in counts.items() if k is not CheckResult.NOT_CHECKED},
                 waiting=waiting,
                 without_passage=counts.get(CheckResult.NOT_CHECKED, 0) - waiting,
+                only_for_judge=only_for_judge or 0,
                 rejected=rejected or 0,
                 accuracy=self._accuracy(session, key),
             )

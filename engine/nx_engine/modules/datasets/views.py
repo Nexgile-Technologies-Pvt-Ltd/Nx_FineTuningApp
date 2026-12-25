@@ -843,7 +843,10 @@ class DatasetSupportStatus(ContractModel):
     results: dict[CheckResult, int]
     waiting: int = Field(description="Rows that need a result before the version can be frozen")
     without_passage: int = Field(description="Rows that cite nothing, so nothing can be checked")
-    rejected: int = Field(description="Rows that were left out, because no passage supports them")
+    only_for_judge: int = Field(
+        description="Those of them that are pairs. A judge can compare their two answers"
+    )
+    rejected: int = Field(description="Rows that the check left out")
     accuracy: DatasetCheckAccuracy
 
 
@@ -852,6 +855,7 @@ def support_status_view(status: SupportStatus) -> DatasetSupportStatus:
         results=dict(status.results),
         waiting=status.waiting,
         without_passage=status.without_passage,
+        only_for_judge=status.only_for_judge,
         rejected=status.rejected,
         accuracy=DatasetCheckAccuracy(**asdict(status.accuracy)),
     )

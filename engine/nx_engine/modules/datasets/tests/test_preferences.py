@@ -47,7 +47,7 @@ from nx_engine.modules.datasets.service import (
     ModelNotAllowedError,
     RowFilter,
 )
-from nx_engine.modules.datasets.support import SupportSettings
+from nx_engine.modules.datasets.support import NothingToCheckError, SupportSettings
 from nx_engine.modules.datasets.tests.conftest import World
 from nx_engine.modules.datasets.tests.samples import LINE, PROJECT, chat, cite, fill
 from nx_engine.modules.datasets.worse import MOST_PER_PROMPT, NoAnswersError, WorseSettings
@@ -238,6 +238,28 @@ def test_without_a_judge_no_pair_passes(world: World) -> None:
     [step] = [r for r in inside(world, version) if "steps" in str(r.messages[0].content)]
     assert step.check is CheckResult.REVIEW
     assert "adds some" in reason_of(world, version, step.row_id)
+
+
+def test_only_a_judge_can_check_a_pair_without_a_passage(world: World) -> None:
+    version = draft(world, pair("How high is the excess?", "The excess is 250 euros.", "It is 9."))
+    before = world.service.support.status(version)
+    assert (before.waiting, before.without_passage, before.only_for_judge) == (0, 1, 1)
+    with pytest.raises(NothingToCheckError):
+        world.service.support.start(version, RULES)
+    world.llm.answer = lambda _: json.dumps(
+        {
+            "sentence": "",
+            "reason": "Answer A names another amount.",
+            "difference": "meaning",
+            "a": "right",
+            "a_harmful": False,
+            "b": "wrong",
+            "b_harmful": False,
+        }
+    )
+    assert check(world, version, JUDGE).total == 1
+    after = world.service.support.status(version)
+    assert (after.without_passage, after.only_for_judge) == (0, 0)
 
 
 # When pairs come in

@@ -3,6 +3,7 @@ import { type Schemas, unwrap } from '@nexgile/api-client';
 import {
   Button,
   Card,
+  CheckboxField,
   DiffView,
   ErrorState,
   Form,
@@ -25,6 +26,7 @@ import {
   DECISION,
   FLAG,
   LEFT_OUT,
+  MISTAKE,
   messageText,
   ReviewLabel,
   roleName,
@@ -42,19 +44,46 @@ const PASSAGE_STATE = {
   missing: <StatusLabel tone="bad">{FLAG.missing}</StatusLabel>,
 } satisfies Record<Passage['state'], unknown>;
 
-export function Messages({ messages, prefix }: { messages: readonly Message[]; prefix?: string }) {
+export function Messages({ messages, which }: { messages: readonly Message[]; which?: string }) {
   return messages.map((message, index) => (
     // The order of the messages never changes, so the position names them.
     <div key={`${index}-${message.role}`}>
-      <strong>
-        {prefix}
-        {roleName(message.role)}
-      </strong>
+      <strong>{roleName(message.role, which)}</strong>
       <p dir="auto" className="ds-text">
         {messageText(message)}
       </p>
     </div>
   ));
+}
+
+/** Why one answer of a pair is better, and what is wrong with the other. */
+function Why({ preference }: { preference: NonNullable<Row['preference']> }) {
+  const { reason, mistake, harmful, rejected_teacher } = preference;
+  return (
+    <>
+      <div>
+        <strong>Why the better answer is better</strong>
+        <p dir="auto" className="ds-text">
+          {reason ?? 'Nobody has said why.'}
+        </p>
+      </div>
+      {(mistake || rejected_teacher) && (
+        <KeyValueList
+          items={[
+            ...(mistake ? [{ label: 'Mistake in the worse answer', value: MISTAKE[mistake] }] : []),
+            ...(rejected_teacher
+              ? [{ label: 'Worse answer written by', value: rejected_teacher }]
+              : []),
+          ]}
+        />
+      )}
+      {harmful && (
+        <div>
+          <StatusLabel tone="warn">Harmful content in the worse answer</StatusLabel>
+        </div>
+      )}
+    </>
+  );
 }
 
 export function RowText({ row }: { row: Row }) {
@@ -69,18 +98,23 @@ export function RowText({ row }: { row: Row }) {
   return (
     <div className="nx-stack">
       <Messages messages={row.messages} />
-      <Messages messages={row.chosen} prefix="Better " />
-      <Messages messages={row.rejected} prefix="Worse " />
+      <Messages messages={row.chosen} which="Better" />
+      <Messages messages={row.rejected} which="Worse" />
+      {row.preference && <Why preference={row.preference} />}
     </div>
   );
 }
 
 /** What the check found, and by whom it was found. */
-function Support(props: { support: Schemas['DatasetSupport']; passages: readonly Passage[] }) {
+function Support(props: {
+  support: Schemas['DatasetSupport'];
+  passages: readonly Passage[];
+  pair: boolean;
+}) {
   const { support } = props;
   const source = props.passages.find((passage) => passage.chunk_id === support.chunk_id);
   return (
-    <Card title="Does the passage support it?">
+    <Card title={props.pair ? 'Is the better answer better?' : 'Does the passage support it?'}>
       <div className="nx-stack">
         <p dir="auto">{support.reason}</p>
         {support.sentence && (
@@ -210,9 +244,9 @@ function EditRow(props: {
 }) {
   const { row, versionId } = props;
   const parts = [
-    { name: 'messages', prefix: '', messages: row.messages },
-    { name: 'chosen', prefix: 'Better ', messages: row.chosen },
-    { name: 'rejected', prefix: 'Worse ', messages: row.rejected },
+    { name: 'messages', which: '', messages: row.messages },
+    { name: 'chosen', which: 'Better', messages: row.chosen },
+    { name: 'rejected', which: 'Worse', messages: row.rejected },
   ] as const;
   const initial: Record<string, string> = { category: row.category ?? '' };
   for (const part of parts) {
@@ -220,6 +254,9 @@ function EditRow(props: {
       initial[`${part.name}-${index}`] = message.content ?? '';
     }
   }
+  const pair = row.kind === 'preference';
+  const [harmful, setHarmful] = useState(row.preference?.harmful ?? false);
+  if (pair) initial.reason = row.preference?.reason ?? '';
   const form = useForm({
     initial,
     onSubmit: async (values) => {
@@ -237,9 +274,11 @@ function EditRow(props: {
             params: { path: { version_id: versionId, row_id: row.row_id } },
             body: {
               messages: edited('messages', row.messages),
-              ...(row.kind === 'preference' && {
+              ...(pair && {
                 chosen: edited('chosen', row.chosen),
                 rejected: edited('rejected', row.rejected),
+                harmful,
+                ...(values.reason?.trim() && { reason: values.reason.trim() }),
               }),
               ...(values.category?.trim() && { category: values.category.trim() }),
             },
@@ -254,11 +293,26 @@ function EditRow(props: {
         part.messages.map((message, index) => (
           <TextAreaField
             key={`${part.name}-${index}`}
-            label={`${part.prefix}${roleName(message.role)}`}
+            label={roleName(message.role, part.which)}
             {...form.field(`${part.name}-${index}`)}
             value={form.values[`${part.name}-${index}`] ?? ''}
           />
         )),
+      )}
+      {pair && (
+        <>
+          <TextField
+            label="Why is the better answer better?"
+            maxLength={5000}
+            {...form.field('reason')}
+            value={form.values.reason ?? ''}
+          />
+          <CheckboxField
+            label="The worse answer has harmful content"
+            checked={harmful}
+            onChange={setHarmful}
+          />
+        </>
       )}
       <TextField
         label="Category"
@@ -314,7 +368,7 @@ export function RowPanel(props: {
           {data.row.left_out && (
             <Notice tone="warn" title={LEFT_OUT[data.row.left_out].title}>
               It stays in the draft and does not go into the frozen version.
-              {data.row.left_out === 'not_supported' &&
+              {(data.row.left_out === 'not_supported' || data.row.left_out === 'not_better') &&
                 ' If you put it back, later checks leave it in.'}
             </Notice>
           )}
@@ -355,7 +409,13 @@ export function RowPanel(props: {
             {data.row.synthetic && <StatusLabel tone="warn">Made up</StatusLabel>}
           </div>
           {data.review && <ReviewNote review={data.review} />}
-          {data.support && <Support support={data.support} passages={data.passages} />}
+          {data.support && (
+            <Support
+              support={data.support}
+              passages={data.passages}
+              pair={data.row.kind === 'preference'}
+            />
+          )}
           <KeyValueList
             items={[
               { label: 'Side', value: SIDE[data.row.split] },

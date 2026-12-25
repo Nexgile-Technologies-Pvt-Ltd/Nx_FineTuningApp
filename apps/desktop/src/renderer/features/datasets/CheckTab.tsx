@@ -19,6 +19,7 @@ import { engine } from '../../app/engine';
 import { type SampleRow, type SupportStatus, useAction, type VersionDetails } from './api';
 import { CHECK } from './labels';
 import { type ChosenModel, ModelField } from './ModelField';
+import { PreferenceCard } from './PreferenceCard';
 import { RunsPanel } from './RunsPanel';
 
 const RESULTS = ['passed', 'review', 'unsure', 'failed'] as const;
@@ -35,11 +36,14 @@ function StartCheck(props: {
   const [again, setAgain] = useState(false);
   const action = useAction();
   const checked = RESULTS.reduce((sum, it) => sum + (status.results[it] ?? 0), 0);
-  const rows = status.waiting + (again ? checked + status.rejected : 0);
+  const rows =
+    status.waiting + (judge ? status.only_for_judge : 0) + (again ? checked + status.rejected : 0);
   const ownWork = version.teachers.some((teacher) => teacher.model_id === judge?.id);
   const wrong =
     rows === 0
-      ? 'Every row that cites a passage has a result.'
+      ? status.only_for_judge > 0
+        ? 'Only pairs without a passage are left. Choose a judge for them.'
+        : 'Every row that cites a passage has a result.'
       : judge && judge.allowed !== true
         ? 'The licence gate has not allowed this judge.'
         : null;
@@ -240,12 +244,20 @@ export function CheckTab(props: {
     <Load state={status} loadingLabel="Loading the results of the check">
       {(found) => (
         <div className="nx-stack">
+          {version.kinds.includes('preference') && <PreferenceCard version={version} />}
           <Card title="Do the passages support the answers?">
             <div className="nx-stack">
               <p>
                 “Supported” means that the passage says what the answer says. It does not mean that
                 the passage is right or up to date.
               </p>
+              {version.kinds.includes('preference') && (
+                <p>
+                  For a pair, the check also compares both answers. A pair passes when the better
+                  answer is right, the worse one is wrong, and they differ in more than layout and
+                  length. That takes a judge.
+                </p>
+              )}
               <KeyValueList
                 items={[
                   ...RESULTS.map((it) => ({
@@ -255,6 +267,14 @@ export function CheckTab(props: {
                   { label: 'Rejected and left out', value: formatNumber(found.rejected) },
                   { label: 'Not checked yet', value: formatNumber(found.waiting) },
                   { label: 'Without a passage', value: formatNumber(found.without_passage) },
+                  ...(found.only_for_judge > 0
+                    ? [
+                        {
+                          label: 'Pairs among them, for a judge only',
+                          value: formatNumber(found.only_for_judge),
+                        },
+                      ]
+                    : []),
                 ]}
               />
               {found.rejected > 0 && (
