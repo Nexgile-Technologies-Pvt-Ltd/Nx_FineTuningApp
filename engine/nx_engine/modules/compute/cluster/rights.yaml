@@ -1,0 +1,96 @@
+# What the account of the team server needs in Kubernetes for runs in the cluster (#141).
+#
+# `test_real_cluster.py` runs with exactly these rights. The Helm chart gives them to the account
+# of the server. The pods of runs have no account at all.
+#
+# RUNS is the namespace for runs, which holds nothing else. SERVER and SERVER_NAMESPACE are the
+# account of the server and its namespace. NAME is the name of the installation, because roles for
+# the whole cluster are shared by all installations.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nx-runs
+  namespace: RUNS
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  # It writes the token of each run, and can read none.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [localqueues]
+    verbs: [get, create, patch]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [workloads]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nx-runs
+  namespace: RUNS
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nx-runs
+subjects:
+  - kind: ServiceAccount
+    name: SERVER
+    namespace: SERVER_NAMESPACE
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: NAME-runs
+rules:
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [clusterqueues, cohorts, resourceflavors, workloadpriorityclasses]
+    verbs: [get, list, create, patch]
+  # The number and the kind of the GPUs. Without this right, `cluster.gpus` and
+  # `cluster.gpu_memory_gib` have to say it.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: NAME-runs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: NAME-runs
+subjects:
+  - kind: ServiceAccount
+    name: SERVER
+    namespace: SERVER_NAMESPACE
+---
+# A pod of a run reaches the names of the cluster and the app, and nothing else. It needs no
+# way to the internet: the app sends the software, the model and the rows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nx-runs
+  namespace: RUNS
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: SERVER_NAMESPACE
+      ports:
+        - {protocol: TCP, port: 8443}

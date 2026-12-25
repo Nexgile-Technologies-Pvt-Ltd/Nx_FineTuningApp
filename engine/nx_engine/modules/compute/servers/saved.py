@@ -832,6 +832,8 @@ class SavedAccess:
     """One saved server for one run. It reads the settings each time, because the user can
     change them while the run goes on."""
 
+    keeps_nothing = False
+
     def __init__(self, servers: Servers, server_id: str) -> None:
         self._servers = servers
         self._id = server_id
@@ -846,6 +848,9 @@ class SavedAccess:
 
     def open(self) -> Link:
         return self._servers.open(self._id)
+
+    def install(self, link: Link) -> Iterator[str]:
+        raise NotImplementedError("The user installs the software on a saved server.")
 
     def python(self, link: Link, kind: PackKind, version: str) -> str:
         return software.python(link, self.name, version)

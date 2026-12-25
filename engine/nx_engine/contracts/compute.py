@@ -92,7 +92,16 @@ class TargetKind(StrEnum):
     LOCAL = "local"
     SSH = "ssh"
     CLUSTER = "cluster"
-    """R2: the GPUs of the team server."""
+    """The GPUs of the cluster of the team server, with a queue for each business unit."""
+
+
+class RunPriority(StrEnum):
+    """Of a run on the cluster of the team server (TRN-10). An urgent run interrupts runs of the
+    same business unit at a checkpoint. It never takes GPUs from the share of another unit."""
+
+    LOW = "low"
+    NORMAL = "normal"
+    URGENT = "urgent"
 
 
 class PackKind(StrEnum):
@@ -436,6 +445,12 @@ class ComputeRun:
     """What the app does for a run on a server while the worker does nothing, such as
     "Sending the model and the data to GPU server: 1.2 GB of 4 GB". While the line is down,
     it says why."""
+    priority: RunPriority = RunPriority.NORMAL
+    interruptions: int = 0
+    """How often another run took its GPU on the cluster. It is then QUEUED again, `reason` says
+    by whom, and it goes on from its last checkpoint."""
+    expected_start: datetime | None = None
+    """For a run that waits on the cluster. None when nobody can say it."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

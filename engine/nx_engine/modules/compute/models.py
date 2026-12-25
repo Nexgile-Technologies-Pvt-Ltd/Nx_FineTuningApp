@@ -30,6 +30,12 @@ class RunRow(Base):
     """One run that was sent to a computer. What it trains is in its folder."""
 
     __tablename__ = "compute_runs"
+    __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it from here
+        "info": {
+            "projects": "shared: numbers of a run by its ID. Only the queue of the cluster lists "
+            "them, and it names a run only to people who may see its project"
+        }
+    }
 
     id: Mapped[str] = mapped_column(primary_key=True)
     name: Mapped[str]
@@ -56,6 +62,13 @@ class RunRow(Base):
     reason: Mapped[str | None]
     next_step: Mapped[str | None]
     gpu_seconds: Mapped[int] = mapped_column(default=0)
+    unit: Mapped[str | None]
+    """The business unit of the project, for the queue of the cluster (E15.9)."""
+    priority: Mapped[str] = mapped_column(default="normal")
+    waits: Mapped[bool] = mapped_column(default=False)
+    """It is RUNNING for the app, because somebody looks after it, and waits in the cluster."""
+    interruptions: Mapped[int] = mapped_column(default=0)
+    expected_start: Mapped[datetime | None]
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
@@ -101,6 +114,21 @@ class ServerRow(Base):
     next_step: Mapped[str | None]
     created_at: Mapped[datetime]
     checked_at: Mapped[datetime | None]
+
+
+class ShareRow(Base):
+    """How many GPUs of the cluster belong to a business unit (E15.9)."""
+
+    __tablename__ = "compute_cluster_shares"
+    __table_args__ = {  # noqa: RUF012 - SQLAlchemy reads it from here
+        "info": {"projects": "shared: the shares of all business units, without anything of a run"}
+    }
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    """The name of the unit in small letters."""
+    unit: Mapped[str]
+    gpus: Mapped[int]
+    changed_at: Mapped[datetime]
 
 
 class EstimateRow(Base):

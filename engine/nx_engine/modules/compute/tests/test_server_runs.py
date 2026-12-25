@@ -59,6 +59,7 @@ class SampleAccess:
     """One saved server, without the table and the settings around it."""
 
     name = "sample server"
+    keeps_nothing = False
 
     def __init__(self, ssh: Ssh, way: Way, server: SampleServer, database: Database) -> None:
         self.ssh, self.way, self.server, self.database = ssh, way, server, database
@@ -71,6 +72,9 @@ class SampleAccess:
     def open(self) -> Link:
         self.opened += 1
         return Link.open(self.ssh, self.way, str(self.server.home))
+
+    def install(self, link: Link) -> Iterator[str]:
+        raise NotImplementedError
 
     def python(self, link: Link, kind: PackKind, version: str) -> str:
         if not self.has_pack:

@@ -1,4 +1,4 @@
-"""Runs a worker on a GPU server: send, start, follow, bring back, clean up.
+"""Runs a worker on a GPU server or in a pod: send, start, follow, bring back, clean up.
 
     <folder of the app on the server>/
       packs/trainer/2026.12.1/     the training software
@@ -18,7 +18,7 @@ import logging
 import re
 import shutil
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path, PurePosixPath
@@ -50,6 +50,7 @@ from nx_engine.modules.compute.servers.link import (
     Copy,
     Download,
     Link,
+    RefusedError,
     ServerDiskFullError,
     Transfer,
     Upload,
@@ -87,7 +88,7 @@ class Others:
 
 
 class Access(Protocol):
-    """One saved server, as a run needs it."""
+    """One saved server or one pod, as a run needs it."""
 
     @property
     def name(self) -> str: ...
@@ -97,7 +98,18 @@ class Access(Protocol):
         """Whether nothing of a run stays on the server when it has ended."""
         ...
 
+    @property
+    def keeps_nothing(self) -> bool:
+        """Its disk goes with it, as in a pod. So the software comes with each start, and each
+        checkpoint comes back as soon as it is made."""
+        ...
+
     def open(self) -> Link: ...
+
+    def install(self, link: Link) -> Iterator[str]:
+        """Bring the software of the run, in small steps that say what is done now. Only asked
+        when `keeps_nothing`: on a saved server the user installs it."""
+        ...
 
     def python(self, link: Link, kind: PackKind, version: str) -> str:
         """The Python of the pack, as a path from the folder of the app. Raises
@@ -120,6 +132,8 @@ class Access(Protocol):
 
 class OnServer:
     """The place for runs on one server."""
+
+    has_a_queue = False
 
     def __init__(
         self,
@@ -166,6 +180,7 @@ class OnServer:
 class _Phase(Enum):
     ASKING = auto()
     """What is on the server already?"""
+    INSTALLING = auto()
     SENDING = auto()
     FOLLOWING = auto()
     BRINGING = auto()
@@ -203,6 +218,9 @@ class RemoteWorker:
         self._has_begun = job.is_there
         self._phase = _Phase.ASKING
         self._copy: Transfer | None = None
+        self._installation: Iterator[str] | None = None
+        self._has_new_checkpoint = access.keeps_nothing
+        self._is_leaving = False
         self._step: str | None = None
         self._ending: Ending | None = None
         self._code: int | None = None
@@ -233,12 +251,26 @@ class RemoteWorker:
         return self._problem if self._link is None and self._problem else self._step
 
     @property
+    def waiting(self) -> None:
+        return None
+
+    @property
     def ending(self) -> Ending | None:
         return self._ending
 
     @property
     def exit_code(self) -> int | None:
         return self._code
+
+    @property
+    def is_leaving(self) -> bool:
+        """Kubernetes wants this pod to end. Its first program has told the worker to save."""
+        return self._is_leaving
+
+    @property
+    def is_training(self) -> bool:
+        """The worker was started. Before, nothing of the run can be lost."""
+        return self._phase not in (_Phase.ASKING, _Phase.INSTALLING, _Phase.SENDING)
 
     def memory_bytes(self) -> int | None:
         return self._memory
@@ -305,7 +337,7 @@ class RemoteWorker:
             return False
         self._wait, self._problem = self._pace.first_wait, None
         # What was sent and started is looked at again.
-        if self._phase in (_Phase.SENDING, _Phase.FOLLOWING):
+        if self._phase in (_Phase.INSTALLING, _Phase.SENDING, _Phase.FOLLOWING):
             self._phase, self._copy = _Phase.ASKING, None
         return True
 
@@ -321,6 +353,8 @@ class RemoteWorker:
         assert self._link
         if self._phase is _Phase.ASKING:
             self._ask(self._link)
+        elif self._phase is _Phase.INSTALLING:
+            self._install(self._link)
         elif self._phase is _Phase.SENDING:
             self._send(self._link)
         elif self._phase is _Phase.FOLLOWING:
@@ -356,7 +390,22 @@ class RemoteWorker:
                 )
             )
             return
-        self._access.python(link, self._job.pack_kind, self._job.pack_version)
+        if self._access.keeps_nothing:
+            self._installation, self._phase = self._access.install(link), _Phase.INSTALLING
+        else:
+            self._access.python(link, self._job.pack_kind, self._job.pack_version)
+            self._begin_to_send(link)
+
+    def _install(self, link: Link) -> None:
+        assert self._installation
+        if self._stopped_before():
+            return
+        self._step = next(self._installation, None)
+        if self._step is None:
+            self._installation = None
+            self._begin_to_send(link)
+
+    def _begin_to_send(self, link: Link) -> None:
         files = self._missing_model(link)
         there = link.files(self._there)
         if SENT not in there:
@@ -426,14 +475,21 @@ class RemoteWorker:
         if self._gpu is not None:
             environment["CUDA_VISIBLE_DEVICES"] = self._gpu.id
         link.write(f"{self._there}/{CACHE}/.keep", b"")
-        link.ask(
-            "start",
-            folder=self._there,
-            key=self._key,
-            command=list(self._words(python, run, f"{root}/{self._model}")),
-            environment=environment,
-            log=LOG,
-        )
+        try:
+            link.ask(
+                "start",
+                folder=self._there,
+                key=self._key,
+                command=list(self._words(python, run, f"{root}/{self._model}")),
+                environment=environment,
+                log=LOG,
+            )
+        except RefusedError as refusal:
+            if refusal.reason != "leaving":
+                raise
+            self._is_leaving = True
+            self._over(None)
+            return
         self._phase = _Phase.FOLLOWING
 
     def _words(self, python: str, run: str, model: str) -> Sequence[str]:
@@ -458,6 +514,8 @@ class RemoteWorker:
 
     def _follow(self, link: Link) -> None:
         self._step = None
+        if self._copy is not None:
+            self._bring_checkpoint(link, self._copy)
         if self._clock() < self._next_look:
             return
         self._next_look = self._clock() + self._pace.look_every
@@ -474,11 +532,18 @@ class RemoteWorker:
                 if piece:
                     with (self._job.run_dir / name).open("ab") as file:
                         file.write(piece)
+                    if self._access.keeps_nothing and b'"checkpoint"' in piece:
+                        self._has_new_checkpoint = True
             if not any(count for _, count in state["news"]):
                 break
         self._memory = state["memory"] or self._memory
+        self._is_leaving = self._is_leaving or state["leaving"]
         if state["running"]:
+            if self._has_new_checkpoint and self._copy is None:
+                self._has_new_checkpoint = False
+                self._copy = Download(self._new_checkpoints(link))
             return
+        self._copy = None
         self._code = state["exit_code"]
         if state["restarted"]:
             self._over(Ending(RunState.QUEUED, f"{self._access.name} was restarted."))
@@ -494,6 +559,26 @@ class RemoteWorker:
             )
         else:
             self._phase = _Phase.BRINGING
+
+    def _new_checkpoints(self, link: Link) -> list[Copy]:
+        """The files of complete checkpoints that are not here yet."""
+        files = [f for f in self._results(link) if self._here.checkpoints in f.here.parents]
+        whole = {file.here.parent for file in files if file.here.name == CHECKPOINT_FILE}
+        new = {folder for folder in whole if not (folder / CHECKPOINT_FILE).is_file()}
+        return [file for file in files if new & set(file.here.parents)]
+
+    def _bring_checkpoint(self, link: Link, copy: Transfer) -> None:
+        """While the worker goes on. If this does not work, the next checkpoint may."""
+        try:
+            if copy.step(link, self._pace.step):
+                self._copy = None
+                self._forget_old_checkpoints(link)
+        except TargetUnreachableError:
+            raise
+        except ComputeError as error:
+            # Often because the worker has removed it for a newer one.
+            log.info("A checkpoint could not be copied (%s)", error.code)
+            self._copy, self._has_new_checkpoint = None, True
 
     # --- the end ---
 
