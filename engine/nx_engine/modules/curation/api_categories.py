@@ -13,9 +13,9 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 
-from .api_shared import CurationProject, CurationRun, run_info, service
+from .api_shared import CurationProject, CurationRun, logs, run_info, service
 from .categories import MAX_CATEGORIES, MAX_DESCRIPTION, MAX_NAME, NewCategory, read_list
-from .classification import ClassifySettings, DecidedBy, ReviewReason, Status
+from .classification import AssignmentStatus, ClassifySettings, DecidedBy, ReviewReason
 from .models import AssignmentRow, CategoryRow, LabelRow
 from .privacy.measure import wilson
 from .runs import RunKind
@@ -148,7 +148,7 @@ class Assignment(ContractModel):
     document_id: Id
     document_name: str
     folder: str
-    status: Status
+    status: AssignmentStatus
     category_id: Id | None
     category_name: str | None
     decided_by: DecidedBy | None
@@ -279,46 +279,52 @@ def get_categories(project_id: ProjectId) -> CategoryOverview:
     )
 
 
-@router.post("/categories", status_code=201)
+@router.post("/categories", status_code=201, openapi_extra=logs("curation.categories_added"))
 def add_categories(body: NewCategories) -> list[CategoryInfo]:
     """Add categories. Names that are there already are left as they are."""
     return _add(body.project_id, [NewCategory(c.name, c.description) for c in body.categories])
 
 
-@router.post("/categories/import", status_code=201)
+@router.post("/categories/import", status_code=201, openapi_extra=logs("curation.categories_added"))
 def import_categories(body: CategoryImport) -> list[CategoryInfo]:
     """Add the categories of a pasted list or of a text file."""
     return _add(body.project_id, read_list(body.text))
 
 
-@router.patch("/categories/{category_id}")
+@router.patch("/categories/{category_id}", openapi_extra=logs("curation.category_changed"))
 def change_category(category_id: Id, body: CategoryInput) -> CategoryInfo:
     """Rename or describe a category. Its documents stay in it."""
     row = service().categories.change(category_id, body.name, body.description)
     return _category(row, _documents_in(row))
 
 
-@router.delete("/categories/{category_id}", status_code=204)
+@router.delete(
+    "/categories/{category_id}", status_code=204, openapi_extra=logs("curation.category_removed")
+)
 def remove_category(category_id: Id) -> None:
     """Remove a category. Its documents go to the review list."""
     service().categories.remove(category_id)
 
 
-@router.post("/categories/{category_id}/merge")
+@router.post("/categories/{category_id}/merge", openapi_extra=logs("curation.categories_merged"))
 def merge_categories(category_id: Id, body: CategoryMerge) -> CategoryInfo:
     """Move everything from other categories into this one, and remove those."""
     row = service().categories.merge(body.from_ids, category_id)
     return _category(row, _documents_in(row))
 
 
-@router.post("/categories/{category_id}/split", status_code=201)
+@router.post(
+    "/categories/{category_id}/split",
+    status_code=201,
+    openapi_extra=logs("curation.category_split"),
+)
 def split_category(category_id: Id, body: CategorySplit) -> list[CategoryInfo]:
     """Replace a category by several. Its documents have to be sorted again."""
     into = [NewCategory(item.name, item.description) for item in body.into]
     return [_category(row, 0) for row in service().categories.split(category_id, into)]
 
 
-@router.put("/categories/folder-rules")
+@router.put("/categories/folder-rules", openapi_extra=logs("curation.folder_rules_changed"))
 def change_folder_rules(body: FolderRulesChange) -> list[FolderRuleModel]:
     """Replace all folder rules. They work from the next run on, and need no model."""
     categories = service().categories
@@ -347,7 +353,9 @@ def get_suggestions(project_id: ProjectId) -> CategorySuggestions:
     )
 
 
-@router.post("/categories/suggestions", status_code=202)
+@router.post(
+    "/categories/suggestions", status_code=202, openapi_extra=logs("curation.settings_changed")
+)
 def start_suggestions(body: CurationProject) -> CurationRun:
     """Ask the model for categories, from a sample of the documents."""
     return run_info(service().start_suggestions(body.project_id))
@@ -371,7 +379,7 @@ def list_models(project_id: ProjectId) -> list[ClassificationModel]:
     ]
 
 
-@router.put("/classification/settings")
+@router.put("/classification/settings", openapi_extra=logs("curation.settings_changed"))
 def change_classification_settings(body: ClassificationSettingsChange) -> ClassificationSettings:
     """Choose the model and the limit. A new limit applies at once to answers that exist."""
     saved = service().classification.save_settings(
@@ -380,7 +388,9 @@ def change_classification_settings(body: ClassificationSettingsChange) -> Classi
     return ClassificationSettings(model_id=saved.model_id, limit=saved.limit)
 
 
-@router.post("/classification/runs", status_code=202)
+@router.post(
+    "/classification/runs", status_code=202, openapi_extra=logs("curation.documents_classified")
+)
 def start_classification(body: CurationProject) -> CurationRun:
     """Sort every document that no person has sorted."""
     return run_info(service().start_classification(body.project_id))
@@ -390,7 +400,7 @@ def start_classification(body: CurationProject) -> CurationRun:
 def list_assignments(
     project_id: ProjectId,
     page: PageQuery,
-    status: Status | None = None,
+    status: AssignmentStatus | None = None,
     category_id: Id | None = None,
     reason: ReviewReason | None = None,
 ) -> Page[Assignment]:
@@ -405,7 +415,10 @@ def list_assignments(
     )
 
 
-@router.post("/assignments")
+@router.post(
+    "/assignments",
+    openapi_extra=logs("curation.documents_assigned", "curation.assignments_taken_back"),
+)
 def assign_documents(body: AssignmentsChange) -> AssignmentsChanged:
     """Put documents into a category by hand. Later runs never change that."""
     count = service().classification.assign(body.project_id, body.document_ids, body.category_id)
@@ -442,14 +455,14 @@ def list_labels(project_id: ProjectId, page: PageQuery) -> Page[CategoryLabel]:
     return Page(items=[_label(row) for row in found.items], next_cursor=found.next_cursor)
 
 
-@router.post("/labels", status_code=201)
+@router.post("/labels", status_code=201, openapi_extra=logs("curation.labels_drawn"))
 def draw_labels(body: NewLabels) -> list[CategoryLabel]:
     """Choose documents by chance, for a person to sort."""
     rows = service().classification.draw_labels(body.project_id, body.count, random.Random())
     return [_label(row) for row in rows]
 
 
-@router.put("/labels/{label_id}")
+@router.put("/labels/{label_id}", openapi_extra=logs("curation.documents_assigned"))
 def set_label(label_id: Id, body: CategoryLabelChange) -> CategoryLabel:
     """Say where a document of the sample belongs. It is also put there."""
     return _label(service().classification.label(label_id, body.category_id))
@@ -510,7 +523,7 @@ def _assignment(row: AssignmentRow, names: dict[str, str]) -> Assignment:
         document_id=row.document_id,
         document_name=document.name,
         folder=document.folder,
-        status=Status(row.status),
+        status=AssignmentStatus(row.status),
         category_id=row.category_id,
         category_name=names.get(row.category_id) if row.category_id else None,
         decided_by=None if row.decided_by is None else DecidedBy(row.decided_by),

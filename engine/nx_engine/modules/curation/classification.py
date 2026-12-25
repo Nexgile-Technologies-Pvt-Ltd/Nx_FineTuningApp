@@ -71,7 +71,7 @@ NEARLY_ALL = 0.9
 FEWEST_TO_JUDGE = 10
 
 
-class Status(StrEnum):
+class AssignmentStatus(StrEnum):
     ASSIGNED = "assigned"
     REVIEW = "review"
 
@@ -286,7 +286,7 @@ class Classification:
             project_id,
             {
                 "document_count": len(documents),
-                "review_count": progress.counts[Status.REVIEW],
+                "review_count": progress.counts[AssignmentStatus.REVIEW],
                 "model_id": chosen.model_id,
             },
             project_id=project_id,
@@ -309,7 +309,7 @@ class Classification:
                         "document_id": document.id,
                         "document_version": document.version,
                         "present": True,
-                        "status": Status.REVIEW,
+                        "status": AssignmentStatus.REVIEW,
                         "review_reason": ReviewReason.NOT_ASKED,
                         "updated_at": now,
                     }
@@ -330,9 +330,9 @@ class Classification:
         if row.decided_by == DecidedBy.HAND:
             wanted = (row.status, row.category_id, row.decided_by, row.review_reason)
         elif by_folder is not None:
-            wanted = (Status.ASSIGNED, by_folder, DecidedBy.FOLDER, None)
+            wanted = (AssignmentStatus.ASSIGNED, by_folder, DecidedBy.FOLDER, None)
         elif row.decided_by == DecidedBy.FOLDER or row.document_version != document.version:
-            wanted = (Status.REVIEW, None, None, ReviewReason.NOT_ASKED)
+            wanted = (AssignmentStatus.REVIEW, None, None, ReviewReason.NOT_ASKED)
         else:
             return row
         now = (row.status, row.category_id, row.decided_by, row.review_reason)
@@ -468,7 +468,7 @@ class Classification:
             older = (ReviewReason.CATEGORY_SPLIT, ReviewReason.CATEGORY_REMOVED)
             if reason is ReviewReason.NO_MODEL and row.review_reason in older:
                 return  # that reason says more
-            row.status, row.category_id, row.decided_by = Status.REVIEW, None, None
+            row.status, row.category_id, row.decided_by = AssignmentStatus.REVIEW, None, None
             row.review_reason = reason
             row.asked_with = None
             row.updated_at = utc_now()
@@ -516,13 +516,17 @@ class Classification:
                     session.add(row)
                 row.updated_at = now
                 if category_id is not None:
-                    row.status, row.category_id = Status.ASSIGNED, category_id
+                    row.status, row.category_id = AssignmentStatus.ASSIGNED, category_id
                     row.decided_by, row.review_reason = DecidedBy.HAND, None
                     row.document_version = document.version
                 elif row.asked_with is not None:
                     _apply_answer(row, limit)
                 else:
-                    row.status, row.category_id, row.decided_by = Status.REVIEW, None, None
+                    row.status, row.category_id, row.decided_by = (
+                        AssignmentStatus.REVIEW,
+                        None,
+                        None,
+                    )
                     row.review_reason = ReviewReason.NOT_ASKED
             registry.get(Security).audit.record(
                 "curation.documents_assigned" if category_id else "curation.assignments_taken_back",
@@ -544,7 +548,7 @@ class Classification:
         project_id: str,
         page: PageRequest,
         *,
-        status: Status | None = None,
+        status: AssignmentStatus | None = None,
         category_id: str | None = None,
         reason: ReviewReason | None = None,
     ) -> Page[AssignmentRow]:
@@ -578,7 +582,7 @@ class Classification:
                 sa.select(AssignmentRow).where(
                     AssignmentRow.project_id == project_id,
                     AssignmentRow.present,
-                    AssignmentRow.status == Status.ASSIGNED,
+                    AssignmentRow.status == AssignmentStatus.ASSIGNED,
                 )
             )
             return {
@@ -842,13 +846,13 @@ def _answer(
 def _apply_answer(row: AssignmentRow, limit: float) -> None:
     """Accept the answer of the model, or send the document to the review list."""
     if row.first_category_id is None:
-        row.status, row.category_id, row.decided_by = Status.REVIEW, None, None
+        row.status, row.category_id, row.decided_by = AssignmentStatus.REVIEW, None, None
         row.review_reason = ReviewReason.NO_CATEGORY
     elif (row.confidence or 0.0) < limit:
-        row.status, row.category_id, row.decided_by = Status.REVIEW, None, None
+        row.status, row.category_id, row.decided_by = AssignmentStatus.REVIEW, None, None
         row.review_reason = ReviewReason.LOW_CONFIDENCE
     else:
-        row.status, row.category_id = Status.ASSIGNED, row.first_category_id
+        row.status, row.category_id = AssignmentStatus.ASSIGNED, row.first_category_id
         row.decided_by, row.review_reason = DecidedBy.MODEL, None
 
 

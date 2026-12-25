@@ -20,7 +20,7 @@ MAX_PATTERN_LENGTH = 1000
 MAX_LIST_WORDS = 100_000
 
 
-class Action(StrEnum):
+class PrivacyAction(StrEnum):
     #: Replace the value with its type, such as ``[EMAIL]``.
     LABEL = "label"
     #: Replace it with a steady stand-in, such as ``[PERSON 7Q2MX4KD]``. The same value
@@ -85,9 +85,9 @@ class ExceptionWord:
 class PrivacyRules:
     """One version of the rules. A change makes a new object with a new ``version``."""
 
-    #: Action for each type. A type that is not named here gets ``default_action``.
-    actions: Mapping[str, Action] = field(default_factory=dict)
-    default_action: Action = Action.LABEL
+    #: PrivacyAction for each type. A type that is not named here gets ``default_action``.
+    actions: Mapping[str, PrivacyAction] = field(default_factory=dict)
+    default_action: PrivacyAction = PrivacyAction.LABEL
     patterns: tuple[CustomPattern, ...] = ()
     word_lists: tuple[WordList, ...] = ()
     exceptions: tuple[ExceptionWord, ...] = ()
@@ -124,7 +124,7 @@ class PrivacyRules:
         own += [word_list.type or CUSTOM_PREFIX + word_list.name for word_list in self.word_lists]
         return tuple(dict.fromkeys([*DataType, *own]))
 
-    def action(self, type: str) -> Action:
+    def action(self, type: str) -> PrivacyAction:
         return self.actions.get(type, self.default_action)
 
     @cached_property
@@ -157,8 +157,8 @@ class PrivacyRules:
 
         actions: Mapping[str, str] = data.get("actions", {})  # type: ignore[assignment]
         return cls(
-            actions={str(name): Action(value) for name, value in actions.items()},
-            default_action=Action(str(data.get("default_action", Action.LABEL))),
+            actions={str(name): PrivacyAction(value) for name, value in actions.items()},
+            default_action=PrivacyAction(str(data.get("default_action", PrivacyAction.LABEL))),
             patterns=tuple(
                 CustomPattern(
                     str(row["name"]), str(row["pattern"]), bool(row.get("ignore_case", False))

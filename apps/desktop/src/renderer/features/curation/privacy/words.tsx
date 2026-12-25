@@ -2,7 +2,7 @@ import type { Schemas } from '@nexgile/api-client';
 import { StatusLabel, type Tone } from '@nexgile/ui';
 
 export type CheckedDocument = Schemas['CheckedDocument'];
-export type Action = Schemas['Action'];
+export type Action = Schemas['PrivacyAction'];
 
 export const ACTIONS: Record<Action, { label: string; hint: string }> = {
   label: { label: 'Replace with a label', hint: '“Ms Example” becomes [PERSON].' },

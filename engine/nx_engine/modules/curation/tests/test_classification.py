@@ -30,13 +30,13 @@ from nx_engine.fakes.sources import FakeSources, Line
 from nx_engine.modules.curation.categories import NewCategory, folder_category, read_list
 from nx_engine.modules.curation.classification import (
     PURPOSE,
+    AssignmentStatus,
     ClassifySettings,
     DecidedBy,
     ReviewReason,
-    Status,
 )
 from nx_engine.modules.curation.models import AssignmentRow
-from nx_engine.modules.curation.privacy.rules import Action, PrivacyRules
+from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
 from nx_engine.modules.curation.runs import RunState
 from nx_engine.modules.curation.service import CurationService
 
@@ -135,8 +135,8 @@ def test_every_document_ends_with_a_category_or_in_the_review_list(
     found = rows(ready)
     assert set(found) == {travel.id, lunch.id, empty.id}
     for row in found.values():
-        assert (row.status == Status.ASSIGNED) == (row.category_id is not None)
-        assert (row.status == Status.REVIEW) == (row.review_reason is not None)
+        assert (row.status == AssignmentStatus.ASSIGNED) == (row.category_id is not None)
+        assert (row.status == AssignmentStatus.REVIEW) == (row.review_reason is not None)
     assert found[travel.id].category_id == category(ready, "Travel")
     assert found[lunch.id].review_reason == ReviewReason.NO_CATEGORY
     assert result == {"assigned": 1, "review": 2}
@@ -151,7 +151,10 @@ def test_every_document_is_in_the_review_list_when_the_model_fails(
     assert run.state == RunState.FAILED
     assert run.error is not None and "not loaded" in run.error
     assert set(rows(ready)) == {document.id for document in documents}
-    assert {row.status for row in rows(ready).values()} <= {Status.ASSIGNED, Status.REVIEW}
+    assert {row.status for row in rows(ready).values()} <= {
+        AssignmentStatus.ASSIGNED,
+        AssignmentStatus.REVIEW,
+    }
 
 
 @pytest.mark.parametrize("outcome", [ResultStatus.CUT, ResultStatus.INVALID, ResultStatus.ERROR])
@@ -164,7 +167,7 @@ def test_a_broken_answer_puts_the_document_into_the_review_list(
     assert rows(ready)[document.id].review_reason == ReviewReason.NO_ANSWER
     # The next run asks again.
     sort_all(ready)
-    assert rows(ready)[document.id].status == Status.ASSIGNED
+    assert rows(ready)[document.id].status == AssignmentStatus.ASSIGNED
 
 
 def test_only_documents_with_a_category_may_go_on(
@@ -320,7 +323,7 @@ def test_a_split_sends_the_documents_to_the_review_list(
     found = rows(ready)
     for document in (by_model, by_hand):
         assert found[document.id].review_reason == ReviewReason.CATEGORY_SPLIT
-    assert found[other.id].status == Status.ASSIGNED
+    assert found[other.id].status == AssignmentStatus.ASSIGNED
     assert set(ready.classification.usable(PROJECT)) == {other.id}
 
 
@@ -392,7 +395,7 @@ def test_a_category_that_the_model_makes_up_is_not_used(
     document = add("a.pdf", TRAVEL)
     llm.answer = lambda request: reply(request, category="approved")
     sort_all(ready)
-    assert rows(ready)[document.id].status == Status.REVIEW
+    assert rows(ready)[document.id].status == AssignmentStatus.REVIEW
 
 
 def test_without_a_model_hands_and_folder_rules_decide(
@@ -448,7 +451,7 @@ def test_a_new_limit_applies_to_answers_that_exist(
     use_model(ready, limit=0.95)
     assert rows(ready)[document.id].review_reason == ReviewReason.LOW_CONFIDENCE
     use_model(ready, limit=0.9)
-    assert rows(ready)[document.id].status == Status.ASSIGNED
+    assert rows(ready)[document.id].status == AssignmentStatus.ASSIGNED
     assert len(llm.calls) == calls
 
 
@@ -457,7 +460,7 @@ def test_the_model_never_sees_personal_data(
 ) -> None:
     held = add("held.pdf", "Write to mara.beispiel@example.com about the trip.")
     add("a.pdf", "Ms Mara Beispiel went on a trip.")
-    rules = PrivacyRules(actions={**PrivacyRules().actions, "email": Action.HOLD})
+    rules = PrivacyRules(actions={**PrivacyRules().actions, "email": PrivacyAction.HOLD})
     ready.screening.save_rules(PROJECT, rules, 0)
     sort_all(ready)
     sent = "\n".join(message.content for call in llm.calls for message in call.request.messages)

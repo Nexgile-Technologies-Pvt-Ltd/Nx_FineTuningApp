@@ -17,8 +17,8 @@ from nx_engine.fakes.security import FakeSecurity
 from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.curation import screening as screening_module
 from nx_engine.modules.curation.privacy.rules import (
-    Action,
     ExceptionWord,
+    PrivacyAction,
     PrivacyRules,
     UnsupportedLanguage,
     WordList,
@@ -26,8 +26,8 @@ from nx_engine.modules.curation.privacy.rules import (
 from nx_engine.modules.curation.runs import Progress, RunKind, RunState
 from nx_engine.modules.curation.screening import (
     DocumentHeldError,
+    PrivacyStatus,
     RulesChangedError,
-    Status,
 )
 from nx_engine.modules.curation.service import CurationService
 
@@ -152,7 +152,7 @@ def test_reading_an_old_version_does_not_bring_it_back(
 
 # ---- Holding documents back -----------------------------------------------------------
 
-HOLD_EMAIL = PrivacyRules(actions={"email": Action.HOLD})
+HOLD_EMAIL = PrivacyRules(actions={"email": PrivacyAction.HOLD})
 
 
 def test_a_held_document_gives_no_text_until_it_is_released(
@@ -165,7 +165,7 @@ def test_a_held_document_gives_no_text_until_it_is_released(
     assert error.value.reasons == ("email",)
 
     row = service.screening.decide(document.id, release=True, seen=["email"])
-    assert row.status == Status.RELEASED
+    assert row.status == PrivacyStatus.RELEASED
     clean = service.screening.clean(document.id)
     assert "[EMAIL]" in clean.text
     assert "example.com" not in clean.text
@@ -180,18 +180,20 @@ def test_a_release_holds_only_for_what_the_person_saw(
     service.screening.decide(document.id, release=True, seen=["email"])
 
     # A change that brings no new reason keeps the release.
-    set_rules(service, PrivacyRules({"email": Action.HOLD}, exceptions=(ExceptionWord("Kiel"),)))
-    assert service.screening.screen(document).status == Status.RELEASED
+    set_rules(
+        service, PrivacyRules({"email": PrivacyAction.HOLD}, exceptions=(ExceptionWord("Kiel"),))
+    )
+    assert service.screening.screen(document).status == PrivacyStatus.RELEASED
     # A new reason needs a new look.
-    set_rules(service, PrivacyRules({"email": Action.HOLD, "person": Action.HOLD}))
-    assert service.screening.screen(document).status == Status.HELD
+    set_rules(service, PrivacyRules({"email": PrivacyAction.HOLD, "person": PrivacyAction.HOLD}))
+    assert service.screening.screen(document).status == PrivacyStatus.HELD
     with pytest.raises(ConflictError, match="something new"):
         service.screening.decide(document.id, release=True, seen=["email"])
     # So does a new version of the document.
     set_rules(service, HOLD_EMAIL)
-    assert service.screening.screen(document).status == Status.RELEASED
+    assert service.screening.screen(document).status == PrivacyStatus.RELEASED
     newer = add("A.pdf", LETTER, "One more line.", document_id=document.id)
-    assert service.screening.screen(newer).status == Status.HELD
+    assert service.screening.screen(newer).status == PrivacyStatus.HELD
 
 
 def test_a_person_can_keep_a_document_out_for_good(
@@ -201,7 +203,7 @@ def test_a_person_can_keep_a_document_out_for_good(
     service.screening.screen(document)
     service.screening.decide(document.id, release=False, seen=())
     newer = add("A.pdf", "Nothing personal here either.", document_id=document.id)
-    assert service.screening.screen(newer).status == Status.HELD
+    assert service.screening.screen(newer).status == PrivacyStatus.HELD
     with pytest.raises(DocumentHeldError):
         service.screening.clean(document.id)
     service.screening.decide(document.id, release=True, seen=())
@@ -237,7 +239,7 @@ def test_a_language_without_support_is_held_and_named(
 def test_the_same_person_has_the_same_stand_in_in_every_document(
     service: CurationService, add: AddDocument
 ) -> None:
-    set_rules(service, PrivacyRules(actions={"person": Action.STAND_IN}))
+    set_rules(service, PrivacyRules(actions={"person": PrivacyAction.STAND_IN}))
     first = add("A.pdf", "Ms Mara Beispiel reported the damage on Monday.")
     second = add("B.pdf", "The surveyor met Mara Beispiel and Mr Jonas Muster there.")
     one = re.findall(r"\[PERSON (\w{8})\]", service.screening.clean(first.id).text)
@@ -250,7 +252,7 @@ def test_the_same_person_has_the_same_stand_in_in_every_document(
 def test_a_lost_key_gives_a_new_redaction_version(
     service: CurationService, add: AddDocument
 ) -> None:
-    set_rules(service, PrivacyRules(actions={"person": Action.STAND_IN}))
+    set_rules(service, PrivacyRules(actions={"person": PrivacyAction.STAND_IN}))
     document = add("A.pdf", "Ms Mara Beispiel reported the damage on Monday.")
     before = service.screening.clean(document.id)
     store = registry.get(Security).secrets

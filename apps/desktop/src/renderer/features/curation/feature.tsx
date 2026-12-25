@@ -1,4 +1,6 @@
 import { defineFeature } from '../../app/feature';
+import { CheckScreen } from './categories/CheckScreen';
+import { ListScreen } from './categories/ListScreen';
 import { CurationScreen } from './CurationScreen';
 import './curation.css';
 import { DocumentScreen } from './privacy/DocumentScreen';
@@ -15,5 +17,7 @@ export default defineFeature({
     { path: '/curation/privacy/sample', title: 'Sample check', screen: SampleScreen },
     { path: '/curation/privacy/sample/:id', title: 'Mark a sample', screen: MarkScreen },
     { path: '/curation/privacy/documents/:id', title: 'Personal data', screen: DocumentScreen },
+    { path: '/curation/categories', title: 'Categories and rules', screen: ListScreen },
+    { path: '/curation/categories/check', title: 'How often is it right?', screen: CheckScreen },
   ],
 });

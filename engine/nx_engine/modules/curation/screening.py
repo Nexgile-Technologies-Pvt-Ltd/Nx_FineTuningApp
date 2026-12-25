@@ -42,7 +42,7 @@ from .models import PrivacyDecisionRow, PrivacyRulesRow, ScreeningRow
 from .privacy.detect import Detector, join_overlaps
 from .privacy.languages import languages_of, unsupported
 from .privacy.redact import RedactedText, redact
-from .privacy.rules import Action, PrivacyRules, RuleError, UnsupportedLanguage
+from .privacy.rules import PrivacyAction, PrivacyRules, RuleError, UnsupportedLanguage
 from .privacy.structure import hints_for
 from .privacy.types import Finding
 from .runs import Progress
@@ -55,7 +55,7 @@ RELEASE, HOLD = "release", "hold"
 _DETECTORS_KEPT = 4
 
 
-class Status(StrEnum):
+class PrivacyStatus(StrEnum):
     #: The rules found nothing. That does not prove that nothing is there.
     NOTHING_FOUND = "nothing_found"
     REDACTED = "redacted"
@@ -222,7 +222,7 @@ class Screening:
             {
                 "rules_version": rules.version,
                 "document_count": len(documents),
-                "held_count": progress.counts[Status.HELD],
+                "held_count": progress.counts[PrivacyStatus.HELD],
             },
             project_id=project_id,
         )
@@ -245,7 +245,7 @@ class Screening:
         counts = Counter(item.type for item in (*found, *in_name))
         languages = languages_of(text.text, text.languages)
         unchecked = unsupported(languages)
-        reasons = [type for type in counts if rules.action(type) is Action.HOLD]
+        reasons = [type for type in counts if rules.action(type) is PrivacyAction.HOLD]
         if unchecked and rules.unsupported_language is UnsupportedLanguage.HOLD:
             reasons.append(UNSUPPORTED_LANGUAGE)
         reasons.sort()
@@ -256,7 +256,7 @@ class Screening:
             document_version=document.version,
             rules_version=rules.version,
             current=True,
-            status=Status.NOTHING_FOUND,
+            status=PrivacyStatus.NOTHING_FOUND,
             hold_reasons=reasons,
             findings=[[item.start, item.end, item.type, item.rule] for item in found],
             counts=dict(sorted(counts.items())),
@@ -316,7 +316,7 @@ class Screening:
     def clean_document(self, document: Document) -> CleanDocument:
         rules = self.rules(document.project_id).rules
         row = self.screen(document, rules)
-        if row.status == Status.HELD:
+        if row.status == PrivacyStatus.HELD:
             raise DocumentHeldError(row.hold_reasons)
         return self._clean(document, row, rules)
 
@@ -344,7 +344,7 @@ class Screening:
     @staticmethod
     def _stand_in_key(project_id: str, rules: PrivacyRules) -> bytes:
         """The key of the project. Only needed when the rules use stand-ins."""
-        if Action.STAND_IN not in {rules.action(type) for type in rules.types()}:
+        if PrivacyAction.STAND_IN not in {rules.action(type) for type in rules.types()}:
             return b""
         store = registry.get(Security).secrets
         name = f"curation/{project_id}/stand_in_key"
@@ -380,7 +380,7 @@ class Screening:
         shown = self.current(document_id)
         with db.session() as session:
             row = session.get_one(ScreeningRow, shown.id)
-            if release and row.status != Status.HELD:
+            if release and row.status != PrivacyStatus.HELD:
                 raise ConflictError(
                     "This document is not on hold.",
                     next_step="Load the list again.",
@@ -418,7 +418,7 @@ class Screening:
         return row
 
     def list(
-        self, project_id: str, page: PageRequest, *, status: Status | None, type: str | None
+        self, project_id: str, page: PageRequest, *, status: PrivacyStatus | None, type: str | None
     ) -> Page[ScreeningRow]:
         query = sa.select(ScreeningRow).where(
             ScreeningRow.project_id == project_id, ScreeningRow.current
@@ -548,7 +548,7 @@ def _apply(row: ScreeningRow, decision: PrivacyDecisionRow | None) -> None:
     row.decision = None
     if decision is not None and decision.decision == HOLD:
         row.decision = HOLD
-        row.status = Status.HELD
+        row.status = PrivacyStatus.HELD
     elif row.hold_reasons:
         released = (
             decision is not None
@@ -556,9 +556,9 @@ def _apply(row: ScreeningRow, decision: PrivacyDecisionRow | None) -> None:
             and set(row.hold_reasons) <= set(decision.hold_reasons)
         )
         row.decision = RELEASE if released else None
-        row.status = Status.RELEASED if released else Status.HELD
+        row.status = PrivacyStatus.RELEASED if released else PrivacyStatus.HELD
     else:
-        row.status = Status.REDACTED if row.counts else Status.NOTHING_FOUND
+        row.status = PrivacyStatus.REDACTED if row.counts else PrivacyStatus.NOTHING_FOUND
 
 
 def read_rules(rules: Mapping[str, object]) -> PrivacyRules:

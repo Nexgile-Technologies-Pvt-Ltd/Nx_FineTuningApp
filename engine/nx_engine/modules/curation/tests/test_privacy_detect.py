@@ -13,9 +13,9 @@ from nx_engine.modules.curation.privacy import checksums
 from nx_engine.modules.curation.privacy.detect import Detector, try_pattern
 from nx_engine.modules.curation.privacy.languages import languages_of, unsupported
 from nx_engine.modules.curation.privacy.rules import (
-    Action,
     CustomPattern,
     ExceptionWord,
+    PrivacyAction,
     PrivacyRules,
     RuleError,
     WordList,
@@ -367,7 +367,7 @@ def test_names_the_languages_without_support() -> None:
 @needs_re2
 def test_rules_survive_storage_and_have_a_version() -> None:
     rules = PrivacyRules(
-        actions={"person": Action.STAND_IN, "custom:kd": Action.HOLD},
+        actions={"person": PrivacyAction.STAND_IN, "custom:kd": PrivacyAction.HOLD},
         patterns=(CustomPattern("kd", "KD-[0-9]+", ignore_case=True),),
         word_lists=(WordList("staff", ("Mara",), "person"),),
         exceptions=(ExceptionWord("Allen", "person"), ExceptionWord("Baxter")),
@@ -376,13 +376,13 @@ def test_rules_survive_storage_and_have_a_version() -> None:
     assert again == rules
     assert again.version == rules.version
     assert rules.version != PrivacyRules().version
-    assert rules.action("custom:kd") is Action.HOLD
-    assert rules.action("email") is Action.LABEL
+    assert rules.action("custom:kd") is PrivacyAction.HOLD
+    assert rules.action("email") is PrivacyAction.LABEL
 
 
 def test_refuses_an_action_for_an_unknown_type() -> None:
     with pytest.raises(RuleError):
-        PrivacyRules(actions={"custom:gone": Action.KEEP})
+        PrivacyRules(actions={"custom:gone": PrivacyAction.KEEP})
 
 
 def test_a_find_never_holds_the_value() -> None:

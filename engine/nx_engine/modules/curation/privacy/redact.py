@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from .rules import Action, PrivacyRules
+from .rules import PrivacyAction, PrivacyRules
 from .types import CUSTOM_PREFIX, DataType, Finding
 from .wordlists import fold, words
 
@@ -96,13 +96,13 @@ def redact(
     position = length = 0
     for item in found:
         action = rules.action(item.type)
-        if action is Action.KEEP:
+        if action is PrivacyAction.KEEP:
             kept[item.type] += 1
             continue
-        if action is Action.HOLD:
+        if action is PrivacyAction.HOLD:
             hold[item.type] = None
         code = ""
-        if action is Action.STAND_IN:
+        if action is PrivacyAction.STAND_IN:
             if len(stand_in_key) < 16:
                 raise ValueError("Stand-ins need the secret key of the project.")
             value = text[item.start : item.end]

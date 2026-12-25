@@ -1,17 +1,37 @@
-import { PageHeader } from '@nexgile/ui';
+import { PageHeader, Tabs } from '@nexgile/ui';
+import { useNavigate } from 'react-router';
 import type { ScreenProps } from '../../app/feature';
+import { CategoriesTab } from './categories/CategoriesTab';
 import { PrivacyTab } from './privacy/PrivacyTab';
-import { NoProject, projectOf } from './project';
+import { NoProject, pathTo, projectOf } from './project';
+
+const TABS = [
+  { id: 'privacy', label: 'Personal data' },
+  { id: 'categories', label: 'Categories' },
+] as const;
+
+type TabId = (typeof TABS)[number]['id'];
 
 export function CurationScreen(props: ScreenProps) {
   const projectId = projectOf(props);
+  const navigate = useNavigate();
   if (!projectId) return <NoProject />;
+  const wanted = props.query.get('tab');
+  const active: TabId = TABS.find((tab) => tab.id === wanted)?.id ?? 'privacy';
   return (
     <div className="nx-stack">
       <PageHeader title="Curation">
         Documents become passages for training here. Personal data and secrets come out first.
       </PageHeader>
-      <PrivacyTab projectId={projectId} />
+      <Tabs<TabId>
+        label="Steps of curation"
+        tabs={TABS}
+        active={active}
+        onChange={(id) => navigate(pathTo(`?tab=${id}`, projectId), { replace: true })}
+      >
+        {active === 'privacy' && <PrivacyTab projectId={projectId} />}
+        {active === 'categories' && <CategoriesTab projectId={projectId} />}
+      </Tabs>
     </div>
   );
 }

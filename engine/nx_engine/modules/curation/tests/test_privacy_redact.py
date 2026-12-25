@@ -10,13 +10,13 @@ from hypothesis import strategies as st
 
 from nx_engine.modules.curation.privacy.detect import Detector, join_overlaps
 from nx_engine.modules.curation.privacy.redact import RedactedText, harmed_ranges, redact
-from nx_engine.modules.curation.privacy.rules import Action, PrivacyRules
+from nx_engine.modules.curation.privacy.rules import PrivacyAction, PrivacyRules
 from nx_engine.modules.curation.privacy.types import DataType, Finding
 
 KEY = b"made-up project key for the tests"
 
 
-def run(text: str, key: bytes = KEY, **actions: Action) -> RedactedText:
+def run(text: str, key: bytes = KEY, **actions: PrivacyAction) -> RedactedText:
     rules = PrivacyRules(actions=actions)
     return redact(text, Detector(rules).find(text), rules, key)
 
@@ -31,8 +31,8 @@ def test_labels() -> None:
 def test_keep_and_hold() -> None:
     result = run(
         "Mara Beispiel, 219-09-9999, 10.2.3.4",
-        ip_address=Action.KEEP,
-        id_number=Action.HOLD,
+        ip_address=PrivacyAction.KEEP,
+        id_number=PrivacyAction.HOLD,
     )
     assert result.text == "[PERSON], [ID_NUMBER], 10.2.3.4"
     assert result.hold_for == ("id_number",)
@@ -43,7 +43,13 @@ def test_keep_and_hold() -> None:
 
 
 def stand_ins(text: str, key: bytes = KEY) -> list[str]:
-    result = run(text, key, person=Action.STAND_IN, email=Action.STAND_IN, phone=Action.STAND_IN)
+    result = run(
+        text,
+        key,
+        person=PrivacyAction.STAND_IN,
+        email=PrivacyAction.STAND_IN,
+        phone=PrivacyAction.STAND_IN,
+    )
     return [result.text[item.start : item.end] for item in result.replacements]
 
 

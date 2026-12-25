@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from pydantic import Field
 
@@ -16,6 +16,11 @@ from .service import CurationService
 
 def service() -> CurationService:
     return cast(CurationService, registry.get(Curation))
+
+
+def logs(*actions: str) -> dict[str, Any]:
+    """Which entries a route leaves in the activity log. A test of `security` checks them."""
+    return {"x-audit": list(actions)}
 
 
 class CurationProject(ContractModel):

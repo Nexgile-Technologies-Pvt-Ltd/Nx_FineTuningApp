@@ -91,6 +91,7 @@
 }
 
 .cur-try,
+.cur-put,
 .cur-draw,
 .cur-run,
 .cur-mark-tools,
@@ -108,4 +109,24 @@
 
 .cur-run > :first-child {
   flex: 1 1 16rem;
+}
+
+.cur-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: var(--nx-6);
+  align-items: start;
+}
+
+.cur-pick {
+  display: grid;
+  gap: var(--nx-3);
+  margin: var(--nx-3) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.cur-pick legend {
+  padding: 0;
+  font-weight: 600;
 }

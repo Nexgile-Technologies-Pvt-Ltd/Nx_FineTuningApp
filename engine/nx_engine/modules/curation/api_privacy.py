@@ -22,8 +22,8 @@ from .privacy.measure import Mark, wilson
 from .privacy.redact import label_of
 from .privacy.rules import (
     MAX_PATTERN_LENGTH,
-    Action,
     CustomPattern,
+    PrivacyAction,
     PrivacyRules,
     RuleError,
     UnsupportedLanguage,
@@ -35,9 +35,9 @@ from .runs import RunKind
 from .samples import MAX_MARKS
 from .screening import (
     UNSUPPORTED_LANGUAGE,
+    PrivacyStatus,
     ProjectRules,
     RuleNotValidError,
-    Status,
     findings_of,
     read_rules,
 )
@@ -79,9 +79,9 @@ class PrivacyException(ContractModel):
 
 
 class PrivacyRulesModel(ContractModel):
-    actions: dict[str, Action] = Field(default_factory=dict)
+    actions: dict[str, PrivacyAction] = Field(default_factory=dict)
     """What to do with each type. A type that is missing here gets `default_action`."""
-    default_action: Action = Action.LABEL
+    default_action: PrivacyAction = PrivacyAction.LABEL
     patterns: list[PrivacyPattern] = Field(default_factory=list, max_length=200)
     word_lists: list[PrivacyWordList] = Field(default_factory=list, max_length=50)
     exceptions: list[PrivacyException] = Field(default_factory=list, max_length=5000)
@@ -91,7 +91,7 @@ class PrivacyRulesModel(ContractModel):
 class PrivacyTypeInfo(ContractModel):
     type: str
     title: str
-    action: Action
+    action: PrivacyAction
     built_in: bool
     needs_language: bool
     """Found only in the supported languages."""
@@ -178,7 +178,7 @@ class CheckedDocument(ContractModel):
     name: str
     folder: str
     document_version: int
-    status: Status
+    status: PrivacyStatus
     kept_out_by_a_person: bool
     hold_reasons: list[str]
     hold_reason_titles: list[str]
@@ -328,10 +328,10 @@ def get_summary(project_id: ProjectId) -> PrivacySummary:
     return PrivacySummary(
         checked=sum(totals.by_status.values()),
         outdated=totals.outdated,
-        nothing_found=totals.by_status.get(Status.NOTHING_FOUND, 0),
-        redacted=totals.by_status.get(Status.REDACTED, 0),
-        held=totals.by_status.get(Status.HELD, 0),
-        released=totals.by_status.get(Status.RELEASED, 0),
+        nothing_found=totals.by_status.get(PrivacyStatus.NOTHING_FOUND, 0),
+        redacted=totals.by_status.get(PrivacyStatus.REDACTED, 0),
+        held=totals.by_status.get(PrivacyStatus.HELD, 0),
+        released=totals.by_status.get(PrivacyStatus.RELEASED, 0),
         by_type=[
             PrivacyTypeCount(type=type, title=title_of(type), values=values, documents=documents)
             for type, (values, documents) in sorted(
@@ -348,7 +348,10 @@ def get_summary(project_id: ProjectId) -> PrivacySummary:
 
 @router.get("/documents")
 def list_documents(
-    project_id: ProjectId, page: PageQuery, status: Status | None = None, type: str | None = None
+    project_id: ProjectId,
+    page: PageQuery,
+    status: PrivacyStatus | None = None,
+    type: str | None = None,
 ) -> Page[CheckedDocument]:
     """The checked documents, for example those on hold."""
     screening = service().screening
@@ -509,7 +512,7 @@ def _checked(row: ScreeningRow, rules_version: str) -> CheckedDocument:
         name=document.name,
         folder=document.folder,
         document_version=row.document_version,
-        status=Status(row.status),
+        status=PrivacyStatus(row.status),
         kept_out_by_a_person=row.decision == "hold",
         hold_reasons=row.hold_reasons,
         hold_reason_titles=[
@@ -530,9 +533,9 @@ def _checked(row: ScreeningRow, rules_version: str) -> CheckedDocument:
 def _replacement(type: str, rules: PrivacyRules) -> str | None:
     """How a value of this type looks later. A stand-in shows its form, not its code."""
     action = rules.action(type)
-    if action is Action.KEEP:
+    if action is PrivacyAction.KEEP:
         return None
-    return label_of(type, "…" if action is Action.STAND_IN else "")
+    return label_of(type, "…" if action is PrivacyAction.STAND_IN else "")
 
 
 def _sample(row: SampleRow, name: str | None = None) -> PrivacySample:
