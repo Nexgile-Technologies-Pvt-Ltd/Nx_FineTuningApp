@@ -192,8 +192,8 @@ export function TooMany({ share }: { share: TaskShare }) {
       tone="warn"
       title={`“${share.task ?? 'Without a known task'}”: ${percentOf(share.share_percent)} of the requests went to the stronger model.`}
     >
-      The rule “{share.rule_name}” warns above {percentOf(share.warn_above_percent ?? 0)}. Each
-      such request can cost two answers. Look at its signs. If they are right, the first model may need
+      The rule “{share.rule_name}” warns above {percentOf(share.warn_above_percent ?? 0)}. Each such
+      request can cost two answers. Look at its signs. If they are right, the first model may need
       more training, or this task belongs to the stronger model.
     </Notice>
   );
