@@ -1,18 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { afterEach, expect, it, vi } from 'vitest';
-import type { Bridge } from '../../../shared/bridge';
+import { afterEach, expect, it } from 'vitest';
 import { CatalogueScreen } from './CatalogueScreen';
 import { ModelScreen } from './ModelScreen';
+import { playEngine } from './playEngine';
 import { RulesScreen } from './RulesScreen';
-
-// The simulated browser has no dialogs yet.
-HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
-  this.open = true;
-};
-HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
-  this.open = false;
-};
 
 // Every model, name and number in this file is made up.
 const row = {
@@ -29,6 +21,7 @@ const row = {
   licence_class: 'permissive',
   blocked_because: null,
   runs_here: { result: 'yes', reason: 'Sample estimate.', needed_bytes: 5_000_000_000 },
+  files: 'paused',
   sample_data: true,
 };
 const facets = { licences: ['Sample-1.0'], publishers: ['Sample Publisher'], origins: ['FR'] };
@@ -108,25 +101,6 @@ const locked = {
   sample_data: true,
 };
 
-type Answer = [status: number, body: unknown];
-
-/** Play the engine. The key is the method and the path without the query. */
-function playEngine(
-  answers: Record<string, (sent: string | null, query: URLSearchParams) => Answer>,
-) {
-  const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
-    const [plain, query] = path.split('?');
-    const answer = answers[`${method} ${plain?.replace('/api/v1/catalogue', '')}`];
-    const [status, value] = answer?.(body, new URLSearchParams(query)) ?? [
-      404,
-      { code: 'test.no_answer', detail: `${method} ${path}`, next_step: 'Add an answer.' },
-    ];
-    return { status, contentType: 'application/json', body: JSON.stringify(value) };
-  });
-  window.nx = { request } as unknown as Bridge;
-  return request;
-}
-
 afterEach(() => {
   cleanup();
   window.nx = undefined as never;
@@ -144,6 +118,7 @@ it('lists the models with their facts and the date of the list', async () => {
   await screen.findByText('Sample Open 8B');
   screen.getByText('8.1 billion');
   screen.getByText('32,768 tokens');
+  screen.getByText('Download paused');
   screen.getByText(/Dec 25, 2026/);
   screen.getByText('1 model is blocked by a rule.');
 });

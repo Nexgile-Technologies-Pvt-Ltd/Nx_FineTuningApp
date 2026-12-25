@@ -21,6 +21,7 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import {
   countryName,
+  FilesLabel,
   formatDay,
   formatParameters,
   formatTokens,
@@ -37,7 +38,13 @@ const SIZES = {
 } as const;
 type Size = keyof typeof SIZES;
 
-type Kind = 'all' | 'open_weights' | 'hosted' | 'imported';
+type Kind = 'all' | 'open' | 'hosted' | 'imported';
+const KINDS_OF: Record<Kind, ModelRow['kind'][] | null> = {
+  all: null,
+  open: ['open_weights', 'imported'],
+  hosted: ['hosted'],
+  imported: ['imported'],
+};
 
 const NO_FILTERS = {
   text: '',
@@ -100,12 +107,23 @@ const columns: Column<ModelRow>[] = [
     sortValue: (row) => ['yes', 'perhaps', 'unknown', 'no'].indexOf(row.runs_here.result),
     minWidth: 8,
   },
+  {
+    id: 'files',
+    header: 'Files',
+    cell: (row) => (row.files ? <FilesLabel state={row.files} /> : 'At its provider'),
+    sortValue: (row) =>
+      ['here', 'loading', 'paused', 'failed', 'damaged', 'not_here'].indexOf(row.files ?? ''),
+    minWidth: 12,
+  },
 ];
 
 export function CatalogueScreen({ query }: Partial<ScreenProps>) {
   const projectId = query?.get('project') ?? undefined;
   const navigate = useNavigate();
-  const [filters, setFilters] = useState({ ...NO_FILTERS, kind: 'open_weights' as Kind });
+  const [filters, setFilters] = useState({
+    ...NO_FILTERS,
+    kind: 'open' as Kind,
+  });
   const [showBlocked, setShowBlocked] = useState(false);
   const set = (change: Partial<typeof NO_FILTERS>) => setFilters((old) => ({ ...old, ...change }));
 
@@ -121,7 +139,7 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
           params: {
             query: {
               text: filters.text,
-              ...(filters.kind === 'all' ? {} : { kind: [filters.kind] }),
+              ...(KINDS_OF[filters.kind] ? { kind: KINDS_OF[filters.kind] } : {}),
               ...SIZES[filters.size],
               ...(filters.licence ? { licence: [filters.licence] } : {}),
               ...(filters.origin ? { origin: [filters.origin] } : {}),
@@ -149,6 +167,9 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
         title="Model catalogue"
         actions={
           <>
+            <Button icon="download" onClick={() => navigate('/catalogue/import')}>
+              Import a model
+            </Button>
             <Button onClick={() => navigate('/catalogue/connections')}>Connections</Button>
             <Button onClick={() => navigate('/catalogue/rules')}>Rules for models</Button>
           </>
@@ -168,7 +189,7 @@ export function CatalogueScreen({ query }: Partial<ScreenProps>) {
           value={filters.kind}
           onChange={(kind) => set({ kind })}
           options={[
-            { value: 'open_weights', label: 'Open weights' },
+            { value: 'open', label: 'Open weights' },
             { value: 'hosted', label: 'Runs at its provider' },
             { value: 'imported', label: 'Imported by you' },
             { value: 'all', label: 'All kinds' },

@@ -21,6 +21,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { ApprovalForm } from './ApprovalForm';
+import { FilesCard } from './FilesCard';
 import {
   type Approval,
   type Condition,
@@ -75,12 +76,14 @@ export interface Place {
 
 function Details(props: { model: ModelDetails; place: Place; reload: () => void }) {
   const { model, place, reload } = props;
+  const hasFiles = model.kind === 'open_weights' || model.kind === 'imported';
   return (
     <div className="nx-stack">
       <PageHeader title={model.name} trail={<Link to="/catalogue">Model catalogue</Link>}>
         {KINDS[model.kind]}. {USES[model.use]}.
       </PageHeader>
       <GateCard model={model} place={place} reload={reload} />
+      {hasFiles && <FilesCard model={model} />}
       <FactsCard model={model} />
       <LicenceCard model={model} />
       {model.approvals.length > 0 && <ApprovalsCard model={model} reload={reload} />}
@@ -145,7 +148,9 @@ function GateCard({
           if (!confirming) return;
           await unwrap(
             engine.POST('/api/v1/catalogue/models/{model_id}/conditions/{condition_id}/confirm', {
-              params: { path: { model_id: model.id, condition_id: confirming.id } },
+              params: {
+                path: { model_id: model.id, condition_id: confirming.id },
+              },
             }),
           );
           reload();
@@ -212,7 +217,11 @@ function Answer(props: {
 
 interface FactView {
   value: ReactNode;
-  fact: { source_url: string | null; read_on: string | null; note: string | null };
+  fact: {
+    source_url: string | null;
+    read_on: string | null;
+    note: string | null;
+  };
 }
 
 function fact(source: FactView['fact'], value: ReactNode): ReactNode {
@@ -289,7 +298,10 @@ function FactsCard({ model }: { model: ModelDetails }) {
             label: 'GPU need, in the publisher’s words',
             value: fact(model.gpu_need, model.gpu_need.value ?? 'unknown'),
           },
-          { label: 'Publisher', value: fact(model.publisher, model.publisher.value ?? 'unknown') },
+          {
+            label: 'Publisher',
+            value: fact(model.publisher, model.publisher.value ?? 'unknown'),
+          },
           {
             label: 'Country of origin',
             value: fact(model.origin_country, countryName(model.origin_country.value)),
@@ -412,7 +424,11 @@ function ApprovalsCard({ model, reload }: { model: ModelDetails; reload: () => v
           { id: 'state', header: 'State', cell: approvalState },
           { id: 'scope', header: 'Covers', cell: scopeWords, grow: 2 },
           { id: 'by', header: 'Approved by', cell: (row) => row.approved_by },
-          { id: 'confirmed', header: 'Attached by', cell: (row) => row.confirmed_by },
+          {
+            id: 'confirmed',
+            header: 'Attached by',
+            cell: (row) => row.confirmed_by,
+          },
           {
             id: 'dates',
             header: 'From and until',

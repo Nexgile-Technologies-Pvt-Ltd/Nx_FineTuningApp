@@ -10,7 +10,9 @@ type Answer<Route> = Route extends {
 }
   ? Body
   : never;
-type Body<Route> = Route extends { requestBody: { content: { 'application/json': infer Sent } } }
+type Body<Route> = Route extends {
+  requestBody: { content: { 'application/json': infer Sent } };
+}
   ? Sent
   : never;
 
@@ -35,6 +37,12 @@ export type NewConnection = Body<paths['/api/v1/llm/connections']['post']>;
 export type ConnectionCheck = Answer<
   paths['/api/v1/llm/connections/{connection_id}/check']['post']
 >;
+export type ModelFiles = Answer<paths['/api/v1/catalogue/models/{model_id}/files']['get']>;
+export type FilesState = ModelFiles['state'];
+export type ModelLoad = Answer<paths['/api/v1/catalogue/loads']['get']>[number];
+export type ModelAddress = Answer<paths['/api/v1/catalogue/addresses']['get']>[number];
+export type Candidate = Answer<paths['/api/v1/catalogue/import/look']['post']>;
+export type NewLook = Body<paths['/api/v1/catalogue/import/look']['post']>;
 type RunsHere = ModelRow['runs_here']['result'];
 
 export const PURPOSES: Record<Purpose, { title: string; hint: string }> = {
@@ -104,9 +112,10 @@ const LICENCE_NOTE: Record<LicenceClass, string> = {
 
 export function LicenceLabel(props: { name: string | null; kind: LicenceClass }) {
   const note = LICENCE_NOTE[props.kind];
+  if (!props.name) return <StatusLabel tone="bad">Not known, so it is refused</StatusLabel>;
   return (
     <StatusLabel tone={LICENCE_TONE[props.kind]}>
-      {[props.name ?? 'Licence', note].filter(Boolean).join(', ')}
+      {note ? `${props.name}, ${note}` : props.name}
     </StatusLabel>
   );
 }
@@ -121,6 +130,30 @@ const RUNS_HERE: Record<RunsHere, { tone: Tone; words: string }> = {
 export function RunsHereLabel(props: { result: RunsHere }) {
   const { tone, words } = RUNS_HERE[props.result];
   return <StatusLabel tone={tone}>{words}</StatusLabel>;
+}
+
+const FILES: Record<FilesState, { tone: Tone; words: string }> = {
+  here: { tone: 'good', words: 'On this computer' },
+  not_here: { tone: 'quiet', words: 'Not on this computer' },
+  loading: { tone: 'info', words: 'Being loaded' },
+  paused: { tone: 'warn', words: 'Download paused' },
+  failed: { tone: 'bad', words: 'Download stopped' },
+  damaged: { tone: 'bad', words: 'Files were changed' },
+};
+
+export function FilesLabel(props: { state: FilesState }) {
+  const { tone, words } = FILES[props.state];
+  return <StatusLabel tone={tone}>{words}</StatusLabel>;
+}
+
+export const GAPS: Record<ModelFiles['gaps'][number], string> = {
+  tokenizer: 'the tokenizer files',
+  chat_template: 'the chat template',
+};
+
+/** The first part of a digest or a commit. It is enough to tell two of them apart. */
+export function Digest(props: { value: string }) {
+  return <code title={props.value}>{props.value.slice(0, 12)}</code>;
 }
 
 /** 29276770304 becomes "29.3 billion". */
@@ -139,7 +172,10 @@ export function formatDay(day: string | null | undefined): string {
   if (!day) return NO_VALUE;
   const date = new Date(`${day}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return NO_VALUE;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeZone: 'UTC',
+  }).format(date);
 }
 
 let countries: Intl.DisplayNames | undefined;
@@ -147,7 +183,10 @@ let countries: Intl.DisplayNames | undefined;
 /** "FR" becomes "France". */
 export function countryName(code: string | null | undefined): string {
   if (!code) return 'unknown';
-  countries ??= new Intl.DisplayNames(undefined, { type: 'region', fallback: 'code' });
+  countries ??= new Intl.DisplayNames(undefined, {
+    type: 'region',
+    fallback: 'code',
+  });
   try {
     return countries.of(code) ?? code;
   } catch {
