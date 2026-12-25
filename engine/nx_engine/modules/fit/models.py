@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy.orm import DeclarativeBase
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
 
@@ -12,3 +16,101 @@ class Base(DeclarativeBase):
 
     metadata = db.metadata_for("fit")
     type_annotation_map = db.TYPES
+
+
+class UsageImportRow(Base):
+    """One import of one file. It stays on the record when its numbers are removed."""
+
+    __tablename__ = "fit_usage_imports"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    file_name: Mapped[str]
+    size: Mapped[int]
+    sha256: Mapped[str | None]
+    """Of the bytes that were read. Known when the last line was read."""
+    state: Mapped[str]
+    engine_run: Mapped[str]
+    created_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+    bytes_read: Mapped[int] = mapped_column(default=0)
+    lines_read: Mapped[int] = mapped_column(default=0)
+    mapping: Mapped[dict[str, Any]] = mapped_column(JSON)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    problem: Mapped[str | None]
+    next_step: Mapped[str | None]
+    other_import: Mapped[str | None]
+    """The import that already holds this file, or the one that took the place of this one."""
+
+    __table_args__ = (
+        # the same file counts once in a project
+        Index(
+            "uq_fit_usage_imports_file",
+            "project_id",
+            "sha256",
+            unique=True,
+            sqlite_where=text("state = 'done'"),
+            postgresql_where=text("state = 'done'"),
+        ),
+    )
+
+
+class UsageRow(Base):
+    """The use of one day, task, agent and model from one file. No prompt is ever kept here."""
+
+    __tablename__ = "fit_usage_rows"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    import_id: Mapped[str] = mapped_column(ForeignKey("fit_usage_imports.id"), index=True)
+    project_id: Mapped[str]
+    day: Mapped[date]
+    task: Mapped[str]
+    agent: Mapped[str]
+    model: Mapped[str]
+    lines: Mapped[int]
+    first_line: Mapped[int]
+    last_line: Mapped[int]
+
+    requests: Mapped[int]
+    lines_without_requests: Mapped[int]
+    input_tokens: Mapped[int | None]  # with the cached ones. None: the file does not say
+    cached_tokens: Mapped[int]
+    cache_write_tokens: Mapped[int]
+    output_tokens: Mapped[int | None]
+    output_assumed: Mapped[bool]
+
+    spend_basis: Mapped[str]
+    spend_micros: Mapped[int | None]
+    spend_picos: Mapped[int | None]
+    currency: Mapped[str | None]
+    spend_why: Mapped[str]
+    """Why the spend is estimated or unknown."""
+    price_id: Mapped[str | None]
+
+    __table_args__ = (Index("ix_fit_usage_rows_project_day", "project_id", "day"),)
+
+
+class UsageMappingRow(Base):
+    """A saved answer to "which column means what"."""
+
+    __tablename__ = "fit_usage_mappings"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    mapping: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime]
+    used_at: Mapped[datetime]
+
+
+class UsageModelRow(Base):
+    """The price behind a model name that the price book does not know."""
+
+    __tablename__ = "fit_usage_models"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(primary_key=True)
+    item: Mapped[str]
+    path: Mapped[str]
+    changed_at: Mapped[datetime]

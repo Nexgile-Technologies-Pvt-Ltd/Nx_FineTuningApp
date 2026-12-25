@@ -25,6 +25,7 @@ dependencies = [
     "secretstorage>=3.5; sys_platform == 'linux'",
     "sqlalchemy>=2.1",
     "truststore>=0.10",
+    "tzdata>=2026.6",
     "uvicorn>=0.58",
 ]
 

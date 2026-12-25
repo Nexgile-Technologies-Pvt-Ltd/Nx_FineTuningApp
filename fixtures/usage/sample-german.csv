@@ -1,0 +1,6 @@
+Datum;Aufgabe;Modell;Anfragen;Eingabe Tokens;Ausgabe Tokens;Kosten;Währung
+03.11.2026;Beispiel Prüfung;claude-opus-5-6;100;1.000.000;80.000;1.234,50;EUR
+04.11.2026;Beispiel Prüfung;claude-opus-5-6;10;34.567;8.765;1,90;EUR
+13.11.2026;Beispiel Übersetzung;claude-haiku-5-5;200;150.000;7.500;25,00;EUR
+14.11.2026;Beispiel Übersetzung;claude-haiku-5-5;100;50.000;2.500;15,00;EUR
+;Summe;;410;1.234.567;98.765;1.276,40;EUR

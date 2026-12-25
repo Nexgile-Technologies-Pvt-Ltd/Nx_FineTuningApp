@@ -4,4 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from .usage.api import router as usage_router
+
 router = APIRouter()
+router.include_router(usage_router, prefix="/usage")

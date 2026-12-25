@@ -1,0 +1,13 @@
+date,task,agent,model,requests,input_tokens,output_tokens,cost_usd
+2026-11-01,Sample claims triage,claims-agent,claude-opus-5-6,300,2000000,240000,14.40
+2026-11-01,Sample letter drafts,letters-agent,claude-opus-5-6,100,250000,30000,0.90
+2026-11-01,Sample routing,claims-agent,claude-opus-5-6,57,37500,4500,0.075
+2026-11-02,Sample claims triage,claims-agent,claude-opus-5-6,300,2000000,240000,14.40
+2026-11-02,Sample letter drafts,letters-agent,claude-opus-5-6,100,250000,30000,0.90
+2026-11-02,Sample routing,claims-agent,claude-opus-5-6,57,37500,4500,0.075
+2026-11-03,Sample claims triage,claims-agent,claude-opus-5-6,300,2000000,240000,14.40
+2026-11-03,Sample letter drafts,letters-agent,claude-opus-5-6,100,250000,30000,0.90
+2026-11-03,Sample routing,claims-agent,claude-opus-5-6,57,37500,4500,0.075
+2026-11-04,Sample claims triage,claims-agent,claude-opus-5-6,300,2000000,240000,14.40
+2026-11-04,Sample letter drafts,letters-agent,claude-opus-5-6,100,250000,30000,0.90
+2026-11-04,Sample routing,claims-agent,claude-opus-5-6,59,37500,4500,0.075

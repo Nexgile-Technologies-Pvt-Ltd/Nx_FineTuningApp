@@ -852,6 +852,7 @@ dependencies = [
     { name = "secretstorage", marker = "sys_platform == 'linux'" },
     { name = "sqlalchemy" },
     { name = "truststore" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
@@ -884,6 +885,7 @@ requires-dist = [
     { name = "secretstorage", marker = "sys_platform == 'linux'", specifier = ">=3.5" },
     { name = "sqlalchemy", specifier = ">=2.1" },
     { name = "truststore", specifier = ">=0.10" },
+    { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn", specifier = ">=0.58" },
 ]
 provides-extras = ["server"]
