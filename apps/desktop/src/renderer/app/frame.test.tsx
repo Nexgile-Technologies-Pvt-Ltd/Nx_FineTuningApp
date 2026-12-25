@@ -1,6 +1,6 @@
 import { type Loadable, useUnsavedChanges } from '@nexgile/ui';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineState } from '../../preload/contract';
@@ -59,6 +59,22 @@ function Things({ projectId }: ScreenProps) {
   );
 }
 
+/** Like many screens of one thing: another heading takes the place of the first one. */
+function Late() {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setName('Loaded'), 30);
+    return () => clearTimeout(timer);
+  }, []);
+  if (name === null) return <h1 tabIndex={-1}>Loading</h1>;
+  return (
+    <section>
+      <h1 tabIndex={-1}>{name}</h1>
+      <button type="button">Do it</button>
+    </section>
+  );
+}
+
 function Form() {
   const [text, setText] = useState('');
   useUnsavedChanges(text !== '');
@@ -87,6 +103,7 @@ function features(search?: Feature['search']): Feature[] {
         { path: '/things', title: 'Things', screen: Things },
         { path: '/things/form', title: 'Form', screen: Form },
         { path: '/broken', title: 'Broken', screen: Broken },
+        { path: '/late', title: 'Late', screen: Late },
       ],
       topBar: () => <p>At the end of the bar</p>,
       ...(search ? { search } : {}),
@@ -160,6 +177,23 @@ describe('the menu', () => {
 });
 
 describe('another screen', () => {
+  it('keeps the focus when its heading is put in place of another one', async () => {
+    const router = open();
+    await act(() => router.navigate('/late'));
+    expect(document.activeElement).toBe(await heading('Loading'));
+    const loaded = await heading('Loaded');
+    await waitFor(() => expect(document.activeElement).toBe(loaded));
+  });
+
+  it('leaves the focus where the user has put it while the screen loads', async () => {
+    const router = open();
+    await act(() => router.navigate('/late'));
+    const box = screen.getByRole('combobox', { name: 'Search this project' });
+    act(() => box.focus());
+    await heading('Loaded');
+    expect(document.activeElement).toBe(box);
+  });
+
   it('gets the focus and the window title', async () => {
     open();
     fireEvent.click(screen.getByRole('link', { name: 'Form' }));
