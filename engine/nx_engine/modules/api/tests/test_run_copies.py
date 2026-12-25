@@ -34,6 +34,7 @@ from nx_engine.modules.api.run_copies import mlflow, wandb
 from nx_engine.modules.api.run_copies.facts import ready, settings_of
 from nx_engine.modules.api.run_copies.sender import Sender
 from nx_engine.modules.api.run_copies.targets import (
+    AddressNotAllowedError,
     OutsideNotConfirmedError,
     RunCopyParts,
     RunTarget,
@@ -408,7 +409,7 @@ def test_nothing_is_sent_to_an_address_that_nobody_allowed(
     world: World, played_mlflow: MlflowStandIn
 ) -> None:
     world.launch()
-    with pytest.raises(TargetInvalidError, match="may not connect"):
+    with pytest.raises(AddressNotAllowedError):
         world.send_to(Kind.MLFLOW, played_mlflow.address, allow_address=False)
     world.send_to(Kind.MLFLOW, played_mlflow.address)
     world.after(60)
@@ -790,7 +791,7 @@ def test_the_routes(client: Any, played_mlflow: MlflowStandIn) -> None:
     assert client.post(f"{base}/run-target/try").json()["code"] == "api.run_target_not_found"
     body = {"tool": "mlflow", "address": played_mlflow.address, "place": "Claims", "key": KEY}
     refused = client.put(f"{base}/run-target", json=body)
-    assert (refused.status_code, refused.json()["code"]) == (422, "api.run_target_invalid")
+    assert (refused.status_code, refused.json()["code"]) == (409, "api.address_not_allowed")
     saved = client.put(f"{base}/run-target", json=body | {"allow_address": True})
     assert saved.status_code == 200, saved.text
     assert KEY not in saved.text

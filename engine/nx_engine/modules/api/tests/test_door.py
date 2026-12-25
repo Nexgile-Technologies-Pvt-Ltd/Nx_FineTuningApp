@@ -270,7 +270,7 @@ def test_a_script_that_is_too_fast_waits(script: httpx.Client, monkeypatch: Any)
 
 
 def test_an_upload_that_is_refused_gets_its_answer(script: httpx.Client, monkeypatch: Any) -> None:
-    monkeypatch.setattr(door, "Bucket", lambda: limits.Bucket(0.5, 1))
+    monkeypatch.setattr(door, "Bucket", lambda: limits.Bucket(0.5, 1, now=lambda: 0.0))
     assert script.get(GREETINGS).status_code == 200
     large = b"x" * 30_000_000
     assert code_of(script.post(GREETINGS, content=large)) == (429, "api.too_fast")

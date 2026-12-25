@@ -51,6 +51,17 @@ class OutsideNotConfirmedError(ConflictError):
         )
 
 
+class AddressNotAllowedError(ConflictError):
+    code = "api.address_not_allowed"
+    title = "The app may not connect there yet"
+
+    def __init__(self, host: str) -> None:
+        super().__init__(
+            f"The app may not connect to {host} for this yet.",
+            next_step="Allow the address, if you trust it.",
+        )
+
+
 class TargetInvalidError(InvalidError):
     code = "api.run_target_invalid"
 
@@ -277,10 +288,7 @@ class Targets:
         if wanted.allow_address:
             rule = egress.allow(host, port, EgressPurpose.EXPORT, internal=True, note=note)
         elif not was_allowed:
-            raise TargetInvalidError(
-                f"The app may not connect to {host} for this yet.",
-                next_step="Allow the address, if you trust it.",
-            )
+            raise AddressNotAllowedError(host)
         try:
             outside = leads_outside(egress, address)
             if outside and not (confirmed or wanted.outside_confirmed):

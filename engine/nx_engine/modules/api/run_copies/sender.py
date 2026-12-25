@@ -85,6 +85,9 @@ LOOK_EVERY = 15.0
 STILL_HERE_AFTER = timedelta(minutes=1)
 """(proposed) Weights & Biases calls a run crashed that says nothing for some minutes."""
 
+CHANGED = "api.run_copies_changed"
+"""The topic for screens, with `project_id`."""
+
 FINAL = frozenset({RunState.SUCCEEDED, RunState.FAILED, RunState.CANCELLED})
 THE_APP = Actor(kind=ActorKind.SYSTEM, name="Nx FineTuningApp")
 
@@ -382,6 +385,7 @@ class Sender:
                     changed_at=self._now(),
                 )
             )
+            _tell_screens(run.project_id)
             if is_new:
                 registry.get(Security).audit.record(
                     "api.run_copy_started",
@@ -403,6 +407,7 @@ class Sender:
             row = session.get(TargetRow, target.id)
             if row is not None and row.trouble is not None:
                 forget_problem(row)
+                _tell_screens(target.project_id)
 
     def _has_problem(self, target: Target, error: ToolError) -> None:
         with db.session() as session:
@@ -410,6 +415,7 @@ class Sender:
             if row is None:
                 return
             is_new = note_problem(row, error, self._now())
+            _tell_screens(target.project_id)
         log.info("Copies of runs wait: %s", error.trouble.value)
         if is_new:
             self._tell(target, error)
@@ -477,6 +483,10 @@ class Sender:
 
 
 # --- small helpers --------------------------------------------------------------------------
+
+
+def _tell_screens(project_id: str) -> None:
+    events.publish(CHANGED, {"project_id": project_id}, latest=project_id)
 
 
 def _end_of(run: Run) -> tuple[str, RunState, datetime | None]:
