@@ -56,11 +56,13 @@ class StageLoad:
         work = self.work
         if self.lengths is not None:
             rows = self.lengths.rows_at(work.longest_tokens)
-            low, high = self.lengths.total(work.longest_tokens)
+            low, high = self.lengths.total(max(work.longest_tokens - self.longest_answer, 1))
             if self.longest_answer:
-                # It learns only from what it writes itself.
-                high = rows * self.answers * self.longest_answer
-                low = round(high * SHORT_ANSWER)
+                written = rows * self.answers * self.longest_answer
+                # Reinforcement learns only from the answers. A teacher scores the question too.
+                if self.learns is training.Method.GRPO:
+                    low = high = 0
+                low, high = low + round(written * SHORT_ANSWER), high + written
         elif work.rows is not None and work.average_tokens is not None:
             rows = work.rows
             low = high = rows * work.average_tokens
@@ -87,6 +89,8 @@ class Question:
     model_id: str | None = None
     model_is_here: bool | None = None
     download_bytes: int | None = None
+    teacher_download_bytes: int = 0
+    """The files of the teachers that are not on this computer yet."""
     checkpoints_kept: int = 2
     warnings: Sequence[str] = field(default_factory=tuple)
 
@@ -122,18 +126,35 @@ class Reader:
             warnings=_about(work.model),
         )
 
-    def of_run(self, spec: training.RunSpec, model_dir: Path | None = None) -> Question | None:
-        """None when nobody knows how large the model is."""
-        entry = self._entry(spec.base_model.id)
-        folder = model_dir or self._folder(spec.base_model.id)
-        shape = (_shape_in(folder) if folder else None) or (_shape_of(entry) if entry else None)
+    def of_run(
+        self,
+        spec: training.RunSpec,
+        model_dir: Path | None = None,
+        teacher_dirs: Sequence[Path] = (),
+    ) -> Question | None:
+        """None when nobody knows how large the model or its teacher is."""
+        entry, folder, shape = self._model(spec.base_model.id, model_dir)
         if shape is None:
             return None
         warnings = list(_about(shape))
+        dirs = dict(zip(spec.teachers, teacher_dirs, strict=False))
+        teachers: dict[training.BaseModelRef, ModelShape] = {}
+        to_load = 0
+        for model in spec.teachers:
+            its_entry, its_folder, its_shape = self._model(model.id, dirs.get(model))
+            if its_shape is None:
+                return None
+            teachers[model] = its_shape
+            if its_folder is None and model != spec.base_model:
+                size = its_entry.download_bytes.value if its_entry else None
+                to_load += size or its_shape.parameters * 2
         stages = []
         for number, stage in enumerate(spec.stages):
-            settings, reinforcement = stage.settings, stage.reinforcement_settings
+            settings, teacher = stage.settings, stage.teacher
+            reinforcement = stage.reinforcement_settings
             answer = reinforcement.max_answer_tokens if reinforcement else 0
+            if teacher is not None:
+                answer = teacher.longest_answer
             lengths = self._row_lengths(stage.dataset.version_id, stage.method)
             longest = settings.max_length  # Also with tools: nobody knows how much they answer.
             if lengths is None:
@@ -160,6 +181,8 @@ class Reader:
                         longest_tokens=longest,
                         gradient_checkpointing=settings.gradient_checkpointing,
                         checkpoints_kept=spec.checkpoints.keep,
+                        teacher=teachers[teacher.model] if teacher else None,
+                        teacher_bits=teacher.weights_bits if teacher else 16,
                     ),
                     lengths=lengths,
                     epochs=settings.epochs,
@@ -178,9 +201,18 @@ class Reader:
             model_id=spec.base_model.id,
             model_is_here=folder is not None,
             download_bytes=entry.download_bytes.value if entry else None,
+            teacher_download_bytes=to_load,
             checkpoints_kept=spec.checkpoints.keep,
             warnings=tuple(warnings),
         )
+
+    def _model(
+        self, model_id: str, folder: Path | None
+    ) -> tuple[ModelEntry | None, Path | None, ModelShape | None]:
+        """What the catalogue says, its files on this computer, and its size."""
+        entry, folder = self._entry(model_id), folder or self._folder(model_id)
+        shape = (_shape_in(folder) if folder else None) or (_shape_of(entry) if entry else None)
+        return entry, folder, shape
 
     def _entry(self, model_id: str) -> ModelEntry | None:
         try:

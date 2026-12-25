@@ -20,6 +20,7 @@ from nx_engine.contracts.datasets import (
     DatasetVersion,
     Message,
     RowKind,
+    RowPurpose,
     Split,
     VersionState,
 )
@@ -125,10 +126,11 @@ def texts_for(method: Method, row: DatasetRow) -> list[tuple[int, int]]:
         return _of_answers(row) if _is_plain_text(row) else []
     if _is_plain_text(row) or method in (Method.DPO, Method.ORPO):
         return []
-    if method is Method.GRPO:
+    has_answer = row.purpose is not RowPurpose.QUESTION
+    if method in (Method.GRPO, Method.DISTIL_ON_POLICY) and row.messages[-1].role == "assistant":
         # The model writes the answers itself. The one of the row is only for the graders.
         return _of_answers(replace(row, messages=row.messages[:-1]))
-    return _of_answers(row)
+    return _of_answers(row) if has_answer or method is Method.DISTIL_ON_POLICY else []
 
 
 class RowLengths:

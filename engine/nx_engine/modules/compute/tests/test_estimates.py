@@ -39,6 +39,7 @@ from nx_engine.contracts.training import (
     Stage,
     Target,
     TargetKind,
+    Teacher,
     parse_run_spec,
 )
 from nx_engine.contracts.training import Method as StageMethod
@@ -324,6 +325,63 @@ def test_a_teacher_on_the_same_card_is_added() -> None:
     beside = Desk().answer(Workload(model=student, teacher=teacher, teacher_bits=4))
     assert part(beside, "teacher") > 4 * GIB
     assert beside.memory_bytes > alone.memory_bytes + part(beside, "teacher")
+
+
+def _with_teacher(desk: Desk, *, model: str = "sample-teacher", **changes: Any) -> dict[str, Any]:
+    """On-policy distillation. The rows are questions, and the answers of the dataset count
+    only as a guess of how long they are."""
+    desk.catalogue = FakeCatalogue(
+        [
+            desk.model(),
+            replace(desk.model(), id="sample-teacher"),
+            make_model("odd", parameters=None),
+        ]
+    )
+    stage = Stage(
+        method=StageMethod.DISTIL_ON_POLICY,
+        dataset=DatasetRef(version_id=desk.rows(*[1000] * 100), digest="0" * 64),
+        settings=Settings(**({"max_length": 4096} | changes)),
+        teacher=Teacher(model=BaseModelRef(id=model, commit="0" * 40), longest_answer=512),
+    )
+    return desk.file(stage)
+
+
+def test_a_run_file_with_a_teacher_counts_both_models() -> None:
+    desk = Desk(card(60.0))
+    estimate = desk.answer(_with_teacher(desk))
+    assert part(estimate, "teacher") == part(estimate, "weights")
+    # Both models are not here yet, and both come before the run.
+    disk = {one.name: one.bytes for one in estimate.disk}
+    assert disk["teacher"] == disk["model"]
+    question = desk.question(_with_teacher(desk))
+    longest = question.stages[0].work.longest_tokens
+    lengths = question.stages[0].lengths
+    assert lengths is not None and longest == lengths.longest + 512
+
+
+def test_both_models_do_not_fit_and_the_teacher_gets_smaller_first() -> None:
+    desk = Desk(card(22.0))
+    file = _with_teacher(desk, batch_size=1)
+    blocked = desk.answer(file)
+    assert blocked.fit is FitResult.DOES_NOT_FIT
+    assert blocked.suggestion is not None
+    assert "stages.0.teacher.weights_bits" in blocked.suggestion.changes
+    better = desk.answer(_apply(file, blocked.suggestion.changes))
+    assert better.memory_bytes == blocked.suggestion.memory_bytes <= 22 * GIB
+
+
+def test_a_teacher_whose_size_nobody_knows_makes_the_whole_unknown() -> None:
+    desk = Desk()
+    file = _with_teacher(desk, model="odd")
+    assert desk.reader.of_run(parse_run_spec(file)) is None
+
+
+def test_rows_are_not_cut_below_the_answer_of_a_teacher() -> None:
+    desk = Desk(card(16.0))
+    file = _with_teacher(desk, batch_size=1)
+    suggestion = desk.answer(file).suggestion
+    cut = (suggestion.changes if suggestion else {}).get("stages.0.settings.max_length", 4096)
+    assert isinstance(cut, int) and cut >= 2 * 512
 
 
 # --- the smallest change ---------------------------------------------------

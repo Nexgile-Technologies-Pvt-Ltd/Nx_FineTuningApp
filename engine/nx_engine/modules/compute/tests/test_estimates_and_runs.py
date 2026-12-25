@@ -29,6 +29,7 @@ from nx_engine.contracts.compute import (
 )
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.security import AuditFilter, Security
+from nx_engine.contracts.training import Method
 from nx_engine.core import events, registry
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, FakeDatasets
@@ -223,6 +224,26 @@ def test_the_time_between_two_parts_of_a_run_does_not_count() -> None:
     found = read(events)
     assert (found.tokens, found.seconds) == (600, 60.0)
     assert found.tokens_per_second == 10
+
+
+def test_runs_with_and_without_a_teacher_are_not_compared(
+    app: ComputeService, start: Start
+) -> None:
+    """A model that writes its answers itself is far slower for each token."""
+    start()
+    app._runs.join("run-1")
+    question = Desk().question(Desk().spec(CHAT_VERSION_ID))
+    device = "NVIDIA GeForce RTX 4090"
+    assert app._measurements.speed(question, device) is not None
+    stage = replace(question.stages[0], learns=Method.DISTIL_ON_POLICY, longest_answer=512)
+    assert app._measurements.speed(replace(question, stages=(stage,)), device) is None
+
+
+def test_the_memory_of_a_teacher_is_a_part_of_its_own() -> None:
+    found = read([_memory(600) | {"teacher_bytes": 300}])
+    assert found.parts is not None
+    assert (found.parts["teacher"], found.bytes) == (300, 900)
+    assert "teacher" not in (read([_memory(600)]).parts or {})
 
 
 def test_too_few_steps_say_nothing_about_the_speed() -> None:

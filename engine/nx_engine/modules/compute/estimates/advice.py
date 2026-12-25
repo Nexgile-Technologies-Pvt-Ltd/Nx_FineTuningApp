@@ -85,6 +85,30 @@ def _smaller_batch(question: Question) -> Iterator[_Change]:
         size //= 2
 
 
+def _smaller_teacher(question: Question) -> Iterator[_Change]:
+    """Its weights only read, so fewer bits change the scores a little and not what is trained."""
+    if question.kind is TargetKind.LOCAL_CPU:
+        return
+    now = max(
+        (stage.work.teacher_bits for stage in question.stages if stage.work.teacher), default=0
+    )
+    for bits in (8, 4):
+        if bits < now:
+
+            def smaller(work: Workload, bits: int = bits) -> Workload:
+                return replace(work, teacher_bits=min(work.teacher_bits, bits))
+
+            yield _Change(
+                f"Load the teacher in {bits} bits. Its scores become a little less exact.",
+                {
+                    f"stages.{number}.teacher.weights_bits": bits
+                    for number, stage in enumerate(question.stages)
+                    if stage.work.teacher and stage.work.teacher_bits > bits
+                },
+                smaller,
+            )
+
+
 def _an_adapter(question: Question) -> Iterator[_Change]:
     trains = question.stages[0].trains
     if trains is not AdapterType.LORA:
@@ -154,6 +178,7 @@ _Kind = Callable[[Question], Iterator[_Change]]
 _KINDS: tuple[_Kind, ...] = (
     _checkpointing,
     _smaller_batch,
+    _smaller_teacher,
     _an_adapter,
     _fewer_bits,
     _shorter_rows,
