@@ -11,14 +11,20 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
 from nx_engine.core import bridge, db, jobs, registry
@@ -187,3 +193,33 @@ def fakes() -> Iterator[registry.Registry]:
     registry.use(active)
     yield active
     registry.use(before)
+
+
+def write_certificate(
+    folder: Path,
+    addresses: Sequence[str] = ("127.0.0.1",),
+    *,
+    names: Sequence[str] = ("tls.crt", "tls.key"),
+    password: str | None = None,
+) -> tuple[Path, Path]:
+    """Write one that signs itself, and its key, for these addresses. Whoever trusts the first file trusts it."""
+    folder.mkdir(exist_ok=True)
+    key, now = ec.generate_private_key(ec.SECP256R1()), datetime.now(UTC)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Made-up company")])
+    alternatives = x509.SubjectAlternativeName([x509.IPAddress(ip_address(it)) for it in addresses])
+    certificate = (
+        x509.CertificateBuilder(name, name, key.public_key(), x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(alternatives, critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    pem = serialization.Encoding.PEM
+    locked: serialization.KeySerializationEncryption = serialization.NoEncryption()
+    if password:
+        locked = serialization.BestAvailableEncryption(password.encode())
+    public, private = (folder / it for it in names)
+    public.write_bytes(certificate.public_bytes(pem))
+    private.write_bytes(key.private_bytes(pem, serialization.PrivateFormat.PKCS8, locked))
+    return public, private
