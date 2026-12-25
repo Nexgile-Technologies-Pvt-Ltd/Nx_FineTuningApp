@@ -1,0 +1,684 @@
+"""A working stand-in for the ``registry`` module, filled with made-up versions.
+
+ALL DATA IN THIS FILE IS MADE UP. The scores are invented and say nothing about any
+model. Every label starts with "SAMPLE", so that nobody mistakes it for real output.
+
+    registry = FakeRegistry()                  # the sample versions
+    registry = FakeRegistry(samples=False)     # empty, for your own tests
+
+    registry.get(RETIRED_VERSION_ID)           # v1
+    registry.get(ROLLBACK_VERSION_ID)          # v2, was live before v3
+    registry.get(LIVE_VERSION_ID)              # v3
+    registry.get(PASSED_VERSION_ID)            # v4, a candidate that may be released
+    registry.get(FAILED_GATE_VERSION_ID)       # v5, a candidate that may not
+    registry.get(FAILED_RUN_VERSION_ID)        # v6, the checkpoint of a run that failed
+    registry.get(DAMAGED_VERSION_ID)           # v7, one of its files is missing
+
+The rules about states are the real ones. These calls exist only here, to set up a test:
+
+    registry.allow(version_id)                 # as if it had passed the promotion gate
+    registry.disallow(version_id, "why")       # as if its override had ended
+    registry.damage(version_id, "why")         # as if a file was gone
+    registry.link(node, node)                  # adds a link for trace()
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import threading
+from collections import Counter, deque
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+from nx_engine.contracts.registry import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    TAKES_TRAFFIC,
+    Actor,
+    BaseModel,
+    BaseModelMismatchError,
+    DatasetRef,
+    Direction,
+    FileRole,
+    Health,
+    InvalidCursorError,
+    InvalidVersionError,
+    LoadPermit,
+    LoadPurpose,
+    Method,
+    NewVersion,
+    NodeKind,
+    NotReleasedError,
+    RunAlreadyRegisteredError,
+    Score,
+    ScoreAgainst,
+    ServeCheck,
+    SignedBy,
+    StatusChange,
+    StatusChangeRefusedError,
+    StatusConflictError,
+    TeacherRef,
+    Trace,
+    TraceEdge,
+    TraceGap,
+    TraceGroup,
+    TraceNode,
+    TraceNotFoundError,
+    Version,
+    VersionDamagedError,
+    VersionFile,
+    VersionNotFoundError,
+    VersionOrigin,
+    VersionPage,
+    VersionStatus,
+    explain_refusal,
+)
+
+IS_FAKE = True
+
+#: The project and the line are the ones in ``nx_engine.fakes.projects``.
+SAMPLE_PROJECT_ID = "01900000-0000-7000-8000-000000000001"
+SAMPLE_LINE_ID = "01900000-0000-7000-8000-000000000011"
+
+RETIRED_VERSION_ID = "01900000-0000-7000-8000-000000001701"
+ROLLBACK_VERSION_ID = "01900000-0000-7000-8000-000000001702"
+LIVE_VERSION_ID = "01900000-0000-7000-8000-000000001703"
+DAMAGED_VERSION_ID = "01900000-0000-7000-8000-000000001707"
+#: The next three have the same IDs in ``nx_engine.fakes.evaluation``.
+PASSED_VERSION_ID = "01900000-0000-7000-8000-000000001611"
+FAILED_GATE_VERSION_ID = "01900000-0000-7000-8000-000000001612"
+FAILED_RUN_VERSION_ID = "01900000-0000-7000-8000-000000001614"
+
+#: The dataset, documents, passages and rows are the ones in ``nx_engine.fakes.datasets``.
+SAMPLE_DATASET_VERSION_ID = "01900000-0000-7000-8000-000000000101"
+SAMPLE_DOCUMENT_ID = "01900000-0000-7000-8001-000000000001"
+SAMPLE_DELETED_DOCUMENT_ID = "01900000-0000-7000-8001-000000000002"
+#: Exists only here. It was imported without its sources.
+SAMPLE_IMPORTED_DATASET_VERSION_ID = "01900000-0000-7000-8000-000000001709"
+
+SAMPLE_START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+_NOT_RELEASED = "This version has not passed the promotion gate."
+
+
+def sample_digest(text: str) -> str:
+    """A digest for a file that does not exist."""
+    return hashlib.sha256(f"SAMPLE {text}".encode()).hexdigest()
+
+
+def sample_base() -> BaseModel:
+    return BaseModel(
+        model_id="sample-base-model",
+        name="SAMPLE base model 8B",
+        revision="0" * 40,
+        digest=sample_digest("base weights"),
+        licence="Apache-2.0",
+    )
+
+
+def sample_new_version(run_id: str = "sample-run", line_id: str = SAMPLE_LINE_ID) -> NewVersion:
+    """Something to register in a test."""
+    return NewVersion(
+        line_id=line_id,
+        run_id=run_id,
+        base=sample_base(),
+        method=Method.SFT_QLORA,
+        datasets=(
+            DatasetRef(
+                dataset_version_id=SAMPLE_DATASET_VERSION_ID,
+                digest=sample_digest("dataset"),
+            ),
+        ),
+        files=(
+            VersionFile(
+                name="adapter_model.safetensors",
+                digest=sample_digest(f"adapter of {run_id}"),
+                size_bytes=1_000_000,
+                role=FileRole.ADAPTER,
+            ),
+            VersionFile(
+                name="adapter_config.json",
+                digest=sample_digest("adapter config"),
+                size_bytes=800,
+                role=FileRole.ADAPTER_CONFIG,
+            ),
+        ),
+        owner_name="Sample Owner",
+        teachers=(TeacherRef(model_id="sample-teacher", name="SAMPLE open teacher"),),
+        settings={"rank": 16, "learning_rate": 0.0002, "seed": 7},
+        precision="4bit",
+        trained_at=SAMPLE_START,
+    )
+
+
+class FakeRegistry:
+    """Keeps the promises of ``nx_engine.contracts.registry.Registry``, in memory."""
+
+    is_fake = True
+
+    def __init__(self, *, samples: bool = True) -> None:
+        self.versions: dict[str, Version] = {}
+        self.changes: list[StatusChange] = []
+        self._new: dict[str, NewVersion] = {}
+        self._allowed: set[str] = set()
+        self._refusals: dict[str, str] = {}
+        self._nodes: dict[tuple[NodeKind, str], TraceNode] = {}
+        self._edges: list[TraceEdge] = []
+        self._gaps: dict[tuple[NodeKind, str], TraceGap] = {}
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()
+        if samples:
+            self._add_samples()
+
+    # Only here, to set up a test
+
+    def allow(self, version_id: str) -> None:
+        self._allowed.add(self.get(version_id).id)
+        self._refusals.pop(version_id, None)
+
+    def disallow(self, version_id: str, reason: str = _NOT_RELEASED) -> None:
+        self._allowed.discard(self.get(version_id).id)
+        self._refusals[version_id] = reason
+
+    def damage(self, version_id: str, reason: str) -> None:
+        self._update(version_id, health=Health.DAMAGED, health_reason=reason)
+
+    def link(self, source: TraceNode, target: TraceNode) -> None:
+        for node in (source, target):
+            self._nodes.setdefault((node.kind, node.id), node)
+        self._edges.append(
+            TraceEdge(
+                source_kind=source.kind,
+                source_id=source.id,
+                target_kind=target.kind,
+                target_id=target.id,
+            )
+        )
+
+    # The contract
+
+    def register(self, new: NewVersion) -> Version:
+        with self._lock:
+            known = self.find_by_run(new.run_id)
+            if known is not None:
+                if _content(self._new[new.run_id]) == _content(new):
+                    return known
+                raise RunAlreadyRegisteredError(
+                    f"The run {new.run_id} is already registered as {known.name}, "
+                    "with different content."
+                )
+            if not new.files:
+                raise InvalidVersionError("The field “files” is empty. A version needs its files.")
+            if new.origin is VersionOrigin.FAILED_RUN and not (new.note or "").strip():
+                raise InvalidVersionError(
+                    "The field “note” is empty. Say why the checkpoint of a failed run is "
+                    "worth keeping."
+                )
+            now = datetime.now(UTC)
+            version = Version(
+                id=f"01900000-0000-7000-8017-{next(self._ids):012d}",
+                line_id=new.line_id,
+                project_id=SAMPLE_PROJECT_ID,
+                number=1 + sum(v.line_id == new.line_id for v in self.versions.values()),
+                run_id=new.run_id,
+                origin=new.origin,
+                base=new.base,
+                method=new.method,
+                datasets=tuple(new.datasets),
+                teachers=tuple(new.teachers),
+                files=tuple(new.files),
+                owner_name=new.owner_name,
+                status=VersionStatus.CANDIDATE,
+                traffic_percent=0,
+                revision=1,
+                registered_at=now,
+                status_changed_at=now,
+                parent_version_id=new.parent_version_id,
+                settings=dict(new.settings),
+                precision=new.precision,
+                trained_at=new.trained_at,
+                note=new.note,
+            )
+            self.versions[version.id] = version
+            self._new[new.run_id] = new
+            self._link_version(version)
+            return version
+
+    def get(self, version_id: str) -> Version:
+        try:
+            return self.versions[version_id]
+        except KeyError:
+            raise VersionNotFoundError(
+                f"There is no model version with the ID {version_id}."
+            ) from None
+
+    def find_by_run(self, run_id: str) -> Version | None:
+        return next((v for v in self.versions.values() if v.run_id == run_id), None)
+
+    def list_versions(
+        self,
+        line_id: str,
+        *,
+        statuses: Sequence[VersionStatus] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> VersionPage:
+        found = sorted(
+            (
+                v
+                for v in self.versions.values()
+                if v.line_id == line_id and (not statuses or v.status in statuses)
+            ),
+            key=lambda v: -v.number,
+        )
+        start, end = _window(cursor, limit)
+        return VersionPage(
+            items=tuple(found[start:end]), next_cursor=str(end) if end < len(found) else None
+        )
+
+    def live(self, line_id: str) -> Version | None:
+        return self._first(line_id, VersionStatus.LIVE)
+
+    def rollback_target(self, line_id: str) -> Version | None:
+        found = [
+            v
+            for v in self.versions.values()
+            if v.line_id == line_id
+            and v.status is VersionStatus.ROLLBACK_TARGET
+            and v.health is Health.OK
+        ]
+        return max(found, key=lambda v: v.status_changed_at, default=None)
+
+    def add_scores(self, version_id: str, scores: Sequence[Score]) -> Version:
+        merged = {_score_key(s): s for s in (*self.get(version_id).scores, *scores)}
+        return self._update(version_id, scores=tuple(merged.values()))
+
+    def set_status(
+        self,
+        version_id: str,
+        status: VersionStatus,
+        *,
+        actor: Actor,
+        reason: str,
+        traffic_percent: int | None = None,
+        replaces: str | None = None,
+        expected_revision: int | None = None,
+    ) -> StatusChange:
+        with self._lock:
+            version = self.get(version_id)
+            if not reason.strip():
+                raise StatusChangeRefusedError(
+                    "A change of state needs a reason.", next_step="Write one sentence."
+                )
+            if expected_revision is not None and expected_revision != version.revision:
+                raise StatusConflictError(
+                    f"{version.name} was changed in the meantime. It is now in the state "
+                    f"“{version.status.value.replace('_', ' ')}”."
+                )
+            share = self._share(version, status, traffic_percent)
+            if status in TAKES_TRAFFIC or status is VersionStatus.SHADOW:
+                if version.health is Health.DAMAGED:
+                    raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+                if not self.can_serve(version_id).allowed:
+                    raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+            return self._change(version, status, share, replaces, actor, reason)
+
+    def can_serve(self, version_id: str) -> ServeCheck:
+        version = self.get(version_id)
+        reasons = []
+        if version.health is Health.DAMAGED:
+            reasons.append(f"{version.name} is damaged: {version.health_reason}")
+        if version_id not in self._allowed:
+            reasons.append(self._refusals.get(version_id, _NOT_RELEASED))
+        return ServeCheck(
+            version_id=version_id,
+            allowed=not reasons,
+            reasons=tuple(reasons),
+            next_step=None if not reasons else NotReleasedError.next_step,
+        )
+
+    def check_files(self, version_id: str) -> Version:
+        return self.get(version_id)
+
+    def check_load(
+        self,
+        version_id: str,
+        purpose: LoadPurpose,
+        *,
+        base_digest: str | None = None,
+    ) -> LoadPermit:
+        version = self.get(version_id)
+        if version.health is Health.DAMAGED:
+            raise VersionDamagedError(f"{version.name} is damaged: {version.health_reason}")
+        if version.is_adapter and base_digest != version.base.digest:
+            raise BaseModelMismatchError(
+                f"{version.name} was trained on {version.base.name}, revision "
+                f"{version.base.revision}. "
+                + ("No base model was named." if base_digest is None else "This is another one.")
+            )
+        if purpose is LoadPurpose.PRODUCTION and not self.can_serve(version_id).allowed:
+            raise NotReleasedError(self._refusals.get(version_id, _NOT_RELEASED))
+        return LoadPermit(
+            version_id=version_id,
+            purpose=purpose,
+            base=version.base,
+            files=version.files,
+            signed_by=SignedBy.THIS_WORKSPACE,
+            key_id="sample-key",
+            checked_at=datetime.now(UTC),
+        )
+
+    def trace(
+        self,
+        id: str,
+        direction: Direction,
+        *,
+        kind: NodeKind | None = None,
+        only: Sequence[NodeKind] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Trace:
+        root = next(
+            (n for key, n in self._nodes.items() if n.id == id and kind in (None, key[0])), None
+        )
+        if root is None:
+            raise TraceNotFoundError(f"Nothing in the registry has a link to {id}.")
+        reached, edges = self._walk(root, direction)
+        shown = [n for n in reached if not only or n.kind in only]
+        start, end = _window(cursor, limit)
+        seen = {(n.kind, n.id) for n in (root, *shown[:end])}
+        counts = Counter(n.kind for n in reached)
+        return Trace(
+            root=root,
+            direction=direction,
+            groups=tuple(TraceGroup(kind=k, count=counts[k]) for k in NodeKind if counts[k]),
+            nodes=tuple(shown[start:end]),
+            edges=tuple(
+                e
+                for e in edges
+                if (e.source_kind, e.source_id) in seen and (e.target_kind, e.target_id) in seen
+            ),
+            gaps=tuple(
+                self._gaps[key]
+                for key in ((n.kind, n.id) for n in (root, *reached))
+                if key in self._gaps
+            ),
+            next_cursor=str(end) if end < len(shown) else None,
+        )
+
+    # Inside
+
+    def _first(self, line_id: str, status: VersionStatus) -> Version | None:
+        return next(
+            (v for v in self.versions.values() if v.line_id == line_id and v.status is status),
+            None,
+        )
+
+    def _update(self, version_id: str, **changes: object) -> Version:
+        old = self.get(version_id)
+        new = replace(old, revision=old.revision + 1, **changes)  # type: ignore[arg-type]
+        self.versions[version_id] = new
+        return new
+
+    def _share(self, version: Version, status: VersionStatus, wanted: int | None) -> int:
+        """Checks the two states and the share. Returns the new share of the traffic."""
+        if status is VersionStatus.CANARY:
+            if wanted is None or not 1 <= wanted <= 99:
+                raise StatusChangeRefusedError(
+                    "A canary needs a share of the traffic from 1 to 99 percent.",
+                    next_step="Choose a share, for example 10.",
+                )
+            if version.status is VersionStatus.CANARY and wanted != version.traffic_percent:
+                return wanted
+        refusal = explain_refusal(version.status, status)
+        if refusal is not None:
+            raise StatusChangeRefusedError(f"{version.name}: {refusal[0]}", next_step=refusal[1])
+        return wanted or 0 if status is VersionStatus.CANARY else 0
+
+    def _change(
+        self,
+        version: Version,
+        status: VersionStatus,
+        share: int,
+        replaces: str | None,
+        actor: Actor,
+        reason: str,
+    ) -> StatusChange:
+        line = version.line_id
+        live = self._first(line, VersionStatus.LIVE)
+        canary = self._first(line, VersionStatus.CANARY)
+        if status is VersionStatus.CANARY and canary not in (None, version):
+            assert canary is not None
+            raise StatusConflictError(
+                f"{canary.name} is already the canary of this line, with "
+                f"{canary.traffic_percent}% of the traffic.",
+                next_step="Finish or stop that rollout first.",
+            )
+        if status is VersionStatus.LIVE:
+            if live is not None and replaces != live.id:
+                raise StatusConflictError(
+                    f"{live.name} is live in this line. Only one version can be live.",
+                    next_step=f"Look at {live.name}, then say that this version replaces it.",
+                )
+            if live is None and replaces is not None:
+                raise StatusConflictError("The version to be replaced is not live any more.")
+            if live is not None:
+                step_back = version.status is VersionStatus.ROLLBACK_TARGET
+                after = VersionStatus.CANDIDATE if step_back else VersionStatus.ROLLBACK_TARGET
+                self._write(live, after, 0, actor, f"Replaced by {version.name}. {reason}")
+            others = canary is not None and canary.id != version.id
+            share = 100 - (canary.traffic_percent if canary is not None and others else 0)
+        change = self._write(version, status, share, actor, reason)
+        live = self._first(line, VersionStatus.LIVE)
+        canary = self._first(line, VersionStatus.CANARY)
+        if live is not None:
+            rest = 100 - (canary.traffic_percent if canary else 0)
+            if rest != live.traffic_percent:
+                self._write(live, live.status, rest, actor, reason)
+        return change
+
+    def _write(
+        self, version: Version, status: VersionStatus, share: int, actor: Actor, reason: str
+    ) -> StatusChange:
+        change = StatusChange(
+            version_id=version.id,
+            line_id=version.line_id,
+            before=version.status,
+            after=status,
+            traffic_before=version.traffic_percent,
+            traffic_after=share,
+            actor=actor,
+            reason=reason,
+            at=datetime.now(UTC),
+        )
+        self._update(version.id, status=status, traffic_percent=share, status_changed_at=change.at)
+        self.changes.append(change)
+        return change
+
+    def _walk(
+        self, root: TraceNode, direction: Direction
+    ) -> tuple[list[TraceNode], list[TraceEdge]]:
+        reached: dict[tuple[NodeKind, str], TraceNode] = {(root.kind, root.id): root}
+        edges = []
+        waiting = deque([(root.kind, root.id)])
+        while waiting:
+            here = waiting.popleft()
+            for edge in self._edges:
+                source = (edge.source_kind, edge.source_id)
+                target = (edge.target_kind, edge.target_id)
+                start, end = (
+                    (target, source) if direction is Direction.BACKWARD else (source, target)
+                )
+                if start != here:
+                    continue
+                edges.append(edge)
+                if end not in reached:
+                    reached[end] = self._nodes[end]
+                    waiting.append(end)
+        return list(reached.values())[1:], edges
+
+    def _link_version(self, version: Version) -> None:
+        node = _node(NodeKind.VERSION, version.id, f"SAMPLE {version.name}")
+        run = _node(NodeKind.RUN, version.run_id, f"SAMPLE run of {version.name}")
+        self.link(run, node)
+        self.link(_node(NodeKind.BASE_MODEL, version.base.model_id, version.base.name), run)
+        for dataset in version.datasets:
+            self.link(
+                _node(NodeKind.DATASET_VERSION, dataset.dataset_version_id, "SAMPLE dataset"), run
+            )
+        for teacher in version.teachers:
+            for dataset in version.datasets:
+                self.link(
+                    _node(NodeKind.TEACHER, teacher.model_id, teacher.name),
+                    self._nodes[(NodeKind.DATASET_VERSION, dataset.dataset_version_id)],
+                )
+        if version.parent_version_id is not None:
+            self.link(self._nodes[(NodeKind.VERSION, version.parent_version_id)], run)
+
+    def _add_samples(self) -> None:
+        self._add_sample_links()
+        states = {
+            RETIRED_VERSION_ID: VersionStatus.RETIRED,
+            ROLLBACK_VERSION_ID: VersionStatus.ROLLBACK_TARGET,
+            LIVE_VERSION_ID: VersionStatus.LIVE,
+        }
+        ids = (
+            RETIRED_VERSION_ID,
+            ROLLBACK_VERSION_ID,
+            LIVE_VERSION_ID,
+            PASSED_VERSION_ID,
+            FAILED_GATE_VERSION_ID,
+            FAILED_RUN_VERSION_ID,
+            DAMAGED_VERSION_ID,
+        )
+        for number, version_id in enumerate(ids, start=1):
+            at = SAMPLE_START + timedelta(days=number)
+            failed_run = version_id == FAILED_RUN_VERSION_ID
+            new = replace(
+                sample_new_version(f"sample-run-{number}"),
+                origin=VersionOrigin.FAILED_RUN if failed_run else VersionOrigin.RUN,
+                note="SAMPLE: the last checkpoint before the disk was full" if failed_run else None,
+                trained_at=at,
+                datasets=(
+                    DatasetRef(
+                        dataset_version_id=(
+                            SAMPLE_IMPORTED_DATASET_VERSION_ID
+                            if version_id == RETIRED_VERSION_ID
+                            else SAMPLE_DATASET_VERSION_ID
+                        ),
+                        digest=sample_digest("dataset"),
+                    ),
+                ),
+            )
+            status = states.get(version_id, VersionStatus.CANDIDATE)
+            version = Version(
+                id=version_id,
+                line_id=new.line_id,
+                project_id=SAMPLE_PROJECT_ID,
+                number=number,
+                run_id=new.run_id,
+                origin=new.origin,
+                base=new.base,
+                method=new.method,
+                datasets=tuple(new.datasets),
+                teachers=tuple(new.teachers),
+                files=tuple(new.files),
+                owner_name=new.owner_name,
+                status=status,
+                traffic_percent=100 if status is VersionStatus.LIVE else 0,
+                revision=1,
+                registered_at=at,
+                status_changed_at=at,
+                scores=() if failed_run else _sample_scores(number, at),
+                settings=new.settings,
+                precision=new.precision,
+                trained_at=at,
+                note=new.note,
+            )
+            self.versions[version_id] = version
+            self._new[new.run_id] = new
+            self._link_version(version)
+        for version_id in (ROLLBACK_VERSION_ID, LIVE_VERSION_ID, PASSED_VERSION_ID):
+            self.allow(version_id)
+        self.damage(DAMAGED_VERSION_ID, "The file adapter_model.safetensors is missing.")
+
+    def _add_sample_links(self) -> None:
+        dataset = _node(
+            NodeKind.DATASET_VERSION, SAMPLE_DATASET_VERSION_ID, "SAMPLE Claims questions v1"
+        )
+        documents = (
+            _node(NodeKind.DOCUMENT, SAMPLE_DOCUMENT_ID, "SAMPLE guide 1.pdf"),
+            replace(
+                _node(NodeKind.DOCUMENT, SAMPLE_DELETED_DOCUMENT_ID, "SAMPLE guide 2.pdf"),
+                deleted=True,
+            ),
+        )
+        folder = _node(NodeKind.FOLDER, "/Sample/Claims", "SAMPLE /Sample/Claims")
+        for d, document in enumerate(documents, start=1):
+            self.link(folder, document)
+            for c in (1, 2):
+                chunk = _node(
+                    NodeKind.CHUNK,
+                    f"01900000-0000-7000-8002-{d:06d}{c:06d}",
+                    f"SAMPLE guide {d}.pdf, page {c}",
+                )
+                row = _node(NodeKind.ROW, f"sample-row-{d}-{c}", f"SAMPLE pair {d}.{c}")
+                self.link(document, chunk)
+                self.link(chunk, row)
+                self.link(row, dataset)
+        imported = _node(
+            NodeKind.DATASET_VERSION, SAMPLE_IMPORTED_DATASET_VERSION_ID, "SAMPLE imported pairs"
+        )
+        self._nodes[(imported.kind, imported.id)] = imported
+        self._gaps[(imported.kind, imported.id)] = TraceGap(
+            kind=imported.kind,
+            id=imported.id,
+            reason="This dataset was imported without its sources, so the trace ends here.",
+            is_error=False,
+        )
+
+
+def _node(kind: NodeKind, id: str, label: str) -> TraceNode:
+    return TraceNode(kind=kind, id=id, label=label, digest=sample_digest(id))
+
+
+def _sample_scores(number: int, at: datetime) -> tuple[Score, ...]:
+    value = 0.80 + number / 100
+    return tuple(
+        Score(
+            evaluation_id=f"sample-evaluation-{number}",
+            test_set_version_id="sample-test-set-1",
+            against=against,
+            value=value,
+            low=round(value - 0.03, 4),
+            high=round(value + 0.03, 4),
+            cases=500,
+            measured_at=at,
+        )
+        for against in ScoreAgainst
+    )
+
+
+def _score_key(score: Score) -> tuple[str, str, ScoreAgainst, str | None]:
+    return score.evaluation_id, score.test_set_version_id, score.against, score.slice_name
+
+
+def _content(new: NewVersion) -> tuple[object, ...]:
+    """What makes two registrations of one run the same."""
+    return (
+        new.line_id,
+        new.base.digest,
+        new.method,
+        sorted((d.dataset_version_id, d.digest, d.role) for d in new.datasets),
+        sorted((f.name, f.digest) for f in new.files),
+    )
+
+
+def _window(cursor: str | None, limit: int) -> tuple[int, int]:
+    if not 1 <= limit <= MAX_LIMIT:
+        raise ValueError(f"limit must be from 1 to {MAX_LIMIT}")
+    if cursor is not None and not cursor.isdigit():
+        raise InvalidCursorError("This place in the list is not valid.")
+    start = int(cursor or 0)
+    return start, start + limit
