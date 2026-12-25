@@ -31,6 +31,9 @@ def main() -> int:
     def words_of(name: str) -> str:
         return Path(name).read_text(encoding="utf-8").partition(" says: ")[2]
 
+    def chances(said: str) -> object:
+        return {"content": [{"token": said, "logprob": None if "broken numbers" in said else -0.1}]}
+
     slots = threading.Semaphore(options.np)
 
     class Handler(BaseHTTPRequestHandler):
@@ -68,7 +71,7 @@ def main() -> int:
                 {
                     "model": body["model"],
                     "pid": os.getpid(),
-                    "choices": [{"message": {"content": said}}],
+                    "choices": [{"message": {"content": said}, "logprobs": chances(said)}],
                     "lora": body.get("lora"),
                 },
             )

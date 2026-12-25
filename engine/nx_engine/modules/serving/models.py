@@ -44,3 +44,38 @@ class ProcessRow(Base):
     key: Mapped[str] = mapped_column(primary_key=True)
     """For `compute.find_program`."""
     started_at: Mapped[datetime]
+
+
+class LineRow(Base):
+    """Which version of a model line answers real users. It is started again with the app."""
+
+    __tablename__ = "serving_lines"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str | None]
+    """None after somebody took the line down."""
+    previous_version_id: Mapped[str | None]
+    revision: Mapped[int]
+    changed_at: Mapped[datetime]
+
+
+class SwitchRow(Base):
+    """One change of the version of a line, also one that did not work."""
+
+    __tablename__ = "serving_switches"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str] = mapped_column(index=True)
+    from_version_id: Mapped[str | None]
+    to_version_id: Mapped[str]
+    is_rollback: Mapped[bool]
+    allow_break: Mapped[bool]
+    had_break: Mapped[bool]
+    state: Mapped[str]
+    asked_by: Mapped[str]
+    asked_because: Mapped[str | None]
+    reason: Mapped[str | None]
+    """Why it did not work, or what it needs."""
+    next_step: Mapped[str | None]
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None]

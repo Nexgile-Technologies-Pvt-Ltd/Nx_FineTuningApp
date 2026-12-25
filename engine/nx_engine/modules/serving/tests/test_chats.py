@@ -17,9 +17,7 @@ from nx_engine.contracts.catalogue import Catalogue, Purpose
 from nx_engine.contracts.compute import (
     Compute,
     ComputeRun,
-    Machine,
     PackKind,
-    ProbeReport,
     RunState,
 )
 from nx_engine.contracts.datasets import Datasets, RowOrigin
@@ -39,7 +37,7 @@ from nx_engine.core.settings import Settings
 from nx_engine.core.types import utc_now
 from nx_engine.fakes import datasets as sample
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
-from nx_engine.fakes.compute import FakeCompute, workstation
+from nx_engine.fakes.compute import FakeCompute
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.registry import FakeRegistry, sample_new_version
@@ -47,30 +45,12 @@ from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving.service import ServingService
 from nx_engine.testing import BASE_URL
 
-from .support import CONFIG, HERE, LORA, MB, eventually, weights
+from .support import CONFIG, HERE, LORA, SERVER, SmallComputer, eventually, weights
 from .test_conversion import local_model
 
 API = "/api/v1/serving"
 BASE = "made-up-base"
-GB = 1024 * MB
-SERVER = "a model that is running"
-
-
-class SmallComputer(FakeCompute):
-    """Each model server that runs takes some of its memory."""
-
-    room = 100
-    """For so many model servers."""
-
-    def probe(self, *, refresh: bool = False) -> ProbeReport:
-        busy = sum(p.used_by == SERVER and p.is_running() for p in self.programs.values())
-        machine: Machine = replace(
-            workstation(),
-            gpus=(),
-            memory_total_bytes=64 * GB,
-            memory_free_bytes=max(0, self.room - busy) * GB,
-        )
-        return replace(super().probe(refresh=refresh), machine=machine, chosen_gpu_id=None)
+SIDES = ("tuned", "base")
 
 
 class Desk:
@@ -267,14 +247,20 @@ def test_a_question_goes_through_the_licence_gate_and_the_ledger(desk: Desk) -> 
 def test_an_answer_without_an_end_can_be_stopped(desk: Desk) -> None:
     chat = desk.open(desk.version())
     desk.ask(chat, "on and on", longest_answer=900)
-    eventually(lambda: "am" in desk.look(chat)["turns"][0]["tuned"]["text"], 20)
+
+    def texts() -> str:
+        turn = desk.look(chat)["turns"][0]
+        return str(turn["tuned"]["text"] + turn["base"]["text"])
+
+    # They share a server, which answers for one adapter after the other. Either can be first.
+    eventually(lambda: "am" in texts(), 20)
     refused = desk.call("POST", f"/chats/{chat}/questions", 409, json={"question": "More"})
     assert refused["code"] == "serving.chat_busy"
     desk.call("POST", f"/chats/{chat}/stop")
     eventually(lambda: not desk.look(chat)["is_writing"])
     turn = desk.look(chat)["turns"][0]
     assert {turn["tuned"]["state"], turn["base"]["state"]} == {"stopped"}
-    assert turn["tuned"]["text"]
+    assert turn["tuned"]["text"] or turn["base"]["text"]
 
 
 def test_the_length_limit_ends_an_answer(desk: Desk) -> None:
@@ -286,7 +272,7 @@ def test_the_length_limit_ends_an_answer(desk: Desk) -> None:
 def test_closing_in_the_middle_of_an_answer_frees_the_memory(desk: Desk) -> None:
     chat = desk.open(desk.version())
     desk.ask(chat, "on and on")
-    eventually(lambda: bool(desk.look(chat)["turns"][0]["tuned"]["text"]), 20)
+    eventually(lambda: any(desk.look(chat)["turns"][0][side]["text"] for side in SIDES), 20)
     started = time.monotonic()
     desk.call("DELETE", f"/chats/{chat}", 204)
     assert time.monotonic() - started < 10

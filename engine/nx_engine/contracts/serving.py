@@ -7,6 +7,7 @@ Other modules mostly need these calls:
     serving.stop(endpoint_id)                                 stop it and free the memory
     serving.switch(line_id, version_id)                       move a line to another version
     serving.route(line_id)                                    where the gateway sends requests
+    serving.take_down(line_id)                                stop answering real users
 
 A model server listens only on 127.0.0.1 and asks for a key. Its admin routes are
 closed: only this module loads and removes adapters (SRV-3).
@@ -133,6 +134,13 @@ class NotEnoughMemoryError(ServingError):
     code = "serving.not_enough_memory"
     next_step = "Stop another model first, or choose a smaller one."
 
+    def __init__(
+        self, detail: str, *, next_step: str | None = None, missing_bytes: int | None = None
+    ) -> None:
+        super().__init__(detail, next_step=next_step)
+        self.missing_bytes = missing_bytes
+        """How much more must be free. None means that it never fits on this computer."""
+
 
 class NotSupportedError(ServingError):
     """This model type cannot run on the model server of this computer."""
@@ -151,6 +159,20 @@ class NoRollbackError(ServingError):
 
     code = "serving.no_rollback"
     next_step = "Choose a version that has passed the gate and switch to it."
+
+    def __init__(
+        self, detail: str, *, next_step: str | None = None, version_id: str | None = None
+    ) -> None:
+        super().__init__(detail, next_step=next_step)
+        self.version_id = version_id
+        """The next possible version, when the one before the live one was removed."""
+
+
+class SwitchRunningError(ServingError):
+    """Only `rollback` and `take_down` say this. A second `switch` waits for the first."""
+
+    code = "serving.switch_running"
+    next_step = "Wait until the switch has ended. It takes as long as the model needs to load."
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -333,12 +355,21 @@ class Serving(Protocol):
         reason: str | None = None,
     ) -> Switch:
         """Start the new version beside the old one, check it, move the traffic,
-        then keep the old one ready for a while. Raises NotReleasedError and
-        NotTrustedError."""
+        then keep the old one ready for a while. It returns at once: ask `get_switch` how
+        it goes. A version that is live but does not run starts again. Raises
+        NotReleasedError, ModelNotFoundError and ServingError before anything starts."""
         ...
 
     def rollback(self, line_id: str, *, reason: str | None = None) -> Switch:
-        """Back to the version before this one, in one call. Raises NoRollbackError."""
+        """Back to the version before this one, in one call. It asks nothing: when there is
+        no room for both, there is a short break. Raises NoRollbackError and
+        SwitchRunningError."""
+        ...
+
+    def take_down(self, line_id: str, *, reason: str | None = None) -> None:
+        """Answer real users of this line no longer, and free the memory. The version can
+        come back with `rollback`. Does nothing when nothing serves the line. Raises
+        SwitchRunningError."""
         ...
 
     def get_switch(self, switch_id: str) -> Switch:

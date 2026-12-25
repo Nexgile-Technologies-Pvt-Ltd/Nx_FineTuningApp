@@ -28,6 +28,7 @@ const ready: Server = {
   line_id: null,
   purpose: 'test_chat',
   is_test: true,
+  is_live: false,
   engine: 'llama_cpp',
   state: 'ready',
   step: null,

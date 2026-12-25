@@ -155,6 +155,11 @@ class FakeServing:
             raise NoRollbackError("There is no earlier version of this model line.")
         return self._move(line_id, route.previous_version_id, is_rollback=True, allow_break=True)
 
+    def take_down(self, line_id: str, *, reason: str | None = None) -> None:
+        route = self.lines.pop(line_id, None)
+        if route is not None:
+            self.stop(route.endpoint.id)
+
     def _move(
         self, line_id: str, version_id: str, *, is_rollback: bool, allow_break: bool
     ) -> Switch:

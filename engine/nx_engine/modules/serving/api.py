@@ -10,11 +10,12 @@ from pydantic import Field, model_validator
 
 from nx_engine.contracts.serving import Endpoint, EndpointState, Engine, ModelRef, Purpose
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
-from nx_engine.modules.serving import chat_api
+from nx_engine.modules.serving import chat_api, line_api
 from nx_engine.modules.serving.service import service
 
 router = APIRouter()
 router.include_router(chat_api.router)
+router.include_router(line_api.router)
 
 
 class ModelServer(ContractModel):
@@ -27,6 +28,7 @@ class ModelServer(ContractModel):
     line_id: str | None = None
     purpose: Purpose
     is_test: bool = Field(description='The screen then says "test, not released".')
+    is_live: bool = Field(False, description="It answers the real users of its model line.")
     engine: Engine
     state: EndpointState
     step: str | None = None
@@ -50,6 +52,7 @@ class ModelServer(ContractModel):
             line_id=endpoint.line_id,
             purpose=endpoint.purpose,
             is_test=endpoint.is_test,
+            is_live=service().lines.is_live(endpoint.id),
             engine=endpoint.engine,
             state=endpoint.state,
             step=endpoint.step,

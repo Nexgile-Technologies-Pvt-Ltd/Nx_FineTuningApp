@@ -63,3 +63,29 @@ export function speed(answer: ChatAnswer): string | null {
   const all = tokens ? `${formatNumber(tokens)} tokens in ${seconds(total)}` : seconds(total);
   return `First word after ${seconds(first)}, ${all}`;
 }
+
+export type LiveLine = Schemas['LiveLine'];
+export type LiveLineDetail = Schemas['LiveLineDetail'];
+export type VersionSwitch = Schemas['VersionSwitch'];
+
+export const SWITCHES: Record<VersionSwitch['state'], { tone: Tone; word: string }> = {
+  waiting: { tone: 'info', word: 'Waiting for another switch' },
+  needs_consent: { tone: 'warn', word: 'Waits for you' },
+  starting: { tone: 'info', word: 'Loading the new version' },
+  checking: { tone: 'info', word: 'Checking the new version' },
+  done: { tone: 'good', word: 'Done' },
+  failed: { tone: 'bad', word: 'Failed' },
+};
+
+/** True while a switch goes on by itself. */
+export function isSwitching(change: VersionSwitch | null | undefined): boolean {
+  return (
+    change?.state === 'waiting' || change?.state === 'starting' || change?.state === 'checking'
+  );
+}
+
+/** "Switch from v2 to v3", as one name for a change. */
+export function nameOf(change: VersionSwitch): string {
+  const from = change.from_name ? ` from ${change.from_name}` : '';
+  return `${change.is_rollback ? 'Rollback' : 'Switch'}${from} to ${change.to_name}`;
+}

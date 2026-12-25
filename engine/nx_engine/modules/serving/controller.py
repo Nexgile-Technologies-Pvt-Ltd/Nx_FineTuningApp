@@ -216,8 +216,26 @@ class Controller:
                 member.reason or "The model server was stopped.", next_step=member.next_step
             )
 
-    def stop(self, endpoint_id: str, reason: str = "The model server was stopped.") -> Endpoint:
-        """Let the running answers finish for a moment, then free the memory."""
+    def open_requests(self, endpoint_id: str) -> int:
+        """Answers that are being written, or wait for their turn."""
+        with self._changed:
+            return self._find(endpoint_id).entrance.open_requests
+
+    def memory_of(self, endpoint_id: str) -> int:
+        """What its server uses. Others can share it."""
+        with self._changed:
+            group = self._groups.get(self._find(endpoint_id).source.weights_digest)
+            return group.bytes if group else 0
+
+    def stop(
+        self,
+        endpoint_id: str,
+        reason: str = "The model server was stopped.",
+        *,
+        patience: float = STOP_SECONDS,
+    ) -> Endpoint:
+        """Take no new requests, let the running answers finish for so many seconds, then
+        free the memory."""
         with self._changed:
             member = self._find(endpoint_id)
             if member.state is EndpointState.FAILED:
@@ -228,7 +246,7 @@ class Controller:
             member.state, member.step = EndpointState.DRAINING, None
             member.reason = reason
             self._door.close(member.entrance, reason)
-        until = time.monotonic() + STOP_SECONDS
+        until = time.monotonic() + patience
         while member.entrance.open_requests and time.monotonic() < until:
             time.sleep(0.02)
         with self._changed:
@@ -294,12 +312,14 @@ class Controller:
                     f"One more adapter needs {sizes.text(size)} of free memory for a moment, "
                     f"and {sizes.text(free)} is free. The model that answers real users keeps "
                     "running.",
+                    missing_bytes=size - free,
                 )
             if size <= free + (group.bytes if group.server else 0):
                 return  # The old server ends first. Its requests wait for the new one.
         raise NotEnoughMemoryError(
             f"This model needs {sizes.text(size)} of memory, and {sizes.text(free)} is free.",
             next_step="Stop another model or a training run, or close other programs.",
+            missing_bytes=size - free,
         )
 
     def _remember(self, member: _Member) -> None:

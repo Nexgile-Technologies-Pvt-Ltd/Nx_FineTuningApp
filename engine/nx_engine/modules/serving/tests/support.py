@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 import httpx
-from nx_engine.contracts.compute import Machine
+from nx_engine.contracts.compute import Machine, ProbeReport
 from nx_engine.contracts.registry import (
     BaseModel,
     FileRole,
@@ -40,6 +40,8 @@ from .test_conversion import sha
 
 HERE = Path(__file__).parent
 MB = 1024**2
+GB = 1024 * MB
+SERVER = "a model that is running"
 BASE = "made-up-base"
 CONFIG: dict[str, object] = {
     "num_hidden_layers": 2,
@@ -56,6 +58,23 @@ def weights(says: str, parameters: int = 1000) -> bytes:
     return len(head).to_bytes(8, "little") + head.encode() + f" says: {says}".encode()
 
 
+class SmallComputer(FakeCompute):
+    """Each model server that runs takes some of its memory."""
+
+    room = 100
+    """For so many model servers."""
+
+    def probe(self, *, refresh: bool = False) -> ProbeReport:
+        busy = sum(p.used_by == SERVER and p.is_running() for p in self.programs.values())
+        machine: Machine = replace(
+            workstation(),
+            gpus=(),
+            memory_total_bytes=64 * GB,
+            memory_free_bytes=max(0, self.room - busy) * GB,
+        )
+        return replace(super().probe(refresh=refresh), machine=machine, chosen_gpu_id=None)
+
+
 class World:
     def __init__(
         self,
@@ -70,13 +89,12 @@ class World:
         self.folder = folder / "Modelle ä"
         tools = [sys.executable, str(HERE / "stand_in_tools.py")]
         stand_in = [sys.executable, str(HERE / "stand_in_vllm.py")]
-        self.compute = compute or FakeCompute(
-            commands={
-                "python": stand_in if engine is Engine.VLLM else tools,
-                "llama-quantize": tools,
-                "llama-server": [sys.executable, str(HERE / "stand_in_server.py")],
-            }
-        )
+        self.compute = compute or FakeCompute()
+        self.compute.commands = self.compute.commands or {
+            "python": stand_in if engine is Engine.VLLM else tools,
+            "llama-quantize": tools,
+            "llama-server": [sys.executable, str(HERE / "stand_in_server.py")],
+        }
         self.catalogue = FakeCatalogue([make_model(BASE)])
         self.registry = FakeRegistry(samples=False)
         self.files: dict[str, bytes] = {}
@@ -206,12 +224,12 @@ class World:
         return [
             p.process.pid
             for p in self.compute.programs.values()
-            if p.used_by == "a model that is running" and p.is_running()
+            if p.used_by == SERVER and p.is_running()
         ]
 
     def started(self) -> int:
         """How many model servers were ever started."""
-        return sum(p.used_by == "a model that is running" for p in self.compute.programs.values())
+        return sum(p.used_by == SERVER for p in self.compute.programs.values())
 
     def close(self) -> None:
         self.controller.close()

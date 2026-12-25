@@ -1,4 +1,4 @@
-"""What `serving` does: model servers, and later the routes of the model lines."""
+"""What `serving` does: model servers, the test chat, and the live version of each line."""
 
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute, ComputeError, Gpu, GpuVendor, PackKind
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.llm import Llm
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.serving import (
     Endpoint,
     EndpointState,
     ModelRef,
-    NoRollbackError,
     Purpose,
     RequestRecord,
     Route,
@@ -28,15 +28,16 @@ from nx_engine.contracts.serving import (
     ServingError,
     ServingStats,
     Switch,
-    SwitchNotFoundError,
 )
-from nx_engine.core import artifacts, db, host, registry
+from nx_engine.core import artifacts, db, events, host, registry
 from nx_engine.core.types import utc_now
+from nx_engine.modules.serving import health
 from nx_engine.modules.serving.chats import Chats
-from nx_engine.modules.serving.controller import Controller
+from nx_engine.modules.serving.controller import STOP_SECONDS, Controller
 from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher
+from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.models import ProcessRow
 from nx_engine.modules.serving.sizes import Plan
@@ -83,7 +84,20 @@ def create() -> ServingService:
         converter.clean_up()
         vllm.clean_up()
 
-    return ServingService(controller, tidy, processes, security)
+    def lines(servers: ServingService) -> Lines:
+        return Lines(
+            servers,
+            session=database.session,
+            read_session=database.read_session,
+            versions=lambda: registry.get(Registry),
+            projects=lambda: registry.get(Projects),
+            security=security,
+            publish=events.publish,
+            check=lambda endpoint: health.check(client, endpoint),
+            clock=utc_now,
+        )
+
+    return ServingService(controller, tidy, processes, security, lines)
 
 
 def fits_vllm(compute: Compute, plan: Plan, gpu: Gpu | None) -> bool:
@@ -101,7 +115,9 @@ def fits_vllm(compute: Compute, plan: Plan, gpu: Gpu | None) -> bool:
 
 def start() -> None:
     """The engine calls this when the workspace is open."""
-    service().open()
+    found = service()
+    registry.get(Projects).register(found.lines)
+    found.open()
 
 
 def stop() -> None:
@@ -150,11 +166,13 @@ class ServingService:
         clean_up: Callable[[], None],
         processes: SavedProcesses,
         security: Callable[[], Security],
+        lines: Callable[[ServingService], Lines],
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
         self._processes = processes
         self._security = security
+        self.lines = lines(self)
         self.chats = Chats(
             self,
             llm=lambda: registry.get(Llm),
@@ -169,16 +187,22 @@ class ServingService:
         keys = self._processes.from_before()  # Read now, before a new one is added.
 
         self._clean_up()
+        self.lines.forget_unfinished()
 
-        def tidy() -> None:
+        def begin() -> None:
             try:
                 self._processes.end_forgotten(keys)
             except Exception:
                 log.exception("A model server from before could not be ended.")
+            try:
+                self.lines.bring_back()  # Now the memory of the old servers is free.
+            except Exception:
+                log.exception("The live versions could not be started.")
 
-        threading.Thread(target=tidy, name="serving-clean-up", daemon=True).start()
+        threading.Thread(target=begin, name="serving-start", daemon=True).start()
 
     def close(self) -> None:
+        self.lines.close()
         self.chats.end()
         self._controller.close()
 
@@ -197,8 +221,17 @@ class ServingService:
         return self._controller.wait_until_ready(endpoint_id, timeout)
 
     def stop(self, endpoint_id: str) -> Endpoint:
+        if self.lines.is_live(endpoint_id):
+            raise ServingError(
+                "This model answers real users, so it cannot just be stopped.",
+                next_step="Switch the model line to another version, or take the line down.",
+            )
+        return self.end(endpoint_id, "The model server was stopped.")
+
+    def end(self, endpoint_id: str, reason: str, *, patience: float = STOP_SECONDS) -> Endpoint:
+        """Like `stop`, also for a version that is live."""
         before = self._controller.get(endpoint_id)
-        stopped = self._controller.stop(endpoint_id)
+        stopped = self._controller.stop(endpoint_id, reason, patience=patience)
         if before.state is not EndpointState.STOPPED:
             self._note("serving.model_stopped", stopped)
         return stopped
@@ -209,6 +242,12 @@ class ServingService:
     def endpoints(self, *, line_id: str | None = None) -> Sequence[Endpoint]:
         found = self._controller.endpoints()
         return [e for e in found if line_id is None or e.line_id == line_id]
+
+    def open_requests(self, endpoint_id: str) -> int:
+        return self._controller.open_requests(endpoint_id)
+
+    def memory_of(self, endpoint_id: str) -> int:
+        return self._controller.memory_of(endpoint_id)
 
     def _note(self, action: str, endpoint: Endpoint) -> None:
         self._security().audit.record(
@@ -224,7 +263,7 @@ class ServingService:
             },
         )
 
-    # --- routes: E15.7 (#139) ---
+    # --- the live version of each line ---
 
     def switch(
         self,
@@ -234,19 +273,22 @@ class ServingService:
         allow_break: bool = False,
         reason: str | None = None,
     ) -> Switch:
-        raise ServingError("Switching between versions is not built yet.")
+        return self.lines.switch(line_id, version_id, allow_break=allow_break, reason=reason)
 
     def rollback(self, line_id: str, *, reason: str | None = None) -> Switch:
-        raise NoRollbackError("There is no earlier version of this model line.")
+        return self.lines.rollback(line_id, reason=reason)
+
+    def take_down(self, line_id: str, *, reason: str | None = None) -> None:
+        self.lines.take_down(line_id, reason=reason)
 
     def get_switch(self, switch_id: str) -> Switch:
-        raise SwitchNotFoundError(f"There is no switch with the ID {switch_id}.")
+        return self.lines.get_switch(switch_id)
 
     def route(self, line_id: str) -> Route | None:
-        return None
+        return self.lines.route(line_id)
 
     def routes(self) -> Sequence[Route]:
-        return ()
+        return self.lines.routes()
 
     # --- figures: E15.8 (#140) ---
 

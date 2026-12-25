@@ -17,7 +17,7 @@ from nx_engine.fakes.compute import workstation
 
 from .real_pack import NEEDS_PACK, RealPack, make_models
 from .support import eventually
-from .test_chats import BASE, Desk, at_the_desk
+from .test_chats import BASE, SIDES, Desk, at_the_desk
 
 pytestmark = NEEDS_PACK
 
@@ -58,14 +58,12 @@ def test_a_new_adapter_answers_beside_its_base_and_leaves_the_memory(
 ) -> None:
     chat = desk.open(desk.register("tuned", adapter(desk, models / "adapter")))
     first = answers(desk, chat, "Hello there", longest_answer=24)
-    assert {first[side]["state"] for side in ("tuned", "base")} <= {"complete", "cut"}, first
+    assert {first[side]["state"] for side in SIDES} <= {"complete", "cut"}, first
     assert first["tuned"]["text"] != first["base"]["text"]
     # The same question and settings give the same answer in a new chat.
     again = desk.open(next(iter(desk.versions.versions.values())))
     second = answers(desk, again, "Hello there", longest_answer=24)
-    assert [first[side]["text"] for side in ("tuned", "base")] == [
-        second[side]["text"] for side in ("tuned", "base")
-    ]
+    assert [first[side]["text"] for side in SIDES] == [second[side]["text"] for side in SIDES]
     assert desk.running() == 1  # The base model and its adapter share one server.
     desk.call("DELETE", f"/chats/{again}", 204)
     assert desk.running() == 1
@@ -78,7 +76,7 @@ def test_a_new_adapter_answers_beside_its_base_and_leaves_the_memory(
 def test_a_long_answer_can_be_stopped(desk: Desk, models: Path) -> None:
     chat = desk.open(desk.register("tuned", adapter(desk, models / "adapter")))
     desk.ask(chat, "Hello there", longest_answer=1000)
-    eventually(lambda: bool(desk.look(chat)["turns"][0]["tuned"]["text"]), 60)
+    eventually(lambda: any(desk.look(chat)["turns"][0][side]["text"] for side in SIDES), 60)
     started = time.monotonic()
     desk.call("POST", f"/chats/{chat}/stop")
     eventually(lambda: not desk.look(chat)["is_writing"])

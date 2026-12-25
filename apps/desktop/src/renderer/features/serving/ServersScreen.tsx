@@ -132,7 +132,12 @@ function ServerCard({ server, onChanged }: { server: Server; onChanged: () => vo
           <Link to={`/registry/versions/${server.version_id}`}>Look at this version</Link>
         </p>
       )}
-      {failed ? (
+      {server.is_live && server.line_id ? (
+        <p>
+          It answers real users.{' '}
+          <Link to={`/serving/live/${server.line_id}`}>Switch it, or take it down</Link>
+        </p>
+      ) : failed ? (
         <Button onClick={stop}>Take off the list</Button>
       ) : (
         server.state !== 'draining' && (
