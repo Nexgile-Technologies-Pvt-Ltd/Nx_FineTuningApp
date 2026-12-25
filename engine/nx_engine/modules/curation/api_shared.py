@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import cast
 
+from pydantic import Field
+
 from nx_engine.contracts.curation import Curation
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime
@@ -16,7 +18,13 @@ def service() -> CurationService:
     return cast(CurationService, registry.get(Curation))
 
 
-class RunInfo(ContractModel):
+class CurationProject(ContractModel):
+    """The project to work on."""
+
+    project_id: str = Field(min_length=1)
+
+
+class CurationRun(ContractModel):
     """A piece of slow work, such as checking all documents."""
 
     id: Id
@@ -33,8 +41,8 @@ class RunInfo(ContractModel):
     finished_at: UtcDatetime | None
 
 
-def run_info(row: RunRow) -> RunInfo:
-    return RunInfo(
+def run_info(row: RunRow) -> CurationRun:
+    return CurationRun(
         id=row.id,
         project_id=row.project_id,
         kind=row.kind,

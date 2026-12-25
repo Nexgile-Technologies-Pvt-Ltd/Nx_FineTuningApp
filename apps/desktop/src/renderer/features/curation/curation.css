@@ -1,0 +1,111 @@
+/* Only what the shared components do not have. Names start with `cur-`. */
+
+.cur-text {
+  max-block-size: 34rem;
+  overflow: auto;
+  padding: var(--nx-4);
+  background: var(--nx-sunken);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cur-text mark {
+  padding: 0 0.15em;
+  color: inherit;
+  background: var(--nx-info-soft);
+  border-block-end: 2px solid var(--nx-info);
+}
+
+.cur-text mark.cur-kept {
+  background: var(--nx-warn-soft);
+  border-block-end: 2px dashed var(--nx-warn);
+}
+
+.cur-type,
+.cur-text mark[data-type]::after {
+  color: var(--nx-text-2);
+  font-size: var(--nx-text-s);
+}
+
+.cur-text mark[data-type]::after {
+  content: ' ' attr(data-type);
+}
+
+.cur-label {
+  font-family: var(--nx-font-code);
+  font-size: var(--nx-text-s);
+}
+
+.cur-plain {
+  display: grid;
+  gap: var(--nx-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cur-actions {
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  align-items: end;
+}
+
+.cur-explain {
+  display: grid;
+  gap: var(--nx-2);
+  margin-block: var(--nx-4) 0;
+}
+
+.cur-explain div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-1) var(--nx-3);
+}
+
+.cur-explain dt {
+  font-weight: 600;
+}
+
+.cur-explain dd {
+  margin: 0;
+  color: var(--nx-text-2);
+}
+
+.cur-rule {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--nx-3);
+  align-items: end;
+  margin: var(--nx-3) 0 0;
+  padding: var(--nx-3);
+  border: var(--nx-line-width) solid var(--nx-line);
+  border-radius: var(--nx-radius-s);
+}
+
+.cur-rule legend {
+  padding-inline: var(--nx-2);
+  font-weight: 600;
+}
+
+.cur-try,
+.cur-draw,
+.cur-run,
+.cur-mark-tools,
+.cur-mark-tools form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+  align-items: end;
+}
+
+.cur-mark-tools,
+.cur-draw {
+  margin-block-end: var(--nx-3);
+}
+
+.cur-run > :first-child {
+  flex: 1 1 16rem;
+}
