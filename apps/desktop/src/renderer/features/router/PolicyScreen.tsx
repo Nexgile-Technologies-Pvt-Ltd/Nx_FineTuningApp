@@ -21,6 +21,7 @@ import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { ComparisonView } from './ComparisonView';
+import { HardCaseWarnings } from './HardCasesScreen';
 import { PolicyParts } from './PolicyParts';
 import { EMPTY_POLICY, type Overview, type VersionView } from './policy';
 import { projectOf, RouterFrame, useEvery } from './RouterFrame';
@@ -127,6 +128,7 @@ export function PolicyScreen(props: ScreenProps) {
               </Card>
               {active.policy && words ? (
                 <>
+                  {active.policy.hard_cases.length > 0 && <HardCaseWarnings />}
                   <PolicyParts policy={active.policy} words={words} />
                   <TestField policy={active.policy} />
                 </>

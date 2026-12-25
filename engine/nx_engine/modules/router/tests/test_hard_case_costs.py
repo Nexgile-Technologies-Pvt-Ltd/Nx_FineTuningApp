@@ -20,7 +20,7 @@ from nx_engine.contracts.router import (
 from nx_engine.fakes.pricing import SAMPLE_DIRECT, SAMPLE_LARGE, SAMPLE_OPEN
 from nx_engine.modules.router.hard_case_api import get_hard_cases
 from nx_engine.modules.router.hard_stats import LEAST_REQUESTS
-from nx_engine.modules.router.log_api import LogExportQuery, _as_csv
+from nx_engine.modules.router.log_api import LogExportQuery, _as_csv, _Names, get_log_entry
 from nx_engine.modules.router.log_history import DEFAULT_DAYS
 from nx_engine.modules.router.models import DecisionRow, LogHourRow
 
@@ -140,9 +140,8 @@ def test_a_file_has_the_sum_of_the_screen(world: World, small: str, strong: str)
     world.router.store("start-1", [asked(1, small), raised(2, small, strong)])
     world.router.ledger.catch_up()
     where = LogExportQuery().where()
-    table = list(
-        csv.DictReader(io.StringIO("".join(_as_csv(world.router.log.everything(where), {}))))
-    )
+    lines = _as_csv(world.router.log.everything(where), _Names(world.router))
+    table = list(csv.DictReader(io.StringIO("".join(lines))))
     assert [row["hard_case"] for row in table] == ["", "passed_up"]
     assert table[1]["first_output_tokens"] == "50"
     amounts = [row[name] for row in table for name in ("cost", "first_cost") if row[name]]
@@ -220,3 +219,16 @@ def test_an_unknown_price_is_said(world: World, small: str) -> None:
     assert not found.cost_is_complete
     assert found.cost_of_stronger == ()
     assert found.rule is None
+
+
+def test_the_log_names_a_stronger_model_that_was_not_allowed(
+    world: World, small: str, strong: str
+) -> None:
+    """It is not in the list of models that this decision looked at."""
+    one = raised(1, small, strong)
+    hard_case = one["details"]["hard_case"] | {"outcome": "not_allowed", "first": None}
+    one |= {"target_id": small, "decision": decision(small)}
+    world.router.store("start-1", [one | {"details": {"hard_case": hard_case}}])
+    shown = get_log_entry(ids(world)[0], world.router).hard_case
+    assert shown is not None
+    assert (shown.to_target_name, shown.first) == ("Sample: Strong", None)

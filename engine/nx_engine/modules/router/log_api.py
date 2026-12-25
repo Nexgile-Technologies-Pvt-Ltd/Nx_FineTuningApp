@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import functools
 import io
 import json
 from collections.abc import Iterable, Iterator, Sequence
@@ -204,7 +205,7 @@ class LogDigests(ContractModel):
 def list_log(query: Annotated[LogPageQuery, Query()], service: Service) -> LogPage:
     """List the decisions, the newest first."""
     page = service.list_decisions(query.where(), cursor=query.cursor, limit=query.limit)
-    names = _agent_names(service)
+    names = _Names(service)
     return LogPage(
         items=[_entry_view(entry, names) for entry in page.items], next_cursor=page.next_cursor
     )
@@ -215,12 +216,12 @@ def get_log_entry(entry_id: str, service: Service) -> LogEntryDetails:
     """Return one decision with every model that was looked at. The ID stands in the header
     `x-nx-request-id` of each answer."""
     entry = service.get_decision(entry_id)
-    decision = entry.decision
+    decision, names = entry.decision, _Names(service)
     rules, limits = service.routing.names_in(
         decision.policy_version_id, decision.rule_ids, decision.limit_ids
     )
     return LogEntryDetails(
-        entry=_entry_view(entry, _agent_names(service)),
+        entry=_entry_view(entry, names),
         candidates=[candidate_view(c) for c in decision.candidates],
         policy_version_id=decision.policy_version_id,
         rule_names=rules,
@@ -230,8 +231,8 @@ def get_log_entry(entry_id: str, service: Service) -> LogEntryDetails:
         unknown_details=list(decision.unknown_details),
         user_digest=entry.user_digest,
         conversation_digest=entry.conversation_digest,
-        conversation=_conversation_view(entry),
-        hard_case=_hard_case_view(entry),
+        conversation=_conversation_view(entry, names),
+        hard_case=_hard_case_view(entry, names),
         confidence=entry.confidence,
     )
 
@@ -239,7 +240,7 @@ def get_log_entry(entry_id: str, service: Service) -> LogEntryDetails:
 @router.get("/log/export")
 def export_log(query: Annotated[LogExportQuery, Query()], service: Service) -> StreamingResponse:
     """Return all entries that fit as one file, the oldest first."""
-    entries, names = service.log.everything(query.where()), _agent_names(service)
+    entries, names = service.log.everything(query.where()), _Names(service)
     if query.format == "jsonl":
         return StreamingResponse(_as_jsonl(entries, names), media_type="application/x-ndjson")
     return StreamingResponse(_as_csv(entries, names), media_type="text/csv; charset=utf-8")
@@ -280,11 +281,24 @@ def get_digests(body: LogSearch, service: Service) -> LogDigests:
     )
 
 
-def _agent_names(service: RouterService) -> dict[str, str]:
-    return {agent_id: row.name for agent_id, row in service.agents.with_archived().items()}
+class _Names:
+    """What agents and models are called."""
+
+    def __init__(self, service: RouterService) -> None:
+        self._agents = {id: row.name for id, row in service.agents.with_archived().items()}
+        self._now = functools.cache(service.targets.display_name)
+
+    def agent(self, agent_id: str) -> str:
+        return self._agents.get(agent_id, agent_id)
+
+    def model(self, entry: DecisionEntry, target_id: str) -> str:
+        """The name at that time. A model that was not in the list of this decision, such as
+        the stronger one of a rule, has the name of today."""
+        names = {c.target_id: c.target_name for c in entry.decision.candidates}
+        return names.get(target_id) or self._now(target_id)
 
 
-def _entry_view(entry: DecisionEntry, agent_names: dict[str, str]) -> LogEntryView:
+def _entry_view(entry: DecisionEntry, names: _Names) -> LogEntryView:
     decision = entry.decision
     chosen = next((c for c in decision.candidates if c.target_id == decision.target_id), None)
     return LogEntryView(
@@ -292,7 +306,7 @@ def _entry_view(entry: DecisionEntry, agent_names: dict[str, str]) -> LogEntryVi
         at=entry.at,
         project_id=entry.project_id,
         agent_id=decision.agent_id,
-        agent_name=agent_names.get(decision.agent_id, decision.agent_id),
+        agent_name=names.agent(decision.agent_id),
         task=decision.task,
         unknown_task=decision.unknown_task,
         target_id=decision.target_id,
@@ -315,38 +329,31 @@ def _entry_view(entry: DecisionEntry, agent_names: dict[str, str]) -> LogEntryVi
     )
 
 
-def _name_in(entry: DecisionEntry, target_id: str) -> str:
-    """The name at that time. An answer from a cascade can come from a model that is not in
-    the list any more, and then its ID has to do."""
-    names = {c.target_id: c.target_name for c in entry.decision.candidates}
-    return names.get(target_id, target_id)
-
-
-def _conversation_view(entry: DecisionEntry) -> LogConversation | None:
+def _conversation_view(entry: DecisionEntry, names: _Names) -> LogConversation | None:
     if (step := entry.conversation) is None:
         return None
     before = step.from_target_id
     return LogConversation(
-        **asdict(step), from_target_name=_name_in(entry, before) if before else None
+        **asdict(step), from_target_name=names.model(entry, before) if before else None
     )
 
 
-def _hard_case_view(entry: DecisionEntry) -> LogHardCase | None:
+def _hard_case_view(entry: DecisionEntry, names: _Names) -> LogHardCase | None:
     if (hard := entry.hard_case) is None:
         return None
     values, first = asdict(hard), hard.first
     del values["first"]
     return LogHardCase(
         **values,
-        to_target_name=_name_in(entry, hard.to_target_id),
-        first=_first_view(entry, first) if first is not None else None,
+        to_target_name=names.model(entry, hard.to_target_id),
+        first=_first_view(entry, first, names) if first is not None else None,
     )
 
 
-def _first_view(entry: DecisionEntry, first: FirstAnswer) -> LogFirstAnswer:
+def _first_view(entry: DecisionEntry, first: FirstAnswer, names: _Names) -> LogFirstAnswer:
     return LogFirstAnswer(
         target_id=first.target_id,
-        target_name=_name_in(entry, first.target_id),
+        target_name=names.model(entry, first.target_id),
         input_tokens=first.input_tokens,
         cached_input_tokens=first.cached_input_tokens,
         output_tokens=first.output_tokens,
@@ -382,7 +389,7 @@ _COLUMNS = (
 _FIRST = ("target_name", "input_tokens", "cached_input_tokens", "output_tokens")
 
 
-def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator[str]:
+def _as_jsonl(entries: Iterable[DecisionEntry], names: _Names) -> Iterator[str]:
     for entry in entries:
         row = _entry_view(entry, names).model_dump(mode="json")
         row["cost"] = _exact_cost(entry.cost)
@@ -390,8 +397,8 @@ def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterat
         row["price_id"] = entry.price_id
         row["details"] = dict(entry.details)
         for name, part in (
-            ("conversation", _conversation_view(entry)),
-            ("hard_case", _hard_case_view(entry)),
+            ("conversation", _conversation_view(entry, names)),
+            ("hard_case", _hard_case_view(entry, names)),
         ):
             row[name] = part.model_dump(mode="json") if part is not None else None
         if (first := _first_of(entry)) is not None:
@@ -403,7 +410,7 @@ def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterat
         yield json.dumps(row, ensure_ascii=False) + "\n"
 
 
-def _as_csv(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator[str]:
+def _as_csv(entries: Iterable[DecisionEntry], names: _Names) -> Iterator[str]:
     columns = [*_COLUMNS, "cost", "currency", "price_id", "hard_case", "signal"]
     yield _csv_line([*columns, *(f"first_{name}" for name in (*_FIRST, "cost", "currency"))])
     for entry in entries:
@@ -413,7 +420,7 @@ def _as_csv(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator
         values += [*_amount(entry.cost), entry.price_id]
         values += [hard.outcome.value, hard.signal] if hard is not None else [None, None]
         if first is not None:
-            view = _first_view(entry, first).model_dump(mode="json")
+            view = _first_view(entry, first, names).model_dump(mode="json")
             values += [*(view[name] for name in _FIRST), *_amount(first.cost)]
         yield _csv_line(values + [None] * (len(columns) + len(_FIRST) + 2 - len(values)))
 
