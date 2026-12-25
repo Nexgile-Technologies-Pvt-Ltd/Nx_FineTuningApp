@@ -82,9 +82,10 @@ def mask_logs(masker: Masker) -> None:
             record.args = tuple(_masked(masker, value) for value in record.args)
         elif isinstance(record.args, dict):
             record.args = {key: _masked(masker, value) for key, value in record.args.items()}
-        if record.exc_info and not record.exc_text and record.exc_info[0] is not None:
+        if record.exc_info and record.exc_info[0] is not None:
             # A formatter uses this text when it is there.
-            record.exc_text = masker.mask(formatter.formatException(record.exc_info))
+            text = record.exc_text or formatter.formatException(record.exc_info)
+            record.exc_text = masker.mask(text)
         return record
 
     logging.setLogRecordFactory(make_masked)

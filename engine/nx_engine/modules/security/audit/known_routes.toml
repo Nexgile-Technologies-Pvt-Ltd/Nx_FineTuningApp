@@ -1,0 +1,79 @@
+# The routes that were there before each route had to name its entry in the activity log
+# (see routes.py). dev200 filled this in from the code on 2026-12-25.
+#
+# New routes do not go in here. They say it in their own file with `openapi_extra={"x-audit": ...}`.
+# When you move a line from here to your own file, remove it here.
+
+[catalogue]
+"POST /check" = "Changes nothing: it only asks the licence gate."
+"POST /models/{model_id}/conditions/{condition_id}/confirm" = ["catalogue.condition_confirmed"]
+"POST /rules" = ["catalogue.rule_added"]
+"POST /rules/preview" = "Changes nothing: a preview."
+"DELETE /rules/{rule_id}" = ["catalogue.rule_removed"]
+"POST /rules/{rule_id}/restore" = ["catalogue.rule_restored"]
+"POST /approvals" = ["catalogue.approval_attached"]
+"POST /approvals/statement" = "Changes nothing: it returns a sentence."
+"POST /approvals/{approval_id}/revoke" = ["catalogue.approval_revoked"]
+
+[compute]
+"POST /probe" = "Changes no data: it looks at this computer again."
+"PUT /probe/gpu" = ["compute.gpu_chosen"]
+"POST /packs/{kind}/install" = ["compute.pack_installed"]
+"POST /packs/{kind}/install-from-file" = ["compute.pack_installed"]
+"POST /packs/{kind}/cancel" = ["compute.pack_installed"]
+"POST /packs/{kind}/versions/{version}/repair" = ["compute.pack_repaired"]
+"DELETE /packs/{kind}/versions/{version}" = ["compute.pack_removed"]
+
+[datasets]
+"POST /versions" = ["datasets.draft_created"]
+"DELETE /versions/{version_id}" = ["datasets.version_deleted"]
+"POST /versions/{version_id}/freeze" = ["datasets.version_frozen"]
+"POST /versions/{version_id}/rows" = ["datasets.rows_added"]
+"PATCH /versions/{version_id}/rows/{row_id}" = ["datasets.row_edited"]
+"POST /versions/{version_id}/rows/leave-out" = ["datasets.rows_left_out"]
+"POST /versions/{version_id}/rows/put-back" = ["datasets.rows_put_back"]
+"POST /versions/{version_id}/split" = ["datasets.version_split"]
+"POST /versions/{version_id}/overlaps/check" = "Changes no dataset: it keeps what it found, and can run again."
+"POST /versions/{version_id}/overlaps/keep" = ["datasets.overlap_kept"]
+"POST /versions/{version_id}/overlaps/reopen" = ["datasets.overlap_reopened"]
+"POST /comparisons" = "Changes no dataset: it keeps the comparison to show it."
+"POST /versions/{version_id}/exports" = ["datasets.version_exported"]
+
+[evaluation]
+"POST /test-sets" = ["evaluation.test_set_created"]
+"POST /test-sets/check-file" = "Changes nothing: it reads the file and stores nothing."
+"POST /test-sets/from-file" = ["evaluation.test_set_created"]
+"POST /test-sets/from-dataset" = ["evaluation.test_set_created"]
+"POST /test-sets/{test_set_id}/versions" = ["evaluation.test_set_changed"]
+"POST /test-sets/{test_set_id}/use" = ["evaluation.test_set_put_in_use"]
+"POST /test-sets/{test_set_id}/open-blind" = ["evaluation.blind_set_opened"]
+"POST /graders/try" = "Stores nothing. A model as judge is noted by the llm module."
+
+[hello]
+"POST /greetings" = "An example for developers. It is not part of the product."
+
+[pricing]
+"POST /prices" = ["pricing.price_added"]
+"POST /prices/{price_id}/confirm" = ["pricing.price_confirmed"]
+"POST /prices/{price_id}/withdraw" = ["pricing.price_withdrawn"]
+"POST /import-preview" = "Changes nothing: a preview."
+"POST /imports" = ["pricing.price_added"]
+
+[registry]
+"POST /versions/{version_id}/status" = ["registry.status_changed"]
+"POST /versions/{version_id}/check" = ["registry.version_damaged", "registry.version_repaired"]
+"POST /versions/{version_id}/sign" = ["registry.version_signed"]
+"POST /versions/{version_id}/accept" = ["registry.version_signed"]
+"POST /keys" = ["registry.key_created"]
+"POST /keys/{key_id}/decision" = ["registry.key_trusted", "registry.key_refused"]
+
+[sources]
+"POST /connections" = ["sources.source_added"]
+"PATCH /connections/{source_id}" = ["sources.source_changed"]
+"DELETE /connections/{source_id}" = ["sources.source_removed"]
+"POST /connections/{source_id}/check" = "Changes nothing: it tries the connection."
+"POST /connections/{source_id}/syncs" = ["sources.sync_started", "sources.sync_finished"]
+"POST /uploads" = "The files count when the batch is finished, and that leaves an entry."
+"PUT /uploads/{source_id}/{batch_id}/file" = "The files count when the batch is finished, and that leaves an entry."
+"POST /uploads/{source_id}/{batch_id}/files" = "The files count when the batch is finished, and that leaves an entry."
+"POST /uploads/{source_id}/{batch_id}/finish" = ["sources.sync_started", "sources.sync_finished"]

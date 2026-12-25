@@ -81,16 +81,20 @@ class Finding:
 
 def find(root: Path) -> Iterator[Finding]:
     for folder in ("engine/nx_engine", "gateway", "workers", "server", "sdk"):
-        for path in sorted((root / folder).glob("**/*.py")):
-            parts = path.relative_to(root).parts
-            if {"tests", ".venv", "node_modules"} & set(parts) or path.is_relative_to(_HERE):
-                continue
-            if path == root / "engine/nx_engine/fakes/security.py":
-                continue  # its client answers by itself and connects to nothing
+        for path in _python_files(root / folder):
+            if path.is_relative_to(_HERE) or path == root / "engine/nx_engine/fakes/security.py":
+                continue  # the check itself, and a stand-in whose client connects to nothing
             place = path.relative_to(root)
             for finding in find_in(path.read_text(encoding="utf-8"), place):
                 if (place.as_posix(), finding.what) not in KNOWN:
                     yield finding
+
+
+def _python_files(folder: Path) -> Iterator[Path]:
+    """Without the tests, and without walking through an environment of thousands of files."""
+    for place, folders, names in folder.walk():
+        folders[:] = sorted(set(folders) - {"tests", ".venv", "node_modules", "__pycache__"})
+        yield from (place / name for name in sorted(names) if name.endswith(".py"))
 
 
 def find_in(code: str, path: Path) -> Iterator[Finding]:
