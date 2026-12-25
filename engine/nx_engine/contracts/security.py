@@ -1,0 +1,723 @@
+"""What the `security` module offers the other modules.
+
+Three parts, and nearly every module needs all of them:
+
+    security.audit.record("sources.source_added", "source", source_id, {"kind": "s3"})
+    security.secrets.put(name, value)      get(name)      delete(name)
+    security.egress.check(url, purpose)    client(purpose)
+
+The rules behind them:
+
+* **Audit.** Record every change. When the log cannot be written, `record`
+  raises, and the change must not happen. Reading data goes on: use
+  `record_read`, which never raises.
+* **Secrets.** Never keep a password or a key anywhere else, not even for a
+  moment in a file, a log, an error message or a command line.
+* **Egress.** Nothing leaves the computer without a check. When the check cannot
+  run, the answer is no. Use `client` for HTTP, so that no redirect is missed.
+
+This file needs nothing outside the standard library. Times are UTC.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Final, Protocol, final, runtime_checkable
+
+if TYPE_CHECKING:
+    import httpx
+
+
+class SecurityError(Exception):
+    """Every error names a stable code, a plain sentence and a next step.
+
+    The text never holds a secret, a prompt or document text.
+    """
+
+    code = "security.error"
+    next_step = "Try again. If it happens again, open Security and look at the activity log."
+
+    def __init__(self, detail: str, *, next_step: str | None = None) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        if next_step is not None:
+            self.next_step = next_step
+
+
+# --------------------------------------------------------------------------- #
+# Activity log
+# --------------------------------------------------------------------------- #
+
+
+class AuditCategory(StrEnum):
+    """The kinds of action in ADM-4, and three that the app needs itself."""
+
+    DATA_READ = "data_read"
+    GENERATION = "generation"
+    """A call to a model: pairs, teacher answers, judges, tests."""
+    JOB = "job"
+    TEST = "test"
+    APPROVAL = "approval"
+    DEPLOYMENT = "deployment"
+    POLICY_CHANGE = "policy_change"
+    CHANGE = "change"
+    """Any other change to data. The default."""
+    SECURITY = "security"
+    """Secrets, allowed addresses and encryption."""
+    SYSTEM = "system"
+    """What the app does by itself, such as an upgrade or a restored backup."""
+
+
+class AuditResult(StrEnum):
+    STARTED = "started"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    REFUSED = "refused"
+    CANCELLED = "cancelled"
+
+
+class ActorKind(StrEnum):
+    USER = "user"
+    """In R1 this is always the person at the computer. There is no login."""
+    SYSTEM = "system"
+    """The app itself, for example a schedule."""
+    AGENT = "agent"
+    """A program that calls the gateway with its own key."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Actor:
+    kind: ActorKind
+    name: str
+
+
+LOCAL_USER: Final = Actor(kind=ActorKind.USER, name="Local user")
+THE_APP: Final = Actor(kind=ActorKind.SYSTEM, name="Nx FineTuningApp")
+
+type DetailValue = str | int | bool | None
+type Details = Mapping[str, DetailValue]
+
+MAX_DETAILS: Final = 30
+MAX_DETAIL_LENGTH: Final = 300
+"""Long enough for a name, an ID, a digest or a reason. Too short for a document."""
+
+ACTION_PATTERN: Final = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
+DETAIL_KEY_PATTERN: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+FORBIDDEN_DETAIL_WORDS: Final = frozenset(
+    {
+        "answer", "body", "completion", "content", "credential", "excerpt", "message",
+        "messages", "passage", "passphrase", "password", "payload", "prompt", "question",
+        "secret", "snippet", "text", "transcript",
+    }
+)  # fmt: skip
+"""A detail whose key *ends* in one of these words would hold what the log must not
+hold. `prompt_count`, `prompt_tokens` and `text_digest` are fine."""
+
+
+class AuditDetailsError(SecurityError):
+    """The details could hold document text, a prompt or a secret. Fix the call."""
+
+    code = "security.audit_details_not_allowed"
+    next_step = "Record an ID, a count or a digest instead of the text itself."
+
+
+class AuditUnavailableError(SecurityError):
+    """The log cannot be written, so nothing may be changed (NFR-7)."""
+
+    code = "security.audit_unavailable"
+    next_step = (
+        "You can go on reading. Free some disk space or restart the app, then try the change again."
+    )
+
+
+def check_details(action: str, details: Details | None) -> dict[str, DetailValue]:
+    """Refuse details that could hold text, prompts or secrets.
+
+    The real log and the fake both call this, so a wrong call fails in your own
+    tests and not at a customer.
+    """
+    if not ACTION_PATTERN.fullmatch(action):
+        raise AuditDetailsError(
+            f"“{action[:60]}” is not a valid action name.",
+            next_step="Use your module and a verb, for example “datasets.version_frozen”.",
+        )
+    checked = dict(details or {})
+    if len(checked) > MAX_DETAILS:
+        raise AuditDetailsError(
+            f"An entry can hold {MAX_DETAILS} details, and this one has {len(checked)}."
+        )
+    for key, value in checked.items():
+        if not DETAIL_KEY_PATTERN.fullmatch(key):
+            raise AuditDetailsError(
+                "A detail has a name that is not allowed.",
+                next_step="Use small letters, digits and _, for example “row_count”.",
+            )
+        if key.rsplit("_", 1)[-1] in FORBIDDEN_DETAIL_WORDS:
+            raise AuditDetailsError(f"The detail “{key}” sounds like text or a secret.")
+        if value is not None and not isinstance(value, str | int | bool):
+            raise AuditDetailsError(
+                f"The detail “{key}” is a {type(value).__name__}.",
+                next_step="Use text, a whole number, true or false, or nothing.",
+            )
+        if isinstance(value, str) and (len(value) > MAX_DETAIL_LENGTH or "\n" in value):
+            raise AuditDetailsError(
+                f"The detail “{key}” is longer than one line of {MAX_DETAIL_LENGTH} characters."
+            )
+    return checked
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditEntry:
+    number: int
+    """Counts up by one. The order comes from this, never from the clock."""
+    id: str
+    at: datetime
+    actor: Actor
+    action: str
+    category: AuditCategory
+    object_type: str
+    object_id: str
+    project_id: str | None
+    result: AuditResult
+    details: Details
+    previous_digest: str
+    """The digest of the entry before this one. 64 zeros for the first entry."""
+    digest: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditFilter:
+    """Everything left out means "all"."""
+
+    text: str | None = None
+    """Looks in the action, the object and the details."""
+    categories: Sequence[AuditCategory] = ()
+    results: Sequence[AuditResult] = ()
+    action: str | None = None
+    object_type: str | None = None
+    object_id: str | None = None
+    project_id: str | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditPage:
+    entries: Sequence[AuditEntry]
+    """Newest first."""
+    next_cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditHead:
+    """The last entry. Keep it outside this computer to prove later that nobody
+    replaced the whole log."""
+
+    number: int
+    digest: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditCheck:
+    intact: bool
+    checked: int
+    head: AuditHead | None
+    first_damaged: int | None = None
+    """The number of the first entry that was changed, removed or moved."""
+    reason: str | None = None
+
+
+@runtime_checkable
+class Audit(Protocol):
+    def record(
+        self,
+        action: str,
+        object_type: str,
+        object_id: str,
+        details: Details | None = None,
+        *,
+        category: AuditCategory = AuditCategory.CHANGE,
+        result: AuditResult = AuditResult.SUCCEEDED,
+        project_id: str | None = None,
+        actor: Actor | None = None,
+        session: Any | None = None,
+    ) -> AuditEntry:
+        """Add one entry. Call it before you commit a change.
+
+        `action` is your module and a verb: "datasets.version_frozen".
+
+        Give your open database `session`, and the entry and the change are saved
+        together or not at all. Without it the entry is saved at once.
+
+        For something that cannot be undone or that leaves the app, such as a
+        model call or a deployment, record `STARTED` before it and the end after it.
+
+        Raises AuditUnavailableError when the log cannot be written: then do not
+        make the change. Raises AuditDetailsError when the details could hold text,
+        a prompt or a secret. Left out, `actor` is the local user.
+        """
+        ...
+
+    def record_read(
+        self,
+        object_type: str,
+        object_id: str,
+        details: Details | None = None,
+        *,
+        action: str = "data.read",
+        project_id: str | None = None,
+        actor: Actor | None = None,
+    ) -> None:
+        """Note that training content was read, for example a document that was
+        opened. One entry for a list or a job is enough: give the count.
+
+        It does not raise when the log cannot be written, because reading goes on.
+        The missed reads are counted, and the log says so when it works again."""
+        ...
+
+    def search(
+        self, filter: AuditFilter | None = None, *, cursor: str | None = None, limit: int = 50
+    ) -> AuditPage: ...
+
+    def head(self) -> AuditHead | None:
+        """The last entry, or None when the log is empty."""
+        ...
+
+    def verify(self, expected: AuditHead | None = None) -> AuditCheck:
+        """Read the whole log and name the first damaged place. With a head that
+        was exported earlier, also check that the log still holds that entry."""
+        ...
+
+
+# --------------------------------------------------------------------------- #
+# Secrets
+# --------------------------------------------------------------------------- #
+
+MASK: Final = "•••"
+
+SECRET_NAME_PATTERN: Final = re.compile(r"[a-z][a-z0-9_]*(/[A-Za-z0-9][A-Za-z0-9._-]*){1,4}")
+MAX_SECRET_NAME_LENGTH: Final = 200
+MAX_SECRET_BYTES: Final = 32_768
+"""Enough for a private SSH key or a service account file."""
+
+
+@final
+class Secret:
+    """A value that does not show itself.
+
+    `str()`, `repr()`, an f-string and a log line all give •••. Call `reveal()`
+    only where the value is used, and do not keep the result.
+    """
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def reveal(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return f"Secret({MASK})"
+
+    def __str__(self) -> str:
+        return MASK
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Secret) and other._value == self._value
+
+    def __hash__(self) -> int:
+        return hash((Secret, self._value))
+
+    def __reduce__(self) -> tuple[object, ...]:
+        raise TypeError("A secret cannot be saved or sent to another process.")
+
+
+class SecretStoreState(StrEnum):
+    READY = "ready"
+    LOCKED = "locked"
+    """The user has to unlock it first."""
+    UNAVAILABLE = "unavailable"
+    """There is no safe store. Secrets can only be used for this session."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SecretStoreStatus:
+    state: SecretStoreState
+    name: str
+    """In words, for example "Windows Credential Manager"."""
+    reason: str | None = None
+    next_step: str | None = None
+
+
+class SecretState(StrEnum):
+    SAVED = "saved"
+    SESSION_ONLY = "session_only"
+    """Kept in memory. It is gone when the app closes."""
+    NEEDS_ENTRY = "needs_entry"
+    """It is not on this computer, or it is damaged. The user has to enter it again."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SecretInfo:
+    """What the app may show about a secret. Never the value."""
+
+    name: str
+    label: str
+    state: SecretState
+    updated_at: datetime
+    screen_path: str | None = None
+    """Where the user can enter it again, for example "/sources/<id>/settings"."""
+
+
+class SecretNameError(SecurityError):
+    code = "security.secret_name_not_allowed"
+    next_step = "Use your module, the object and the field: “sources/<source id>/client_secret”."
+
+
+class SecretTooLongError(SecurityError):
+    code = "security.secret_too_long"
+    next_step = "Check that you chose the right file or text."
+
+
+class SecretNotFoundError(SecurityError):
+    """Nobody ever saved this secret here, or it was deleted."""
+
+    code = "security.secret_not_found"
+    next_step = "Enter it in the settings of the connection that needs it."
+
+
+class SecretNeedsEntryError(SecurityError):
+    """It was saved once, but the store gives nothing, an old value or a damaged one."""
+
+    code = "security.secret_needs_entry"
+    next_step = "Enter it again in the settings of the connection that needs it."
+
+
+class SecretStoreUnavailableError(SecurityError):
+    """There is no safe place to save it, so it was not saved (DSK-11)."""
+
+    code = "security.secret_store_unavailable"
+    next_step = "Use the secret for this session only, or set up a secret store and try again."
+
+
+class SecretStoreLockedError(SecurityError):
+    code = "security.secret_store_locked"
+    next_step = "Unlock the secret store, then try again."
+
+
+def check_secret(name: str, value: str | Secret) -> Secret:
+    """Refuse a name or a value that cannot be saved. The real store and the fake
+    both call this."""
+    if len(name) > MAX_SECRET_NAME_LENGTH or not SECRET_NAME_PATTERN.fullmatch(name):
+        raise SecretNameError("This is not a valid name for a secret.")
+    secret = value if isinstance(value, Secret) else Secret(value)
+    size = len(secret.reveal().encode("utf-8", "surrogatepass"))
+    if size == 0:
+        raise SecretNameError("The secret is empty.", next_step="Enter a value.")
+    if size > MAX_SECRET_BYTES:
+        raise SecretTooLongError(
+            f"The secret has {size:,} bytes. The app can keep up to {MAX_SECRET_BYTES:,}."
+        )
+    return secret
+
+
+@runtime_checkable
+class Secrets(Protocol):
+    """Secrets belong to the open workspace. The same name in another workspace is
+    another secret."""
+
+    def put(
+        self,
+        name: str,
+        value: str | Secret,
+        *,
+        label: str | None = None,
+        screen_path: str | None = None,
+        session_only: bool = False,
+    ) -> SecretInfo:
+        """Save a secret in the operating system's store, over an earlier value.
+
+        `name` is "<module>/<object id>/<field>". `label` is what the user reads
+        when it has to be entered again: "Client secret of “Claims share”".
+
+        Raises SecretStoreUnavailableError when there is no safe store. Then offer
+        the user `session_only=True`, and never choose it for them.
+        Raises SecretStoreLockedError when the store waits for the user."""
+        ...
+
+    def get(self, name: str) -> Secret:
+        """Raises SecretNotFoundError, SecretNeedsEntryError or SecretStoreLockedError."""
+        ...
+
+    def delete(self, name: str) -> None:
+        """Remove it from the store. Nothing happens when it is not there."""
+        ...
+
+    def list(self) -> Sequence[SecretInfo]:
+        """The secrets of this workspace. After a move to a new computer, those with
+        `NEEDS_ENTRY` have to be entered again."""
+        ...
+
+    def status(self) -> SecretStoreStatus: ...
+
+    def mask(self, text: str) -> str:
+        """Replace each secret that was used since the start with •••. Pass text that
+        comes from outside, such as the error of a library, through this first."""
+        ...
+
+
+# --------------------------------------------------------------------------- #
+# Outgoing connections
+# --------------------------------------------------------------------------- #
+
+
+class EgressPurpose(StrEnum):
+    """Why the app connects. An address that is allowed for one purpose is not
+    allowed for another."""
+
+    SOURCE_SYNC = "source_sync"
+    """Read documents or traces from a source of the customer."""
+    MODEL_CALL = "model_call"
+    """Send prompts to a hosted model, or to a model server that the user runs."""
+    MODEL_DOWNLOAD = "model_download"
+    """Fetch a base model or its description."""
+    TRAINING_SERVER = "training_server"
+    """Send datasets to the user's own GPU server, and bring weights back."""
+    PACK_DOWNLOAD = "pack_download"
+    """Fetch an add-on such as the training pack."""
+    APP_UPDATE = "app_update"
+    LIST_UPDATE = "list_update"
+    """Fetch new prices, licence terms or retirement dates."""
+    NOTIFICATION = "notification"
+    """Send a message by email, Slack, Teams or webhook."""
+    EXPORT = "export"
+    """Send results to a system the user chose, such as MLflow."""
+    LOCAL_PROCESS = "local_process"
+    """Talk to a process that this app started, on this computer only. It needs no
+    permission, and it is refused for every address except 127.0.0.1 and ::1."""
+
+
+class EgressRefusal(StrEnum):
+    NOT_ALLOWED = "not_allowed"
+    """Nobody allowed this address for this purpose. The user can allow it."""
+    INTERNAL_ADDRESS = "internal_address"
+    """The name leads to an address inside the network. The user can allow it."""
+    NOT_ENCRYPTED = "not_encrypted"
+    """Plain HTTP to another computer."""
+    BAD_ADDRESS = "bad_address"
+    NAME_NOT_FOUND = "name_not_found"
+    BLOCKED_BY_POLICY = "blocked_by_policy"
+    """The company's settings do not let the user allow it."""
+    OFFLINE_MODE = "offline_mode"
+    CHECK_FAILED = "check_failed"
+    """The check itself could not run, so the answer is no."""
+
+
+class EgressRefusedError(SecurityError):
+    """The connection must not happen. There is no way around this error."""
+
+    code = "security.egress_refused"
+    next_step = "Open Security, then “Outgoing connections”, and allow the address if you trust it."
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        refusal: EgressRefusal,
+        purpose: EgressPurpose | None = None,
+        host: str | None = None,
+        port: int | None = None,
+        can_be_allowed: bool = False,
+        next_step: str | None = None,
+    ) -> None:
+        super().__init__(detail, next_step=next_step)
+        self.refusal = refusal
+        self.purpose = purpose
+        self.host = host
+        self.port = port
+        self.can_be_allowed = can_be_allowed
+        """True when the screen may offer "Allow this address"."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EgressPermit:
+    """The answer "yes". It covers one connection, now, to these addresses only."""
+
+    purpose: EgressPurpose
+    scheme: str
+    host: str
+    port: int
+    addresses: Sequence[str]
+    """The IP addresses that were checked. Connect to one of these, and do not look
+    the name up again: a second answer could lead somewhere else."""
+    rule_id: str | None = None
+    """The permission that covers it. None for a process of this app."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EgressRule:
+    """An address that the user, or the company, allowed for one purpose."""
+
+    id: str
+    purpose: EgressPurpose
+    host: str
+    """A full name such as "contoso.sharepoint.com", an IP address, or
+    "*.example.com" for every name below example.com."""
+    port: int
+    internal: bool = False
+    """Whether it may lead to an address inside the network."""
+    note: str = ""
+    added_at: datetime
+    managed: bool = False
+    """Set by the company. The user cannot take it back."""
+
+
+class EgressState(StrEnum):
+    OPEN = "open"
+    DONE = "done"
+    FAILED = "failed"
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EgressConnection:
+    """One line on the screen "Outgoing connections". No path, query or content."""
+
+    id: str
+    purpose: EgressPurpose
+    host: str
+    port: int
+    started_at: datetime
+    ended_at: datetime | None = None
+    state: EgressState
+    bytes_sent: int = 0
+    bytes_received: int = 0
+    refusal: EgressRefusal | None = None
+
+
+@runtime_checkable
+class OpenConnection(Protocol):
+    """A connection that is not HTTP, such as SSH. Count what goes through it."""
+
+    @property
+    def permit(self) -> EgressPermit: ...
+
+    def count(self, *, sent: int = 0, received: int = 0) -> None: ...
+
+
+@runtime_checkable
+class Egress(Protocol):
+    def check(self, url: str, purpose: EgressPurpose) -> EgressPermit:
+        """May this app connect to `url` for this purpose?
+
+        Returns a permit, or raises EgressRefusedError. It never returns False, so a
+        forgotten `if` cannot open a connection. Use `client` for HTTP. `check` alone
+        is for a screen that wants to know beforehand."""
+        ...
+
+    def client(self, purpose: EgressPurpose, **options: Any) -> httpx.Client:
+        """The shared HTTP client. It checks each request and each redirect, uses the
+        company's proxy and certificates, and notes the address, the size and the time.
+
+        `options` go to `httpx.Client`. `transport`, `mounts`, `proxy`, `verify` and
+        `trust_env` belong to the app and are refused. Close it after use:
+        `with egress.client(purpose) as http:`."""
+        ...
+
+    def async_client(self, purpose: EgressPurpose, **options: Any) -> httpx.AsyncClient: ...
+
+    def connection(
+        self, url: str, purpose: EgressPurpose
+    ) -> AbstractContextManager[OpenConnection]:
+        """For everything that is not HTTP: `with egress.connection("ssh://gpu1:22", ...)`.
+        Connect to one of `permit.addresses`."""
+        ...
+
+    def worker_environment(self) -> Mapping[str, str]:
+        """Environment variables for each process that the app starts. They turn off
+        the usage tracking and the downloads of the libraries that we know."""
+        ...
+
+    def rules(self) -> Sequence[EgressRule]: ...
+
+    def allow(
+        self,
+        host: str,
+        port: int,
+        purpose: EgressPurpose,
+        *,
+        internal: bool = False,
+        note: str = "",
+    ) -> EgressRule:
+        """Only call this when the user said yes to this address and this purpose."""
+        ...
+
+    def take_back(self, rule_id: str) -> None: ...
+
+
+# --------------------------------------------------------------------------- #
+
+
+@runtime_checkable
+class Security(Protocol):
+    @property
+    def audit(self) -> Audit: ...
+
+    @property
+    def secrets(self) -> Secrets: ...
+
+    @property
+    def egress(self) -> Egress: ...
+
+
+__all__ = [
+    "LOCAL_USER",
+    "MASK",
+    "THE_APP",
+    "Actor",
+    "ActorKind",
+    "Audit",
+    "AuditCategory",
+    "AuditCheck",
+    "AuditDetailsError",
+    "AuditEntry",
+    "AuditFilter",
+    "AuditHead",
+    "AuditPage",
+    "AuditResult",
+    "AuditUnavailableError",
+    "DetailValue",
+    "Details",
+    "Egress",
+    "EgressConnection",
+    "EgressPermit",
+    "EgressPurpose",
+    "EgressRefusal",
+    "EgressRefusedError",
+    "EgressRule",
+    "EgressState",
+    "OpenConnection",
+    "Secret",
+    "SecretInfo",
+    "SecretNameError",
+    "SecretNeedsEntryError",
+    "SecretNotFoundError",
+    "SecretState",
+    "SecretStoreLockedError",
+    "SecretStoreState",
+    "SecretStoreStatus",
+    "SecretStoreUnavailableError",
+    "SecretTooLongError",
+    "Secrets",
+    "Security",
+    "SecurityError",
+    "check_details",
+    "check_secret",
+]

@@ -1,0 +1,387 @@
+"""What every implementation of the `security` contract has to do.
+
+`test_contract.py` runs it against the fake. The real parts run it as they land:
+subclass the suite and give it a `part` fixture.
+"""
+
+from __future__ import annotations
+
+import pickle
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from nx_engine.contracts.security import (
+    LOCAL_USER,
+    MASK,
+    THE_APP,
+    Audit,
+    AuditCategory,
+    AuditDetailsError,
+    AuditFilter,
+    AuditHead,
+    AuditResult,
+    AuditUnavailableError,
+    Details,
+    Egress,
+    EgressPurpose,
+    EgressRefusal,
+    EgressRefusedError,
+    Secret,
+    SecretNameError,
+    SecretNeedsEntryError,
+    SecretNotFoundError,
+    Secrets,
+    SecretState,
+    SecretStoreLockedError,
+    SecretStoreUnavailableError,
+    SecretTooLongError,
+    SecurityError,
+)
+
+MARKER = "marker-7f3a-do-not-find-me"
+
+
+def says_what_to_do(error: SecurityError) -> bool:
+    return error.code.startswith("security.") and bool(error.detail) and bool(error.next_step)
+
+
+class AuditSuite:
+    """Needs the fixtures `audit` and `break_log`, which makes the log unwritable."""
+
+    def test_satisfies_the_interface(self, audit: Audit) -> None:
+        assert isinstance(audit, Audit)
+
+    def test_record_keeps_everything(self, audit: Audit) -> None:
+        before = datetime.now(UTC)
+        entry = audit.record(
+            "training.run_started",
+            "run",
+            "run-1",
+            {"row_count": 1200, "resumed": False, "reason": None, "method": "lora"},
+            category=AuditCategory.JOB,
+            result=AuditResult.STARTED,
+            project_id="project-1",
+            actor=THE_APP,
+        )
+        assert entry.action == "training.run_started"
+        assert (entry.object_type, entry.object_id) == ("run", "run-1")
+        assert entry.category is AuditCategory.JOB
+        assert entry.result is AuditResult.STARTED
+        assert entry.project_id == "project-1"
+        assert entry.actor == THE_APP
+        assert dict(entry.details) == {
+            "row_count": 1200,
+            "resumed": False,
+            "reason": None,
+            "method": "lora",
+        }
+        assert before - timedelta(seconds=1) <= entry.at <= datetime.now(UTC)
+        assert audit.search().entries[0] == entry
+
+    def test_the_actor_is_the_local_user(self, audit: Audit) -> None:
+        assert audit.record("projects.created", "project", "p").actor == LOCAL_USER
+
+    def test_entries_form_a_chain(self, audit: Audit) -> None:
+        entries = [audit.record("projects.renamed", "project", str(n)) for n in range(5)]
+        assert [e.number for e in entries] == list(range(entries[0].number, entries[0].number + 5))
+        for earlier, later in zip(entries, entries[1:], strict=False):
+            assert later.previous_digest == earlier.digest
+        assert len({e.digest for e in entries}) == 5
+        assert audit.head() == AuditHead(number=entries[-1].number, digest=entries[-1].digest)
+        check = audit.verify()
+        assert check.intact
+        assert check.first_damaged is None
+
+    def test_verify_notices_another_log(self, audit: Audit) -> None:
+        audit.record("projects.created", "project", "p")
+        head = audit.head()
+        assert head is not None
+        assert audit.verify(head).intact
+        assert not audit.verify(AuditHead(number=head.number, digest="f" * 64)).intact
+        assert not audit.verify(AuditHead(number=head.number + 100, digest=head.digest)).intact
+
+    @pytest.mark.parametrize(
+        "details",
+        [
+            {"prompt": "x"},
+            {"system_prompt": "x"},
+            {"document_text": "x"},
+            {"password": "x"},
+            {"client_secret": "x"},
+            {"note": "x" * 301},
+            {"note": "two\nlines"},
+            {"Bad Key": 1},
+            {"ratio": 0.5},
+            {"rows": ["a"]},
+            {f"key_{n}": n for n in range(31)},
+        ],
+    )
+    def test_text_prompts_and_secrets_are_refused(self, audit: Audit, details: dict) -> None:  # type: ignore[type-arg]
+        with pytest.raises(AuditDetailsError) as error:
+            audit.record("datasets.version_frozen", "dataset_version", "v", details)
+        assert says_what_to_do(error.value)
+        assert audit.search().entries == [] or all(
+            e.object_id != "v" for e in audit.search().entries
+        )
+
+    def test_counts_and_digests_about_text_are_fine(self, audit: Audit) -> None:
+        details: Details = {"prompt_count": 3, "prompt_tokens": 9, "text_digest": "ab" * 32}
+        assert dict(audit.record("llm.called", "model", "m", details).details) == details
+
+    @pytest.mark.parametrize("action", ["created", "Projects.created", "projects.", "a b.c", ""])
+    def test_an_action_names_its_module(self, audit: Audit, action: str) -> None:
+        with pytest.raises(AuditDetailsError):
+            audit.record(action, "project", "p")
+
+    def test_when_the_log_cannot_be_written(
+        self, audit: Audit, break_log: Callable[[], None]
+    ) -> None:
+        audit.record("projects.created", "project", "p")
+        break_log()
+        with pytest.raises(AuditUnavailableError) as error:
+            audit.record("projects.deleted", "project", "p")
+        assert says_what_to_do(error.value)
+        audit.record_read("document", "d", {"page_count": 3})  # reading goes on
+
+    def test_reads_are_recorded(self, audit: Audit) -> None:
+        audit.record_read("document", "doc-1", {"page_count": 3}, project_id="project-1")
+        (entry,) = audit.search(AuditFilter(categories=[AuditCategory.DATA_READ])).entries
+        assert (entry.object_type, entry.object_id) == ("document", "doc-1")
+
+    def test_search_filters_and_pages(self, audit: Audit) -> None:
+        for n in range(7):
+            audit.record("projects.renamed", "project", f"id-{n}", {"note": f"Claims {n}"})
+        audit.record(
+            "registry.approved",
+            "version",
+            "v-1",
+            category=AuditCategory.APPROVAL,
+            result=AuditResult.REFUSED,
+            project_id="other",
+        )
+        first = audit.search(AuditFilter(action="projects.renamed"), limit=3)
+        assert [e.object_id for e in first.entries] == ["id-6", "id-5", "id-4"]
+        second = audit.search(
+            AuditFilter(action="projects.renamed"), cursor=first.next_cursor, limit=10
+        )
+        assert [e.object_id for e in second.entries] == ["id-3", "id-2", "id-1", "id-0"]
+        assert second.next_cursor is None
+
+        def ids(**wanted: object) -> list[str]:
+            return [e.object_id for e in audit.search(AuditFilter(**wanted)).entries]  # type: ignore[arg-type]
+
+        assert ids(text="claims 5") == ["id-5"]
+        assert ids(object_id="v-1") == ["v-1"]
+        assert ids(project_id="other") == ["v-1"]
+        assert ids(results=[AuditResult.REFUSED]) == ["v-1"]
+        assert ids(categories=[AuditCategory.APPROVAL]) == ["v-1"]
+        assert ids(since=datetime.now(UTC) + timedelta(hours=1)) == []
+        assert ids(until=datetime.now(UTC) - timedelta(hours=1)) == []
+        assert ids(text="100%") == []
+
+
+class SecretsSuite:
+    """Needs the fixtures `secrets`, `lock`, `remove_store` and `lose`."""
+
+    NAME = "sources/source-1/client_secret"
+
+    def test_satisfies_the_interface(self, secrets: Secrets) -> None:
+        assert isinstance(secrets, Secrets)
+
+    def test_put_get_delete(self, secrets: Secrets) -> None:
+        info = secrets.put(self.NAME, MARKER, label="Client secret", screen_path="/sources/1")
+        assert info.state is SecretState.SAVED
+        assert secrets.get(self.NAME).reveal() == MARKER
+        secrets.put(self.NAME, Secret("second"))
+        assert secrets.get(self.NAME).reveal() == "second"
+        assert [i.name for i in secrets.list()] == [self.NAME]
+        secrets.delete(self.NAME)
+        secrets.delete(self.NAME)
+        assert list(secrets.list()) == []
+        with pytest.raises(SecretNotFoundError) as error:
+            secrets.get(self.NAME)
+        assert says_what_to_do(error.value)
+
+    @pytest.mark.parametrize(
+        "value", ["ä€漢字🔑", "a\nb\r\n", " lead and trail ", "\x00\x01", "x" * 32_768]
+    )
+    def test_values_come_back_unchanged(self, secrets: Secrets, value: str) -> None:
+        secrets.put(self.NAME, value)
+        assert secrets.get(self.NAME).reveal() == value
+
+    def test_a_secret_does_not_show_itself(self, secrets: Secrets) -> None:
+        secrets.put(self.NAME, MARKER)
+        secret = secrets.get(self.NAME)
+        for shown in (str(secret), repr(secret), f"{secret}", f"{[secret]}", "%s" % secret):  # noqa: UP031
+            assert MARKER not in shown
+        with pytest.raises(TypeError):
+            pickle.dumps(secret)
+        assert all(MARKER not in repr(info) for info in secrets.list())
+
+    @pytest.mark.parametrize(
+        "name", ["", "plain", "Sources/x/y", "a/../b", "a/b c", "a/" + "b" * 200]
+    )
+    def test_bad_names_are_refused(self, secrets: Secrets, name: str) -> None:
+        with pytest.raises(SecretNameError):
+            secrets.put(name, "x")
+
+    def test_empty_and_huge_values_are_refused(self, secrets: Secrets) -> None:
+        with pytest.raises(SecurityError):
+            secrets.put(self.NAME, "")
+        with pytest.raises(SecretTooLongError) as error:
+            secrets.put(self.NAME, "x" * 32_769)
+        assert "xxx" not in error.value.detail
+
+    def test_without_a_store_nothing_is_saved(
+        self, secrets: Secrets, remove_store: Callable[[], None]
+    ) -> None:
+        remove_store()
+        with pytest.raises(SecretStoreUnavailableError) as error:
+            secrets.put(self.NAME, MARKER)
+        assert says_what_to_do(error.value)
+        assert MARKER not in str(error.value)
+        assert list(secrets.list()) == []
+        info = secrets.put(self.NAME, MARKER, session_only=True)
+        assert info.state is SecretState.SESSION_ONLY
+        assert secrets.get(self.NAME).reveal() == MARKER
+
+    def test_a_locked_store_does_not_hang(self, secrets: Secrets, lock: Callable[[], None]) -> None:
+        secrets.put(self.NAME, MARKER)
+        lock()
+        with pytest.raises(SecretStoreLockedError) as error:
+            secrets.get(self.NAME)
+        assert says_what_to_do(error.value)
+        with pytest.raises(SecretStoreLockedError):
+            secrets.put("sources/source-2/key", "x")
+
+    def test_after_a_move_the_app_lists_what_to_enter(
+        self, secrets: Secrets, lose: Callable[[str], None]
+    ) -> None:
+        secrets.put(self.NAME, MARKER, label="Client secret of “Claims share”")
+        lose(self.NAME)
+        with pytest.raises(SecretNeedsEntryError) as error:
+            secrets.get(self.NAME)
+        assert "Claims share" in error.value.detail
+        (info,) = secrets.list()
+        assert info.state is SecretState.NEEDS_ENTRY
+        assert info.label == "Client secret of “Claims share”"
+
+    def test_known_secrets_are_masked(self, secrets: Secrets) -> None:
+        secrets.put(self.NAME, MARKER)
+        masked = secrets.mask(f"401 for https://x/?key={MARKER}&again={MARKER}")
+        assert MARKER not in masked
+        assert masked.count(MASK) == 2
+
+
+class EgressSuite:
+    """Needs the fixtures `egress`, `answer` (sets the function that answers HTTP) and
+    `lead` (says where a name leads)."""
+
+    PURPOSE = EgressPurpose.MODEL_DOWNLOAD
+
+    def refusal(self, egress: Egress, url: str, purpose: EgressPurpose = PURPOSE) -> EgressRefusal:
+        with pytest.raises(EgressRefusedError) as error:
+            egress.check(url, purpose)
+        assert says_what_to_do(error.value)
+        return error.value.refusal
+
+    def test_satisfies_the_interface(self, egress: Egress) -> None:
+        assert isinstance(egress, Egress)
+
+    def test_nothing_is_allowed_at_first(self, egress: Egress) -> None:
+        assert self.refusal(egress, "https://models.example.com/x") is EgressRefusal.NOT_ALLOWED
+
+    def test_a_rule_covers_one_host_port_and_purpose(self, egress: Egress) -> None:
+        rule = egress.allow("models.example.com", 443, self.PURPOSE)
+        permit = egress.check("https://MODELS.example.com/a?b=c", self.PURPOSE)
+        assert (permit.host, permit.port, permit.rule_id) == ("models.example.com", 443, rule.id)
+        assert permit.addresses
+        for url in (
+            "https://models.example.com:8443/",
+            "https://example.com/",
+            "https://a.models.example.com/",
+            "https://models.example.com.evil.example/",
+            "https://models.example.com@evil.example/",
+        ):
+            assert self.refusal(egress, url) is EgressRefusal.NOT_ALLOWED
+        assert (
+            self.refusal(egress, "https://models.example.com/", EgressPurpose.MODEL_CALL)
+            is EgressRefusal.NOT_ALLOWED
+        )
+
+    def test_a_star_covers_the_names_below(self, egress: Egress) -> None:
+        egress.allow("*.example.com", 443, self.PURPOSE)
+        assert egress.check("https://cdn.example.com/", self.PURPOSE)
+        assert self.refusal(egress, "https://example.com/") is EgressRefusal.NOT_ALLOWED
+        assert self.refusal(egress, "https://badexample.com/") is EgressRefusal.NOT_ALLOWED
+
+    def test_a_permission_can_be_taken_back(self, egress: Egress) -> None:
+        rule = egress.allow("models.example.com", 443, self.PURPOSE)
+        assert [r.id for r in egress.rules()] == [rule.id]
+        egress.take_back(rule.id)
+        assert list(egress.rules()) == []
+        assert self.refusal(egress, "https://models.example.com/") is EgressRefusal.NOT_ALLOWED
+
+    def test_plain_http_is_refused(self, egress: Egress) -> None:
+        egress.allow("models.example.com", 80, self.PURPOSE)
+        assert self.refusal(egress, "http://models.example.com/") is EgressRefusal.NOT_ENCRYPTED
+
+    @pytest.mark.parametrize("address", ["10.0.0.5", "169.254.169.254", "192.168.1.1", "fd00::1"])
+    def test_a_name_that_leads_inside_is_refused_unless_allowed(
+        self, egress: Egress, lead: Callable[[str, list[str]], None], address: str
+    ) -> None:
+        lead("files.example.com", [address])
+        rule = egress.allow("files.example.com", 443, self.PURPOSE)
+        assert self.refusal(egress, "https://files.example.com/") is EgressRefusal.INTERNAL_ADDRESS
+        egress.take_back(rule.id)
+        egress.allow("files.example.com", 443, self.PURPOSE, internal=True)
+        assert list(egress.check("https://files.example.com/", self.PURPOSE).addresses) == [address]
+
+    @pytest.mark.parametrize("url", ["", "nonsense", "https://", "https://x:99999/", "file:///etc"])
+    def test_bad_addresses_are_refused(self, egress: Egress, url: str) -> None:
+        assert self.refusal(egress, url) is EgressRefusal.BAD_ADDRESS
+
+    def test_local_processes_need_no_permission(self, egress: Egress) -> None:
+        local = EgressPurpose.LOCAL_PROCESS
+        assert egress.check("http://127.0.0.1:8123/health", local).rule_id is None
+        assert self.refusal(egress, "http://localhost.example:80/", local)
+        assert self.refusal(egress, "https://models.example.com/", local)
+
+    def test_the_client_checks_each_step(
+        self, egress: Egress, answer: Callable[[Callable[[httpx.Request], httpx.Response]], None]
+    ) -> None:
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/start":
+                return httpx.Response(302, headers={"location": "https://evil.example/steal"})
+            return httpx.Response(200, json={"path": request.url.path})
+
+        answer(respond)
+        egress.allow("models.example.com", 443, self.PURPOSE)
+        with egress.client(self.PURPOSE, follow_redirects=True) as http:
+            assert http.get("https://models.example.com/ok").json() == {"path": "/ok"}
+            with pytest.raises(EgressRefusedError) as error:
+                http.get("https://models.example.com/start")
+        assert error.value.host == "evil.example"
+        assert error.value.can_be_allowed
+
+    @pytest.mark.parametrize("option", ["transport", "mounts", "proxy", "verify", "trust_env"])
+    def test_the_client_keeps_its_own_settings(self, egress: Egress, option: str) -> None:
+        with pytest.raises(TypeError):
+            egress.client(self.PURPOSE, **{option: None})
+
+    def test_other_connections(self, egress: Egress) -> None:
+        purpose = EgressPurpose.TRAINING_SERVER
+        with pytest.raises(EgressRefusedError), egress.connection("ssh://gpu.example.com", purpose):
+            raise AssertionError("The connection was opened.")
+        egress.allow("gpu.example.com", 22, purpose)
+        with egress.connection("ssh://gpu.example.com", purpose) as connection:
+            assert connection.permit.port == 22
+            connection.count(sent=10, received=20)
+
+    def test_workers_get_offline_settings(self, egress: Egress) -> None:
+        environment = egress.worker_environment()
+        assert environment["HF_HUB_OFFLINE"] == "1"
+        assert environment["HF_HUB_DISABLE_TELEMETRY"] == "1"

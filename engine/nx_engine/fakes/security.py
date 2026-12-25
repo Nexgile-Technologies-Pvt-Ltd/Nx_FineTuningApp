@@ -1,0 +1,588 @@
+"""A stand-in for the `security` module. It keeps everything in memory.
+
+    from nx_engine.fakes.security import FakeSecurity
+
+    security = FakeSecurity()
+    security.audit.record("datasets.version_frozen", "dataset_version", version_id)
+    assert security.audit.actions() == ["datasets.version_frozen"]
+
+It is as strict as the real one: it refuses details that could hold text, it
+allows no address until you call `allow`, and it never connects to another
+computer. To test what your module does when security says no:
+
+    security.audit.available = False                    changes are refused
+    security.secrets.state = SecretStoreState.LOCKED    the store waits for the user
+    security.secrets.lose(name)                         as after a move to a new computer
+    security.egress.offline = True                      nothing gets out
+
+Give `FakeEgress` a function to answer HTTP requests:
+
+    security.egress.respond = lambda request: httpx.Response(200, json={"ok": True})
+
+Nothing here protects anything. Never save a real secret with it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import itertools
+import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+from nx_engine.contracts.security import (
+    LOCAL_USER,
+    MASK,
+    Actor,
+    AuditCategory,
+    AuditCheck,
+    AuditEntry,
+    AuditFilter,
+    AuditHead,
+    AuditPage,
+    AuditResult,
+    AuditUnavailableError,
+    Details,
+    EgressConnection,
+    EgressPermit,
+    EgressPurpose,
+    EgressRefusal,
+    EgressRefusedError,
+    EgressRule,
+    EgressState,
+    Secret,
+    SecretInfo,
+    SecretNeedsEntryError,
+    SecretNotFoundError,
+    SecretState,
+    SecretStoreLockedError,
+    SecretStoreState,
+    SecretStoreStatus,
+    SecretStoreUnavailableError,
+    check_details,
+    check_secret,
+)
+
+if TYPE_CHECKING:
+    import httpx
+
+IS_FAKE = True
+
+SAMPLE_ADDRESS = "203.0.113.10"
+"""Every name leads here. The range is reserved for documentation, so nothing answers."""
+
+_NO_DIGEST = "0" * 64
+_DEFAULT_PORTS = {"https": 443, "http": 80, "ssh": 22, "sftp": 22, "smtps": 465, "smtp": 587}
+
+
+def _digest(entry: AuditEntry) -> str:
+    fields = [
+        entry.number, entry.id, entry.at.isoformat(), entry.actor.kind, entry.actor.name,
+        entry.action, entry.category, entry.object_type, entry.object_id, entry.project_id,
+        entry.result, sorted(entry.details.items()), entry.previous_digest,
+    ]  # fmt: skip
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+class FakeAudit:
+    is_fake = True
+
+    def __init__(self) -> None:
+        self.entries: list[AuditEntry] = []
+        self.available = True
+        self.missed_reads = 0
+
+    def actions(self) -> list[str]:
+        """For your tests: the actions in the order they were recorded."""
+        return [entry.action for entry in self.entries]
+
+    def record(
+        self,
+        action: str,
+        object_type: str,
+        object_id: str,
+        details: Details | None = None,
+        *,
+        category: AuditCategory = AuditCategory.CHANGE,
+        result: AuditResult = AuditResult.SUCCEEDED,
+        project_id: str | None = None,
+        actor: Actor | None = None,
+        session: Any | None = None,
+    ) -> AuditEntry:
+        checked = check_details(action, details)
+        if not self.available:
+            raise AuditUnavailableError("The activity log cannot be written.")
+        number = len(self.entries) + 1
+        entry = AuditEntry(
+            number=number,
+            id=f"01900000-0000-7000-a000-{number:012d}",
+            at=datetime.now(UTC),
+            actor=actor or LOCAL_USER,
+            action=action,
+            category=category,
+            object_type=object_type,
+            object_id=object_id,
+            project_id=project_id,
+            result=result,
+            details=checked,
+            previous_digest=self.entries[-1].digest if self.entries else _NO_DIGEST,
+            digest="",
+        )
+        entry = replace(entry, digest=_digest(entry))
+        self.entries.append(entry)
+        return entry
+
+    def record_read(
+        self,
+        object_type: str,
+        object_id: str,
+        details: Details | None = None,
+        *,
+        action: str = "data.read",
+        project_id: str | None = None,
+        actor: Actor | None = None,
+    ) -> None:
+        try:
+            self.record(
+                action,
+                object_type,
+                object_id,
+                details,
+                category=AuditCategory.DATA_READ,
+                project_id=project_id,
+                actor=actor,
+            )
+        except AuditUnavailableError:
+            self.missed_reads += 1
+
+    def search(
+        self, filter: AuditFilter | None = None, *, cursor: str | None = None, limit: int = 50
+    ) -> AuditPage:
+        wanted = filter or AuditFilter()
+        below = int(cursor) if cursor else len(self.entries) + 1
+        found = [e for e in reversed(self.entries) if e.number < below and _matches(e, wanted)]
+        page = found[: max(1, min(limit, 200))]
+        more = len(found) > len(page)
+        return AuditPage(entries=page, next_cursor=str(page[-1].number) if more else None)
+
+    def head(self) -> AuditHead | None:
+        if not self.entries:
+            return None
+        return AuditHead(number=self.entries[-1].number, digest=self.entries[-1].digest)
+
+    def verify(self, expected: AuditHead | None = None) -> AuditCheck:
+        previous = _NO_DIGEST
+        for number, entry in enumerate(self.entries, start=1):
+            good = (
+                entry.number == number
+                and entry.previous_digest == previous
+                and entry.digest == _digest(entry)
+            )
+            if not good:
+                return self._damaged(number, "This entry was changed, removed or moved.")
+            previous = entry.digest
+        if expected is not None:
+            held = self.entries[expected.number - 1 : expected.number]
+            if not held or held[0].digest != expected.digest:
+                return self._damaged(expected.number, "The log is not the one you exported.")
+        return AuditCheck(intact=True, checked=len(self.entries), head=self.head())
+
+    def _damaged(self, number: int, reason: str) -> AuditCheck:
+        return AuditCheck(
+            intact=False,
+            checked=number,
+            head=self.head(),
+            first_damaged=number,
+            reason=reason,
+        )
+
+
+def _matches(entry: AuditEntry, wanted: AuditFilter) -> bool:
+    if wanted.text is not None:
+        haystack = " ".join(
+            [entry.action, entry.object_type, entry.object_id, *map(str, entry.details.values())]
+        )
+        if wanted.text.casefold() not in haystack.casefold():
+            return False
+    return (
+        (not wanted.categories or entry.category in wanted.categories)
+        and (not wanted.results or entry.result in wanted.results)
+        and (wanted.action is None or entry.action == wanted.action)
+        and (wanted.object_type is None or entry.object_type == wanted.object_type)
+        and (wanted.object_id is None or entry.object_id == wanted.object_id)
+        and (wanted.project_id is None or entry.project_id == wanted.project_id)
+        and (wanted.since is None or entry.at >= wanted.since)
+        and (wanted.until is None or entry.at < wanted.until)
+    )
+
+
+class FakeSecrets:
+    is_fake = True
+
+    def __init__(self) -> None:
+        self.state = SecretStoreState.READY
+        self._values: dict[str, Secret] = {}
+        self._info: dict[str, SecretInfo] = {}
+        self._seen: set[str] = set()
+
+    def lose(self, name: str) -> None:
+        """For your tests: the value is gone, as after a move to a new computer."""
+        self._values.pop(name, None)
+        self._info[name] = replace(self._info[name], state=SecretState.NEEDS_ENTRY)
+
+    def put(
+        self,
+        name: str,
+        value: str | Secret,
+        *,
+        label: str | None = None,
+        screen_path: str | None = None,
+        session_only: bool = False,
+    ) -> SecretInfo:
+        secret = check_secret(name, value)
+        self._seen.add(secret.reveal())
+        if not session_only:
+            self._require_ready()
+        info = SecretInfo(
+            name=name,
+            label=label or name,
+            state=SecretState.SESSION_ONLY if session_only else SecretState.SAVED,
+            updated_at=datetime.now(UTC),
+            screen_path=screen_path,
+        )
+        self._values[name] = secret
+        self._info[name] = info
+        return info
+
+    def get(self, name: str) -> Secret:
+        info = self._info.get(name)
+        if info is None:
+            raise SecretNotFoundError(f"There is no secret with the name {name}.")
+        if info.state is SecretState.SAVED and self.state is SecretStoreState.LOCKED:
+            raise SecretStoreLockedError("The secret store is locked.")
+        if name not in self._values:
+            raise SecretNeedsEntryError(f"“{info.label}” is not on this computer.")
+        return self._values[name]
+
+    def delete(self, name: str) -> None:
+        self._values.pop(name, None)
+        self._info.pop(name, None)
+
+    def list(self) -> Sequence[SecretInfo]:
+        return sorted(self._info.values(), key=lambda info: info.name)
+
+    def status(self) -> SecretStoreStatus:
+        reasons = {
+            SecretStoreState.READY: None,
+            SecretStoreState.LOCKED: "The secret store is locked.",
+            SecretStoreState.UNAVAILABLE: "This computer has no secret store.",
+        }
+        return SecretStoreStatus(
+            state=self.state, name="Sample store (saves nothing)", reason=reasons[self.state]
+        )
+
+    def mask(self, text: str) -> str:
+        for value in sorted(self._seen, key=len, reverse=True):
+            text = text.replace(value, MASK)
+        return text
+
+    def _require_ready(self) -> None:
+        if self.state is SecretStoreState.LOCKED:
+            raise SecretStoreLockedError("The secret store is locked.")
+        if self.state is SecretStoreState.UNAVAILABLE:
+            raise SecretStoreUnavailableError(
+                "This computer has no secret store, so the secret was not saved."
+            )
+
+
+@dataclass(slots=True)
+class _FakeConnection:
+    permit: EgressPermit
+    sent: int = 0
+    received: int = 0
+
+    def count(self, *, sent: int = 0, received: int = 0) -> None:
+        self.sent += sent
+        self.received += received
+
+
+class FakeEgress:
+    """Allows nothing until you call `allow`. It never leaves this computer: without
+    `respond`, only a process on 127.0.0.1 is really called."""
+
+    is_fake = True
+
+    def __init__(self, respond: Callable[[httpx.Request], httpx.Response] | None = None) -> None:
+        self.respond = respond
+        self.offline = False
+        self.names: dict[str, Sequence[str]] = {}
+        """Where a name leads, for example {"files.corp.example": ["10.0.0.5"]}."""
+        self.connections: list[EgressConnection] = []
+        self._rules: dict[str, EgressRule] = {}
+        self._numbers = itertools.count(1)
+
+    def allow(
+        self,
+        host: str,
+        port: int,
+        purpose: EgressPurpose,
+        *,
+        internal: bool = False,
+        note: str = "",
+    ) -> EgressRule:
+        rule = EgressRule(
+            id=f"01900000-0000-7000-b000-{next(self._numbers):012d}",
+            purpose=purpose,
+            host=host.lower(),
+            port=port,
+            internal=internal,
+            note=note,
+            added_at=datetime.now(UTC),
+        )
+        self._rules[rule.id] = rule
+        return rule
+
+    def take_back(self, rule_id: str) -> None:
+        self._rules.pop(rule_id, None)
+
+    def rules(self) -> Sequence[EgressRule]:
+        return list(self._rules.values())
+
+    def check(self, url: str, purpose: EgressPurpose) -> EgressPermit:
+        try:
+            parts = urlsplit(url)
+            host = (parts.hostname or "").lower()
+            port = parts.port or _DEFAULT_PORTS.get(parts.scheme, 0)
+        except ValueError:
+            host, port = "", 0
+        if not host or not port or not isinstance(purpose, EgressPurpose):
+            raise self._refuse(purpose, host, port, EgressRefusal.BAD_ADDRESS)
+
+        addresses = self._look_up(host)
+        loopback = all(ipaddress.ip_address(a).is_loopback for a in addresses)
+        rule_id = None
+        if purpose is EgressPurpose.LOCAL_PROCESS:
+            if host not in {"127.0.0.1", "::1"}:
+                raise self._refuse(purpose, host, port, EgressRefusal.NOT_ALLOWED)
+        else:
+            if self.offline:
+                raise self._refuse(purpose, host, port, EgressRefusal.OFFLINE_MODE)
+            rule = next((r for r in self._rules.values() if _covers(r, host, port, purpose)), None)
+            if rule is None:
+                raise self._refuse(purpose, host, port, EgressRefusal.NOT_ALLOWED)
+            if parts.scheme == "http" and not loopback:
+                raise self._refuse(purpose, host, port, EgressRefusal.NOT_ENCRYPTED)
+            inside = any(_is_internal(a) for a in addresses)
+            if inside and not rule.internal:
+                raise self._refuse(purpose, host, port, EgressRefusal.INTERNAL_ADDRESS)
+            rule_id = rule.id
+        return EgressPermit(
+            purpose=purpose,
+            scheme=parts.scheme,
+            host=host,
+            port=port,
+            addresses=addresses,
+            rule_id=rule_id,
+        )
+
+    def client(self, purpose: EgressPurpose, **options: Any) -> httpx.Client:
+        import httpx
+
+        egress = self
+
+        class Transport(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                permit = egress.check(str(request.url), purpose)
+                sent = len(request.read())
+                response = egress._answer(request, permit)
+                if response is None:
+                    with httpx.HTTPTransport() as real:
+                        answer = real.handle_request(request)
+                        content = answer.read()
+                    response = httpx.Response(
+                        answer.status_code, headers=_plain(answer.headers), content=content
+                    )
+                egress._note(permit, sent, response)
+                return response
+
+        return httpx.Client(transport=Transport(), trust_env=False, **_allowed(options))
+
+    def async_client(self, purpose: EgressPurpose, **options: Any) -> httpx.AsyncClient:
+        import httpx
+
+        egress = self
+
+        class Transport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                permit = egress.check(str(request.url), purpose)
+                sent = len(await request.aread())
+                response = egress._answer(request, permit)
+                if response is None:
+                    async with httpx.AsyncHTTPTransport() as real:
+                        answer = await real.handle_async_request(request)
+                        content = await answer.aread()
+                    response = httpx.Response(
+                        answer.status_code, headers=_plain(answer.headers), content=content
+                    )
+                egress._note(permit, sent, response)
+                return response
+
+        return httpx.AsyncClient(transport=Transport(), trust_env=False, **_allowed(options))
+
+    def connection(
+        self, url: str, purpose: EgressPurpose
+    ) -> AbstractContextManager[_FakeConnection]:
+        @contextmanager
+        def opened() -> Iterator[_FakeConnection]:
+            connection = _FakeConnection(self.check(url, purpose))
+            state = EgressState.FAILED
+            started = datetime.now(UTC)
+            try:
+                yield connection
+                state = EgressState.DONE
+            finally:
+                self._add(
+                    connection.permit, state, connection.sent, connection.received, started=started
+                )
+
+        return opened()
+
+    def worker_environment(self) -> Mapping[str, str]:
+        return {"DO_NOT_TRACK": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "HF_HUB_OFFLINE": "1"}
+
+    # -- helpers ----------------------------------------------------------- #
+
+    def _look_up(self, host: str) -> Sequence[str]:
+        try:
+            return [str(ipaddress.ip_address(host))]
+        except ValueError:
+            pass
+        if host == "localhost":
+            return ["127.0.0.1"]
+        return list(self.names.get(host, [SAMPLE_ADDRESS]))
+
+    def _answer(self, request: httpx.Request, permit: EgressPermit) -> httpx.Response | None:
+        """The sample answer, or None when a process on this computer should answer."""
+        if self.respond is not None:
+            return self.respond(request)
+        if all(ipaddress.ip_address(a).is_loopback for a in permit.addresses):
+            return None
+        raise self._refuse(
+            permit.purpose,
+            permit.host,
+            permit.port,
+            EgressRefusal.CHECK_FAILED,
+            "This is the fake, and it never connects to another computer. Set `respond`.",
+        )
+
+    def _note(self, permit: EgressPermit, sent: int, response: httpx.Response) -> None:
+        received = len(response.content) if hasattr(response, "_content") else 0
+        self._add(permit, EgressState.DONE, sent, received)
+
+    def _add(
+        self,
+        permit: EgressPermit,
+        state: EgressState,
+        sent: int,
+        received: int,
+        *,
+        started: datetime | None = None,
+    ) -> None:
+        now = datetime.now(UTC)
+        self.connections.append(
+            EgressConnection(
+                id=f"01900000-0000-7000-c000-{next(self._numbers):012d}",
+                purpose=permit.purpose,
+                host=permit.host,
+                port=permit.port,
+                started_at=started or now,
+                ended_at=now,
+                state=state,
+                bytes_sent=sent,
+                bytes_received=received,
+            )
+        )
+
+    def _refuse(
+        self,
+        purpose: EgressPurpose,
+        host: str,
+        port: int,
+        refusal: EgressRefusal,
+        detail: str | None = None,
+    ) -> EgressRefusedError:
+        now = datetime.now(UTC)
+        self.connections.append(
+            EgressConnection(
+                id=f"01900000-0000-7000-c000-{next(self._numbers):012d}",
+                purpose=purpose,
+                host=host,
+                port=port,
+                started_at=now,
+                ended_at=now,
+                state=EgressState.REFUSED,
+                refusal=refusal,
+            )
+        )
+        can_be_allowed = purpose != EgressPurpose.LOCAL_PROCESS and refusal in {
+            EgressRefusal.NOT_ALLOWED,
+            EgressRefusal.INTERNAL_ADDRESS,
+        }
+        return EgressRefusedError(
+            detail or f"The app may not connect to {host or 'this address'} ({refusal}).",
+            refusal=refusal,
+            purpose=purpose,
+            host=host or None,
+            port=port or None,
+            can_be_allowed=can_be_allowed,
+        )
+
+
+def _allowed(options: Mapping[str, Any]) -> dict[str, Any]:
+    owned = {"transport", "mounts", "proxy", "verify", "trust_env", "cert"} & options.keys()
+    if owned:
+        raise TypeError(f"The security module sets this itself: {', '.join(sorted(owned))}")
+    return dict(options)
+
+
+def _plain(headers: httpx.Headers) -> dict[str, str]:
+    """The content was already unpacked, so these no longer fit."""
+    dropped = {"content-encoding", "content-length", "transfer-encoding"}
+    return {k: v for k, v in headers.items() if k.lower() not in dropped}
+
+
+def _is_internal(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    return not ip.is_global and address != SAMPLE_ADDRESS
+
+
+def _covers(rule: EgressRule, host: str, port: int, purpose: EgressPurpose) -> bool:
+    if rule.purpose is not purpose or rule.port != port:
+        return False
+    if rule.host.startswith("*."):
+        return host.endswith(rule.host[1:])
+    return host == rule.host
+
+
+class FakeSecurity:
+    is_fake = True
+
+    def __init__(self) -> None:
+        self.audit = FakeAudit()
+        self.secrets = FakeSecrets()
+        self.egress = FakeEgress()
+
+
+__all__ = [
+    "IS_FAKE",
+    "SAMPLE_ADDRESS",
+    "FakeAudit",
+    "FakeEgress",
+    "FakeSecrets",
+    "FakeSecurity",
+]

@@ -1,0 +1,115 @@
+"""The contract, run against the fake."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import httpx
+import pytest
+
+from nx_engine.contracts.security import (
+    EgressPurpose,
+    EgressRefusal,
+    EgressRefusedError,
+    EgressState,
+    SecretStoreState,
+    Security,
+)
+from nx_engine.fakes.security import FakeAudit, FakeEgress, FakeSecrets, FakeSecurity
+from nx_engine.modules.security.tests.contract_suite import AuditSuite, EgressSuite, SecretsSuite
+
+
+def test_the_fake_is_a_whole_security_module() -> None:
+    security = FakeSecurity()
+    assert isinstance(security, Security)
+    assert security.is_fake
+
+
+class TestFakeAudit(AuditSuite):
+    @pytest.fixture
+    def audit(self) -> FakeAudit:
+        return FakeAudit()
+
+    @pytest.fixture
+    def break_log(self, audit: FakeAudit) -> Callable[[], None]:
+        return lambda: setattr(audit, "available", False)
+
+
+class TestFakeSecrets(SecretsSuite):
+    @pytest.fixture
+    def secrets(self) -> FakeSecrets:
+        return FakeSecrets()
+
+    @pytest.fixture
+    def lock(self, secrets: FakeSecrets) -> Callable[[], None]:
+        return lambda: setattr(secrets, "state", SecretStoreState.LOCKED)
+
+    @pytest.fixture
+    def remove_store(self, secrets: FakeSecrets) -> Callable[[], None]:
+        return lambda: setattr(secrets, "state", SecretStoreState.UNAVAILABLE)
+
+    @pytest.fixture
+    def lose(self, secrets: FakeSecrets) -> Callable[[str], None]:
+        return secrets.lose
+
+
+class TestFakeEgress(EgressSuite):
+    @pytest.fixture
+    def egress(self) -> FakeEgress:
+        return FakeEgress()
+
+    @pytest.fixture
+    def answer(
+        self, egress: FakeEgress
+    ) -> Callable[[Callable[[httpx.Request], httpx.Response]], None]:
+        return lambda respond: setattr(egress, "respond", respond)
+
+    @pytest.fixture
+    def lead(self, egress: FakeEgress) -> Callable[[str, list[str]], None]:
+        return egress.names.__setitem__
+
+    def test_the_fake_never_connects_to_another_computer(self, egress: FakeEgress) -> None:
+        egress.allow("models.example.com", 443, self.PURPOSE)
+        with egress.client(self.PURPOSE) as http, pytest.raises(EgressRefusedError) as error:
+            http.get("https://models.example.com/")
+        assert error.value.refusal is EgressRefusal.CHECK_FAILED
+
+    def test_offline(self, egress: FakeEgress) -> None:
+        egress.allow("models.example.com", 443, self.PURPOSE)
+        egress.offline = True
+        assert self.refusal(egress, "https://models.example.com/") is EgressRefusal.OFFLINE_MODE
+
+    @pytest.fixture
+    def local_server(self) -> Iterator[str]:
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["content-length"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body.upper())
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_port}/"
+        server.shutdown()
+        server.server_close()
+
+    def test_a_process_on_this_computer_is_really_called(
+        self, egress: FakeEgress, local_server: str
+    ) -> None:
+        with egress.client(EgressPurpose.LOCAL_PROCESS) as http:
+            assert http.post(local_server, content=b"hello").content == b"HELLO"
+
+        async def call() -> bytes:
+            async with egress.async_client(EgressPurpose.LOCAL_PROCESS) as http:
+                return (await http.post(local_server, content=b"hello")).content
+
+        assert asyncio.run(call()) == b"HELLO"
+        assert [c.state for c in egress.connections] == [EgressState.DONE, EgressState.DONE]
+        assert [c.bytes_sent for c in egress.connections] == [5, 5]
