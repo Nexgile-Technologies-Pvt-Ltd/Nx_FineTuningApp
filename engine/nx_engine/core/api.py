@@ -91,6 +91,7 @@ def create_app(settings: Settings) -> FastAPI:
     if settings.server and settings.server.sign_in:
         _require_session(app, modules)
     else:
+        _note_reads(app, modules)
         if settings.server:
             _close_without_key(app, modules)
         _require_token(app, settings.token, any_host=settings.server is not None)
@@ -148,6 +149,12 @@ def _require_session(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
         raise SignInMissingError
     gate = importlib.import_module("nx_engine.modules.security.service").Gate
     app.add_middleware(gate, always_open=OPEN)
+
+
+def _note_reads(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
+    """The activity log says who read training content (ADM-4). With a login, the gate does this too."""
+    if any(module.name == "security" for module in modules):
+        app.add_middleware(importlib.import_module("nx_engine.modules.security.service").Reads)
 
 
 def _close_without_key(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
