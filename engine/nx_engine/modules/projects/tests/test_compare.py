@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import math
-import os
 from collections.abc import Iterator
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,9 +20,7 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID, FRAUD_LINE_ID
 from nx_engine.modules.projects.compare.teachers import SAME_TOKENS
 
 from .compared import BITS_4, BITS_8, BITS_16, DENTAL, GLASS, SCORES, ComparedLine
-from .support import real_with_sample_data
-
-SAMPLES = Path(__file__).parents[5] / "fixtures" / "compare"
+from .support import check_sample, real_with_sample_data
 
 
 @pytest.fixture
@@ -356,13 +351,6 @@ def test_the_samples_of_the_screen_are_what_the_engine_answers(
     line.test_all_builds()
     before = precisions(screen)
     line.distilled()
-    about = "Made up. Not a result. The engine worked it out from invented models."
     found = {"precisions": before, "student-and-teacher": teachers(screen)}
     for name, value in found.items():
-        assert value["is_sample_data"]
-        file = SAMPLES / f"{name}.json"
-        if os.environ.get("NX_WRITE_SAMPLES"):
-            file.parent.mkdir(exist_ok=True)
-            text = json.dumps({"about": about, "value": value}, ensure_ascii=False, indent=1)
-            file.write_text(text + "\n", encoding="utf-8", newline="\n")
-        assert json.loads(file.read_text(encoding="utf-8"))["value"] == value
+        check_sample(name, value)
