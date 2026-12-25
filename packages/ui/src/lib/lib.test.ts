@@ -86,7 +86,10 @@ describe('diffLines', () => {
 
   it('gives both texts back, for many pairs of texts', () => {
     let seed = 7;
-    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const next = (n: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
     const text = () => Array.from({ length: next(30) }, () => 'abc'[next(3)]).join('\n');
     for (let round = 0; round < 300; round += 1) {
       const before = text();
@@ -101,7 +104,8 @@ describe('diffLines', () => {
   });
 
   it('stays quick when everything changed', () => {
-    const many = (word: string) => Array.from({ length: 20_000 }, (_, i) => `${word} ${i}`).join('\n');
+    const many = (word: string) =>
+      Array.from({ length: 20_000 }, (_, i) => `${word} ${i}`).join('\n');
     const lines = diffLines(many('old'), many('new'));
     expect(lines).toHaveLength(40_000);
   }, 20_000);

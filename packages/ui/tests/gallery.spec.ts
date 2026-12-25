@@ -39,7 +39,9 @@ test('every control is reached with Tab and shows a focus mark', async ({ page }
   // not chosen: the arrow keys move between those.
   const expected = await page.evaluate(() => {
     const all = [
-      ...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex="0"]'),
+      ...document.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex="0"]',
+      ),
     ].filter(
       (element) =>
         element.tabIndex >= 0 &&
@@ -168,7 +170,6 @@ test.describe('table', () => {
     const sorted = [...frames].sort((a, b) => a - b);
     const p95 = sorted[Math.floor(sorted.length * 0.95)] as number;
     test.info().annotations.push({ type: 'p95 frame in ms', description: p95.toFixed(1) });
-    console.log(`scrolling 100,000 rows: p95 frame ${p95.toFixed(1)} ms`);
     expect(p95).toBeLessThan(50);
   });
 
@@ -381,7 +382,9 @@ test.describe('the operating system asks for', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/?only=buttons');
     const spinner = page.locator('.nx-spinner').first();
-    expect(await spinner.evaluate((e) => parseFloat(getComputedStyle(e).animationDuration))).toBeLessThan(0.001);
+    expect(
+      await spinner.evaluate((e) => parseFloat(getComputedStyle(e).animationDuration)),
+    ).toBeLessThan(0.001);
   });
 
   test('more contrast', async ({ page }) => {
@@ -420,12 +423,16 @@ test.describe('the list screen that others copy', () => {
     await page.getByLabel('State', { exact: true }).selectOption('rejected');
     await expect(page.getByText('1,250 rows')).toBeVisible();
     await page.getByLabel('Search questions').fill('question 77:');
-    await expect(page.getByText('No question matches').or(grid.getByRole('row').nth(1))).toBeVisible();
+    await expect(
+      page.getByText('No question matches').or(grid.getByRole('row').nth(1)),
+    ).toBeVisible();
     await page.getByLabel('Search questions').fill('nothing like this');
     await page.getByRole('button', { name: 'Clear the filters' }).click();
     await grid.getByRole('row').nth(1).focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('dialog', { name: 'Question' })).toContainText('Sample question 1:');
+    await expect(page.getByRole('dialog', { name: 'Question' })).toContainText(
+      'Sample question 1:',
+    );
     await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: 'Add question' }).click();

@@ -82,7 +82,7 @@ export function FileDrop(props: FileDropProps) {
   }
 
   const limits = [
-    accept && accept.join(', '),
+    accept?.join(', '),
     maxBytes !== undefined && `up to ${formatBytes(maxBytes)} each`,
   ]
     .filter(Boolean)
