@@ -19,6 +19,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { AllowAddresses, closedAddresses } from './AllowAddresses';
 import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { changeSource } from './requests';
 import { remoteKind } from './remote';
@@ -54,7 +55,12 @@ export function PlaceScreen({ params }: ScreenProps) {
             Choose what this source reads. A smaller place is quicker, and keeps out what the model
             does not need.
           </PageHeader>
-          {source.settings['sign_in'] === 'user' ? (
+          {closedAddresses(source).length > 0 ? (
+            <AllowAddresses
+              source={source}
+              onAllowed={() => state.status === 'ready' && state.reload()}
+            />
+          ) : source.settings['sign_in'] === 'user' ? (
             <MicrosoftSignIn sourceId={source.id}>
               <Places source={source} />
             </MicrosoftSignIn>
@@ -73,6 +79,7 @@ function Places({ source }: { source: Source }) {
   const [search, setSearch] = useState('');
   const [problem, setProblem] = useState<Problem | null>(null);
   const [saving, setSaving] = useState('');
+  const [chosen, setChosen] = useState<Source | null>(null);
   const here = trail.at(-1);
   const kind = remoteKind(source.kind);
   const state = useRequest(
@@ -89,16 +96,20 @@ function Places({ source }: { source: Source }) {
     [source.id, here?.id, search],
   );
 
+  const goOn = () =>
+    void navigate(`/sources/connections/${source.id}/scope?project=${source.project_id}`);
+
   async function choose(place: Place, above: Place[]) {
     setProblem(null);
     setSaving(place.id);
     try {
       // A site is part of the way there, and not of the place that is read.
       const names = [...above, place].filter(({ settings }) => settings).map(({ name }) => name);
-      await changeSource(source.id, {
+      const saved = await changeSource(source.id, {
         settings: { ...place.settings, place: names.join(' / ') },
       });
-      void navigate(`/sources/connections/${source.id}/scope?project=${source.project_id}`);
+      if (closedAddresses(saved).length > 0) setChosen(saved);
+      else goOn();
     } catch (error) {
       setProblem(toProblem(error));
       setSaving('');
@@ -135,6 +146,9 @@ function Places({ source }: { source: Source }) {
       minWidth: 14,
     },
   ];
+
+  // A bucket in another region is at another address.
+  if (chosen) return <AllowAddresses source={chosen} onAllowed={goOn} />;
 
   return (
     <Card title={here ? here.name : (kind?.label ?? source.kind_label)}>

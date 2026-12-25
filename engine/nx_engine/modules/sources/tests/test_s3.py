@@ -254,6 +254,7 @@ def test_a_store_in_the_own_network(amazon: Amazon) -> None:
     assert set(asked) == {"http://minio.company.example:9000"}
     (rule,) = amazon.world.security.egress.rules()
     assert (rule.host, rule.port, rule.internal) == ("minio.company.example", 9000, True)
+    assert addresses("s3", {**KEYS, **settings})[0].name == "minio.company.example:9000"
 
 
 @pytest.mark.parametrize(

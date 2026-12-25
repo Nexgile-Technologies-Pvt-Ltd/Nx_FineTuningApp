@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 
 from nx_engine.contracts.security import EgressPurpose
 from nx_engine.contracts.sources import SourcesError
@@ -69,10 +69,11 @@ class Connections:
             for address in addresses(source.kind, source.settings)
         ]
 
-    def allow(self, source: SourceRow) -> list[str]:
-        """The user said yes to the addresses of this source. Returns the new ones."""
-        new = [address for address, allowed in self.addresses(source) if not allowed]
-        for address in new:
+    def allow(self, source: SourceRow, names: Collection[str]) -> None:
+        """The user said yes to these addresses. Others that the source needs stay closed."""
+        for address, is_open in self.addresses(source):
+            if is_open or address.name not in names:
+                continue
             self._ports.security.egress.allow(
                 address.host,
                 address.port,
@@ -80,7 +81,6 @@ class Connections:
                 internal=address.internal,
                 note=f"{_NOTE} “{source.name}”",
             )
-        return [address.host for address in new]
 
     def take_back(self, old: Sequence[Address], others: Sequence[SourceRow]) -> None:
         """Closes the addresses that no other source needs."""

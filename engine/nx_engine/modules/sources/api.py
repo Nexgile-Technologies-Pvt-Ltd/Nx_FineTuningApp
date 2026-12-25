@@ -70,6 +70,8 @@ class Guide(ContractModel):
 class AddressInfo(ContractModel):
     """A computer that the app connects to for a source, and to no other."""
 
+    name: str
+    """What the user sees and allows: the host, with the port when it is an unusual one."""
     host: str
     port: int
     is_internal: bool
@@ -185,8 +187,8 @@ class NewSource(ContractModel):
     """Saved in the secret store of the operating system, and never sent back."""
     session_only: bool = False
     """Keep the secrets only until the app closes, because the user said so."""
-    allow_addresses: bool = False
-    """The user saw what the source connects to, and said yes."""
+    allow_addresses: list[str] = Field(default_factory=list, max_length=20)
+    """The names of the addresses that the user saw, and said yes to."""
 
 
 class SourceChange(ContractModel):
@@ -201,8 +203,8 @@ class SourceChange(ContractModel):
     """What happens to documents that new rules leave out. Asked for when there are any."""
     secrets: dict[str, SecretStr] = Field(default_factory=dict)
     session_only: bool = False
-    allow_addresses: bool = False
-    """The user saw what the source connects to, and said yes."""
+    allow_addresses: list[str] = Field(default_factory=list, max_length=20)
+    """The names of the addresses that the user saw, and said yes to."""
 
 
 class SyncEntry(ContractModel):
@@ -680,6 +682,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         is_local=row.kind not in KINDS or KINDS[row.kind].is_local,
         addresses=[
             AddressInfo(
+                name=address.name,
                 host=address.host,
                 port=address.port,
                 is_internal=address.internal,

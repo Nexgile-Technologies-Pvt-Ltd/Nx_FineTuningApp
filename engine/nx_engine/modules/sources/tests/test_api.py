@@ -246,5 +246,6 @@ def test_a_source_names_its_addresses_and_waits_for_a_yes(client: TestClient) ->
     assert client.get(f"{here}/sign-in").json()["state"] == "not_signed_in"
     assert client.post(f"{here}/sign-in").json()["code"] == "sources.address_refused"
 
-    allowed = client.patch(here, json={"allow_addresses": True}).json()
+    names = [address["name"] for address in source["addresses"]]
+    allowed = client.patch(here, json={"allow_addresses": names}).json()
     assert [address["is_allowed"] for address in allowed["addresses"]] == [True] * 3

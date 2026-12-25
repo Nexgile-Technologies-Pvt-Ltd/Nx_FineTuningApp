@@ -136,9 +136,15 @@ class S3Settings(Settings):
         }
         return tuple(name for name, is_missing in needed.items() if is_missing)
 
+    # A value stays in the settings when the user changes the store, and does not count then.
+
     @property
     def other_address(self) -> str | None:
         return None if self.store is StoreAt.AMAZON else self.address
+
+    @property
+    def role_to_take(self) -> str | None:
+        return self.role if self.store is StoreAt.AMAZON else None
 
 
 class AzureSignIn(StrEnum):

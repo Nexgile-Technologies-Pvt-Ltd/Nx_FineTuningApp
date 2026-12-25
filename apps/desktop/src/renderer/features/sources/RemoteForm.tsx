@@ -3,7 +3,7 @@ import { CheckboxField, Form, RadioField, TextField, useForm } from '@nexgile/ui
 import { engine } from '../../app/engine';
 import { Guide } from './Guide';
 import { chosenLanguages, LanguageFields, languageValues } from './Languages';
-import { firstValues, type RemoteKind, toSave } from './remote';
+import { firstValues, type RemoteKind, shownFields, toSave } from './remote';
 import { changeSource } from './requests';
 
 type Source = Schemas['SourceInfo'];
@@ -15,7 +15,7 @@ export function RemoteForm(props: {
   kind: RemoteKind;
   projectId: string;
   source?: Source;
-  onSaved: (sourceId: string) => void;
+  onSaved: (saved: Source) => void;
   onCancel: () => void;
 }) {
   const { kind, source } = props;
@@ -30,8 +30,7 @@ export function RemoteForm(props: {
     },
     validate: (values) => {
       const typed = typedIn(values);
-      const wrong = kind.fields.map((field) => {
-        if (field.when && !field.when(typed)) return [TYPED + field.name, null];
+      const wrong = shownFields(kind, typed).map((field) => {
         // The secret that is already there stays when nothing is typed.
         if (field.type === 'secret' && source && !typed[field.name]) {
           return [TYPED + field.name, null];
@@ -52,7 +51,7 @@ export function RemoteForm(props: {
         secrets,
         reading: { languages: chosenLanguages(languages(values)) },
         session_only: values['session_only'] === true,
-        allow_addresses: true,
+        allow_addresses: kind.addresses(typedIn(values)),
       };
       const saved = source
         ? await changeSource(source.id, both)
@@ -66,20 +65,18 @@ export function RemoteForm(props: {
               },
             }),
           );
-      props.onSaved(saved.id);
+      props.onSaved(saved);
     },
   });
   const typed = typedIn(form.values);
-  const asksForSecret = kind.fields.some(
-    (field) => field.type === 'secret' && (field.when?.(typed) ?? true),
-  );
+  const shown = shownFields(kind, typed);
+  const asksForSecret = shown.some((field) => field.type === 'secret');
 
   return (
     <Form form={form} submitLabel={source ? 'Save changes' : 'Connect'} onCancel={props.onCancel}>
       <p>{kind.intro}</p>
       <Guide kind={kind.kind} />
-      {kind.fields.map((field) => {
-        if (field.when && !field.when(typed)) return null;
+      {shown.map((field) => {
         const name = TYPED + field.name;
         const common = {
           label: field.label,
@@ -132,7 +129,7 @@ export function RemoteForm(props: {
       )}
       <CheckboxField
         label={`Let the app connect to ${kind.addresses(typed).join(', ')}`}
-        hint="The app only reads there, and connects to nothing else for this source. You can take this back under Security."
+        hint="The app only reads there. It asks again before it connects to anything else for this source. You can take this back under Security."
         error={form.errors['allow']}
         checked={form.values['allow'] === true}
         onChange={(value) => form.set('allow', value)}

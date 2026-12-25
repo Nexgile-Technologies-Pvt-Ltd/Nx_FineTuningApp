@@ -54,8 +54,8 @@ function Sources({ projectId }: { projectId: string }) {
   }
 
   const columns: Array<Column<Source>> = [
-    { id: 'name', header: 'Source', cell: (row) => row.name, minWidth: 12, grow: 2 },
-    { id: 'kind', header: 'Kind', cell: (row) => row.kind_label, minWidth: 10 },
+    { id: 'name', header: 'Source', cell: (row) => row.name, minWidth: 10, grow: 2 },
+    { id: 'kind', header: 'Kind', cell: (row) => row.kind_label, minWidth: 8 },
     {
       id: 'place',
       header: 'Where',
@@ -72,7 +72,7 @@ function Sources({ projectId }: { projectId: string }) {
       id: 'sync',
       header: 'Last sync',
       cell: (row) => <LastSync source={row} />,
-      minWidth: 14,
+      minWidth: 11,
       grow: 2,
     },
     {

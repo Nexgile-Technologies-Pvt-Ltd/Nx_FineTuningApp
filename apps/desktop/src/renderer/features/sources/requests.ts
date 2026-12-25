@@ -34,7 +34,7 @@ export function changeSource(sourceId: string, change: Partial<Schemas['SourceCh
   return unwrap(
     engine.PATCH('/api/v1/sources/connections/{source_id}', {
       params: { path: { source_id: sourceId } },
-      body: { session_only: false, allow_addresses: false, ...change },
+      body: { session_only: false, allow_addresses: [], ...change },
     }),
   );
 }

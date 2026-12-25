@@ -27,13 +27,14 @@ import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { AllowAddresses } from './AllowAddresses';
 import { LanguagesForm } from './Languages';
 import { ManyMissing } from './ManyMissing';
 import { MicrosoftSignIn } from './MicrosoftSignIn';
 import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
 import { RemoteForm } from './RemoteForm';
-import { remoteKind } from './remote';
+import { placeOf, remoteKind } from './remote';
 import { SyncProblem } from './SyncProblem';
 import { FolderForm } from './SourceForm';
 import { isSyncing, useSyncWatch } from './useSyncWatch';
@@ -142,6 +143,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           await sync();
         }}
       />
+      <AllowAddresses source={source} onAllowed={reload} />
       {source.settings['sign_in'] === 'user' && <MicrosoftSignIn sourceId={source.id} />}
       {source.question && <ManyMissing question={source.question} busy={running} onSync={sync} />}
       <Card
@@ -173,11 +175,11 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
               ? [
                   {
                     label: 'Place',
-                    value: String(source.settings['place'] || 'Not chosen yet'),
+                    value: placeOf(source) ?? 'Not chosen yet',
                   },
                   {
                     label: 'Connects to',
-                    value: source.addresses.map(({ host }) => host).join(', '),
+                    value: source.addresses.map(({ name }) => name).join(', '),
                   },
                 ]
               : []),

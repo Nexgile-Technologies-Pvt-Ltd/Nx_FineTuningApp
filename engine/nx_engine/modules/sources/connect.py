@@ -71,6 +71,11 @@ class Address:
     internal: bool = False
     """It is in the network of the company, and not on the internet."""
 
+    @property
+    def name(self) -> str:
+        """As the user sees it, and says yes to it."""
+        return self.host if self.port == _HTTPS else f"{self.host}:{self.port}"
+
 
 @dataclass(frozen=True)
 class SourceKind:
@@ -136,7 +141,7 @@ def _open_s3(settings: S3Settings, access: Access) -> Connector:
         key_id=None if by_profile else settings.key_id,
         secret_name=None if by_profile else secret_name(access.source_id, SECRET_KEY),
         profile=settings.profile if by_profile else None,
-        role=settings.role,
+        role=settings.role_to_take,
         external_id=settings.external_id,
     )
     return S3Connector(
@@ -158,7 +163,7 @@ def _s3_addresses(settings: S3Settings) -> tuple[Address, ...]:
         port = parts.port or (_HTTPS if parts.scheme == "https" else _HTTP)
         store = Address(parts.hostname or "", port, internal=settings.store is StoreAt.INSIDE)
     profile = settings.profile if settings.sign_in is S3SignIn.PROFILE else None
-    hosts = sign_in_hosts(settings.region, profile, settings.role)
+    hosts = sign_in_hosts(settings.region, profile, settings.role_to_take)
     return (store, *(Address(host, _HTTPS) for host in hosts))
 
 

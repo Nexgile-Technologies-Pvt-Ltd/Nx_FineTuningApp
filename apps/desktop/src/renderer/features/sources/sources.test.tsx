@@ -274,7 +274,7 @@ it('changes the languages of uploads, and nothing else of them', async () => {
     expect(calls.find(({ call }) => call.startsWith('PATCH'))?.body).toEqual({
       reading: { languages: ['ar'] },
       session_only: false,
-      allow_addresses: false,
+      allow_addresses: [],
     }),
   );
 });

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -270,11 +270,10 @@ class SourcesService:
         reading: ReadingChoice | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
-        allow_addresses: bool = False,
+        allow_addresses: Collection[str] = (),
         actor: Actor = LOCAL_USER,
     ) -> SourceRow:
-        """``allow_addresses`` means that the user saw what the source connects to, and said
-        yes."""
+        """``allow_addresses`` names the addresses that the user saw, and said yes to."""
         checked = check_settings(kind, settings).model_dump(mode="json")
         now = self._ports.now()
         row = SourceRow(
@@ -293,7 +292,7 @@ class SourcesService:
             session.add(row)
             self._audit(session, "sources.source_added", row, actor, kind=kind)
         if allow_addresses:
-            self.connections.allow(row)
+            self.connections.allow(row, allow_addresses)
         return row
 
     def update_source(
@@ -308,7 +307,7 @@ class SourcesService:
         known_files: KnownFiles | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
-        allow_addresses: bool = False,
+        allow_addresses: Collection[str] = (),
         actor: Actor = LOCAL_USER,
     ) -> SourceRow:
         """Only what is given changes.
@@ -360,7 +359,7 @@ class SourcesService:
             self._previews.forget(source_id)
             self._take_back_addresses(current)
         if allow_addresses:
-            self.connections.allow(row)
+            self.connections.allow(row, allow_addresses)
         self._announce(_change(document, ChangeKind.EXCLUDED, now) for document in left_out)
         return row
 

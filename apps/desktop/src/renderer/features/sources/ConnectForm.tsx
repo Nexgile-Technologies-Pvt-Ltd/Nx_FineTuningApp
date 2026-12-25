@@ -1,10 +1,18 @@
+import type { Schemas } from '@nexgile/api-client';
 import { RadioField } from '@nexgile/ui';
 import { useState } from 'react';
+import { closedAddresses } from './AllowAddresses';
 import { RemoteForm } from './RemoteForm';
-import { REMOTE_KINDS, remoteKind } from './remote';
+import { placeOf, REMOTE_KINDS, remoteKind } from './remote';
 import { FolderForm } from './SourceForm';
 
 const FOLDER = 'local_folder';
+
+/** The place is named already, and nobody has to allow anything or sign in. */
+const isReady = (source: Schemas['SourceInfo']) =>
+  placeOf(source) !== null &&
+  closedAddresses(source).length === 0 &&
+  source.settings['sign_in'] !== 'user';
 
 /** First the kind of source, then what this kind has to know. */
 export function ConnectForm(props: {
@@ -32,7 +40,7 @@ export function ConnectForm(props: {
           key={kind.kind}
           kind={kind}
           projectId={projectId}
-          onSaved={(id) => onSaved(id, 'place')}
+          onSaved={(saved) => onSaved(saved.id, isReady(saved) ? 'scope' : 'place')}
           onCancel={onCancel}
         />
       ) : (

@@ -378,7 +378,9 @@ def test_nothing_is_sent_before_the_user_allowed_the_addresses(office: Office) -
         service.check_source(source.id)
     assert office.remote.calls == []
 
-    service.update_source(source.id, allow_addresses=True)
+    service.update_source(source.id, allow_addresses=[HOST, "example.com"])
+    assert {rule.host for rule in office.world.security.egress.rules()} == {HOST}
+    service.update_source(source.id, allow_addresses=[GRAPH, LOGIN])
     service.check_source(source.id)
     assert all(allowed for _, allowed in service.connections.addresses(source))
 

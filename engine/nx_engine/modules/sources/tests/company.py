@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from nx_engine.contracts.sources import DocumentFilter, DocumentState
+from nx_engine.modules.sources.connect import addresses
 from nx_engine.modules.sources.connectors import base
 from nx_engine.modules.sources.models import SourceRow, SyncRow
 from nx_engine.modules.sources.tests.standins import World
@@ -29,8 +30,9 @@ class Company:
         name: str = "Claims",
     ) -> SourceRow:
         self.world.security.egress.respond = answer
+        names = [address.name for address in addresses(kind, settings)]
         return self.world.service.create_source(
-            "project-1", name, kind, settings, secrets=secrets, allow_addresses=True
+            "project-1", name, kind, settings, secrets=secrets, allow_addresses=names
         )
 
     def sync(self, source: SourceRow) -> SyncRow:
