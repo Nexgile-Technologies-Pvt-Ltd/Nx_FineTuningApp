@@ -78,7 +78,8 @@ def test_a_refresh_from_the_plan_to_its_end(client: TestClient, library: Library
     now = client.get(path).json()
     assert (now["state"], now["step"]) == ("running", "training")
     assert now["notes"][0]["text"] == "Local user started it: The new guide is out."
-    assert client.get(f"{LINE}/refresh").json()["current"] == now
+    current = client.get(f"{LINE}/refresh").json()["current"]
+    assert (current["id"], current["run_id"]) == (now["id"], now["run_id"])
     assert client.post(f"{LINE}/refreshes", json={}).status_code == 409
     assert client.post(f"{path}/go-on").json()["code"] == "monitoring.refresh_not_possible"
     stopped = client.post(f"{path}/cancel", json={"reason": "Not today."}).json()

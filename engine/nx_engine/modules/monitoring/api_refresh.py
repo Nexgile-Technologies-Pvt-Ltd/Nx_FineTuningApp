@@ -15,12 +15,17 @@ from nx_engine.modules.monitoring.service import the_service
 
 router = APIRouter()
 
+_LOOK = {
+    "x-right": "look",
+    "x-no-training-content": "what the app did in a refresh, in its own words and with counts",
+}
+
 
 def _who() -> Actor:
     return modules.get(Security).identity.current()
 
 
-@router.get("/lines/{line_id}/refresh", openapi_extra={"x-right": "look"})
+@router.get("/lines/{line_id}/refresh", openapi_extra=_LOOK)
 def get_refresh_watch(line_id: Id) -> RefreshWatch:
     """Return the rules of a model line, and its refresh that runs or ran last."""
     return the_service().refresh(line_id)
@@ -33,7 +38,7 @@ def plan_refresh(line_id: Id, from_the_start: bool = False) -> RefreshPlan:
     return the_service().plan_refresh(line_id, from_the_start=from_the_start)
 
 
-@router.get("/lines/{line_id}/refreshes", openapi_extra={"x-right": "look"})
+@router.get("/lines/{line_id}/refreshes", openapi_extra=_LOOK)
 def list_refreshes(line_id: Id, limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[Refresh]:
     """List the refreshes of a model line without their logs, the newest first."""
     service = the_service()
@@ -59,7 +64,7 @@ def start_refresh(line_id: Id, body: StartRefreshRequest) -> Refresh:
     )
 
 
-@router.get("/refreshes/{refresh_id}", openapi_extra={"x-right": "look"})
+@router.get("/refreshes/{refresh_id}", openapi_extra=_LOOK)
 def get_refresh(refresh_id: Id) -> Refresh:
     """Return one refresh with its log."""
     return the_service().refreshes.get(refresh_id)
