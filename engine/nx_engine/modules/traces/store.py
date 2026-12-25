@@ -207,13 +207,13 @@ class Refused:
 
 def count_left_out(session: Session, refused: Mapping[Refused, int]) -> None:
     for it, count in refused.items():
-        row = session.get(LeftOutRow, (it.project_id, it.agent_id, it.day, it.reason))
+        row = session.get(LeftOutRow, (it.project_id, it.agent_id, it.day.isoformat(), it.reason))
         if row is None:
             session.add(
                 LeftOutRow(
                     project_id=it.project_id,
                     agent_id=it.agent_id,
-                    day=it.day,
+                    day=it.day.isoformat(),
                     reason=it.reason,
                     count=count,
                 )

@@ -44,7 +44,7 @@ export function ImportScreen(props: ScreenProps) {
 function Import({ projectId }: { projectId: string }) {
   const [file, setFile] = useState<ImportFile | null>(null);
   const imports = useRequest((signal) => loadImports(projectId, signal), [projectId]);
-  const reload = imports.status === 'loading' ? undefined : imports.reload;
+  const { reload } = imports;
   return (
     <div className="nx-stack">
       <PageHeader
@@ -60,7 +60,7 @@ function Import({ projectId }: { projectId: string }) {
           file={file}
           onStarted={() => {
             setFile(null);
-            reload?.();
+            reload();
           }}
           onCancel={() => {
             void cancelImport(file.id).catch(() => undefined); // it goes by itself after a while

@@ -81,9 +81,9 @@ class Reading:
         if wanted.agent_id is not None:
             query = query.where(LeftOutRow.agent_id == wanted.agent_id)
         if wanted.since is not None:
-            query = query.where(LeftOutRow.day >= wanted.since.astimezone(UTC).date())
+            query = query.where(LeftOutRow.day >= wanted.since.astimezone(UTC).date().isoformat())
         if wanted.until is not None:
-            query = query.where(LeftOutRow.day <= wanted.until.astimezone(UTC).date())
+            query = query.where(LeftOutRow.day <= wanted.until.astimezone(UTC).date().isoformat())
         with self._ports.read_session() as session:
             stored = session.scalar(
                 select(func.count()).select_from(TraceRow).where(*self._fits(wanted))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import JSON, Index, UniqueConstraint
@@ -119,7 +119,8 @@ class LeftOutRow(Base):
 
     project_id: Mapped[str] = mapped_column(primary_key=True)
     agent_id: Mapped[str] = mapped_column(primary_key=True)
-    day: Mapped[date] = mapped_column(primary_key=True)
+    day: Mapped[str] = mapped_column(primary_key=True)
+    """Such as ``2026-12-01``, in UTC."""
     reason: Mapped[str] = mapped_column(primary_key=True)
     count: Mapped[int]
 
