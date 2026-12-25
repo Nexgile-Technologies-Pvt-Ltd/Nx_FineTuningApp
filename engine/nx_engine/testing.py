@@ -12,7 +12,8 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ from fastapi.testclient import TestClient
 from nx_engine.core import bridge, db, jobs, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.ids import new_id
-from nx_engine.core.modules import all_modules
+from nx_engine.core.modules import all_modules, enabled_modules
 from nx_engine.core.settings import Settings
 
 # Tests never touch the secret store of the computer, except those of `security` that say so.
@@ -91,8 +92,11 @@ def _module_under_test(request: pytest.FixtureRequest) -> frozenset[str]:
 
 
 @contextmanager
-def new_postgres() -> Iterator[str]:
-    """Make an empty PostgreSQL database, and give its address. Skips the test when there is no server."""
+def new_postgres(template: str = "template1") -> Iterator[str]:
+    """Make a PostgreSQL database, and give its address. Skips the test when there is no server.
+
+    It is empty, or a copy of the database with the name `template`.
+    """
     address = os.environ.get("NX_TEST_POSTGRES_URL")
     if not address:
         pytest.skip(
@@ -101,7 +105,7 @@ def new_postgres() -> Iterator[str]:
     server = sa.create_engine(address, isolation_level="AUTOCOMMIT", poolclass=sa.NullPool)
     name = f"nx_test_{new_id().replace('-', '')}"
     with server.connect() as connection:
-        connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
+        connection.execute(sa.text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
     try:
         yield sa.make_url(address).set(database=name).render_as_string(hide_password=False)
     finally:
@@ -116,21 +120,47 @@ def empty_postgres() -> Iterator[str]:
         yield address
 
 
+@pytest.fixture(scope="session")
+def _postgres_templates() -> Iterator[Callable[[Settings], str]]:
+    """Makes all tables once for each choice of modules. A copy takes a tenth of the time of all migrations."""
+    with ExitStack() as open_ones:
+
+        def template(settings: Settings) -> str:
+            enabled = list(enabled_modules(settings.enable_modules, settings.disable_modules))
+            names = frozenset(module.name for module in enabled)
+            if names not in made:
+                address = sa.make_url(open_ones.enter_context(new_postgres()))
+                database = db.Database(address)
+                database.migrate(enabled)
+                database.close()
+                made[names] = str(address.database)
+            return made[names]
+
+        made: dict[frozenset[str], str] = {}
+        yield template
+
+
 @pytest.fixture
-def settings(tmp_path: Path, request: pytest.FixtureRequest) -> Settings:
+def settings(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Settings]:
     """Settings for a test: a folder of its own, and stand-ins for modules that are not enabled.
 
     With `NX_TEST_DATABASE=postgres`, every test runs on PostgreSQL instead of SQLite.
     """
-    on_postgres = os.environ.get("NX_TEST_DATABASE") == "postgres"
-    return Settings(
-        database_url=request.getfixturevalue("empty_postgres") if on_postgres else None,
+    made = Settings(
         data_dir=tmp_path / "Nx Tést data",
         token="test-token",
         allow_fakes=True,
         enable_modules=_module_under_test(request),
         disable_modules=PLAYED - _module_under_test(request),
     )
+    if os.environ.get("NX_TEST_DATABASE") != "postgres":
+        yield made
+        return
+    # The tests of `security` give the database to another user, and that works only while it is empty.
+    is_empty = "security" in made.enable_modules
+    template = "template1" if is_empty else request.getfixturevalue("_postgres_templates")(made)
+    with new_postgres(template) as address:
+        yield replace(made, database_url=address)
 
 
 @pytest.fixture
