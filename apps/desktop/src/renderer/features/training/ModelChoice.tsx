@@ -21,6 +21,8 @@ function about(model: ModelOption): string {
 export function ModelChoice(props: {
   models: readonly ModelOption[];
   chosen: readonly string[];
+  /** The chosen target is a Mac, and not every type of model works there. */
+  usesMlx: boolean;
   onChange: (chosen: readonly string[]) => void;
   error: string | null;
 }) {
@@ -52,6 +54,7 @@ export function ModelChoice(props: {
           const isChosen = chosen.includes(model.id);
           const blocked =
             model.blocked_reason ??
+            (props.usesMlx ? model.mlx_reason : null) ??
             (full && !isChosen ? `You have chosen ${MOST_CANDIDATES} already.` : null);
           return (
             <li key={model.id}>
@@ -66,6 +69,7 @@ export function ModelChoice(props: {
                 <CheckboxField
                   label={model.name}
                   hint={about(model)}
+                  error={isChosen ? blocked : null}
                   checked={isChosen}
                   onChange={(on) =>
                     onChange(on ? [...chosen, model.id] : chosen.filter((it) => it !== model.id))

@@ -87,3 +87,8 @@
   flex-wrap: wrap;
   gap: var(--nx-2);
 }
+
+.tr-limits {
+  margin: 0;
+  padding-inline-start: var(--nx-4);
+}

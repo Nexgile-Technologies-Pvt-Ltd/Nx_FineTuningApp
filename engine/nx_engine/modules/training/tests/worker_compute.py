@@ -17,6 +17,10 @@ from nx_engine.contracts.compute import (
     DoesNotFitError,
     Estimate,
     FitResult,
+    Gpu,
+    GpuVendor,
+    Machine,
+    OperatingSystem,
     Override,
     RunSpec,
     RunState,
@@ -30,11 +34,31 @@ from nx_engine.contracts.training import (
     write_control,
 )
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OTHER_STUDENT_ID, FakeCatalogue, make_model
-from nx_engine.fakes.compute import FakeCompute
+from nx_engine.fakes.compute import FakeCompute, workstation
 
 TINY_ID = "sample/tiny-student"
 TINIEST_ID = "sample/tiniest-student"
 MODELS = [OPEN_STUDENT_ID, OTHER_STUDENT_ID, TINY_ID]
+
+
+def mac(**gpu: Any) -> Machine:
+    """A made-up Mac with Apple Silicon."""
+    card = Gpu(
+        id="apple-0",
+        vendor=GpuVendor.APPLE,
+        name="Sample chip GPU",
+        memory_total_bytes=16_000_000_000,
+        memory_free_bytes=12_000_000_000,
+        shares_system_memory=True,
+        can_train=True,
+        can_serve=True,
+    )
+    return replace(
+        workstation(),
+        os=OperatingSystem.MACOS,
+        architecture="arm64",
+        gpus=(replace(card, **gpu),),
+    )
 
 
 class WorkerCompute(FakeCompute):

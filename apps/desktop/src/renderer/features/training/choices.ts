@@ -107,12 +107,22 @@ export function toNumber(value: string): number | null {
   return /^\d+(\.\d+)?e-?\d+$/i.test(plain) ? Number(plain) : parseNumber(plain);
 }
 
-export function problemsOf(values: LaunchValues): FormErrors<LaunchValues> {
+export function problemsOf(
+  values: LaunchValues,
+  options: Pick<Options, 'models' | 'targets'>,
+): FormErrors<LaunchValues> {
   const errors: FormErrors<LaunchValues> = {};
+  const target = options.targets.find((it) => it.id === values.target);
   if (!values.name.trim()) errors.name = 'Enter a name.';
   if (values.models.length === 0) errors.models = 'Choose at least one model.';
   if (values.models.length > MOST_CANDIDATES)
     errors.models = `Choose at most ${MOST_CANDIDATES} models.`;
+  if (target?.uses_mlx) {
+    const unknown = options.models.find((it) => it.mlx_reason && values.models.includes(it.id));
+    if (unknown) errors.models = `${unknown.name}: ${unknown.mlx_reason}`;
+  }
+  if (values.preferences && target?.limits.some((it) => it.choice === 'dpo'))
+    errors.preferences = `Choose “Leave it out”, or train on a GPU server instead of ${target.name}.`;
   if (!values.dataset) errors.dataset = 'Choose a dataset version.';
   const numbers = values.preferences ? { ...NUMBERS, ...DPO_NUMBERS } : NUMBERS;
   for (const [name, [min, max, whole]] of Object.entries(numbers)) {

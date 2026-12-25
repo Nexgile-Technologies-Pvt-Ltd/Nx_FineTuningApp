@@ -356,6 +356,13 @@ function Result({ run }: { run: Run }) {
           ) : (
             <Notice tone="info">This run left no adapter that can be used.</Notice>
           )}
+          {record?.adapter?.format === 'mlx' && (
+            <Notice tone="info" title="This adapter is for MLX on a Mac">
+              It works in the chat on a Mac with the same base model. A GPU server with vLLM cannot
+              load it. It would have to be converted to the PEFT format first, and this version of
+              the app cannot do that.
+            </Notice>
+          )}
           {record && <Record record={record} />}
         </div>
       )}

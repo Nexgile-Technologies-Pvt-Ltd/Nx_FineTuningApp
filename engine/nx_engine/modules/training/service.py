@@ -330,7 +330,6 @@ class TrainingService:
         spec = load_run_file(row.run_file)
         reservation: str | None = None
         try:
-            check_target(spec)
             decision = self._catalogue.licence_check(
                 spec.base_model.id,
                 Purpose.BASE,
@@ -345,6 +344,7 @@ class TrainingService:
                     next_step=decision.next_step,
                 )
             model = self._catalogue.local_files(spec.base_model.id)
+            check_target(spec, self._catalogue.get_model(spec.base_model.id), model.folder)
             if model.revision != spec.base_model.commit:
                 raise TrainingError(
                     f"The files of {row.model_name} on this computer are not of the commit that "

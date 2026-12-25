@@ -32,7 +32,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": "The licence of Sample Conditional 12B has a condition that nobody has confirmed."
+      "blocked_reason": "The licence of Sample Conditional 12B has a condition that nobody has confirmed.",
+      "mlx_reason": null
     },
     {
       "id": "sample-open-student",
@@ -65,7 +66,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": null
+      "blocked_reason": null,
+      "mlx_reason": null
     },
     {
       "id": "sample-open-teacher",
@@ -98,7 +100,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": null
+      "blocked_reason": null,
+      "mlx_reason": null
     },
     {
       "id": "sample-other-student",
@@ -131,7 +134,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": null
+      "blocked_reason": null,
+      "mlx_reason": null
     },
     {
       "id": "sample-unknown-terms",
@@ -164,7 +168,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": "The terms of Sample Unknown Terms 7B are unknown."
+      "blocked_reason": "The terms of Sample Unknown Terms 7B are unknown.",
+      "mlx_reason": null
     },
     {
       "id": "sample/tiniest-student",
@@ -197,7 +202,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": null
+      "blocked_reason": null,
+      "mlx_reason": null
     },
     {
       "id": "sample/tiny-student",
@@ -230,7 +236,8 @@
         }
       ],
       "here": true,
-      "blocked_reason": null
+      "blocked_reason": null,
+      "mlx_reason": null
     }
   ],
   "suggested": [
@@ -276,14 +283,18 @@
       "name": "Sample: this computer",
       "gpus": [
         "Sample GPU 24 GB"
-      ]
+      ],
+      "uses_mlx": false,
+      "limits": []
     },
     {
       "id": "01900000-0000-7000-8000-0000000000c1",
       "name": "Sample: GPU server",
       "gpus": [
         "Sample GPU 24 GB"
-      ]
+      ],
+      "uses_mlx": false,
+      "limits": []
     }
   ],
   "default_settings": {

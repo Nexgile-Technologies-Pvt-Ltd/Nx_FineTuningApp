@@ -197,17 +197,23 @@ def test_the_record_and_the_events_say_what_happened(
 def test_the_command_works_with_compiled_steps(
     mini: Path, make_run: Callable[..., RunFolder], train: Any
 ) -> None:
-    """As the runner starts it, in a process of its own. Compiling changes nothing else."""
+    """In a process of its own, as the runner starts it. Compiling changes nothing else."""
     settings = {"max_steps": 2, "batch_size": 8}
-    start = (
-        "import runpy, sys\n"
-        "sys.argv = ['nx_mlx', '--run-dir', sys.argv[1], '--model-dir', sys.argv[2]]\n"
-        "try:\n    runpy.run_module('nx_mlx', run_name='__main__')\n"
-        "except SystemExit as end:\n    print(end.code)\n"
-    )
+    start = """
+import runpy, socket, sys
+def watch(name, arguments):
+    if name in ("socket.connect", "socket.getaddrinfo", "socket.sendto"):
+        print("CONNECTION", name)
+sys.addaudithook(watch)
+sys.argv = ["nx_mlx", "--run-dir", sys.argv[1], "--model-dir", sys.argv[2]]
+try:
+    runpy.run_module("nx_mlx", run_name="__main__")
+except SystemExit as end:
+    print("EXIT", int(end.code or 0))
+"""
     compiled = make_run(sample_rows(8), name="compiled", settings=settings)
     out = fresh_process(start, str(compiled.path), str(mini), MLX_DISABLE_COMPILE="")
-    assert out.strip() == "0"
+    assert out.strip() == "EXIT 0", "and it opens no connection"
     _, events = train(make_run(sample_rows(8), name="not compiled", settings=settings))
     assert losses(EventReader(compiled.events).read()) == pytest.approx(losses(events), rel=1e-3)
 

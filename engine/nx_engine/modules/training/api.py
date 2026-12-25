@@ -31,6 +31,7 @@ from nx_engine.contracts.training import (
 from nx_engine.core import registry
 from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
+from .apple import Limit, is_apple, limits_of
 from .choices import Choices, LaunchChoices
 from .compare import CandidateResult, common_cause, result_of
 from .defaults import DEFAULTS
@@ -135,6 +136,10 @@ class TargetView(ContractModel):
     id: str
     name: str
     gpus: list[str]
+    uses_mlx: bool
+    """True on Apple Silicon."""
+    limits: list[Limit]
+    """What does not work there, with the reason."""
 
 
 class LineOption(ContractModel):
@@ -153,6 +158,8 @@ class ModelOption(ContractModel):
     """False when it has to be downloaded first."""
     blocked_reason: str | None
     """Why it cannot be chosen, for example because of its licence."""
+    mlx_reason: str | None
+    """Why it cannot be chosen for a target that uses MLX."""
 
 
 class DatasetOption(ContractModel):
@@ -206,6 +213,7 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
                 weights=option.weights,
                 here=option.here,
                 blocked_reason=option.blocked_reason,
+                mlx_reason=option.mlx_reason,
             )
             for option in found.models
         ],
@@ -222,7 +230,13 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
             for version, reason in found.datasets
         ],
         targets=[
-            TargetView(id=target.id, name=target.name, gpus=[gpu.name for gpu in target.gpus])
+            TargetView(
+                id=target.id,
+                name=target.name,
+                gpus=[gpu.name for gpu in target.gpus],
+                uses_mlx=is_apple(target),
+                limits=list(limits_of(target)),
+            )
             for target in registry.get(Compute).targets()
         ],
         default_settings=dict(DEFAULTS),

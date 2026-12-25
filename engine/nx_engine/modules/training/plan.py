@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -46,11 +47,15 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.core.types import BigInt
 
+from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, build_spec
 from .prepare import check_dataset
 
 _SMALL = 200_000_000
 """Parameters. Above this, training without a GPU would take days (proposed)."""
+
+_TRIES = 8
+"""Smaller models to look at when one does not fit (proposed)."""
 
 
 class Answer(BaseModel):
@@ -169,6 +174,8 @@ class ModelChoice:
     weights: list[WeightsChoice]
     here: bool
     blocked_reason: str | None
+    mlx_reason: str | None
+    """Why it cannot train on a Mac. A GPU server can still train it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +223,8 @@ class Planner:
                 "Each model cuts text into tokens in its own way, so their losses cannot be "
                 "compared with each other. Compare the models with a test set."
             )
+        if is_apple(target):
+            warnings.append(MLX_ADAPTER)
         return LaunchPlan(
             candidates=plans,
             can_start=bool(ready) and may_start.allowed,
@@ -241,22 +250,7 @@ class Planner:
         """What a user can choose for this model line. Models that cannot be a candidate are
         in the list too, with the reason."""
         target = self.target(LOCAL_TARGET_ID)
-        models = []
-        for model in self._catalogue.list_models(project_id=project_id):
-            if model.kind is not ModelKind.OPEN_WEIGHTS or model.use is not ModelUse.CHAT:
-                continue
-            decision = self._catalogue.licence_check(
-                model.id, Purpose.BASE, project_id=project_id, line_id=line_id
-            )
-            _, missing = self._download(model)
-            models.append(
-                ModelChoice(
-                    model=model,
-                    weights=weights_choices(model, target),
-                    here=missing is None,
-                    blocked_reason=None if decision.allowed else decision.reason,
-                )
-            )
+        models = self._models(project_id, line_id, target)
         datasets: list[tuple[DatasetVersion, str | None]] = []
         for version in self._datasets.list_versions(project_id=project_id):
             if version.line_id not in (None, line_id):
@@ -268,6 +262,26 @@ class Planner:
             else:
                 datasets.append((version, None))
         return Options(models=models, suggested=suggest(models, target), datasets=datasets)
+
+    def _models(self, project_id: str, line_id: str, target: ComputeTarget) -> list[ModelChoice]:
+        models = []
+        for model in self._catalogue.list_models(project_id=project_id):
+            if model.kind is not ModelKind.OPEN_WEIGHTS or model.use is not ModelUse.CHAT:
+                continue
+            decision = self._catalogue.licence_check(
+                model.id, Purpose.BASE, project_id=project_id, line_id=line_id
+            )
+            folder, _, missing = self._files(model)
+            models.append(
+                ModelChoice(
+                    model=model,
+                    weights=weights_choices(model, target),
+                    here=missing is None,
+                    blocked_reason=None if decision.allowed else decision.reason,
+                    mlx_reason=mlx_problem(model, folder),
+                )
+            )
+        return models
 
     def target(self, target_id: str) -> ComputeTarget:
         for target in self._compute.targets():
@@ -300,6 +314,7 @@ class Planner:
         if gpu is not None:
             apple = gpu.vendor is GpuVendor.APPLE
             return Target(kind=TargetKind.LOCAL_APPLE if apple else TargetKind.LOCAL_NVIDIA)
+        check_mac(self._compute.probe().machine)
         size = model.parameters.value
         if size is not None and size <= _SMALL:
             return Target(kind=TargetKind.LOCAL_CPU)
@@ -326,9 +341,11 @@ class Planner:
         name, model, spec = candidate.model_id, None, None
         estimate: Estimate | None = None
         download: int | None = None
+        missing: PlanProblem | None = None
         try:
             model = self._catalogue.get_model(candidate.model_id)
             name = model.name
+            folder, download, missing = self._files(model)
             decision = self._catalogue.licence_check(
                 model.id, Purpose.BASE, project_id=choices.project_id, line_id=choices.line_id
             )
@@ -342,7 +359,7 @@ class Planner:
                     )
                 )
             spec, _ = self.spec(choices, candidate, versions, target)
-            check_target(spec)
+            check_target(spec, model, folder)
             estimate = self._compute.estimate(
                 spec.model_dump(mode="json", by_alias=True), choices.target_id
             )
@@ -351,14 +368,15 @@ class Planner:
             if found is None:
                 raise
             problems.append(found)
-        if model is not None:
-            download, missing = self._download(model)
-            if missing is not None:
-                problems.append(missing)
+        if missing is not None:
+            problems.append(missing)
         blocked = estimate is not None and estimate.is_blocked and not candidate.override_reason
         can_override = blocked and not problems
         if blocked and estimate is not None:
             step = estimate.suggestion.text if estimate.suggestion else "Choose a smaller model."
+            smaller = model and self._smaller(model, choices, candidate, versions, target)
+            if smaller:
+                step += f" {smaller.name} is smaller, and fits with these settings."
             problems.append(
                 PlanProblem(code="compute.does_not_fit", detail=estimate.headline, next_step=step)
             )
@@ -378,15 +396,52 @@ class Planner:
             **(_numbers(estimate) if estimate else {}),
         )
 
-    def _download(self, model: ModelEntry) -> tuple[int | None, PlanProblem | None]:
-        """What still has to be loaded, and why the run cannot start before that."""
+    def _files(self, model: ModelEntry) -> tuple[Path | None, int | None, PlanProblem | None]:
+        """The folder of the model. Or what still has to be loaded, and why the run cannot start
+        before that."""
         try:
-            self._catalogue.local_files(model.id)
+            return self._catalogue.local_files(model.id).folder, None, None
         except CatalogueError as error:
-            return model.download_bytes.value, PlanProblem(
-                code=error.code, detail=error.detail, next_step=error.next_step
-            )
-        return None, None
+            problem = PlanProblem(code=error.code, detail=error.detail, next_step=error.next_step)
+            return None, model.download_bytes.value, problem
+
+    def _smaller(
+        self,
+        model: ModelEntry,
+        choices: LaunchChoices,
+        candidate: CandidateChoice,
+        versions: Sequence[DatasetVersion],
+        target: ComputeTarget,
+    ) -> ModelEntry | None:
+        """The largest smaller model that fits with the same settings. Only for the advice."""
+        size = model.parameters.value
+        if size is None:
+            return None
+        chosen = {one.model_id for one in choices.candidates}
+        others = [
+            choice.model
+            for choice in self._models(choices.project_id, choices.line_id, target)
+            if choice.blocked_reason is None
+            and not (choice.mlx_reason and is_apple(target))
+            and choice.model.id not in chosen
+            and (choice.model.parameters.value or size) < size
+        ]
+        others.sort(key=lambda other: -(other.parameters.value or 0))
+        # Each try takes an estimate, and models of nearly the same size rarely fit.
+        for other in others[:_TRIES]:
+            try:
+                one = candidate.model_copy(update={"model_id": other.id})
+                spec, _ = self.spec(choices, one, versions, target)
+                found = self._compute.estimate(
+                    spec.model_dump(mode="json", by_alias=True), choices.target_id
+                )
+            except Exception as error:
+                if problem_of(error) is None:
+                    raise
+                continue
+            if not found.is_blocked:
+                return other
+        return None
 
     def _budget(
         self, choices: LaunchChoices, started: Sequence[CandidatePlan], target: ComputeTarget
@@ -411,16 +466,22 @@ class Planner:
         return None
 
 
-def check_target(spec: RunSpec) -> None:
-    """Raises when the method does not exist on this kind of computer (TRN-15)."""
-    if spec.target.kind is TargetKind.LOCAL_APPLE and any(
-        stage.method is Method.DPO for stage in spec.stages
-    ):
+def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
+    """Raises when this kind of computer has no such method, or cannot load the model (DSK-7)."""
+    if spec.target.kind is not TargetKind.LOCAL_APPLE:
+        return
+    if any(stage.method is Method.DPO for stage in spec.stages):
         raise TrainingError(
-            "Preference tuning (DPO) does not work on Apple Silicon. It needs a server with an "
-            "NVIDIA GPU.",
+            f"{DPO.name} does not work on a Mac. {DPO.reason}",
             code="training.dpo_needs_gpu_server",
             next_step="Choose a GPU server as the target, or train only the supervised part here.",
+        )
+    problem = mlx_problem(model, folder)
+    if problem is not None:
+        raise TrainingError(
+            problem,
+            code="training.model_not_for_mlx",
+            next_step="Choose another base model, or a GPU server as the target.",
         )
 
 
@@ -447,11 +508,13 @@ def suggest(models: Sequence[ModelChoice], target: ComputeTarget) -> list[str]:
     """Three candidates to begin with: the largest ones whose weights take at most half of the
     GPU, from three different publishers when possible. Models that are already here come first.
     The plan then says for each of them whether it really fits (proposed)."""
-    gpu = _best(target.gpus)
+    gpu, apple = _best(target.gpus), is_apple(target)
     room = (gpu.memory_free_bytes or gpu.memory_total_bytes or 0) // 2 if gpu else 0
 
     def fits(choice: ModelChoice) -> bool:
         size = choice.weights[0].weights_bytes
+        if apple and choice.mlx_reason:
+            return False
         return size is not None and (size <= room or (gpu is None and size <= 2 * _SMALL))
 
     able = sorted(

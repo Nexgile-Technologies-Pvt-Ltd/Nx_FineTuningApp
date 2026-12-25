@@ -407,16 +407,64 @@ it('says why nothing may start when the fit check says no', async () => {
 
 it('names each wrong field, and takes at most five candidates', () => {
   const values = startValues(options, 'today');
-  expect(problemsOf(values)).toEqual({});
-  expect(problemsOf({ ...values, epochs: '0', rank: '1.5', learning_rate: 'x' })).toEqual({
+  expect(problemsOf(values, options)).toEqual({});
+  expect(problemsOf({ ...values, epochs: '0', rank: '1.5', learning_rate: 'x' }, options)).toEqual({
     epochs: 'Enter a number from 0.01 to 1000.',
     rank: 'Enter a whole number from 1 to 1024.',
     learning_rate: 'Enter a number from 1e-9 to 1.',
   });
-  expect(problemsOf({ ...values, models: [] }).models).toBe('Choose at least one model.');
-  expect(problemsOf({ ...values, models: ['a', 'b', 'c', 'd', 'e', 'f'] }).models).toBe(
+  expect(problemsOf({ ...values, models: [] }, options).models).toBe('Choose at least one model.');
+  expect(problemsOf({ ...values, models: ['a', 'b', 'c', 'd', 'e', 'f'] }, options).models).toBe(
     'Choose at most 5 models.',
   );
+});
+
+it('switches off what a Mac cannot do, with the reason, before the launch', async () => {
+  const model = options.models.find((it) => it.id === 'sample-open-student');
+  const mac: Options = {
+    ...options,
+    models: options.models.map((it) =>
+      it.id === model?.id ? { ...it, mlx_reason: 'MLX does not support this type of model.' } : it,
+    ),
+    suggested: [options.models.find((it) => it.id !== model?.id && !it.blocked_reason)?.id ?? ''],
+    targets: options.targets.map((it, number) =>
+      number > 0
+        ? it
+        : {
+            ...it,
+            name: 'Sample Mac',
+            uses_mlx: true,
+            limits: [
+              { choice: 'dpo', name: 'Preference tuning (DPO)', reason: 'It needs a GPU server.' },
+            ],
+          },
+    ),
+  };
+  playEngine({ 'GET /options': () => [200, mac] });
+  open(`/training/new?project=${PROJECT}&line=${LINE}`);
+  expect(await screen.findByText('What does not work on Sample Mac')).toBeTruthy();
+  const pairs = () => within(screen.getByLabelText(/Then learn from preferences/));
+  const blocked = () =>
+    pairs()
+      .getAllByRole<HTMLOptionElement>('option')
+      .filter((it) => it.disabled);
+  expect(blocked()).toHaveLength(1);
+  expect(blocked()[0]?.textContent).toContain('needs a GPU server');
+  expect(screen.getByText(/It needs a GPU server/)).toBeTruthy();
+  expect(screen.getByText('MLX does not support this type of model.')).toBeTruthy();
+  expect(screen.queryByLabelText(model?.name ?? '')).toBeNull();
+
+  // On a GPU server everything can be chosen, and going back to the Mac names both problems.
+  const target = screen.getByLabelText('Train on');
+  fireEvent.change(target, { target: { value: options.targets[1]?.id } });
+  expect(screen.queryByText('What does not work on Sample Mac')).toBeNull();
+  expect(blocked()).toHaveLength(0);
+  fireEvent.click(screen.getByLabelText(model?.name ?? ''));
+  const values = { ...startValues(mac, 'today'), models: [model?.id ?? ''], preferences: 'one' };
+  expect(problemsOf({ ...values, target: options.targets[1]?.id ?? '' }, mac)).toEqual({});
+  const wrong = problemsOf(values, mac);
+  expect(wrong.models).toContain('MLX does not support');
+  expect(wrong.preferences).toContain('GPU server');
 });
 
 it('writes a share as a person would, and adds the second part only when it was chosen', () => {

@@ -10,6 +10,7 @@ import {
   formatDateTime,
   formatNumber,
   Load,
+  Notice,
   NumberField,
   PageHeader,
   RadioField,
@@ -37,6 +38,7 @@ import { WithLine } from './WithLine';
 import './training.css';
 
 type DatasetOption = Options['datasets'][number];
+type TargetOption = Options['targets'][number];
 
 function datasetOptions(options: Options, kind: DatasetOption['kinds'][number]) {
   return options.datasets
@@ -46,6 +48,22 @@ function datasetOptions(options: Options, kind: DatasetOption['kinds'][number]) 
       label: `${it.name}, ${formatNumber(it.train_rows)} rows`,
       ...(it.blocked_reason !== null && { blockedReason: it.blocked_reason }),
     }));
+}
+
+/** What the chosen computer cannot do, with the reason for each (DSK-7). */
+function Limits({ target }: { target: TargetOption }) {
+  if (target.limits.length === 0) return null;
+  return (
+    <Notice tone="info" title={`What does not work on ${target.name}`}>
+      <ul className="tr-limits">
+        {target.limits.map((limit) => (
+          <li key={limit.choice}>
+            <strong>{limit.name}.</strong> {limit.reason}
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
 }
 
 function Launch(props: { options: Options; projectId: string; lineId: string }) {
@@ -67,7 +85,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
 
   const form = useForm<LaunchValues>({
     initial: startValues(options, formatDateTime(new Date())),
-    validate: problemsOf,
+    validate: (now) => problemsOf(now, options),
     onSubmit: async (values) => {
       await makePlan(choicesOf(values));
       result.current?.focus();
@@ -83,13 +101,17 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
   };
 
   // The estimate and the money belong to the choices that were sent, and to no others.
-  const wrong = Object.keys(problemsOf(values)).length > 0;
+  const wrong = Object.keys(problemsOf(values, options)).length > 0;
   const outdated =
     planned !== null &&
     (wrong || JSON.stringify(choicesOf(values)) !== JSON.stringify(planned.choices));
 
   const chats = datasetOptions(options, 'chat');
-  const pairs = datasetOptions(options, 'preference');
+  const target = options.targets.find((it) => it.id === values.target);
+  const noPairs = target?.limits.some((it) => it.choice === 'dpo');
+  const pairs = datasetOptions(options, 'preference').map((it) =>
+    noPairs ? { ...it, blockedReason: 'needs a GPU server' } : it,
+  );
   const targets = options.targets.map((it) => ({
     value: it.id,
     label: it.gpus.length > 0 ? `${it.name} (${it.gpus.join(', ')})` : `${it.name} (no GPU)`,
@@ -103,6 +125,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
           <ModelChoice
             models={options.models}
             chosen={values.models}
+            usesMlx={target?.uses_mlx ?? false}
             onChange={(models) => form.set('models', models)}
             error={form.errors.models ?? null}
           />
@@ -125,6 +148,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
             {...form.field('bits')}
           />
           <SelectField label="Train on" options={targets} {...form.field('target')} />
+          {target && <Limits target={target} />}
           {pairs.length > 0 && (
             <SelectField
               label="Then learn from preferences"
