@@ -17,11 +17,17 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from nx_engine.contracts.sources import SourcesError
 from nx_engine.modules.sources.connectors.base import match_key
 from nx_engine.modules.sources.filetypes import guess_from_name
 
 MAX_PATTERNS = 200
 MAX_PATTERN_LENGTH = 500
+
+
+class RulesError(SourcesError):
+    code = "sources.rules_not_valid"
+    status = 422
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,8 +65,10 @@ class Rules:
 def _patterns(values: Any) -> tuple[str, ...]:
     patterns = tuple(str(value).strip() for value in values if str(value).strip())
     if len(patterns) > MAX_PATTERNS or any(len(p) > MAX_PATTERN_LENGTH for p in patterns):
-        raise ValueError(
-            f"Use at most {MAX_PATTERNS} patterns of {MAX_PATTERN_LENGTH} characters each."
+        raise RulesError(
+            f"There are more than {MAX_PATTERNS} rules, or one has more than "
+            f"{MAX_PATTERN_LENGTH} characters.",
+            "Use fewer or shorter rules.",
         )
     return patterns
 

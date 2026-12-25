@@ -12,11 +12,12 @@ import pytest
 
 from nx_engine.modules.sources.connectors.base import ALLOWED_METHODS, Connector, ReadStream
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
+from nx_engine.modules.sources.connectors.uploads import UploadsConnector
 from nx_engine.modules.sources.sync import Syncer
 from nx_engine.modules.sources.tests import samples
 from nx_engine.modules.sources.tests.standins import World
 
-CONNECTORS: list[type[Any]] = [LocalFolderConnector]
+CONNECTORS: list[type[Any]] = [LocalFolderConnector, UploadsConnector]
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _CHANGING_CALLS = (

@@ -2,36 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, Dialect, Index, String, Text, TypeDecorator
+from sqlalchemy import JSON, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from nx_engine.modules.sources.ids import new_id
-
-
-class UtcTime(TypeDecorator[datetime]):
-    """SQLite forgets the time zone. This keeps every time in UTC."""
-
-    impl = DateTime(timezone=True)
-    cache_ok = True
-
-    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            raise ValueError("a time without a time zone cannot be stored")
-        return value.astimezone(UTC)
-
-    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
-        if value is None:
-            return None
-        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+from nx_engine.core import db
+from nx_engine.core.ids import new_id
 
 
 class Base(DeclarativeBase):
-    type_annotation_map = {datetime: UtcTime, dict[str, Any]: JSON}  # noqa: RUF012
+    """The tables of this module. Every table name starts with ``sources_``."""
+
+    metadata = db.metadata_for("sources")
+    type_annotation_map = {**db.TYPES, dict[str, Any]: JSON}  # noqa: RUF012
 
 
 class SourceRow(Base):
@@ -39,17 +24,24 @@ class SourceRow(Base):
 
     __tablename__ = "sources_source"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(String(36), index=True)
-    name: Mapped[str] = mapped_column(String(200))
-    kind: Mapped[str] = mapped_column(String(40))
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    kind: Mapped[str]
     settings: Mapped[dict[str, Any]]
     """Never holds a password or a token. Those are in ``security.secrets``."""
     rules: Mapped[dict[str, Any]]
+    reading: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    """The languages for OCR, the limit for low confidence, and similar choices."""
+    schedule: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    next_sync_at: Mapped[datetime | None]
+    question: Mapped[dict[str, Any] | None]
+    """Something only the user can decide, for example whether half of the files are
+    really gone. The next syncs wait for the answer."""
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
     removed_at: Mapped[datetime | None]
-    marker: Mapped[str | None] = mapped_column(Text)
+    marker: Mapped[str | None]
     """Where the next ``list_changes`` starts."""
 
 
@@ -58,60 +50,107 @@ class DocumentRow(Base):
 
     __tablename__ = "sources_document"
     __table_args__ = (
-        Index("ix_sources_document_place", "source_id", "path_key"),
-        Index("ix_sources_document_item", "source_id", "item_id"),
-        Index("ix_sources_document_state", "project_id", "state"),
+        Index(None, "source_id", "path_key"),
+        Index(None, "source_id", "item_id"),
+        Index(None, "project_id", "state"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(String(36))
-    source_id: Mapped[str] = mapped_column(String(36))
-    archive_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str]
+    source_id: Mapped[str]
+    archive_id: Mapped[str | None] = mapped_column(index=True)
     """The archive that this file was found in."""
     is_archive: Mapped[bool] = mapped_column(default=False)
     """An archive is remembered to see whether it changed. It is not a document."""
-    item_id: Mapped[str] = mapped_column(Text)
-    path: Mapped[str] = mapped_column(Text)
-    path_key: Mapped[str] = mapped_column(Text)
-    folder: Mapped[str] = mapped_column(Text)
-    name: Mapped[str] = mapped_column(Text)
-    media_type: Mapped[str] = mapped_column(String(120))
-    size_bytes: Mapped[int] = mapped_column(BigInteger)
-    digest: Mapped[str | None] = mapped_column(String(64), index=True)
+    item_id: Mapped[str]
+    path: Mapped[str]
+    path_key: Mapped[str]
+    folder: Mapped[str]
+    name: Mapped[str]
+    name_key: Mapped[str]
+    """The name in one normal form and without capitals, for searching."""
+    media_type: Mapped[str]
+    size_bytes: Mapped[int]
+    digest: Mapped[str | None] = mapped_column(index=True)
     version: Mapped[int]
-    source_version: Mapped[str | None] = mapped_column(Text)
+    source_version: Mapped[str | None]
     """Changes when the content changes. Compared before anything is read."""
-    source_version_label: Mapped[str | None] = mapped_column(Text)
-    url: Mapped[str | None] = mapped_column(Text)
-    author: Mapped[str | None] = mapped_column(Text)
+    source_version_label: Mapped[str | None]
+    url: Mapped[str | None]
+    author: Mapped[str | None]
     created_at: Mapped[datetime | None]
     modified_at: Mapped[datetime | None]
     first_seen_at: Mapped[datetime]
     last_seen_at: Mapped[datetime]
     changed_at: Mapped[datetime]
-    state: Mapped[str] = mapped_column(String(20))
-    state_code: Mapped[str | None] = mapped_column(String(40))
-    state_reason: Mapped[str | None] = mapped_column(Text)
-    state_next_step: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str]
+    state_code: Mapped[str | None]
+    state_reason: Mapped[str | None]
+    state_next_step: Mapped[str | None]
     page_count: Mapped[int | None]
     confidence: Mapped[float | None]
     corrected: Mapped[bool] = mapped_column(default=False)
 
 
 class VersionRow(Base):
-    """The content of a document at one time. It never changes once written."""
+    """The file of a document at one time, with the text that was read from it.
+
+    ``ready_at`` is set when the text may be used for the first time. From then on
+    nothing here changes: another text for the same file makes a new version.
+    """
 
     __tablename__ = "sources_version"
 
-    document_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    document_id: Mapped[str] = mapped_column(primary_key=True)
     version: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
-    digest: Mapped[str] = mapped_column(String(64), index=True)
-    media_type: Mapped[str] = mapped_column(String(120))
-    size_bytes: Mapped[int] = mapped_column(BigInteger)
-    path: Mapped[str] = mapped_column(Text)
-    source_version_label: Mapped[str | None] = mapped_column(Text)
+    digest: Mapped[str] = mapped_column(index=True)
+    media_type: Mapped[str]
+    size_bytes: Mapped[int]
+    path: Mapped[str]
+    source_version_label: Mapped[str | None]
     modified_at: Mapped[datetime | None]
     stored_at: Mapped[datetime]
+    text_digest: Mapped[str | None]
+    """The text with its passages, as one file in the store. See ``reading.py``."""
+    page_count: Mapped[int | None]
+    confidence: Mapped[float | None]
+    corrected: Mapped[bool] = mapped_column(default=False)
+    ready_at: Mapped[datetime | None]
+
+
+class ReadingRow(Base):
+    """What a parser made of one file with one set of settings, good or bad.
+
+    Two documents with the same content share it, and a file that was only moved or
+    changed back is not read again.
+    """
+
+    __tablename__ = "sources_reading"
+
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    settings_key: Mapped[str] = mapped_column(primary_key=True)
+    parser: Mapped[str]
+    text_digest: Mapped[str | None]
+    page_count: Mapped[int | None]
+    confidence: Mapped[float | None]
+    problem: Mapped[dict[str, Any] | None]
+    made_at: Mapped[datetime]
+    seconds: Mapped[float]
+
+
+class UploadRow(Base):
+    """A file that arrived from the screen and waits for the rest of its batch."""
+
+    __tablename__ = "sources_upload"
+
+    batch_id: Mapped[str] = mapped_column(primary_key=True)
+    path_key: Mapped[str] = mapped_column(primary_key=True)
+    source_id: Mapped[str]
+    path: Mapped[str]
+    digest: Mapped[str]
+    size_bytes: Mapped[int]
+    modified_at: Mapped[datetime | None]
+    uploaded_at: Mapped[datetime]
 
 
 class SyncRow(Base):
@@ -119,30 +158,30 @@ class SyncRow(Base):
 
     __tablename__ = "sources_sync"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    source_id: Mapped[str] = mapped_column(String(36), index=True)
-    project_id: Mapped[str] = mapped_column(String(36))
-    trigger: Mapped[str] = mapped_column(String(20))
-    state: Mapped[str] = mapped_column(String(20))
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    source_id: Mapped[str] = mapped_column(index=True)
+    project_id: Mapped[str]
+    trigger: Mapped[str]
+    state: Mapped[str]
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime | None]
     counts: Mapped[dict[str, Any]]
-    error: Mapped[str | None] = mapped_column(Text)
-    error_next_step: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None]
+    error_next_step: Mapped[str | None]
 
 
 class SyncEntryRow(Base):
     """One line of a report: what happened to one file. Unchanged files have none."""
 
     __tablename__ = "sources_sync_entry"
-    __table_args__ = (Index("ix_sources_sync_entry_kind", "sync_id", "kind", "code"),)
+    __table_args__ = (Index(None, "sync_id", "kind", "code"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    sync_id: Mapped[str] = mapped_column(String(36))
-    document_id: Mapped[str | None] = mapped_column(String(36))
-    kind: Mapped[str] = mapped_column(String(20))
-    path: Mapped[str] = mapped_column(Text)
-    previous_path: Mapped[str | None] = mapped_column(Text)
-    code: Mapped[str | None] = mapped_column(String(40))
-    message: Mapped[str | None] = mapped_column(Text)
-    next_step: Mapped[str | None] = mapped_column(Text)
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    sync_id: Mapped[str]
+    document_id: Mapped[str | None]
+    kind: Mapped[str]
+    path: Mapped[str]
+    previous_path: Mapped[str | None]
+    code: Mapped[str | None]
+    message: Mapped[str | None]
+    next_step: Mapped[str | None]

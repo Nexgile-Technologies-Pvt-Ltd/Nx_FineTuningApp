@@ -72,11 +72,14 @@ class ItemProblemError(Exception):
 class ConnectionProblemError(Exception):
     """The whole source cannot be used now. Nothing may be treated as deleted."""
 
+    status = 409
+
     def __init__(self, message: str, next_step: str, *, code: str = "connection") -> None:
         super().__init__(message)
-        self.message = message
+        self.detail = message
         self.next_step = next_step
-        self.code = code
+        self.reason = code
+        self.code = f"sources.{code}"
 
 
 class Scan:
@@ -147,3 +150,8 @@ def match_key(path: str) -> str:
     different files on Linux and in object stores.
     """
     return unicodedata.normalize("NFC", path)
+
+
+def search_key(text: str) -> str:
+    """For finding a name without caring about capitals or the form of accents."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())

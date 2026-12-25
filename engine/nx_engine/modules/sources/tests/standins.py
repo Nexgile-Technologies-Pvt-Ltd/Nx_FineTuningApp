@@ -4,19 +4,32 @@ from __future__ import annotations
 
 import hashlib
 import io
+import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, BinaryIO
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
-
+from nx_engine.contracts.sources import Box, PageMethod, PassageKind
+from nx_engine.core.db import Database
+from nx_engine.core.modules import all_modules
 from nx_engine.fakes.security import FakeSecurity
-from nx_engine.modules.sources.models import Base, SourceRow
-from nx_engine.modules.sources.ports import OpenSession, Ports
+from nx_engine.modules.sources.extraction import Extractor
+from nx_engine.modules.sources.filetypes import PDF, decode_text
+from nx_engine.modules.sources.models import SourceRow
+from nx_engine.modules.sources.parsers import ParseFailedError, ReadSettings
+from nx_engine.modules.sources.ports import JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.problems import damaged
+from nx_engine.modules.sources.reading import (
+    PartDraft,
+    PassageDraft,
+    Reading,
+    ReadPage,
+    assemble,
+)
+from nx_engine.modules.sources.service import SourcesService
 
 
 class MemoryArtifacts:
@@ -47,6 +60,19 @@ class RecordedEvents:
         return [data["kind"] for _, data in self.published if "kind" in data]
 
 
+class RecordedJobs:
+    """Keeps the jobs. ``World.work`` runs them."""
+
+    def __init__(self) -> None:
+        self.waiting: list[tuple[str, dict[str, object]]] = []
+        self.count = 0
+
+    def submit(self, kind: str, payload: Mapping[str, object], project_id: str) -> str:
+        self.waiting.append((kind, dict(payload)))
+        self.count += 1
+        return f"job-{self.count}"
+
+
 class FakeClock:
     """Moves on by itself, a little with each look."""
 
@@ -62,22 +88,43 @@ class World:
     """Everything a test needs, and a look inside."""
 
     def __init__(self) -> None:
-        engine = create_engine(
-            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-        )
-        Base.metadata.create_all(engine)
-
-        @contextmanager
-        def open_session() -> Iterator[Session]:
-            with Session(engine, expire_on_commit=False) as session, session.begin():
-                yield session
-
-        self.open_session: OpenSession = open_session
+        self._folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.database = Database(Path(self._folder.name) / "workspace.db")
+        self.database.migrate([module for module in all_modules() if module.name == "sources"])
+        self.session = self.database.session
         self.artifacts = MemoryArtifacts()
         self.events = RecordedEvents()
         self.security = FakeSecurity()
         self.clock = FakeClock()
-        self.ports = Ports(open_session, self.artifacts, self.events, self.security, self.clock)
+        self.jobs = RecordedJobs()
+        self.ports = Ports(
+            self.database.session,
+            self.database.read_session,
+            self.artifacts,
+            self.events,
+            self.security,
+            self.jobs,
+            self.clock,
+        )
+
+        self.parser = LineParser()
+        self.service = SourcesService(self.ports)
+
+    def work(self) -> list[str]:
+        """Runs every waiting job, and those that they start. Returns their results."""
+        results = []
+        while self.jobs.waiting:
+            kind, payload = self.jobs.waiting.pop(0)
+            if kind == JOB_SYNC:
+                results.append(self.service.run_sync(payload))
+            elif kind == JOB_READ:
+                source_id = payload.get("source_id")
+                Extractor(self.ports, self.parser).run(
+                    str(payload["project_id"]), str(source_id) if source_id else None
+                )
+            else:
+                raise AssertionError(f"no handler for {kind}")
+        return results
 
     def add_source(self, kind: str = "local_folder", **values: Any) -> SourceRow:
         row = SourceRow(
@@ -90,6 +137,50 @@ class World:
             updated_at=self.clock(),
             **values,
         )
-        with self.open_session() as session:
+        with self.session() as session:
             session.add(row)
         return row
+
+
+class LineParser:
+    """Reads plain text only: one line is one passage, and a form feed starts a page.
+
+    A first line such as ``confidence 0.4`` sets the confidence of the whole file, and
+    ``confidence none`` leaves it out.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def name(self, media_type: str) -> str:
+        return "line parser 1"
+
+    def parse(
+        self, file: BinaryIO, media_type: str, digest: str, settings: ReadSettings
+    ) -> Reading:
+        self.calls += 1
+        file.seek(0)
+        text = decode_text(file.read())
+        confidence: float | None = 1.0
+        if text.startswith("confidence "):
+            first, _, text = text.partition("\n")
+            value = first.removeprefix("confidence ")
+            confidence = None if value == "none" else float(value)
+        if text.startswith("broken"):
+            raise ParseFailedError(damaged())
+        drafts, pages = [], []
+        if media_type == PDF:
+            text = "Made-up text of a PDF."
+        for number, page in enumerate(text.split("\f"), start=1):
+            pages.append(ReadPage(number, 595, 842, PageMethod.TEXT_LAYER, confidence))
+            for at, line in enumerate(page.splitlines()):
+                heading = line.startswith("# ")
+                box = Box(0.1, at / 100, 0.9, (at + 1) / 100) if media_type == PDF else None
+                drafts.append(
+                    PassageDraft(
+                        PassageKind.HEADING if heading else PassageKind.PARAGRAPH,
+                        [PartDraft(number, box, line.lstrip("# "))],
+                        level=1 if heading else None,
+                    )
+                )
+        return assemble(drafts, pages, parser="line parser 1", digest=digest)

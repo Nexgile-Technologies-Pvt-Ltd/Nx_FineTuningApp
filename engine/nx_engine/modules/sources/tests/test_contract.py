@@ -1,8 +1,9 @@
-"""The contract, checked on the fake. The real module joins with E08.1."""
+"""The contract, checked on the fake and on the real module."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -14,12 +15,48 @@ from nx_engine.contracts.sources import (
     iter_documents,
 )
 from nx_engine.fakes.sources import FakeSources, Line
+from nx_engine.modules.sources.tests import samples
 from nx_engine.modules.sources.tests.contract_checks import CONTRACT_CHECKS
+from nx_engine.modules.sources.tests.standins import World
+
+
+@pytest.fixture
+def real_module(tmp_path: Path) -> Sources:
+    """The real service with real files, and a simple parser in place of Docling."""
+    world = World()
+    files: dict[str, bytes] = {
+        "Policies/claims.txt": b"# Scope\nAll claims.\f# Limits\nUp to 1,000.",
+        "Policies/copy of claims.txt": b"# Scope\nAll claims.\f# Limits\nUp to 1,000.",
+        "notes.txt": b"One line.\nAnother line.",
+        "faded.txt": b"confidence 0.41\nTh1s is h8rd to read.",
+        "withdrawn.txt": b"# Old notice\nNo longer valid.",
+        "locked.pdf": samples.pdf(password="x"),
+        "report.pdf": samples.pdf(["First page.", "Second page."]),
+    }
+    for name, data in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    source = world.service.create_source(
+        "project-1", "Made-up folder", "local_folder", {"folder": str(tmp_path)}
+    )
+    world.service.start_sync(source.id)
+    world.work()
+    (tmp_path / "withdrawn.txt").unlink()
+    world.service.start_sync(source.id)
+    world.work()
+    return world.service
 
 
 @pytest.mark.parametrize("check", CONTRACT_CHECKS, ids=lambda check: check.__name__)
 def test_fake_keeps_the_contract(check: Callable[[Sources], None]) -> None:
     check(FakeSources())
+
+
+@pytest.mark.parametrize("check", CONTRACT_CHECKS, ids=lambda check: check.__name__)
+def test_real_module_keeps_the_contract(
+    check: Callable[[Sources], None], real_module: Sources
+) -> None:
+    check(real_module)
 
 
 def test_every_sample_is_labelled() -> None:

@@ -4,4 +4,4 @@ owner = "dev170"
 # `uv run nx dev --enable sources` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security"]
+depends_on = ["security"]

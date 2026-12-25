@@ -31,6 +31,7 @@ from nx_engine.contracts.sources import (
     DocumentChange,
     DocumentState,
 )
+from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import problems
 from nx_engine.modules.sources.archives import ArchiveLimits, read_archive
 from nx_engine.modules.sources.connectors.base import (
@@ -40,9 +41,9 @@ from nx_engine.modules.sources.connectors.base import (
     RemovedItem,
     SourceItem,
     match_key,
+    search_key,
 )
 from nx_engine.modules.sources.filetypes import guess_from_name
-from nx_engine.modules.sources.ids import new_id
 from nx_engine.modules.sources.intake import Content, fetch, read_content
 from nx_engine.modules.sources.models import (
     DocumentRow,
@@ -145,7 +146,7 @@ class Syncer:
         try:
             finished = self._sync()
         except ConnectionProblemError as error:
-            self._finish(SyncState.FAILED, error.message, error.next_step)
+            self._finish(SyncState.FAILED, error.detail, error.next_step)
         except OSError as error:
             if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                 self._finish(SyncState.FAILED, *_UNEXPECTED)
@@ -218,7 +219,7 @@ class Syncer:
         if not scan.full:
             gone = {by_item[id_].id: by_item[id_] for id_ in removed if id_ in by_item}
         self._mark_deleted([entry for entry in gone.values() if entry.state != _DELETED])
-        with self._ports.open_session() as session:
+        with self._ports.session() as session:
             session.execute(
                 update(DocumentRow)
                 .where(DocumentRow.source_id == self._source.id, DocumentRow.state != _DELETED)
@@ -247,7 +248,7 @@ class Syncer:
             self._counts["unchanged"] += 1
         if item.path != known.path:
             # The source has its own IDs, so a move is visible without reading.
-            with self._ports.open_session() as session:
+            with self._ports.session() as session:
                 row = session.get_one(DocumentRow, known.id)
                 self._move(session, row, item, key)
 
@@ -271,7 +272,7 @@ class Syncer:
                     self._save_archive(content, key, origin)
                 else:
                     self._ports.artifacts.put(content.file, ARTIFACT_DOCUMENT)
-                    with self._ports.open_session() as session:
+                    with self._ports.session() as session:
                         self._save(session, content, key, origin)
                 return origin.id if origin is not None and known is None else None
         except ItemProblemError as error:
@@ -316,7 +317,7 @@ class Syncer:
                 self._counts["unchanged"] += 1
             return row
         if not same_content:
-            row.version = row.version + 1 if row.digest is not None else 1
+            row.version += 1
             row.digest = content.digest
             row.page_count = row.confidence = None
             row.corrected = False
@@ -329,7 +330,7 @@ class Syncer:
         return row
 
     def _save_archive(self, content: Content, key: str, known: _Known | None) -> None:
-        with self._ports.open_session() as session:
+        with self._ports.session() as session:
             row = self._save(session, content, key, known)
             archive_id, archive_path, item_id = row.id, row.path, row.item_id
         members = self._load_known(archive_id=archive_id)
@@ -370,7 +371,7 @@ class Syncer:
                     if match is not None:
                         unseen.pop(match.id, None)
                 self._ports.artifacts.put(copy.file, ARTIFACT_DOCUMENT)
-                with self._ports.open_session() as session:
+                with self._ports.session() as session:
                     self._save(session, copy, member_key, match, archive_id)
         self._mark_deleted([entry for entry in unseen.values() if entry.state != _DELETED])
 
@@ -384,7 +385,7 @@ class Syncer:
     ) -> None:
         self._count_skipped(problem)
         now = self._ports.now()
-        with self._ports.open_session() as session:
+        with self._ports.session() as session:
             row = session.get(DocumentRow, known.id) if known is not None else None
             if row is None and problem.code not in _NOT_DOCUMENTS:
                 row = self._new_row(item, key, archive_id, now)
@@ -411,7 +412,7 @@ class Syncer:
         waiting = [entry.id for entry in entries]
         while waiting:
             row_id = waiting.pop()
-            with self._ports.open_session() as session:
+            with self._ports.session() as session:
                 row = session.get_one(DocumentRow, row_id)
                 if row.is_archive:
                     members = select(DocumentRow.id).where(
@@ -452,6 +453,7 @@ class Syncer:
         row.item_id = item.id
         row.path = item.path
         row.folder, _, row.name = item.path.rpartition("/")
+        row.name_key = search_key(row.name)
         row.source_version = item.version
         row.source_version_label = item.version_label
         row.url = item.url
@@ -504,13 +506,13 @@ class Syncer:
             DocumentRow.size_bytes,
             DocumentRow.is_archive,
         ).where(DocumentRow.source_id == self._source.id, DocumentRow.archive_id == archive_id)
-        with self._ports.open_session() as session:
+        with self._ports.read_session() as session:
             return [_Known(*cast("Any", row)) for row in session.execute(found)]
 
     # Report
 
     def _start(self, trigger: str) -> None:
-        with self._ports.open_session() as session:
+        with self._ports.session() as session:
             session.add(
                 SyncRow(
                     id=self._sync_id,
@@ -530,7 +532,7 @@ class Syncer:
         counts: dict[str, object] = dict(self._counts)
         counts["skipped"] = self._skipped.total()
         counts["skipped_by_reason"] = dict(self._skipped)
-        with self._ports.open_session() as session:
+        with self._ports.session() as session:
             row = session.get_one(SyncRow, self._sync_id)
             row.state = state
             row.finished_at = self._ports.now()

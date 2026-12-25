@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.security import Security
 
 type OpenSession = Callable[[], AbstractContextManager[Session]]
-"""``with open_session() as session:`` commits at the end, or rolls back on an error."""
+"""As in ``core.db``: ``session()`` commits at the end of the block or rolls back on an
+error, and only one can be open at a time. ``read_session()`` only reads."""
 
 
 class Artifacts(Protocol):
@@ -32,14 +33,26 @@ class Events(Protocol):
     def publish(self, topic: str, data: Mapping[str, object]) -> None: ...
 
 
+class Jobs(Protocol):
+    def submit(self, kind: str, payload: Mapping[str, object], project_id: str) -> str:
+        """Starts slow work and returns the ID of the job."""
+        ...
+
+
 @dataclass(frozen=True)
 class Ports:
-    open_session: OpenSession
+    session: OpenSession
+    read_session: OpenSession
     artifacts: Artifacts
     events: Events
     security: Security
+    jobs: Jobs
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
 
 
 ARTIFACT_DOCUMENT = "document"
 ARTIFACT_TEXT = "document_text"
+ARTIFACT_PAGE_IMAGE = "document_page_image"
+
+JOB_SYNC = "sources.sync"
+JOB_READ = "sources.read"

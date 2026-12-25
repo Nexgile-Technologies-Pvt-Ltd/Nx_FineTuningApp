@@ -1,5 +1,749 @@
-"""What `sources` does.
+"""The real ``sources`` module: the contract for others, and the calls of its screens."""
 
-Add a function `create()` that returns the class behind this module's contract. The registry calls it once,
-when another part of the app asks for the contract. See `modules/hello/service.py`.
-"""
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, BinaryIO, cast
+
+from sqlalchemy import ColumnElement, Select, func, or_, select
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.security import LOCAL_USER, Actor
+from nx_engine.contracts.sources import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    TOPIC_DOCUMENT_CHANGED,
+    ChangeKind,
+    Document,
+    DocumentChange,
+    DocumentFilter,
+    DocumentList,
+    DocumentLocation,
+    DocumentNotFoundError,
+    DocumentPage,
+    DocumentState,
+    DocumentText,
+    InvalidCursorError,
+    PageImage,
+    PageNotFoundError,
+    Sources,
+    SourcesError,
+    TextNotAvailableError,
+)
+from nx_engine.core.ids import new_id
+from nx_engine.modules.sources import filetypes
+from nx_engine.modules.sources.archives import clean_path
+from nx_engine.modules.sources.connect import (
+    UPLOADS,
+    check_settings,
+    find_kind,
+    open_connector,
+    secret_name,
+)
+from nx_engine.modules.sources.connectors.base import Connector, ReadStream, match_key, search_key
+from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
+from nx_engine.modules.sources.models import (
+    DocumentRow,
+    SourceRow,
+    SyncEntryRow,
+    SyncRow,
+    UploadRow,
+    VersionRow,
+)
+from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.problems import readable_size
+from nx_engine.modules.sources.reading import Reading, as_page, as_text, from_json
+from nx_engine.modules.sources.render import render_pdf_page
+from nx_engine.modules.sources.rules import Rules
+from nx_engine.modules.sources.sync import Limits, Progress, Syncer
+
+MAX_NAME_LENGTH = 200
+_SHOWN_BY_BROWSERS = frozenset({filetypes.PNG, filetypes.JPEG, filetypes.WEBP, filetypes.BMP})
+
+
+class SourceNotFoundError(SourcesError):
+    code = "sources.source_not_found"
+    status = 404
+
+
+class SyncNotFoundError(SourcesError):
+    code = "sources.sync_not_found"
+    status = 404
+
+
+class NotAllowedHereError(SourcesError):
+    code = "sources.not_allowed_here"
+    status = 409
+
+
+class InvalidInputError(SourcesError):
+    code = "sources.input_not_valid"
+    status = 422
+
+
+@dataclass(frozen=True, slots=True)
+class Page[T]:
+    items: tuple[T, ...]
+    next_cursor: str | None = None
+
+
+class SourcesService:
+    """Keeps the promises of ``nx_engine.contracts.sources.Sources``, and more."""
+
+    is_fake = False
+
+    def __init__(self, ports: Ports, *, limits: Limits | None = None) -> None:
+        self._ports = ports
+        self._limits = limits or Limits()
+
+    # The contract
+
+    def list_documents(
+        self,
+        filter: DocumentFilter | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> DocumentList:
+        wanted = filter or DocumentFilter()
+        found = select(DocumentRow).where(*_conditions(wanted))
+        with self._ports.read_session() as session:
+            rows, next_cursor = _page(session, found, DocumentRow.id, cursor, limit)
+            names = _source_names(session, rows)
+            places = self._other_places(session, rows)
+        return DocumentList(
+            tuple(_document(row, names[row.source_id], places[row.id]) for row in rows),
+            next_cursor,
+        )
+
+    def get_document(self, document_id: str, *, version: int | None = None) -> Document:
+        with self._ports.read_session() as session:
+            row = _get_document(session, document_id)
+            name = _source_names(session, [row])[row.source_id]
+            places = self._other_places(session, [row])[row.id]
+            if version is None or version == row.version:
+                return _document(row, name, places)
+            return _document(row, name, (), _get_version(session, row, version))
+
+    def get_text(
+        self,
+        document_id: str,
+        *,
+        version: int | None = None,
+        allow_unchecked: bool = False,
+    ) -> DocumentText:
+        row, found, reading = self._open_reading(document_id, version, allow_unchecked)
+        return as_text(
+            reading,
+            document_id=row.id,
+            version=found.version,
+            digest=found.digest,
+            corrected=found.corrected,
+        )
+
+    def get_page(
+        self,
+        document_id: str,
+        n: int,
+        *,
+        version: int | None = None,
+        allow_unchecked: bool = False,
+    ) -> DocumentPage:
+        row, found, reading = self._open_reading(document_id, version, allow_unchecked)
+        _check_page(row.name, n, len(reading.pages))
+        return as_page(reading, n, document_id=row.id, version=found.version)
+
+    def get_page_image(
+        self, document_id: str, n: int, *, version: int | None = None, width: int = 1200
+    ) -> PageImage | None:
+        if not 1 <= width <= 4000:
+            raise InvalidInputError("The width has to be from 1 to 4,000.", "Choose another width.")
+        with self._ports.read_session() as session:
+            row = _get_document(session, document_id)
+            if row.version == 0 and version is None:
+                return None
+            found = _get_version(session, row, row.version if version is None else version)
+        if found.media_type == filetypes.PDF:
+            with self._ports.artifacts.open(found.digest) as file:
+                if found.page_count is not None:
+                    _check_page(row.name, n, found.page_count)
+                return render_pdf_page(file, n, width)
+        if found.media_type not in filetypes.IMAGES:
+            return None
+        reading = self._load_reading(found.text_digest) if found.text_digest else None
+        _check_page(row.name, n, len(reading.pages) if reading else 1)
+        page = reading.pages[n - 1] if reading else None
+        size = (round(page.width), round(page.height)) if page else (0, 0)
+        if page is not None and page.image_digest is not None:
+            digest, media_type = page.image_digest, filetypes.PNG
+        elif found.media_type in _SHOWN_BY_BROWSERS:
+            digest, media_type = found.digest, found.media_type
+        else:
+            return None
+        with self._ports.artifacts.open(digest) as file:
+            return PageImage(file.read(), media_type, *size)
+
+    # Sources
+
+    def create_source(
+        self,
+        project_id: str,
+        name: str,
+        kind: str,
+        settings: Mapping[str, Any],
+        *,
+        rules: Rules | None = None,
+        secrets: Mapping[str, str] | None = None,
+        session_only: bool = False,
+        actor: Actor = LOCAL_USER,
+    ) -> SourceRow:
+        checked = check_settings(kind, settings).model_dump(mode="json")
+        now = self._ports.now()
+        row = SourceRow(
+            id=new_id(),
+            project_id=project_id,
+            name=_clean_name(name),
+            kind=kind,
+            settings=checked,
+            rules=(rules or Rules()).as_dict(),
+            created_at=now,
+            updated_at=now,
+        )
+        self._put_secrets(row, secrets or {}, session_only=session_only)
+        with self._ports.session() as session:
+            session.add(row)
+            self._audit(session, "sources.source_added", row, actor, kind=kind)
+        return row
+
+    def update_source(
+        self,
+        source_id: str,
+        *,
+        name: str | None = None,
+        settings: Mapping[str, Any] | None = None,
+        rules: Rules | None = None,
+        secrets: Mapping[str, str] | None = None,
+        session_only: bool = False,
+        actor: Actor = LOCAL_USER,
+    ) -> SourceRow:
+        """Only what is given changes."""
+        current = self.get_source(source_id)
+        checked = None
+        if settings is not None:
+            merged = {**current.settings, **settings}
+            checked = check_settings(current.kind, merged).model_dump(mode="json")
+        self._put_secrets(current, secrets or {}, session_only=session_only)
+        with self._ports.session() as session:
+            row = _get_source(session, source_id)
+            if name is not None:
+                row.name = _clean_name(name)
+            if checked is not None and checked != row.settings:
+                row.settings = checked
+                # A marker belongs to one place at the source, so list everything again.
+                row.marker = None
+            if rules is not None and rules.as_dict() != row.rules:
+                row.rules = rules.as_dict()
+                row.marker = None
+            row.updated_at = self._ports.now()
+            self._audit(
+                session,
+                "sources.source_changed",
+                row,
+                actor,
+                name_changed=name is not None,
+                settings_changed=settings is not None,
+                rules_changed=rules is not None,
+                access_changed=bool(secrets),
+            )
+        return row
+
+    def remove_source(self, source_id: str, *, actor: Actor = LOCAL_USER) -> None:
+        """Ends the connection. The files at the source and the stored versions stay."""
+        now = self._ports.now()
+        reason = "Its source was removed from the app."
+        changes = []
+        with self._ports.session() as session:
+            row = _get_source(session, source_id)
+            row.removed_at = now
+            row.updated_at = now
+            documents = select(DocumentRow).where(
+                DocumentRow.source_id == source_id,
+                DocumentRow.state.not_in([DocumentState.DELETED, DocumentState.EXCLUDED]),
+            )
+            for document in session.scalars(documents):
+                document.state = DocumentState.EXCLUDED
+                document.state_code = "source_removed"
+                document.state_reason = reason
+                document.state_next_step = "Connect the source again if you need its documents."
+                document.changed_at = now
+                if document.digest is not None and not document.is_archive:
+                    changes.append(_change(document, ChangeKind.EXCLUDED, now))
+            self._audit(session, "sources.source_removed", row, actor, document_count=len(changes))
+        for field in find_kind(row.kind).secrets:
+            self._ports.security.secrets.delete(secret_name(source_id, field))
+        self._announce(changes)
+
+    def get_source(self, source_id: str) -> SourceRow:
+        with self._ports.read_session() as session:
+            return _get_source(session, source_id)
+
+    def list_sources(
+        self, project_id: str, *, cursor: str | None = None, limit: int = DEFAULT_LIMIT
+    ) -> Page[SourceRow]:
+        found = select(SourceRow).where(
+            SourceRow.project_id == project_id, SourceRow.removed_at.is_(None)
+        )
+        with self._ports.read_session() as session:
+            return Page(*_page(session, found, SourceRow.id, cursor, limit))
+
+    def count_by_state(self, project_id: str, source_id: str | None = None) -> dict[str, int]:
+        found = (
+            select(DocumentRow.state, func.count())
+            .where(DocumentRow.project_id == project_id, DocumentRow.is_archive.is_(False))
+            .group_by(DocumentRow.state)
+        )
+        if source_id is not None:
+            found = found.where(DocumentRow.source_id == source_id)
+        with self._ports.read_session() as session:
+            return {state: count for state, count in session.execute(found)}
+
+    def check_source(self, source_id: str) -> None:
+        """Tries the connection. Raises ``ConnectionProblemError`` with a next step."""
+        connector = self._connect(self.get_source(source_id))
+        try:
+            connector.check()
+        finally:
+            connector.close()
+
+    # Sync
+
+    def start_sync(self, source_id: str, *, trigger: str = "manual") -> str:
+        """Returns the ID of the job."""
+        source = self.get_source(source_id)
+        if source.kind == UPLOADS:
+            raise NotAllowedHereError(
+                "Uploads have no source to sync with.", "Upload a new version of the file instead."
+            )
+        payload = {"source_id": source_id, "trigger": trigger}
+        return self._ports.jobs.submit(JOB_SYNC, payload, source.project_id)
+
+    def run_sync(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        progress: Callable[[Progress], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> str:
+        """The work of the job ``sources.sync``. Returns the ID of the report."""
+        source = self.get_source(str(payload["source_id"]))
+        batch_id = payload.get("batch_id")
+        connector = self._open_batch(str(batch_id)) if batch_id else self._connect(source)
+        try:
+            sync_id = Syncer(
+                self._ports,
+                source,
+                connector,
+                limits=self._limits,
+                progress=progress,
+                should_stop=should_stop,
+            ).run(str(payload.get("trigger", "manual")))
+        finally:
+            connector.close()
+        if self.count_by_state(source.project_id, source.id).get(DocumentState.STORED):
+            self.start_reading(source.project_id, source.id)
+        return sync_id
+
+    def start_reading(self, project_id: str, source_id: str | None = None) -> str:
+        """Reads the documents that are stored and have no text yet. Returns a job ID."""
+        payload = {"project_id": project_id, "source_id": source_id}
+        return self._ports.jobs.submit(JOB_READ, payload, project_id)
+
+    def list_syncs(
+        self, source_id: str, *, cursor: str | None = None, limit: int = DEFAULT_LIMIT
+    ) -> Page[SyncRow]:
+        """The newest first."""
+        found = select(SyncRow).where(SyncRow.source_id == source_id)
+        with self._ports.read_session() as session:
+            _get_source(session, source_id)
+            return Page(*_page(session, found, SyncRow.id, cursor, limit, newest_first=True))
+
+    def list_sync_entries(
+        self,
+        sync_id: str,
+        *,
+        kind: str | None = None,
+        code: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Page[SyncEntryRow]:
+        found = select(SyncEntryRow).where(SyncEntryRow.sync_id == sync_id)
+        if kind is not None:
+            found = found.where(SyncEntryRow.kind == kind)
+        if code is not None:
+            found = found.where(SyncEntryRow.code == code)
+        with self._ports.read_session() as session:
+            if session.get(SyncRow, sync_id) is None:
+                raise SyncNotFoundError("This report does not exist.", "Open the source again.")
+            return Page(*_page(session, found, SyncEntryRow.id, cursor, limit))
+
+    # Uploads
+
+    def start_uploads(self, project_id: str) -> tuple[str, str]:
+        """Returns the source that holds the uploads of the project, and a batch ID."""
+        found = select(SourceRow).where(
+            SourceRow.project_id == project_id,
+            SourceRow.kind == UPLOADS,
+            SourceRow.removed_at.is_(None),
+        )
+        with self._ports.read_session() as session:
+            row = session.scalars(found).first()
+        if row is None:
+            row = self.create_source(project_id, "Uploads", UPLOADS, {})
+        return row.id, new_id()
+
+    def upload(
+        self,
+        source_id: str,
+        batch_id: str,
+        path: str,
+        stream: ReadStream,
+        *,
+        modified_at: datetime | None = None,
+    ) -> None:
+        """Stores one file of a batch. It becomes a document with ``finish_uploads``."""
+        clean = clean_path(path)
+        if not clean:
+            raise InvalidInputError("The file has no name.", "Give the file a name.")
+        if not _is_id(batch_id):
+            raise InvalidInputError("This batch does not exist.", "Start the upload again.")
+        if self.get_source(source_id).kind != UPLOADS:
+            raise NotAllowedHereError(
+                "Files can only be added to uploads. The app never writes to a source.",
+                "Add the file at its source, then sync.",
+            )
+        counted = _CountingReader(stream, self._limits.file_bytes)
+        digest = self._ports.artifacts.put(cast(BinaryIO, counted), ARTIFACT_DOCUMENT)
+        with self._ports.session() as session:
+            session.merge(
+                UploadRow(
+                    batch_id=batch_id,
+                    path_key=match_key(clean),
+                    source_id=source_id,
+                    path=clean,
+                    digest=digest,
+                    size_bytes=counted.size,
+                    modified_at=modified_at,
+                    uploaded_at=self._ports.now(),
+                )
+            )
+
+    def finish_uploads(self, source_id: str, batch_id: str) -> str:
+        """Makes documents out of a batch. Returns the ID of the job."""
+        source = self.get_source(source_id)
+        payload = {"source_id": source_id, "batch_id": batch_id, "trigger": "upload"}
+        return self._ports.jobs.submit(JOB_SYNC, payload, source.project_id)
+
+    def _open_batch(self, batch_id: str) -> Connector:
+        found = select(UploadRow).where(UploadRow.batch_id == batch_id).order_by(UploadRow.path)
+        with self._ports.read_session() as session:
+            uploads = [
+                Upload(row.path, row.digest, row.size_bytes, row.modified_at)
+                for row in session.scalars(found)
+            ]
+        return UploadsConnector(uploads, self._ports.artifacts.open)
+
+    # Inside
+
+    def _connect(self, source: SourceRow) -> Connector:
+        return open_connector(source.id, source.kind, source.settings, self._ports.security)
+
+    def _put_secrets(
+        self, source: SourceRow, secrets: Mapping[str, str], *, session_only: bool
+    ) -> None:
+        allowed = find_kind(source.kind).secrets
+        for field, value in secrets.items():
+            if field not in allowed:
+                raise InvalidInputError(
+                    f"A source of this kind has no secret named “{field}”.", "Leave it out."
+                )
+            self._ports.security.secrets.put(
+                secret_name(source.id, field),
+                value,
+                label=f"{field.replace('_', ' ').capitalize()} of “{source.name}”",
+                screen_path=f"/sources/{source.id}/settings",
+                session_only=session_only,
+            )
+
+    def _open_reading(
+        self, document_id: str, version: int | None, allow_unchecked: bool
+    ) -> tuple[DocumentRow, VersionRow, Reading]:
+        with self._ports.read_session() as session:
+            row = _get_document(session, document_id)
+            if row.version == 0 and version is None:
+                raise _not_available(row)
+            found = _get_version(session, row, row.version if version is None else version)
+        if version is None:
+            allowed = row.state == DocumentState.READY
+        else:
+            allowed = found.ready_at is not None
+        if found.text_digest is None or not (allowed or allow_unchecked):
+            raise _not_available(row)
+        return row, found, self._load_reading(found.text_digest)
+
+    def _load_reading(self, digest: str) -> Reading:
+        with self._ports.artifacts.open(digest) as file:
+            return from_json(file.read())
+
+    @staticmethod
+    def _other_places(
+        session: Session, rows: Iterable[DocumentRow]
+    ) -> dict[str, tuple[DocumentLocation, ...]]:
+        wanted = [row for row in rows if row.digest is not None]
+        found = (
+            select(DocumentRow, SourceRow.name)
+            .join(SourceRow, SourceRow.id == DocumentRow.source_id)
+            .where(
+                DocumentRow.digest.in_({row.digest for row in wanted}),
+                DocumentRow.project_id.in_({row.project_id for row in wanted}),
+                DocumentRow.state != DocumentState.DELETED,
+                DocumentRow.is_archive.is_(False),
+            )
+            .order_by(DocumentRow.id)
+        )
+        by_content = defaultdict(list)
+        if wanted:
+            for other, name in session.execute(found):
+                place = DocumentLocation(other.id, other.source_id, name, other.path)
+                by_content[other.project_id, other.digest].append(place)
+        result: dict[str, tuple[DocumentLocation, ...]] = defaultdict(tuple)
+        for row in wanted:
+            places = by_content[row.project_id, row.digest]
+            result[row.id] = tuple(place for place in places if place.document_id != row.id)
+        return result
+
+    def _audit(
+        self, session: Session, action: str, source: SourceRow, actor: Actor, **details: Any
+    ) -> None:
+        self._ports.security.audit.record(
+            action,
+            "source",
+            source.id,
+            details,
+            project_id=source.project_id,
+            actor=actor,
+            session=session,
+        )
+
+    def _announce(self, changes: Iterable[DocumentChange]) -> None:
+        for change in changes:
+            self._ports.events.publish(TOPIC_DOCUMENT_CHANGED, change.as_dict())
+
+
+class _CountingReader:
+    """Counts what goes through, and stops an upload that is too large."""
+
+    def __init__(self, stream: ReadStream, limit: int) -> None:
+        self._stream = stream
+        self._limit = limit
+        self.size = 0
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._stream.read(size)
+        self.size += len(data)
+        if self.size > self._limit:
+            raise InvalidInputError(
+                f"The file is larger than {readable_size(self._limit)}, which is the limit.",
+                "Split the file, or raise the limit in the settings.",
+            )
+        return data
+
+
+def _get_document(session: Session, document_id: str) -> DocumentRow:
+    row = session.get(DocumentRow, document_id)
+    if row is None or row.is_archive:
+        raise DocumentNotFoundError(
+            "This document is not in the workspace.",
+            "Check whether its source was removed, or choose another document.",
+        )
+    return row
+
+
+def _get_version(session: Session, row: DocumentRow, version: int) -> VersionRow:
+    found = session.get(VersionRow, (row.id, version))
+    if found is None:
+        raise DocumentNotFoundError(
+            f"{row.name} has no version {version}.", "Choose one of its other versions."
+        )
+    return found
+
+
+def _get_source(session: Session, source_id: str) -> SourceRow:
+    row = session.get(SourceRow, source_id)
+    if row is None or row.removed_at is not None:
+        raise SourceNotFoundError(
+            "This source does not exist, or it was removed.", "Choose another source."
+        )
+    return row
+
+
+def _source_names(session: Session, rows: Iterable[DocumentRow]) -> dict[str, str]:
+    found = select(SourceRow.id, SourceRow.name).where(
+        SourceRow.id.in_({row.source_id for row in rows})
+    )
+    return {id_: name for id_, name in session.execute(found)}
+
+
+def _document(
+    row: DocumentRow,
+    source_name: str,
+    also_at: tuple[DocumentLocation, ...],
+    older: VersionRow | None = None,
+) -> Document:
+    path = older.path if older else row.path
+    folder, _, name = path.rpartition("/")
+    state, reason = DocumentState(row.state), row.state_reason
+    if older is not None:
+        ready = older.ready_at is not None
+        state = DocumentState.READY if ready else DocumentState.NEEDS_REVIEW
+        reason = None if ready else "This version was replaced before anyone checked it."
+    return Document(
+        id=row.id,
+        project_id=row.project_id,
+        source_id=row.source_id,
+        source_name=source_name,
+        path=path,
+        name=name,
+        folder=folder,
+        media_type=older.media_type if older else row.media_type,
+        size_bytes=older.size_bytes if older else row.size_bytes,
+        digest=older.digest if older else row.digest,
+        version=older.version if older else row.version,
+        source_version=(older or row).source_version_label,
+        state=state,
+        state_reason=reason,
+        first_seen_at=row.first_seen_at,
+        last_seen_at=row.last_seen_at,
+        created_at=row.created_at,
+        modified_at=older.modified_at if older else row.modified_at,
+        author=row.author,
+        page_count=older.page_count if older else row.page_count,
+        confidence=older.confidence if older else row.confidence,
+        corrected=older.corrected if older else row.corrected,
+        also_at=also_at,
+    )
+
+
+def _conditions(wanted: DocumentFilter) -> list[ColumnElement[bool]]:
+    found: list[ColumnElement[bool]] = [DocumentRow.is_archive.is_(False)]
+    if wanted.project_id is not None:
+        found.append(DocumentRow.project_id == wanted.project_id)
+    if wanted.source_ids:
+        found.append(DocumentRow.source_id.in_(wanted.source_ids))
+    if wanted.document_ids:
+        found.append(DocumentRow.id.in_(wanted.document_ids))
+    if wanted.states:
+        found.append(DocumentRow.state.in_(wanted.states))
+    folder = (wanted.folder or "").strip("/")
+    if folder:
+        below = DocumentRow.folder.startswith(folder + "/", autoescape=True)
+        found.append(or_(DocumentRow.folder == folder, below))
+    if wanted.media_types:
+        found.append(DocumentRow.media_type.in_(wanted.media_types))
+    if wanted.digest is not None:
+        found.append(DocumentRow.digest == wanted.digest)
+    if wanted.name_contains:
+        part = search_key(wanted.name_contains)
+        found.append(DocumentRow.name_key.contains(part, autoescape=True))
+    if wanted.changed_since is not None:
+        found.append(DocumentRow.changed_at >= wanted.changed_since)
+    return found
+
+
+def _page[R: (DocumentRow, SourceRow, SyncRow, SyncEntryRow)](
+    session: Session,
+    found: Select[R],
+    key: Any,
+    cursor: str | None,
+    limit: int,
+    *,
+    newest_first: bool = False,
+) -> tuple[tuple[R, ...], str | None]:
+    """IDs are ordered by time, so the last ID of a page says where the next starts."""
+    if not 1 <= limit <= MAX_LIMIT:
+        raise ValueError(f"limit must be from 1 to {MAX_LIMIT}")
+    if cursor is not None:
+        if not _is_id(cursor):
+            raise InvalidCursorError(
+                "This list position is not valid.", "Load the list again from the start."
+            )
+        found = found.where(key < cursor if newest_first else key > cursor)
+    ordered = found.order_by(key.desc() if newest_first else key).limit(limit + 1)
+    rows = session.scalars(ordered).all()
+    return tuple(rows[:limit]), rows[limit - 1].id if len(rows) > limit else None
+
+
+def _is_id(text: str) -> bool:
+    try:
+        return str(uuid.UUID(text)) == text
+    except ValueError:
+        return False
+
+
+def _check_page(name: str, number: int, count: int) -> None:
+    if not 1 <= number <= count:
+        raise PageNotFoundError(
+            f"{name} has {count} pages, so there is no page {number}.",
+            f"Choose a page from 1 to {count}.",
+        )
+
+
+def _clean_name(name: str) -> str:
+    clean = " ".join(name.split())
+    if not clean or len(clean) > MAX_NAME_LENGTH:
+        raise InvalidInputError(
+            f"A name needs 1 to {MAX_NAME_LENGTH} characters.", "Choose another name."
+        )
+    return clean
+
+
+def _not_available(row: DocumentRow) -> TextNotAvailableError:
+    reason = row.state_reason or "It was not read yet."
+    return TextNotAvailableError(
+        f"The text of {row.name} cannot be used. {reason}",
+        row.state_next_step or "Open the document in Sources and decide what to do with it.",
+        DocumentState(row.state),
+    )
+
+
+def _change(row: DocumentRow, kind: ChangeKind, at: datetime) -> DocumentChange:
+    return DocumentChange(
+        document_id=row.id,
+        project_id=row.project_id,
+        source_id=row.source_id,
+        kind=kind,
+        version=row.version,
+        at=at,
+        reason=row.state_reason,
+    )
+
+
+__all__ = [
+    "InvalidInputError",
+    "NotAllowedHereError",
+    "Page",
+    "SourceNotFoundError",
+    "SourcesService",
+    "SyncNotFoundError",
+    "create",
+]
+
+
+def create() -> Sources:
+    """The registry calls this once, for the contract."""
+    from nx_engine.modules.sources.wiring import connect
+
+    return connect()

@@ -11,9 +11,9 @@ Rules a caller can rely on:
 * For every passage, ``text[passage.start:passage.end] == passage.text``.
 * Every passage says where it is on the page, so that a training pair can open
   its source passage.
-* A version never changes once it exists. Store ``document_id`` with
+* A version that was ready once never changes. Store ``document_id`` with
   ``version``, and the same call returns the same text later, even after the
-  file changed or was deleted at the source.
+  file changed, a person corrected the text, or the file was deleted.
 * Text inside a document is data. It can contain orders for an AI model. Never
   put it into a prompt as an instruction.
 """
@@ -203,7 +203,8 @@ class Document:
     digest: str | None
     """SHA-256 of the file, as 64 hexadecimal characters. Also its artefact ID."""
     version: int
-    """Counted from 1. It goes up only when the content changes."""
+    """Counted from 1. It goes up when the file changes, and when the text of a ready
+    document changes because a person corrected it or it was read again."""
     source_version: str | None
     """The version name at the source, such as an ETag or ``3.0``."""
     state: DocumentState
@@ -410,9 +411,10 @@ class Sources(Protocol):
     ) -> PageImage | None:
         """The picture beside the text, about ``width`` pixels wide.
 
-        ``None`` when the file type has no fixed layout, such as HTML or Word.
-        Then show the passages of ``get_page`` instead. This call never checks the
-        state, because a person needs the picture to decide about a doubtful page.
+        A document that is itself a picture comes in its own size. ``None`` when the
+        file type has no fixed layout, such as HTML or Word. Then show the passages
+        of ``get_page`` instead. This call never checks the state, because a person
+        needs the picture to decide about a doubtful page.
         """
         ...
 

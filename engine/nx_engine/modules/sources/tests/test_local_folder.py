@@ -268,5 +268,5 @@ def test_folder_that_is_gone_or_no_folder(tmp_path: Path) -> None:
     for place, expected in (("gone", "folder_not_found"), ("file.txt", "not_a_folder")):
         with pytest.raises(ConnectionProblemError) as caught:
             LocalFolderConnector(tmp_path / place).check()
-        assert caught.value.code == expected
+        assert caught.value.reason == expected
         assert caught.value.next_step

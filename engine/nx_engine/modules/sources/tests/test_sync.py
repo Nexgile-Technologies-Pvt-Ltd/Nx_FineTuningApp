@@ -36,14 +36,14 @@ class Folder:
         connector = options.pop("connector", None) or LocalFolderConnector(self.path)
         syncer = Syncer(self.world.ports, self.source, connector, limits=self.limits, **options)
         sync_id = syncer.run()
-        with self.world.open_session() as session:
+        with self.world.session() as session:
             return session.get_one(SyncRow, sync_id)
 
     def documents(self) -> dict[str, DocumentRow]:
         found = select(DocumentRow).where(
             DocumentRow.source_id == self.source.id, DocumentRow.is_archive.is_(False)
         )
-        with self.world.open_session() as session:
+        with self.world.session() as session:
             rows = session.scalars(found).all()
         assert len({row.path for row in rows if row.state != "deleted"}) == len(
             [row for row in rows if row.state != "deleted"]
@@ -51,7 +51,7 @@ class Folder:
         return {row.path: row for row in rows}
 
     def report(self, sync: SyncRow) -> list[SyncEntryRow]:
-        with self.world.open_session() as session:
+        with self.world.session() as session:
             return list(
                 session.scalars(select(SyncEntryRow).where(SyncEntryRow.sync_id == sync.id))
             )
@@ -144,7 +144,7 @@ def test_changed_file_gets_a_new_version(folder: Folder) -> None:
     after = folder.documents()["a.txt"]
     assert sync.counts["changed"] == 1
     assert (after.id, after.version) == (before.id, 2)
-    with folder.world.open_session() as session:
+    with folder.world.session() as session:
         versions = session.scalars(select(VersionRow).order_by(VersionRow.version)).all()
     assert [version.digest for version in versions] == [before.digest, after.digest]
     assert folder.world.events.kinds() == ["added", "changed"]
