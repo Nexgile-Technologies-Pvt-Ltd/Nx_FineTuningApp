@@ -10,7 +10,9 @@ export default defineConfig({
   testDir: '.',
   testMatch: '*.spec.ts',
   outputDir: '../../../test-results/shell',
-  timeout: 30_000,
+  timeout: 40_000,
+  // The engine needs a few seconds to open a workspace, more so when three of them start at once.
+  expect: { timeout: 10_000 },
   fullyParallel: true,
   workers: 3,
   reporter: 'list',

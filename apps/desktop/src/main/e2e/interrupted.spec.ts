@@ -1,12 +1,12 @@
 /// <reference lib="dom" />
-/** Jobs of the real engine, with the real screens: what is left after a sleep and a normal stop. */
+/** Jobs of the real engine, with the real screens: what is left after a power cut, a sleep and a normal stop. */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { Page } from '@playwright/test';
 
-import { answerQuestions, appFolder, expect, readLines, test } from './app';
+import { answerQuestions, appFolder, expect, isRunning, readLines, test } from './app';
 
 const venv = path.join(appFolder, '..', '..', '.venv');
 const python = path.join(
@@ -42,7 +42,7 @@ const job = (page: Page) =>
       path: '/api/v1/core/jobs',
       query: { kind: 'test.count' },
     });
-    return JSON.parse(new TextDecoder().decode(body)).items[0];
+    return JSON.parse(new TextDecoder().decode(body)).items?.[0];
   }) as Promise<Job | undefined>;
 const done = async (page: Page) => Number((await job(page))?.done ?? 0);
 
@@ -57,16 +57,40 @@ const enginePid = (): number => {
   return Number(log.map((line) => /ready \(process (\d+)\)/.exec(line)?.[1]).findLast(Boolean));
 };
 
+test('after a power cut, the app offers to go on and shows the time that is lost', async ({
+  launch,
+}) => {
+  test.slow();
+  const first = await launch(options());
+  await start(first.page);
+  const before = await done(first.page);
+  const engine = enginePid();
+  first.app.process().kill('SIGKILL');
+  process.kill(engine, 'SIGKILL');
+  await expect.poll(() => isRunning(engine)).toBe(false);
+
+  const { page } = await launch(options());
+  const dialog = page.getByRole('dialog', { name: 'Some work was interrupted' });
+  await expect(dialog).toContainText('Less than 2 minutes of work since the last saved point');
+  const saved = await job(page);
+  expect(saved?.state).toBe('paused');
+  expect(Number(saved?.done)).toBeGreaterThanOrEqual(before - 1);
+  await page.screenshot({ path: test.info().outputPath('interrupted.png') });
+  await dialog.getByRole('button', { name: 'Go on from the last saved point' }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => done(page), { timeout: 15_000 }).toBeGreaterThan(Number(saved?.done));
+});
+
 test('after a sleep of the whole app, a job goes on', async ({ launch }) => {
   test.skip(process.platform === 'win32', 'Windows has no signal that stops a process for a while');
   const { page } = await launch(options());
   await start(page);
+  const before = await done(page);
   const engine = enginePid();
   // The job has a process group of its own, and waits for the engine meanwhile.
   process.kill(engine, 'SIGSTOP');
   await page.waitForTimeout(8000);
   process.kill(engine, 'SIGCONT');
-  const before = await done(page);
   await expect.poll(() => done(page), { timeout: 15_000 }).toBeGreaterThan(before + 5);
   expect(enginePid()).toBe(engine);
 });

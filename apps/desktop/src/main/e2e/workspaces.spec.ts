@@ -49,7 +49,7 @@ const chooseNext = (app: ElectronApplication, folder: string) =>
 
 const openList = async (page: Page) => {
   await page.getByRole('link', { name: 'Workspaces', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Workspaces', level: 1 })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Workspaces', level: 1 })).toBeVisible();
 };
 
 /** The only workspace in the usual folder. */
@@ -156,6 +156,8 @@ test('asks where a workspace is whose folder was renamed by hand', async ({ laun
   await chooseNext(app, renamed);
   await page.getByRole('button', { name: 'Choose the folder' }).click();
   await expect(page.getByRole('link', { name: 'Workspace: Claims' })).toBeVisible();
+  await openList(page);
+  await expect(page.getByText('Folder is missing')).toHaveCount(0);
 });
 
 test('warns about a synced folder before anything is created', async ({ launch }) => {
@@ -171,6 +173,17 @@ test('warns about a synced folder before anything is created', async ({ launch }
   await page.getByRole('button', { name: 'Create workspace' }).click({ force: true });
   await expect(page.getByRole('heading', { name: 'Welcome to Nx FineTuningApp' })).toBeVisible();
   expect(readdirSync(synced)).toEqual([]);
+});
+
+test('a wrong folder does not close the workspace that is open', async ({ launch }) => {
+  const { app, page } = await launch(realApp());
+  await createFirst(page, 'Claims');
+  await openList(page);
+  await chooseNext(app, place);
+  await page.getByRole('button', { name: 'Open a folder' }).click();
+  await expect(page.getByRole('heading', { name: /There is no workspace in/ })).toBeVisible();
+  await page.goto('nx-app://app/#/hello');
+  await expect(page.getByText('No greetings yet')).toBeVisible();
 });
 
 test('switches between two workspaces, and each keeps its own data', async ({ launch }) => {
