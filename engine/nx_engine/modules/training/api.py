@@ -10,6 +10,8 @@ from fastapi.responses import PlainTextResponse
 from pydantic import Field
 
 from nx_engine.contracts.compute import Compute
+from nx_engine.contracts.datasets import RowKind, Split
+from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.security import LOCAL_USER
 from nx_engine.contracts.training import (
     Difference,
@@ -24,13 +26,13 @@ from nx_engine.contracts.training import (
     load_run_file,
 )
 from nx_engine.core import registry
-from nx_engine.core.types import ContractModel, Id, UtcDatetime
+from nx_engine.core.types import BigInt, ContractModel, Id, UtcDatetime
 
 from .choices import Choices, LaunchChoices
 from .compare import CandidateResult, common_cause, result_of
 from .defaults import DEFAULTS
 from .models import LaunchRow, RunRow
-from .plan import LaunchPlan, PlanProblem
+from .plan import LaunchPlan, PlanProblem, WeightsChoice
 from .service import changes_of, service
 
 router = APIRouter()
@@ -130,18 +132,72 @@ class TargetView(ContractModel):
     gpus: list[str]
 
 
+class ModelOption(ContractModel):
+    """A base model that can be a candidate."""
+
+    id: str
+    name: str
+    parameters: BigInt | None
+    weights: list[WeightsChoice]
+    here: bool
+    """False when it has to be downloaded first."""
+    blocked_reason: str | None
+    """Why it cannot be chosen, for example because of its licence."""
+
+
+class DatasetOption(ContractModel):
+    version_id: str
+    name: str
+    """The name of the dataset, with the number of the version."""
+    kinds: list[RowKind]
+    train_rows: int
+    validation_rows: int
+    blocked_reason: str | None
+
+
 class LaunchOptions(ContractModel):
     """What the launch screen starts with."""
 
+    line_name: str
+    models: list[ModelOption]
+    suggested: list[str]
+    """The candidates to begin with. Three, when there are that many."""
+    datasets: list[DatasetOption]
     targets: list[TargetView]
     default_settings: dict[Method, Settings]
     default_precision: Precision
 
 
 @router.get("/options")
-def get_options() -> LaunchOptions:
-    """Return the places a run can go to, and the settings to begin with."""
+def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
+    """Return what can be chosen for a launch, and the settings to begin with."""
+    training = service()
+    found = training.planner.options(project_id, line_id)
     return LaunchOptions(
+        line_name=registry.get(Projects).get_line(line_id).name,
+        models=[
+            ModelOption(
+                id=option.model.id,
+                name=option.model.name,
+                parameters=option.model.parameters.value,
+                weights=option.weights,
+                here=option.here,
+                blocked_reason=option.blocked_reason,
+            )
+            for option in found.models
+        ],
+        suggested=found.suggested,
+        datasets=[
+            DatasetOption(
+                version_id=version.id,
+                name=f"{version.dataset_name}, version {version.number}",
+                kinds=list(version.kinds),
+                train_rows=version.rows_by_split.get(Split.TRAIN, 0),
+                validation_rows=version.rows_by_split.get(Split.VALIDATION, 0),
+                blocked_reason=reason,
+            )
+            for version, reason in found.datasets
+        ],
         targets=[
             TargetView(id=target.id, name=target.name, gpus=[gpu.name for gpu in target.gpus])
             for target in registry.get(Compute).targets()

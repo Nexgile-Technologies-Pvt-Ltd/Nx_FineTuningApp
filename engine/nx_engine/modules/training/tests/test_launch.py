@@ -13,7 +13,12 @@ from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.security import AuditFilter
 from nx_engine.contracts.training import EventReader, RunFolder, load_run_file
 from nx_engine.core import db, registry
-from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_STUDENT_ID, OTHER_STUDENT_ID
+from nx_engine.fakes.catalogue import (
+    LOCKED_TEACHER_ID,
+    OPEN_STUDENT_ID,
+    OTHER_STUDENT_ID,
+    UNKNOWN_TERMS_ID,
+)
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, DRAFT_VERSION_ID, PREFERENCE_VERSION_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
@@ -213,6 +218,22 @@ def test_wrong_choices_name_the_field(
     answer = lab.client.post(lab.api + "/plan", json=choices() | change)
     assert answer.status_code == 422
     assert field in answer.json()["detail"]
+
+
+def test_the_options_say_what_can_be_chosen_and_why_not(lab: Lab) -> None:
+    lab.catalogue._folders.pop(OTHER_STUDENT_ID)
+    options = lab.get("/options", project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
+    models = {model["id"]: model for model in options["models"]}
+    assert LOCKED_TEACHER_ID not in models, "a hosted model has no weights to tune"
+    assert models[UNKNOWN_TERMS_ID]["blocked_reason"]
+    assert not models[OTHER_STUDENT_ID]["here"]
+    # Models that are here come first, then the largest one.
+    assert options["suggested"] == [OPEN_STUDENT_ID, TINY_ID, TINIEST_ID]
+    versions = {version["version_id"]: version for version in options["datasets"]}
+    assert versions[CHAT_VERSION_ID]["blocked_reason"] is None
+    assert "draft" in versions[DRAFT_VERSION_ID]["blocked_reason"]
+    assert options["default_settings"]["sft"]["epochs"] == 3
+    assert options["targets"][0]["id"] == "local"
 
 
 # Run files

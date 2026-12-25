@@ -9,11 +9,19 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from nx_engine.contracts.catalogue import Catalogue, CatalogueError, ModelEntry, Purpose
+from nx_engine.contracts.catalogue import (
+    Catalogue,
+    CatalogueError,
+    ModelEntry,
+    ModelKind,
+    ModelUse,
+    Purpose,
+)
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
     Compute,
@@ -25,7 +33,7 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.compute import Target as ComputeTarget
 from nx_engine.contracts.compute import TargetKind as ComputeTargetKind
 from nx_engine.contracts.cost import Activity, Cost, CostScope
-from nx_engine.contracts.datasets import Datasets, DatasetVersion, Split
+from nx_engine.contracts.datasets import Datasets, DatasetsError, DatasetVersion, Split
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.training import (
     Method,
@@ -40,7 +48,7 @@ from nx_engine.core.types import BigInt
 from .choices import CandidateChoice, LaunchChoices, build_spec
 from .prepare import check_dataset
 
-SMALL_ENOUGH_FOR_THE_PROCESSOR = 200_000_000
+_SMALL = 200_000_000
 """Parameters. Above this, training without a GPU would take days (proposed)."""
 
 
@@ -152,6 +160,22 @@ def problem_of(error: Exception) -> PlanProblem | None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ModelChoice:
+    model: ModelEntry
+    weights: list[WeightsChoice]
+    here: bool
+    blocked_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Options:
+    models: list[ModelChoice]
+    suggested: list[str]
+    datasets: list[tuple[DatasetVersion, str | None]]
+    """With the reason why a version cannot be trained on."""
+
+
 class Planner:
     def __init__(
         self, *, catalogue: Catalogue, compute: Compute, cost: Cost, datasets: Datasets
@@ -201,6 +225,38 @@ class Planner:
             sample=any(version.sample_data for version in versions),
         )
 
+    def options(self, project_id: str, line_id: str) -> Options:
+        """What a user can choose for this model line. Models that cannot be a candidate are
+        in the list too, with the reason."""
+        target = self.target(LOCAL_TARGET_ID)
+        models = []
+        for model in self._catalogue.list_models(project_id=project_id):
+            if model.kind is not ModelKind.OPEN_WEIGHTS or model.use is not ModelUse.CHAT:
+                continue
+            decision = self._catalogue.licence_check(
+                model.id, Purpose.BASE, project_id=project_id, line_id=line_id
+            )
+            _, missing = self._download(model)
+            models.append(
+                ModelChoice(
+                    model=model,
+                    weights=weights_choices(model, target),
+                    here=missing is None,
+                    blocked_reason=None if decision.allowed else decision.reason,
+                )
+            )
+        datasets: list[tuple[DatasetVersion, str | None]] = []
+        for version in self._datasets.list_versions(project_id=project_id):
+            if version.line_id not in (None, line_id):
+                continue
+            try:
+                self._datasets.require_trainable(version.id)
+            except DatasetsError as error:
+                datasets.append((version, error.detail))
+            else:
+                datasets.append((version, None))
+        return Options(models=models, suggested=suggest(models, target), datasets=datasets)
+
     def target(self, target_id: str) -> ComputeTarget:
         for target in self._compute.targets():
             if target.id == target_id:
@@ -233,7 +289,7 @@ class Planner:
             apple = gpu.vendor is GpuVendor.APPLE
             return Target(kind=TargetKind.LOCAL_APPLE if apple else TargetKind.LOCAL_NVIDIA)
         size = model.parameters.value
-        if size is not None and size <= SMALL_ENOUGH_FOR_THE_PROCESSOR:
+        if size is not None and size <= _SMALL:
             return Target(kind=TargetKind.LOCAL_CPU)
         problem = next((g for g in target.gpus if g.problem), None)
         raise TrainingError(
@@ -373,6 +429,32 @@ def upper_amount(micros: int | None, currency: str | None, target: ComputeTarget
 def _best(gpus: Sequence[Gpu]) -> Gpu | None:
     able = [gpu for gpu in gpus if gpu.can_train]
     return max(able, key=lambda gpu: gpu.memory_total_bytes or 0, default=None)
+
+
+def suggest(models: Sequence[ModelChoice], target: ComputeTarget) -> list[str]:
+    """Three candidates to begin with: the largest ones whose weights take at most half of the
+    GPU, from three different publishers when possible. Models that are already here come first.
+    The plan then says for each of them whether it really fits (proposed)."""
+    gpu = _best(target.gpus)
+    room = (gpu.memory_free_bytes or gpu.memory_total_bytes or 0) // 2 if gpu else 0
+
+    def fits(choice: ModelChoice) -> bool:
+        size = choice.weights[0].weights_bytes
+        return size is not None and (size <= room or (gpu is None and size <= 2 * _SMALL))
+
+    able = sorted(
+        (choice for choice in models if choice.blocked_reason is None and fits(choice)),
+        key=lambda choice: (not choice.here, -(choice.model.parameters.value or 0)),
+    )
+    picked: list[ModelChoice] = []
+    for other_publisher in (True, False):
+        for choice in able:
+            publishers = {one.model.publisher.value for one in picked}
+            if len(picked) == 3 or choice in picked:
+                continue
+            if not other_publisher or choice.model.publisher.value not in publishers:
+                picked.append(choice)
+    return [choice.model.id for choice in picked]
 
 
 def lanes_of(target: ComputeTarget) -> int:
