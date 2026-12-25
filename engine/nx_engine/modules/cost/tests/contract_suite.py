@@ -244,9 +244,20 @@ class CostContractSuite:
 
     def test_the_same_reservation_twice_holds_once(self, ledger: Cost) -> None:
         ledger.set_budget(budget("10"))
-        assert ledger.reserve(SERVING, usd("8"), key="r1") == ledger.reserve(
-            SERVING, usd("8"), key="r1"
-        )
+        first = ledger.reserve(SERVING, usd("8"), key="r1")
+        second = ledger.reserve(SERVING, usd("8"), key="r1")
+        assert (second.id, second.amount) == (first.id, usd("8"))
+        assert second.decision.allowed
+        (_, state), *_ = ledger.budgets(BudgetScope.PROJECT, "p1")
+        assert state.held == usd("8")
+
+    def test_a_key_that_was_released_is_checked_again(self, ledger: Cost) -> None:
+        ledger.set_budget(budget("10"))
+        first = ledger.reserve(SERVING, usd("8"), key="r1")
+        assert first.id is not None
+        ledger.release(first.id)
+        assert ledger.reserve(SERVING, usd("8"), key="r2").decision.allowed
+        assert not ledger.reserve(SERVING, usd("8"), key="r1").decision.allowed
 
     def test_released_money_is_free_again(self, ledger: Cost) -> None:
         ledger.set_budget(budget("10"))

@@ -152,8 +152,9 @@ class FakeCost:
         model: str | None = None,
         running: bool = False,
     ) -> Reservation:
-        if key in self._by_key:
-            return self._held[self._by_key[key]].reservation
+        known = self._held.get(self._by_key.get(key, ""))
+        if known is not None and not known.free:
+            return known.reservation
         decision = self.check_budget(scope, amount, model=model, running=running)
         if not decision.allowed:
             return Reservation(decision)

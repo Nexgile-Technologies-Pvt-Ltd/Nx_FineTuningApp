@@ -438,11 +438,6 @@ LEDGER_UNREADABLE = BudgetDecision(
 )
 
 
-def alerts_crossed(before: BudgetState, after: BudgetState) -> tuple[int, ...]:
-    """The alert shares that spending has just reached. Money that is only held does not count."""
-
-    def reached(state: BudgetState, percent: int) -> bool:
-        limit = state.limit.total_picos
-        return state.spent.total_picos * 100 >= limit * percent
-
-    return tuple(p for p in ALERT_PERCENTS if reached(after, p) and not reached(before, p))
+def percents_reached(spent: Money, limit: Money) -> tuple[int, ...]:
+    """The alert shares that spending has reached. Money that is only held does not count."""
+    return tuple(p for p in ALERT_PERCENTS if spent.total_picos * 100 >= limit.total_picos * p)

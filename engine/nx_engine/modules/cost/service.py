@@ -1,5 +1,381 @@
-"""What `cost` does.
+"""The ledger and the budgets. It follows ``nx_engine.contracts.cost.Cost``."""
 
-Add a function `create()` that returns the class behind this module's contract. The registry calls it once,
-when another part of the app asks for the contract. See `modules/hello/service.py`.
-"""
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from nx_engine.contracts.cost import (
+    BUDGET_ALERT,
+    ENTRY_RECORDED,
+    Basis,
+    Budget,
+    BudgetAction,
+    BudgetDecision,
+    BudgetScope,
+    BudgetState,
+    CostEntry,
+    CostFilter,
+    CostScope,
+    EntryPage,
+    GroupBy,
+    LedgerEntry,
+    Receipt,
+    Reservation,
+    Totals,
+)
+from nx_engine.contracts.pricing import Money, Pricing
+from nx_engine.contracts.projects import Projects
+from nx_engine.contracts.security import Audit, AuditCategory
+from nx_engine.modules.cost import budgets, ledger, rules
+from nx_engine.modules.cost.ledger import Sessions
+from nx_engine.modules.cost.models import BudgetRow, EntryRow, ReservationRow
+
+type Publish = Callable[[str, dict[str, Any]], None]
+
+log = logging.getLogger(__name__)
+
+
+class CostService:
+    is_sample_data = False
+
+    def __init__(
+        self,
+        sessions: Sessions,
+        pricing: Pricing,
+        projects: Projects,
+        audit: Audit,
+        now: Callable[[], datetime],
+        new_id: Callable[[], str],
+        publish: Publish = lambda topic, data: None,
+    ) -> None:
+        self._sessions = sessions
+        self._pricing = pricing
+        self._projects = projects
+        self._audit = audit
+        self._now = now
+        self._new_id = new_id
+        self._publish = publish
+        # Asking and holding must be one step. In the desktop app only this process writes. On
+        # PostgreSQL the budget rows are locked as well.
+        self._one_writer = threading.RLock()
+
+    # the ledger
+
+    def record(self, entry: CostEntry) -> Receipt:
+        with self._changes() as change:
+            return self._record(change, entry)
+
+    def correct(self, entry_id: str, amount: Money, reason: str) -> LedgerEntry:
+        with self._changes() as change:
+            row = change.session.scalar(select(EntryRow).where(EntryRow.id == entry_id))
+            if row is None or row.corrects:
+                raise rules.entry_not_found(entry_id)
+            earlier = ledger.corrections_of(change.session, entry_id)
+            difference = rules.difference(
+                ledger.read_row(row), [ledger.read_amount(e) for e in earlier], amount, reason
+            )
+            use = rules.PricedUse(difference, Basis.MEASURED, None, (reason.strip(),))
+            added = self._add_correction(change, row, use, was_open=not _known(row, earlier))
+            self._audit.record(
+                "cost.entry_corrected",
+                "cost_entry",
+                entry_id,
+                {
+                    "reason": reason.strip()[:300],
+                    "difference": difference.show(),
+                    "correction": added.id,
+                },
+                project_id=row.project_id,
+                session=change.session,
+            )
+            return added
+
+    def reprice(self, item: str, path: str) -> int:
+        """A price changed: add the difference for every entry that it touches.
+
+        The first entries stay as they are, so the old total can still be shown with ``known_at``.
+        """
+        count = 0
+        with self._changes() as change:
+            for rows in ledger.entries_at_a_price(change.session, item, path):
+                for row in rows:
+                    earlier = ledger.corrections_of(change.session, row.id)
+                    found = ledger.new_price(row, earlier, self._pricing)
+                    if found is None:
+                        continue
+                    use, difference = found
+                    note = (
+                        "The price became known."
+                        if not _known(row, earlier)
+                        else "The price in the price book was corrected."
+                    )
+                    use = replace(use, amount=difference, notes=(note, *use.notes))
+                    self._add_correction(change, row, use, was_open=not _known(row, earlier))
+                    count += 1
+            if count:
+                self._audit.record(
+                    "cost.entries_repriced",
+                    "price",
+                    item[:200],
+                    {"path": path, "entry_count": count},
+                    category=AuditCategory.SYSTEM,
+                    session=change.session,
+                )
+        return count
+
+    def on_prices_changed(self, data: dict[str, Any]) -> None:
+        """Listens to ``pricing.prices_changed``."""
+        price = self._pricing.get(str(data["price_id"]))
+        if price is not None:
+            item = getattr(price, "model", None) or getattr(price, "gpu", "")
+            self.reprice(item, str(price.path))
+
+    def get(self, entry_id: str) -> LedgerEntry | None:
+        with self._sessions() as session:
+            row = session.scalar(select(EntryRow).where(EntryRow.id == entry_id))
+            return ledger.read_row(row) if row else None
+
+    def entries(
+        self, filter: CostFilter | None = None, *, cursor: str | None = None, limit: int = 50
+    ) -> EntryPage:
+        with self._sessions() as session:
+            return ledger.read_page(session, filter, cursor, limit)
+
+    def totals(self, group_by: GroupBy, filter: CostFilter | None = None) -> Totals:
+        with self._sessions() as session:
+            return ledger.read_totals(session, group_by, filter)
+
+    # the budgets
+
+    def check_budget(
+        self,
+        scope: CostScope,
+        amount: Money | None,
+        *,
+        model: str | None = None,
+        running: bool = False,
+    ) -> BudgetDecision:
+        try:
+            with self._sessions() as session:
+                return self._decide(session, scope, amount, model, running)
+        except SQLAlchemyError:
+            return self._unreadable(amount, model, running)
+
+    def reserve(
+        self,
+        scope: CostScope,
+        amount: Money | None,
+        *,
+        key: str,
+        model: str | None = None,
+        running: bool = False,
+    ) -> Reservation:
+        try:
+            with self._changes() as change:
+                return self._reserve(change.session, scope, amount, key, model, running)
+        except SQLAlchemyError:
+            return Reservation(self._unreadable(amount, model, running))
+
+    def settle(self, reservation_id: str, entry: CostEntry) -> Receipt:
+        with self._changes() as change:
+            held = self._reservation(change.session, reservation_id)
+            receipt = self._record(change, entry)
+            budgets.free([held], self._now())
+            return receipt
+
+    def release(self, reservation_id: str) -> None:
+        with self._changes() as change:
+            budgets.free([self._reservation(change.session, reservation_id)], self._now())
+
+    def release_after_restart(self) -> int:
+        """Free what was held when the engine stopped.
+
+        Work that survived the stop still settles its real cost afterwards.
+        """
+        with self._changes() as change:
+            held = change.session.scalars(
+                select(ReservationRow).where(ReservationRow.freed_at.is_(None))
+            )
+            return budgets.free(held.all(), self._now())
+
+    def set_budget(self, budget: Budget, *, reason: str = "") -> Budget:
+        now = self._now()
+        with self._changes() as change:
+            session = change.session
+            row = budgets.same_budget(session, budget)
+            old = budgets.read_budget(row) if row else None
+            rules.check_new_budget(budget, old, reason)
+            if row is None:
+                row = BudgetRow(id=self._new_id(), created_at=now, lowered_below_spent=False)
+                session.add(row)
+            budgets.fill_row(row, budget, now)
+            session.flush()
+            change.alerts += budgets.recount(session, row)
+            session.flush()
+            saved = budgets.read_budget(row)
+            row.lowered_below_spent = old is not None and rules.is_below_spent(
+                budgets.state(session, row, now)
+            )
+            self._audit.record(
+                "cost.budget_changed" if old else "cost.budget_created",
+                "budget",
+                row.id,
+                {
+                    "name": saved.name[:300],
+                    "scope": saved.scope.value,
+                    "scope_id": saved.scope_id,
+                    "old_limit": old.limit.show() if old else None,
+                    "new_limit": saved.limit.show(),
+                    "reason": reason.strip()[:300] or None,
+                },
+                category=AuditCategory.POLICY_CHANGE,
+                session=session,
+            )
+            return saved
+
+    def budgets(self, scope: BudgetScope, scope_id: str) -> tuple[tuple[Budget, BudgetState], ...]:
+        query = (
+            select(BudgetRow)
+            .where(BudgetRow.scope == scope.value, BudgetRow.scope_id == scope_id)
+            .order_by(BudgetRow.id)
+        )
+        with self._sessions() as session:
+            return tuple(
+                (budgets.read_budget(row), budgets.state(session, row, self._now()))
+                for row in session.scalars(query).all()
+            )
+
+    # inside
+
+    @contextmanager
+    def _changes(self) -> Iterator[_Change]:
+        """One transaction. Events go out after it is saved, and never when it failed."""
+        with self._one_writer, self._sessions() as session:
+            change = _Change(session)
+            yield change
+            session.commit()
+        for entry_id in change.recorded:
+            self._publish(ENTRY_RECORDED, {"entry_id": entry_id})
+        for alert in change.alerts:
+            self._publish(BUDGET_ALERT, {"budget_id": alert.budget_id, "percent": alert.percent})
+
+    def _record(self, change: _Change, entry: CostEntry) -> Receipt:
+        rules.check_entry(entry)
+        sent = ledger.digest(entry)
+        known = change.session.scalar(
+            select(EntryRow).where(EntryRow.key == entry.key, EntryRow.corrects.is_(None))
+        )
+        if known is not None:
+            if known.digest != sent:
+                raise rules.key_reused(entry.key)
+            return Receipt(ledger.read_row(known), already_recorded=True)
+        use = rules.work_out_amount(entry, self._pricing)
+        row = ledger.write_row(
+            replace(entry, scope=ledger.with_owner(entry.scope, self._projects)),
+            use,
+            entry_id=self._new_id(),
+            recorded_at=self._now(),
+            sent_digest=sent,
+        )
+        return Receipt(self._add(change, row), already_recorded=False)
+
+    def _add_correction(
+        self, change: _Change, row: EntryRow, use: rules.PricedUse, *, was_open: bool
+    ) -> LedgerEntry:
+        correction = ledger.write_row(
+            ledger.read_entry(row),
+            use,
+            entry_id=self._new_id(),
+            recorded_at=self._now(),
+            sent_digest=row.digest,
+            corrects=row.id,
+        )
+        return self._add(change, correction, closes=ledger.read_row(row) if was_open else None)
+
+    def _add(
+        self, change: _Change, row: EntryRow, *, closes: LedgerEntry | None = None
+    ) -> LedgerEntry:
+        change.session.add(row)
+        change.session.flush()
+        entry = ledger.read_row(row)
+        change.recorded.append(entry.id)
+        change.alerts += budgets.count_entry(change.session, entry, closes=closes)
+        return entry
+
+    def _decide(
+        self,
+        session: Session,
+        scope: CostScope,
+        amount: Money | None,
+        model: str | None,
+        running: bool,
+        *,
+        lock: bool = False,
+    ) -> BudgetDecision:
+        now = self._now()
+        scope = ledger.with_owner(scope, self._projects)
+        standings = [
+            budgets.standing(session, row, now)
+            for row in budgets.budgets_for(session, scope, lock=lock)
+        ]
+        return rules.decide(standings, amount, model, running)
+
+    def _reserve(
+        self,
+        session: Session,
+        scope: CostScope,
+        amount: Money | None,
+        key: str,
+        model: str | None,
+        running: bool,
+    ) -> Reservation:
+        row = session.scalar(select(ReservationRow).where(ReservationRow.key == key))
+        if row is not None and row.freed_at is None:
+            held = Money(row.amount_micros, row.currency, row.amount_picos)
+            return Reservation(BudgetDecision(action=BudgetAction.GO_ON), row.id, held)
+        scope = ledger.with_owner(scope, self._projects)
+        decision = self._decide(session, scope, amount, model, running, lock=True)
+        if not decision.allowed:
+            return Reservation(decision)
+        # an unknown price is only allowed where no budget applies, so there is nothing to hold
+        held = amount or Money.zero("USD")
+        if row is None:
+            row = ReservationRow(id=self._new_id(), key=key)
+            session.add(row)
+        budgets.fill_reservation(row, scope, held, self._now())
+        return Reservation(decision, row.id, held)
+
+    def _reservation(self, session: Session, reservation_id: str) -> ReservationRow:
+        row = session.get(ReservationRow, reservation_id)
+        if row is None:
+            raise rules.reservation_not_found(reservation_id)
+        return row
+
+    def _unreadable(self, amount: Money | None, model: str | None, running: bool) -> BudgetDecision:
+        log.exception("The cost ledger cannot be read")
+        if amount is not None and amount.total_picos == 0:
+            return rules.decide([], amount, model, running)
+        return rules.LEDGER_UNREADABLE
+
+
+class _Change:
+    """What one transaction did, to tell the others afterwards."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.recorded: list[str] = []
+        self.alerts: list[budgets.Alert] = []
+
+
+def _known(row: EntryRow, corrections: Any) -> bool:
+    return row.amount_micros is not None or any(c.amount_micros is not None for c in corrections)
