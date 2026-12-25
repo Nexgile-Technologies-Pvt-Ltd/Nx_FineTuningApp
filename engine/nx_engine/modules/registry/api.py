@@ -29,6 +29,14 @@ def _service() -> RegistryService:
 # Versions
 
 
+@router.get("/lines")
+def list_lines() -> list[views.LineView]:
+    """List the model lines that have a version, for the filter of the list."""
+    name_of = views.line_names()
+    lines = [views.LineView(id=line, name=name_of(line)) for line in _service().lines()]
+    return sorted(lines, key=lambda line: line.name.casefold())
+
+
 @router.get("/versions")
 def list_versions(
     page: PageQuery,

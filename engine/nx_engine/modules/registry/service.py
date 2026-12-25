@@ -357,6 +357,11 @@ class RegistryService:
             rows = db.paginate(session, query, page, key=VersionRow.id, newest_first=True)
             return Page(items=[_version(r) for r in rows.items], next_cursor=rows.next_cursor)
 
+    def lines(self) -> Sequence[str]:
+        """The IDs of all model lines that have a version."""
+        with self._read() as session:
+            return session.scalars(select(LineRow.line_id).order_by(LineRow.line_id)).all()
+
     def live(self, line_id: str) -> Version | None:
         with self._read() as session:
             row = _in_status(session, line_id, VersionStatus.LIVE)

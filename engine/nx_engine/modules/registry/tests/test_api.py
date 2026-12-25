@@ -80,6 +80,12 @@ def test_the_list_can_be_filtered(
     assert len(client.get(V, params={"project_id": version.project_id}).json()["items"]) == 1
 
 
+def test_lines_with_a_version_are_offered_as_a_filter(client: TestClient, version: Version) -> None:
+    assert client.get("/api/v1/registry/lines").json() == [
+        {"id": version.line_id, "name": "Sample: Claims triage"}
+    ]
+
+
 def test_the_detail_has_base_method_datasets_owner_and_history(
     client: TestClient, version: Version
 ) -> None:

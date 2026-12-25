@@ -63,6 +63,11 @@ class VersionSummary(ContractModel):
     """Over the whole test set. The detail page has the parts too."""
 
 
+class LineView(ContractModel):
+    id: str
+    name: str
+
+
 class BaseModelView(ContractModel):
     model_id: str
     name: str
