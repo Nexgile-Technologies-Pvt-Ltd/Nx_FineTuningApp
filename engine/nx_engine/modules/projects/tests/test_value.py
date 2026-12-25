@@ -425,7 +425,11 @@ def test_the_rows_behind_one_day(world: World) -> None:
 
 
 @pytest.fixture
-def screen(client: TestClient, world: World) -> Iterator[TestClient]:
+def screen(
+    client: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[TestClient]:
+    # The requests of these tests are invented, whichever parts of the app are switched on.
+    monkeypatch.setattr(home, "made_up", lambda: True)
     here = registry.current()
     here.provide(Audit, FakeAudit())
     here.provide(Router, world.router)

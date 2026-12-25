@@ -20,7 +20,7 @@ from nx_engine.modules.projects.messages.what import About, Happening
 log = logging.getLogger(__name__)
 
 JOBS = "jobs.changed"
-TOPICS = (TOPIC_GATE_OPENED, JOBS, TOPIC_ALERT, BUDGET_ALERT)
+EXPENSIVE_ALERT = "router.share.alert"
 _MOST_ALERTS = 500
 
 
@@ -170,6 +170,19 @@ def _from_budget(event: Event) -> Happening | None:
     )
 
 
+def _from_router(event: Event) -> Happening | None:
+    sentence = what.expensive(str(event.data["kind"]))
+    return Happening(
+        key=f"expensive:{event.data['alert_id']}",
+        # Of the four things that a message can be about, it is money.
+        about=About.BUDGET,
+        title=sentence.title,
+        reason=sentence.reason,
+        path="/router/alerts",
+        at=event.at,
+    )
+
+
 def _project_of(line_id: str | None) -> str | None:
     if line_id is None:
         return None
@@ -191,4 +204,6 @@ _READ: dict[str, Callable[[Event], Happening | None]] = {
     JOBS: _from_job,
     TOPIC_ALERT: _from_alert,
     BUDGET_ALERT: _from_budget,
+    EXPENSIVE_ALERT: _from_router,
 }
+TOPICS = tuple(_READ)
