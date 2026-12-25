@@ -29,7 +29,7 @@ LETTER = (
     "Dear Ms. Mara Beispiel, thank you for your letter about the broken pump. You can reach us "
     "at service@example.com or on +49 30 5550 1234. We will send a new pump next week."
 )
-SECRET = "The old script used the key AKIAIOSFODNN7EXAMPLE to copy the files to the archive."
+SECRET = "The old script used the key AKIAIOSFODNN7EXAMPLE to copy the files to the archive."  # not a secret: the example of the AWS documentation
 
 
 @pytest.fixture
