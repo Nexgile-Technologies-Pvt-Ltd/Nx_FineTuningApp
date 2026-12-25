@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from nx_engine.contracts.datasets import DatasetVersion, VersionInUseError, VersionState
-from nx_engine.contracts.monitoring import RefreshState
+from nx_engine.contracts.monitoring import AlertKind, RefreshState
 from nx_engine.contracts.registry import Health, VersionStatus
 from nx_engine.contracts.security import LOCAL_USER, DataKind, StillInUseError
 from nx_engine.contracts.sources import Document
@@ -179,6 +179,11 @@ class Office:
 
     def names(self, *outcomes: RemovalOutcome) -> set[str]:
         return {it.item.name for it in self.now().items if it.outcome in outcomes}
+
+    def open_alerts(self) -> list[str]:
+        found = self.alerts.list_alerts(line_id=None, only_open=True, limit=50)
+        assert all(it.kind is AlertKind.REMOVAL_WAITS for it in found)
+        return [it.detail for it in found]
 
     def actions(self) -> list[str]:
         return [
@@ -468,6 +473,7 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     now = office.tick()
     assert now.has_rest
     assert now.about.waits_for == "Still there: “Claims”, version 1."
+    assert len(office.open_alerts()) == 1
     [left] = [it for it in now.items if it.outcome is RemovalOutcome.LEFT]
     assert left.item.id == claims.id
     assert "it is used by Claims, v1" in left.left[0]
@@ -481,6 +487,7 @@ def test_what_cannot_be_deleted_is_named_and_a_person_ends_it(office: Office) ->
     assert ended.report is not None
     assert not ended.report.is_clean
     assert "it is used by" in next(it.why for it in ended.report.stays if "Claims”" in it.what)
+    assert office.open_alerts() == []
     with pytest.raises(VersionInUseError):
         datasets.delete_version(claims.id)
 
@@ -516,9 +523,11 @@ def test_a_legal_hold_stops_everything_and_shows_the_conflict(office: Office) ->
     assert not now.has_rest
     assert office.names(RemovalOutcome.DELETED, RemovalOutcome.CHANGED) == set()
     assert estate.registry.live(CLAIMS_LINE_ID) is not None
+    assert len(office.open_alerts()) == 1
     estate.security.retention.holds.clear()
     assert office.tick().about.state is S.WORKING  # it looks again after some time
     assert office.later(minutes=11).about.state is S.DONE
+    assert office.open_alerts() == []
 
 
 # A person
@@ -673,7 +682,9 @@ def test_the_risk_is_accepted_and_nothing_changes(office: Office) -> None:
     now = office.later(days=2)
     assert now.about.state is S.TO_DECIDE
     assert now.about.waits_for == "The day until which somebody accepted the risk has passed."
+    assert len(office.open_alerts()) == 1
     office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    assert office.open_alerts() == []
     assert office.tick().about.state is S.DONE
 
 
@@ -852,6 +863,7 @@ def test_the_new_version_is_live_before_the_old_one_goes(bench: Bench) -> None:
     bench.events()
     now = bench.look()
     assert "is ready. The old ones go when it is live." in (now.about.waits_for or "")
+    assert [it.kind for it in bench.world.alerts()] == [AlertKind.REMOVAL_WAITS]
     new = bench.now().version_id or ""
     registry.allow(new)
     registry.set_status(new, VersionStatus.LIVE, reason="It is clean.", replaces=LIVE_VERSION_ID)
