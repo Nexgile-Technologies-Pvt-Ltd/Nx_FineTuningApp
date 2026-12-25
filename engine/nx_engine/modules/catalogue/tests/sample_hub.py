@@ -201,7 +201,9 @@ class SampleHub:
         self._file(http, file, content, commit)
 
     def _describe(self, http: BaseHTTPRequestHandler, rest: str, token: str | None) -> None:
-        name, _, revision = rest.partition("/revision/")
+        name, tree, revision = rest.partition("/tree/")
+        if not tree:
+            name, _, revision = rest.partition("/revision/")
         repository = self.repositories.get(name)
         if repository is None or (repository.private and token != self.TOKEN):
             return _send(http, 401, b"", {"X-Error-Code": "RepoNotFound"})
@@ -210,6 +212,19 @@ class SampleHub:
         if files is None:
             return _send(http, 404, b"", {"X-Error-Code": "RevisionNotFound"})
         listed = [self._entry(name, content) for name, content in sorted(files.items())]
+        if tree:
+            # Another list of the same files, which the programs of Hugging Face ask for.
+            as_tree = [
+                {
+                    "type": "file",
+                    "path": it["rfilename"],
+                    "size": it.get("size", 0),
+                    "oid": it.get("blobId", "0" * 40),
+                    **({"lfs": {**it["lfs"], "oid": it["lfs"]["sha256"]}} if "lfs" in it else {}),
+                }
+                for it in listed
+            ]
+            return _send(http, 200, as_json(as_tree), {"Content-Type": "application/json"})
         found = {"id": name, "author": name.split("/")[0], "sha": commit, "siblings": listed}
         _send(http, 200, as_json(found), {"Content-Type": "application/json"})
 
