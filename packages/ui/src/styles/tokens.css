@@ -1,0 +1,173 @@
+/*
+ * Every colour, space and size of the app. Use these names in your screens and
+ * never a raw colour, so that dark mode and high contrast work by themselves.
+ *
+ * The theme follows the operating system. `data-theme="light"` or `"dark"` on
+ * <html> overrides it. `data-contrast="more"` and `data-motion="less"` do the
+ * same for contrast and motion.
+ *
+ * The chart colours are repeated in src/charts/palette.ts, because a canvas
+ * cannot read CSS. A test checks that both lists are the same.
+ */
+
+:root {
+  color-scheme: light;
+
+  --nx-page: #f7f7f5;
+  --nx-surface: #ffffff;
+  --nx-raised: #ffffff;
+  --nx-sunken: #f1f1ee;
+  --nx-hover: #ecece8;
+  --nx-text: #191919;
+  --nx-text-2: #5a5a57;
+  --nx-line: #e2e2de;
+  --nx-control-line: #83837d;
+  --nx-accent: #1f6bc9;
+  --nx-accent-hover: #17579f;
+  --nx-accent-soft: #e5eefa;
+  --nx-on-accent: #ffffff;
+  --nx-link: #1a5fb4;
+  --nx-focus: #1f6bc9;
+  --nx-backdrop: rgb(20 20 18 / 45%);
+  --nx-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 12%);
+
+  /* A state is always a symbol and a word as well. Never use these alone. */
+  --nx-good: #0b7a1e;
+  --nx-good-soft: #e6f4e7;
+  --nx-warn: #8f5a00;
+  --nx-warn-soft: #fdf1d8;
+  --nx-bad: #c02a2b;
+  --nx-bad-hover: #9c2021;
+  --nx-bad-soft: #fbe9e8;
+  --nx-info: #1f6bc9;
+  --nx-info-soft: #e5eefa;
+  --nx-quiet: #5a5a57;
+  --nx-quiet-soft: #ededea;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --nx-page: #101010;
+    --nx-surface: #191919;
+    --nx-raised: #232323;
+    --nx-sunken: #141414;
+    --nx-hover: #2b2b2b;
+    --nx-text: #efefef;
+    --nx-text-2: #adadab;
+    --nx-line: #353535;
+    --nx-control-line: #848484;
+    --nx-accent: #2a75d3;
+    --nx-accent-hover: #3b85e2;
+    --nx-accent-soft: #1b2b40;
+    --nx-on-accent: #ffffff;
+    --nx-link: #84b9f3;
+    --nx-focus: #84b9f3;
+    --nx-backdrop: rgb(0 0 0 / 65%);
+    --nx-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 50%);
+
+    --nx-good: #53c556;
+    --nx-good-soft: #17301a;
+    --nx-warn: #f2b84b;
+    --nx-warn-soft: #352a12;
+    --nx-bad: #f38b87;
+    --nx-bad-hover: #ffaaa6;
+    --nx-bad-soft: #3b1d1d;
+    --nx-info: #84b9f3;
+    --nx-info-soft: #1b2b40;
+    --nx-quiet: #adadab;
+    --nx-quiet-soft: #2b2b2b;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --nx-page: #101010;
+  --nx-surface: #191919;
+  --nx-raised: #232323;
+  --nx-sunken: #141414;
+  --nx-hover: #2b2b2b;
+  --nx-text: #efefef;
+  --nx-text-2: #adadab;
+  --nx-line: #353535;
+  --nx-control-line: #848484;
+  --nx-accent: #2a75d3;
+  --nx-accent-hover: #3b85e2;
+  --nx-accent-soft: #1b2b40;
+  --nx-on-accent: #ffffff;
+  --nx-link: #84b9f3;
+  --nx-focus: #84b9f3;
+  --nx-backdrop: rgb(0 0 0 / 65%);
+  --nx-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 50%);
+
+  --nx-good: #53c556;
+  --nx-good-soft: #17301a;
+  --nx-warn: #f2b84b;
+  --nx-warn-soft: #352a12;
+  --nx-bad: #f38b87;
+  --nx-bad-hover: #ffaaa6;
+  --nx-bad-soft: #3b1d1d;
+  --nx-info: #84b9f3;
+  --nx-info-soft: #1b2b40;
+  --nx-quiet: #adadab;
+  --nx-quiet-soft: #2b2b2b;
+}
+
+:root {
+  /* Only fonts that every system already has, so nothing is downloaded. */
+  --nx-font: system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;
+  --nx-font-code: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono',
+    monospace;
+
+  /* rem, so that a larger text size in the system or a zoom moves everything. */
+  --nx-text-s: 0.8125rem;
+  --nx-text-m: 0.875rem;
+  --nx-text-l: 1rem;
+  --nx-text-xl: 1.25rem;
+  --nx-text-xxl: 1.75rem;
+
+  --nx-1: 0.25rem;
+  --nx-2: 0.5rem;
+  --nx-3: 0.75rem;
+  --nx-4: 1rem;
+  --nx-5: 1.5rem;
+  --nx-6: 2rem;
+  --nx-7: 3rem;
+
+  --nx-radius-s: 0.375rem;
+  --nx-radius: 0.625rem;
+  --nx-control: 2.25rem;
+  --nx-line-width: 1px;
+  --nx-focus-width: 2px;
+  --nx-quick: 120ms;
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-contrast='normal']) {
+    --nx-text-2: var(--nx-text);
+    --nx-line: var(--nx-control-line);
+    --nx-control-line: var(--nx-text);
+    --nx-line-width: 1.5px;
+    --nx-focus-width: 3px;
+  }
+}
+
+:root[data-contrast='more'] {
+  --nx-text-2: var(--nx-text);
+  --nx-line: #76766f;
+  --nx-control-line: var(--nx-text);
+  --nx-line-width: 1.5px;
+  --nx-focus-width: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='normal']) {
+    --nx-quick: 0ms;
+  }
+}
+
+:root[data-motion='less'] {
+  --nx-quick: 0ms;
+}
