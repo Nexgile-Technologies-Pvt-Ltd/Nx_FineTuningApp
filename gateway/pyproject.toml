@@ -3,7 +3,17 @@ name = "nx-gateway"
 version = "0.1.0"
 description = "The router process: an OpenAI-compatible endpoint in front of every model"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "httpx2>=2.18",
+    "pydantic>=2.14",
+    "starlette>=1.11",
+    "uvicorn>=0.58",
+]
+
+[dependency-groups]
+dev = [
+    "openai>=3.76", # the official client, to prove that agents can use it unchanged
+]
 
 [build-system]
 requires = ["uv_build>=0.9.0,<0.13.0"]
@@ -12,3 +22,4 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = "nx_gateway"
 module-root = ""
+wheel-exclude = ["**/tests/**"]

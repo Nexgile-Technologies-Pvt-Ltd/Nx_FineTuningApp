@@ -1,0 +1,167 @@
+"""What the gateway knows while it runs: the settings, the service keys and the counts."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx2
+from pydantic import SecretStr, ValidationError
+
+from nx_gateway import errors
+from nx_gateway.log import EntryLog
+from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
+from nx_gateway.timing import AddedTimes
+
+logger = logging.getLogger(__name__)
+
+_BEARER = re.compile(r"bearer +(\S+)\s*", re.IGNORECASE)
+
+#: Shorter than the five seconds after which common model servers close an idle
+#: connection, so that a request is not sent into a connection that is closing.
+IDLE_CONNECTION_SECONDS = 3
+
+
+class SettingsRefusedError(Exception):
+    """The settings are not valid as a whole. The ones before them stay in use."""
+
+
+class Runtime:
+    def __init__(self) -> None:
+        self.settings = Settings()
+        self.log = EntryLog()
+        self.added_times = AddedTimes()
+        self.in_flight: Counter[str] = Counter()
+        self._secrets: dict[str, SecretStr] = {}
+        self._agents: dict[str, Agent] = {}
+        self._keys: dict[str, Key] = {}
+        self._targets: dict[str, Target] = {}
+        limits = httpx2.Limits(
+            max_connections=None,
+            max_keepalive_connections=100,
+            keepalive_expiry=IDLE_CONNECTION_SECONDS,
+        )
+        # A company proxy is for outside addresses. It must never see a local model.
+        self._local = httpx2.AsyncClient(limits=limits, trust_env=False)
+        self._outside = httpx2.AsyncClient(limits=limits)
+
+    async def close(self) -> None:
+        await self._local.aclose()
+        await self._outside.aclose()
+
+    def apply(self, bundle: Bundle) -> None:
+        """Take over new settings as a whole. Open requests keep what they started with."""
+        settings = bundle.settings
+        self._agents = {agent.slug: agent for agent in settings.agents}
+        self._keys = {key.digest: key for key in settings.keys}
+        self._targets = {target.id: target for target in settings.targets}
+        self._secrets = dict(bundle.secrets)
+        self.settings = settings
+
+    def authenticate(self, slug: str, authorization: str | None) -> tuple[Agent, Key]:
+        match = _BEARER.fullmatch(authorization or "")
+        if match is None:
+            raise errors.key_refused()
+        key = self._keys.get(hashlib.sha256(match[1].encode()).hexdigest())
+        agent = self._agents.get(slug)
+        if key is None or agent is None or key.agent_id != agent.id:
+            raise errors.key_refused()
+        if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
+            raise errors.key_refused()
+        return agent, key
+
+    def target_for(self, agent: Agent) -> Target:
+        return self._targets[agent.target_id]
+
+    def client_for(self, target: Target) -> httpx2.AsyncClient:
+        return self._local if target.is_local else self._outside
+
+    def service_key(self, target: Target) -> str | None:
+        if target.secret is None:
+            return None
+        secret = self._secrets.get(target.secret)
+        if secret is None:
+            # After a restart without the engine, the keys of the services are not there.
+            raise errors.model_error(
+                "router.model_key_missing",
+                f"The gateway has no key for the model “{target.name}”.",
+                "Open the app, so that it can hand over the key, or enter it again.",
+                status=503,
+            )
+        return secret.get_secret_value()
+
+    @contextmanager
+    def answering(self, target: Target) -> Iterator[None]:
+        self.in_flight[target.id] += 1
+        try:
+            yield
+        finally:
+            self.in_flight[target.id] -= 1
+            if not self.in_flight[target.id]:
+                del self.in_flight[target.id]
+
+
+class SettingsFile:
+    """The last valid settings, for a start without the engine.
+
+    A code made with the control token lies beside them. So a change by hand, or by
+    another program, is found, and the file is not used.
+    """
+
+    def __init__(self, folder: Path, token: str) -> None:
+        self._path = folder / "settings.json"
+        self._token = token.encode()
+
+    def save(self, settings: Settings) -> None:
+        text = settings.model_dump_json(by_alias=True)
+        content = json.dumps({"code": self._code(text), "settings": text})
+        temporary = self._path.with_suffix(".new")
+        with open(temporary, "w", encoding="utf-8", opener=_private) as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(self._path)
+
+    def load(self) -> Settings | None:
+        """None when there is no file, or when it cannot be trusted."""
+        try:
+            content: Any = json.loads(self._path.read_text(encoding="utf-8"))
+            text, code = content["settings"], content["code"]
+            if not hmac.compare_digest(self._code(text), code):
+                logger.error("The stored settings were changed outside the app. Not used.")
+                return None
+            return Settings.model_validate_json(text)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logger.error("The stored settings cannot be read. Not used.")
+            return None
+
+    def _code(self, text: str) -> str:
+        return hmac.new(self._token, text.encode(), hashlib.sha256).hexdigest()
+
+
+def read_bundle(data: bytes) -> Bundle:
+    try:
+        return Bundle.model_validate_json(data)
+    except ValidationError as error:
+        # Only the place and the rule. The value could be a key.
+        problems = "; ".join(
+            f"{'.'.join(map(str, e['loc'])) or 'settings'}: {e['msg']}"
+            for e in error.errors(include_input=False, include_url=False)[:5]
+        )
+        raise SettingsRefusedError(problems) from None
+
+
+def _private(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)

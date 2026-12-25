@@ -1,0 +1,118 @@
+"""The address that agents call."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import urlsplit
+
+from nx_gateway.errors import GatewayError
+from nx_gateway.ids import new_id
+from nx_gateway.proxy import OPERATIONS, Exchange, Message, Receive, Reply, Send
+from nx_gateway.runtime import Runtime
+from nx_gateway.timing import Stopwatch
+
+_OWN_NAMES = ("127.0.0.1", "localhost", "::1")
+
+#: The name to send as ``model``. The router then chooses.
+AUTO = "auto"
+
+
+class PublicApp:
+    def __init__(self, runtime: Runtime) -> None:
+        self.runtime = runtime
+
+    async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            raise RuntimeError("Only HTTP is spoken here.")
+        reply = Reply(send, new_id(), Stopwatch())
+        try:
+            self._check_host(scope)
+            await self._route(scope, receive, send, reply)
+        except GatewayError as error:
+            await reply.error(error)
+
+    async def _route(self, scope: Message, receive: Receive, send: Send, reply: Reply) -> None:
+        path, method = str(scope["path"]), str(scope["method"])
+        if path == "/health":
+            await _json(reply, {"status": "ok"})
+            return
+        parts = path.split("/", 4)
+        if len(parts) != 5 or parts[1] != "agents" or parts[3] != "v1":
+            raise _unknown_path()
+        slug, operation = parts[2], parts[4]
+        if operation in OPERATIONS:
+            if method != "POST":
+                raise _wrong_method("POST")
+            await Exchange(self.runtime, operation, scope, receive, send).run(slug)
+        elif operation == "models" or operation.startswith("models/"):
+            if method != "GET":
+                raise _wrong_method("GET")
+            self.runtime.authenticate(slug, _header(scope, b"authorization"))
+            await self._models(operation.removeprefix("models").removeprefix("/"), reply)
+        else:
+            raise _unknown_path()
+
+    async def _models(self, name: str, reply: Reply) -> None:
+        models = [{"id": AUTO, "object": "model", "created": 0, "owned_by": "nx"}]
+        if not name:
+            await _json(reply, {"object": "list", "data": models})
+            return
+        for model in models:
+            if model["id"] == name:
+                await _json(reply, model)
+                return
+        raise GatewayError(
+            404,
+            "router.model_unknown",
+            "There is no model with this name at this address.",
+            f"Use the model name “{AUTO}”.",
+        )
+
+    def _check_host(self, scope: Message) -> None:
+        """A web page can point a name of its own at this computer. Such a request
+        carries the name of the page, and so it is refused."""
+        if self.runtime.settings.listen.network_access:
+            return
+        try:
+            name = urlsplit("//" + (_header(scope, b"host") or "")).hostname
+        except ValueError:
+            name = None
+        if name not in _OWN_NAMES:
+            raise GatewayError(
+                403,
+                "router.host_not_allowed",
+                "This address only works on this computer.",
+                "Use the address of the agent as the router screen shows it.",
+                kind="permission_error",
+            )
+
+
+def _header(scope: Message, name: bytes) -> str | None:
+    for key, value in scope["headers"]:
+        if key == name:
+            return str(value.decode("latin-1"))
+    return None
+
+
+async def _json(reply: Reply, body: dict[str, Any]) -> None:
+    await reply.whole(200, json.dumps(body).encode(), {"content-type": "application/json"})
+
+
+def _unknown_path() -> GatewayError:
+    return GatewayError(
+        404,
+        "router.path_unknown",
+        "The gateway does not offer this path.",
+        "It offers chat/completions, embeddings and models below the address of an agent.",
+    )
+
+
+def _wrong_method(allowed: str) -> GatewayError:
+    return GatewayError(
+        405,
+        "router.method_not_allowed",
+        "This path does not take this kind of request.",
+        f"Use {allowed}.",
+        headers={"allow": allowed},
+    )
