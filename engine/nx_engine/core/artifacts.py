@@ -459,21 +459,24 @@ def _finish(part: Path, digest: str, kind: str, size: int, place: str) -> str:
         if damaged or here.store.size(name) != stored:
             here.store.add(part, name)
         now = utc_now()
+        # One statement, because on a team server two requests can store the same content at the same moment.
+        added = db.insert(FileRow).values(
+            project_id=place,
+            digest=digest,
+            kind=kind,
+            size=size,
+            stored_at=now,
+            unused_since=now,
+            state=FileState.OK,
+        )
+        waits_again = sa.case((FileRow.unused_since.is_not(None), now))
         with db.session() as session:
-            row = session.get(FileRow, (place, digest))
-            if row is None:
-                row = FileRow(
-                    project_id=place,
-                    digest=digest,
-                    kind=kind,
-                    size=size,
-                    stored_at=now,
-                    unused_since=now,
+            session.execute(
+                added.on_conflict_do_update(
+                    index_elements=[FileRow.project_id, FileRow.digest],
+                    set_={"state": FileState.OK, "unused_since": waits_again},
                 )
-                session.add(row)
-            row.state = FileState.OK
-            if row.unused_since is not None:
-                row.unused_since = now  # the waiting period starts again
+            )
     finally:
         here.let_go(name)
     return digest
@@ -611,20 +614,24 @@ def use(
         with _open(digest, place) as file:
             put(file, get(digest, project_id=place).kind, project_id=wanted)
         place = wanted
+    added = db.insert(FileUseRow).values(
+        project_id=place,
+        digest=digest,
+        object_type=object_type,
+        object_id=object_id,
+        label=label,
+        file_name=file_name,
+        since=utc_now(),
+    )
     with db.session() as session:
-        row = session.get(FileRow, (place, digest))
+        row = session.get(FileRow, (place, digest), with_for_update=True)
         if row is None:
             raise FileMissingError(digest)
         row.unused_since = None
-        session.merge(
-            FileUseRow(
-                project_id=place,
-                digest=digest,
-                object_type=object_type,
-                object_id=object_id,
-                label=label,
-                file_name=file_name,
-                since=utc_now(),
+        session.execute(
+            added.on_conflict_do_update(
+                index_elements=list(FileUseRow.__table__.primary_key),
+                set_={name: added.excluded[name] for name in ("label", "file_name", "since")},
             )
         )
 
@@ -713,7 +720,8 @@ def clean_up(*, now: datetime | None = None) -> CleanUp:
     before = (now or utc_now()) - KEEP_UNUSED
     names = sa.select(FileRow.digest, FileRow.project_id)
     with db.read_session() as session:
-        old = [name_of(*it) for it in session.execute(names.where(FileRow.unused_since < before))]
+        unused = names.where(FileRow.unused_since < before, ~sa.exists().where(_same_file()))
+        old = [name_of(*it) for it in session.execute(unused)]
         known = {name_of(*it) for it in session.execute(names)}
     # Content without a record is left over from a crash between the two steps of `put`.
     old += [name for name, added in here.store.listed() if name not in known and added < before]
@@ -735,7 +743,7 @@ def _remove_unused(here: _State, name: str, before: datetime) -> int | None:
     digest, place = read_name(name)
     # The order is always first the database, then the lock, so that two threads never wait for each other.
     with db.session() as session, here.lock:
-        row = session.get(FileRow, (place, digest))
+        row = session.get(FileRow, (place, digest), with_for_update=True)
         used_again = row is not None and (row.unused_since is None or row.unused_since >= before)
         if used_again or here.readers[name] > 0:
             return None

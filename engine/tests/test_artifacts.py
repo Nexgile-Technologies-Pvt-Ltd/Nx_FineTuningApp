@@ -226,6 +226,39 @@ def test_two_threads_store_the_same_content_at_once(store: Store) -> None:
     assert read(found[0]) == content
 
 
+def test_two_threads_use_the_same_file_at_once(store: Store) -> None:
+    digest = put(b"x")
+    together = threading.Barrier(6)
+    failed: list[Exception] = []
+
+    def use_it() -> None:
+        together.wait()
+        try:
+            artifacts.use(digest, "tests.thing", "1", label="A thing")
+        except Exception as problem:
+            failed.append(problem)
+
+    threads = [threading.Thread(target=use_it) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert failed == []
+    assert [it.label for it in artifacts.users(digest)] == ["A thing"]
+
+
+def test_the_clean_up_leaves_a_file_with_a_use_whatever_the_mark_says(
+    store: Store, workspace: db.Database
+) -> None:
+    digest = put(b"x")
+    artifacts.use(digest, "tests.thing", "1", label="A thing")
+    with workspace.session() as session:  # as if a release and a use had crossed
+        session.execute(sa.update(FileRow).values(unused_since=LATER - timedelta(days=30)))
+    assert artifacts.clean_up(now=LATER).files == 0
+    artifacts.release("tests.thing", "1")
+    assert artifacts.clean_up(now=LATER).files == 1
+
+
 # --- What only a folder has ---
 
 
