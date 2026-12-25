@@ -217,7 +217,10 @@ def _method(spec: tr.RunSpec) -> Method:
     """The last stage gives the name. ``_settings`` has the method of each stage."""
     last = spec.stages[-1].method
     if last is not tr.Method.SFT:
-        return Method(last.value)
+        try:
+            return Method(last.value)
+        except ValueError:  # newer than this list, and ``_settings`` says which one it was
+            return Method.OTHER
     match spec.adapter.type:
         case tr.AdapterType.NONE:
             return Method.SFT_FULL

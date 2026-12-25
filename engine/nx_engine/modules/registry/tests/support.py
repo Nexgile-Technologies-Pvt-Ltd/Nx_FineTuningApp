@@ -17,6 +17,7 @@ from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.cost import FakeCost
 from nx_engine.fakes.datasets import FakeDatasets
+from nx_engine.fakes.distill import FakeDistill
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.projects import FakeProjects
@@ -105,6 +106,7 @@ class World:
         self.catalogue = FakeCatalogue()
         self.cost = FakeCost()
         self.fit = FakeFit()
+        self.distill = FakeDistill()
         self.service = RegistryService(
             session=self.database.session,
             read_session=self.database.read_session,
@@ -118,6 +120,7 @@ class World:
             catalogue=self.catalogue,
             cost=self.cost,
             fit=self.fit,
+            distill=self.distill,
             retention=self.security.retention,
             secrets=self.security.secrets,
             clock=clock,

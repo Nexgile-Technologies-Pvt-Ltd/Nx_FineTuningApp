@@ -63,6 +63,7 @@ METHOD_WORDS: Mapping[Method, str] = {
     Method.DPO: "Preference tuning (DPO)",
     Method.KTO: "Preference tuning (KTO)",
     Method.ORPO: "Preference tuning (ORPO)",
+    Method.GRPO: "Reinforcement tuning (GRPO)",
     Method.CONTINUED_PRETRAINING: "Continued pretraining",
     Method.DISTIL_WRITTEN: "Distillation from written answers",
     Method.DISTIL_ON_POLICY: "On-policy distillation",

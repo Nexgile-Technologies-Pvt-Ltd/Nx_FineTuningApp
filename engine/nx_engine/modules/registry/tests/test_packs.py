@@ -17,19 +17,22 @@ import pytest
 from sqlalchemy import func, select
 
 from nx_engine.contracts.datasets import VersionNotFoundError
-from nx_engine.contracts.evaluation import GateStatus, Subject
+from nx_engine.contracts.distill import DistilOverride, DistilTestOutcome
+from nx_engine.contracts.evaluation import GateStatus, RuleStatus, Subject
 from nx_engine.contracts.fit import Override, OverrideReason, Verdict
 from nx_engine.contracts.registry import (
     GateDecision,
     GateKind,
     GateOverride,
     InvalidVersionError,
+    Method,
     SecretStoreLockedError,
     TeacherRef,
     Version,
     VersionStatus,
 )
 from nx_engine.contracts.security import AuditUnavailableError, SecretStoreState
+from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OPEN_TEACHER_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.registry import SAMPLE_PROJECT_ID, sample_new_version
@@ -73,12 +76,14 @@ def version(world: World) -> Version:
     return new_version(world, "run-1")
 
 
-def new_version(world: World, run_id: str, cost: int = 2_000_000) -> Version:
+def new_version(
+    world: World, run_id: str, cost: int = 2_000_000, method: Method = Method.SFT_LORA
+) -> Version:
     """Every part of its evidence can be read."""
     new = sample_new_version(run_id)
     teacher = TeacherRef(model_id=OPEN_TEACHER_ID, name="SAMPLE open teacher", terms_version="1")
     base = replace(new.base, model_id=OPEN_STUDENT_ID)
-    version = world.service.register(replace(new, base=base, teachers=(teacher,)))
+    version = world.service.register(replace(new, base=base, teachers=(teacher,), method=method))
     subject = Subject.version(version.id, label=version.name)
     run = world.evaluation.run(CLAIMS_TEST_SET_ID, subject, include_blind=True)
     costs = replace(run.performance, cost_per_1000_cases_micros=cost, currency="USD")
@@ -189,6 +194,89 @@ def test_an_overruled_no_that_has_ended_is_still_in_the_pack(
     assert [it["id"] for it in found["fit"]["overrides"]] == ["override-1"]
     for text in ("Dana Sample", "Sample: the text must stay here.", "The model is trained."):
         assert text in page
+
+
+def test_who_overruled_the_test_of_a_teacher_is_in_the_pack(
+    world: World, version: Version, clock: Clock
+) -> None:
+    release(world, version)
+    assert content(world, the_pack(world, version))[0]["distillation"] is None
+
+    world.distill.overruled = [
+        DistilOverride(
+            id="override-2",
+            line_id=version.line_id,
+            run_id="distil-1",
+            teacher_id="sample/teacher",
+            student_id="sample/student",
+            overrules=DistilTestOutcome.GAP_TOO_SMALL,
+            approver="Dana Sample",
+            kind=OverrideReason.PRIVACY,
+            reason="Sample: we want to leave the provider.",
+            created_at=clock() - timedelta(days=2),
+            ends_on=(clock() + timedelta(days=30)).date(),
+        )
+    ]
+    second = new_version(world, "run-2")
+    release(world, second)
+    found, page = content(world, the_pack(world, second))
+    assert isinstance(found["distillation"], dict)
+    assert [it["id"] for it in found["distillation"]["overrides"]] == ["override-2"]
+    for text in (
+        "Dana Sample",
+        "Sample: we want to leave the provider.",
+        "The teacher is not better by enough",
+        "sample/teacher",
+    ):
+        assert text in page
+
+
+@pytest.mark.parametrize(
+    ("method", "is_missing"),
+    [(Method.SFT_LORA, False), (Method.DISTIL_WRITTEN, True), (Method.DISTIL_ON_POLICY, True)],
+)
+def test_without_distillation_only_a_distilled_version_lacks_something(
+    world: World, method: Method, is_missing: bool
+) -> None:
+    def switched_off(line_id: str) -> list[DistilOverride]:
+        raise ModuleNotAvailableError("distill")
+
+    world.distill.overrides = switched_off  # type: ignore[method-assign]
+    version = new_version(world, "run-1", method=method)
+    release(world, version)
+    missing = content(world, the_pack(world, version))[0]["missing"]
+    assert isinstance(missing, list)
+    assert ("Test of teacher and student" in [it["part"] for it in missing]) is is_missing
+
+
+def test_a_rule_with_a_warning_is_a_risk(world: World, version: Version) -> None:
+    gate = world.evaluation.gates[version.id]
+    rule = replace(
+        gate.rules[0], status=RuleStatus.WARNING, title="Speed", detail="Sample: near the limit."
+    )
+    world.evaluation.gates[version.id] = replace(gate, rules=(rule, *gate.rules[1:]))
+    release(world, version)
+    found, page = content(world, the_pack(world, version))
+    assert {"title": "Warning: Speed", "detail": "Sample: near the limit."} in found["risks"]  # type: ignore[operator]
+    assert "<td>Warning</td>" in page
+
+
+def test_made_up_test_rows_stand_beside_the_test_result(world: World) -> None:
+    version = new_version(world, "run-1")
+    stored = world.datasets.get_version(version.datasets[0].dataset_version_id)
+    why = "Sample: the real cases come in spring."
+    world.datasets.get_version = lambda version_id: replace(  # type: ignore[method-assign]
+        stored, synthetic_in_test=12, synthetic_in_test_reason=why
+    )
+    release(world, version)
+    found, page = content(world, the_pack(world, version))
+    assert isinstance(found["datasets"], list)
+    assert [(it["made_up_test_rows"], it["made_up_test_reason"]) for it in found["datasets"]] == [
+        (12, why)
+    ]
+    assert page.count(why) == 2, "beside the test result and under the risks"
+    tests = page.split("<h2>Tests</h2>")[1].split("<h2>")[0]
+    assert "Made-up rows in the test data" in tests
 
 
 def test_the_reason_for_the_rules_in_use_is_in_the_pack(world: World, version: Version) -> None:

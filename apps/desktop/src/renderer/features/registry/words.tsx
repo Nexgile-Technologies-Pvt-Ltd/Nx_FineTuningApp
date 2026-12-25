@@ -56,6 +56,7 @@ const METHODS: Record<Version['method'], string> = {
   dpo: 'Preference tuning (DPO)',
   kto: 'Preference tuning (KTO)',
   orpo: 'Preference tuning (ORPO)',
+  grpo: 'Reinforcement tuning (GRPO)',
   continued_pretraining: 'Continued pretraining',
   distil_written: 'Distillation from written answers',
   distil_on_policy: 'On-policy distillation',

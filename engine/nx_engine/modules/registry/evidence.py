@@ -21,6 +21,7 @@ from nx_engine import __version__
 from nx_engine.contracts.catalogue import Catalogue, CatalogueError, LicenceStep
 from nx_engine.contracts.cost import Cost, CostFilter, GroupBy, TotalRow
 from nx_engine.contracts.datasets import Datasets, DatasetsError
+from nx_engine.contracts.distill import Distill, DistillError, DistilOverride
 from nx_engine.contracts.evaluation import (
     Evaluation,
     EvaluationError,
@@ -39,6 +40,7 @@ from nx_engine.contracts.registry import (
     GateProblem,
     GateRequest,
     GateSetting,
+    Method,
     NodeKind,
     RegistryError,
     TraceGap,
@@ -47,6 +49,7 @@ from nx_engine.contracts.registry import (
     VersionStatus,
 )
 from nx_engine.core.errors import AppError
+from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.core.types import ContractModel
 from nx_engine.modules.registry.approvers import in_words
 from nx_engine.modules.registry.cards import CardTexts
@@ -60,6 +63,7 @@ KNOWN_ERRORS = (
     AppError,
     CatalogueError,
     DatasetsError,
+    DistillError,
     EvaluationError,
     ProjectsError,
     RegistryError,
@@ -187,6 +191,12 @@ class FitPart(ContractModel):
     before the release still explains why this version was tuned."""
 
 
+class DistillationPart(ContractModel):
+    overrides: list[DistilOverride]
+    """Everybody who ever overruled the test of a teacher and a student on this model line, the
+    newest first."""
+
+
 class LicencePart(ContractModel):
     applies_to: str
     name: str
@@ -204,6 +214,10 @@ class DatasetPart(ContractModel):
     row_count: int
     accepted_overlaps: list[str]
     """Why a person kept an overlap between training data and test data."""
+    made_up_test_rows: int = 0
+    """Made-up rows on the test side. A score on them says less about real documents."""
+    made_up_test_reason: str | None = None
+    """Why a person allowed them there."""
 
 
 class LineageCount(ContractModel):
@@ -265,6 +279,7 @@ class EvidencePack(ContractModel):
     tests: TestsPart | None
     cost: CostPart | None
     fit: FitPart | None
+    distillation: DistillationPart | None = None
     risks: list[Risk]
     base: BasePart
     teachers: list[TeacherPart]
@@ -288,6 +303,7 @@ class Facts:
     tests: TestsPart | None = None
     cost: CostPart | None = None
     fit: FitPart | None = None
+    distillation: DistillationPart | None = None
     datasets: list[DatasetPart] = field(default_factory=list)
     lineage: LineagePart | None = None
     licences: list[LicencePart] = field(default_factory=list)
@@ -337,6 +353,7 @@ class Facts:
             tests=self.tests,
             cost=self.cost,
             fit=self.fit,
+            distillation=self.distillation,
             risks=[*_decision_risks(decision), *self.risks],
             base=self.base,
             teachers=self.teachers,
@@ -408,6 +425,7 @@ class Collector:
         catalogue: Catalogue,
         cost: Cost,
         fit: Fit,
+        distill: Distill,
     ) -> None:
         self._read = read_session
         self._load_version = load_version
@@ -419,6 +437,7 @@ class Collector:
         self._catalogue = catalogue
         self._cost = cost
         self._fit = fit
+        self._distill = distill
 
     def collect(self, request: GateRequest) -> Facts:
         version = self._load_version(request.subjects[0].id)
@@ -442,6 +461,7 @@ class Collector:
             ("Test results", self._add_tests),
             ("Cost", self._add_cost),
             ("Is tuning worth it", self._add_fit),
+            ("Test of teacher and student", self._add_distillation),
             ("Datasets", self._add_datasets),
             ("Where it comes from", self._add_lineage),
             ("Licences", self._add_licences),
@@ -563,6 +583,16 @@ class Collector:
             for change in verdict.changed_since
         ]
 
+    def _add_distillation(self, facts: Facts, version: Version) -> None:
+        try:
+            overrides = list(self._distill.overrides(version.line_id))
+        except ModuleNotAvailableError:
+            if version.method not in (Method.DISTIL_WRITTEN, Method.DISTIL_ON_POLICY):
+                return
+            raise
+        if overrides:
+            facts.distillation = DistillationPart(overrides=overrides)
+
     # What it was made from
 
     def _add_datasets(self, facts: Facts, version: Version) -> None:
@@ -586,6 +616,8 @@ class Collector:
                     digest=ref.digest,
                     row_count=found.row_count,
                     accepted_overlaps=list(found.accepted_overlaps),
+                    made_up_test_rows=found.synthetic_in_test,
+                    made_up_test_reason=found.synthetic_in_test_reason,
                 )
             )
             facts.teachers += [
@@ -602,6 +634,13 @@ class Collector:
                 Risk(title=f"{name} overlaps with test data", detail=reason)
                 for reason in found.accepted_overlaps
             ]
+            if found.synthetic_in_test:
+                facts.risks.append(
+                    Risk(
+                        title=f"{name} has made-up rows in its test data",
+                        detail=_made_up(found.synthetic_in_test, found.synthetic_in_test_reason),
+                    )
+                )
 
     def _add_lineage(self, facts: Facts, version: Version) -> None:
         trace = self._lineage.trace(
@@ -659,6 +698,8 @@ def _test_risks(gate: GateResult, run: EvaluationRun | None) -> Iterator[Risk]:
     for rule in gate.rules:
         if rule.status in (RuleStatus.NOT_MEASURED, RuleStatus.NOT_ENOUGH_CASES):
             yield Risk(title=f"Not proven: {rule.title}", detail=rule.detail)
+        elif rule.status is RuleStatus.WARNING:
+            yield Risk(title=f"Warning: {rule.title}", detail=rule.detail)
     if run is None:
         return
     small = [part.name for part in run.slices if not part.enough_cases]
@@ -671,6 +712,13 @@ def _test_risks(gate: GateResult, run: EvaluationRun | None) -> Iterator[Risk]:
         yield Risk(
             title="No blind test cases", detail="All test cases were visible during the work."
         )
+
+
+def _made_up(rows: int, reason: str | None) -> str:
+    return (
+        f"Made-up rows: {rows:,}. A score on them says less about real documents. "
+        f"The reason: {reason or 'nobody gave one'}"
+    )
 
 
 def _cost_change(

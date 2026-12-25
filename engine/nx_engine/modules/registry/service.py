@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets, DatasetsError
+from nx_engine.contracts.distill import Distill
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit
 from nx_engine.contracts.projects import ModelLine, Projects
@@ -241,6 +242,7 @@ def _make() -> RegistryService:
         catalogue=later(lambda: modules.get(Catalogue)),
         cost=later(lambda: modules.get(Cost)),
         fit=later(lambda: modules.get(Fit)),
+        distill=later(lambda: modules.get(Distill)),
         retention=later(lambda: modules.get(Security).retention),
         publish=_publish,
         secrets=later(lambda: modules.get(Security).secrets),
@@ -284,6 +286,7 @@ class RegistryService:
         catalogue: Catalogue,
         cost: Cost,
         fit: Fit,
+        distill: Distill,
         retention: Retention,
         publish: Publish,
         secrets: Secrets,
@@ -395,6 +398,7 @@ class RegistryService:
                 catalogue=catalogue,
                 cost=cost,
                 fit=fit,
+                distill=distill,
             ),
             audit=audit,
             who=identity.current,

@@ -144,6 +144,7 @@ class Method(StrEnum):
     DPO = "dpo"
     KTO = "kto"
     ORPO = "orpo"
+    GRPO = "grpo"
     CONTINUED_PRETRAINING = "continued_pretraining"
     DISTIL_WRITTEN = "distil_written"
     DISTIL_ON_POLICY = "distil_on_policy"

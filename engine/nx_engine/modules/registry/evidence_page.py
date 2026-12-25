@@ -10,13 +10,16 @@ from datetime import UTC, datetime
 from html import escape
 from io import StringIO
 
+from nx_engine.contracts.distill import DistilTestOutcome
 from nx_engine.contracts.evaluation import ReferenceResult, Score
 from nx_engine.modules.registry.approvers import in_words
 from nx_engine.modules.registry.evidence import (
     BuilderPart,
     ChartPart,
     CostPart,
+    DatasetPart,
     DecisionPart,
+    DistillationPart,
     EvidencePack,
     FitPart,
     LineagePart,
@@ -50,6 +53,16 @@ _WORDS = {
     "not_measured": "Not measured",
     "skipped": "Does not apply",
     "out_of_date": "Out of date",
+    "warning": "Warning",
+}
+_OUTCOMES = {
+    DistilTestOutcome.PASSED: "The teacher is clearly better",
+    DistilTestOutcome.STUDENT_GOOD_ENOUGH: "The untuned student already passes the rules",
+    DistilTestOutcome.TEACHER_FAILS: "The teacher does not pass the rules itself",
+    DistilTestOutcome.GAP_TOO_SMALL: "The teacher is not better by enough",
+    DistilTestOutcome.NOT_ENOUGH_CASES: "Too few test cases to see a difference",
+    DistilTestOutcome.SOME_CATEGORIES: "The teacher is worse in some categories",
+    DistilTestOutcome.INCOMPLETE: "Too many cases ended in an error",
 }
 _KINDS = {
     "folder": "Folders",
@@ -155,10 +168,12 @@ def _body(pack: EvidencePack, title: str) -> Iterator[str]:
 
     yield "<h2>Tests</h2>"
     yield from _tests(pack.tests)
+    yield from _made_up_tests(pack.datasets)
     yield "<h2>Cost</h2>"
     yield from _cost(pack.cost)
     yield "<h2>Was tuning worth it</h2>"
     yield from _fit(pack.fit)
+    yield from _distillation(pack.distillation)
     yield "<h2>What it was made from</h2>"
     yield from _made_from(pack)
     yield from _lineage(pack.lineage)
@@ -422,13 +437,60 @@ def _fit(fit: FitPart | None) -> Iterator[str]:
                     it.reason,
                     when(it.created_at),
                     it.ends_on.isoformat(),
-                    "No"
-                    if it.closed_at is None
-                    else " ".join((f"{when(it.closed_at)}.", it.closed_because or "")).strip(),
+                    _ended_early(it.closed_at, it.closed_because),
                 )
                 for it in fit.overrides
             ),
         )
+
+
+def _made_up_tests(datasets: Sequence[DatasetPart]) -> Iterator[str]:
+    """Beside the scores, because a score on such rows says less about real documents."""
+    for it in datasets:
+        if it.made_up_test_rows:
+            yield note(
+                "Made-up rows in the test data",
+                f"{it.name} has {it.made_up_test_rows:,} of them. A score on them says less "
+                f"about real documents. The reason: {it.made_up_test_reason or 'nobody gave one'}",
+            )
+
+
+def _distillation(part: DistillationPart | None) -> Iterator[str]:
+    if part is None:
+        return
+    yield note(
+        "Distilled in spite of the test of teacher and student",
+        "A named person answered for each of these.",
+    )
+    yield table(
+        (
+            "Who",
+            "Why",
+            "What the test said",
+            "Teacher",
+            "Student",
+            "From",
+            "Last day",
+            "Ended early",
+        ),
+        (
+            (
+                it.approver,
+                it.reason,
+                _OUTCOMES[it.overrules],
+                it.teacher_id,
+                it.student_id,
+                when(it.created_at),
+                it.ends_on.isoformat(),
+                _ended_early(it.closed_at, it.closed_because),
+            )
+            for it in part.overrides
+        ),
+    )
+
+
+def _ended_early(at: datetime | None, why: str | None) -> str:
+    return "No" if at is None else f"{when(at)}. {why or ''}".strip()
 
 
 def _made_from(pack: EvidencePack) -> Iterator[str]:
