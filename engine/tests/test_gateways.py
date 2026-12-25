@@ -202,7 +202,7 @@ def pods(monkeypatch: pytest.MonkeyPatch) -> Iterator[Pods]:
 @pytest.fixture
 def door() -> Iterator[httpx.Client]:
     """What `router` sees."""
-    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    engine = gateways.Gateways(KEY, "localhost", public_port=17860, address=ENGINE)
     engine.start()
     headers = {"Authorization": f"Bearer {engine.door.token}"}
     with httpx.Client(base_url=engine.door.address, headers=headers, timeout=20) as client:
@@ -244,7 +244,7 @@ def test_the_engine_declares_each_connection_to_its_gateways(
 
     monkeypatch.setattr(outside, "_permit", permit)
     pods.add(ONE)
-    eventually(lambda: declared == {"made-up", ONE})
+    eventually(lambda: declared == {"localhost", ONE})
 
 
 def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Client) -> None:
@@ -269,7 +269,7 @@ def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Cl
     assert [entry["id"] for entry in batch["entries"]] == ["b3"]
     assert (batch["entries"][0]["number"], batch["last"]) == (1, 1)
     # An engine that has just started knows only its last position, and the gateway has not lost anything.
-    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    engine = gateways.Gateways(KEY, "localhost", public_port=17860, address=ENGINE)
     batch = engine.entries({"instance": "", "after": "0"})
     assert [(entry["id"], entry["number"]) for entry in batch["entries"]] == [("b3", 1)]
 
@@ -315,7 +315,7 @@ def test_a_real_gap_in_the_entries_keeps_its_size(pods: Pods) -> None:
     pod.answered("a1", "a2")
     pod.answered("a3", "a4")
     eventually(lambda: pod.runtime.log.lost == 2)
-    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    engine = gateways.Gateways(KEY, "localhost", public_port=17860, address=ENGINE)
     batch = engine.entries({"instance": "", "after": "0"})
     assert [(entry["id"], entry["number"]) for entry in batch["entries"]] == [("a3", 3), ("a4", 4)]
 
@@ -429,7 +429,7 @@ def ask(port: int, said: list[str], key: str = AGENT_KEY, **more: str) -> None:
 
 def test_a_pod_that_stops_ends_its_answers_and_hands_over_its_log(pod: SimpleNamespace) -> None:
     model, port = Model(), free_port()
-    engine = gateways.Gateways(KEY, "made-up", public_port=port, address=ENGINE)
+    engine = gateways.Gateways(KEY, "localhost", public_port=port, address=ENGINE)
     eventually(lambda: pod.made._control)
     assert not is_ready()  # It has no settings yet.
     engine.start()
@@ -466,11 +466,11 @@ def test_a_pod_that_stops_ends_its_answers_and_hands_over_its_log(pod: SimpleNam
 def test_the_pod_is_ready_without_settings_when_this_version_has_no_router(
     pod: SimpleNamespace,
 ) -> None:
-    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE, is_used=False)
+    engine = gateways.Gateways(KEY, "localhost", public_port=17860, address=ENGINE, is_used=False)
     engine.start()
     eventually(is_ready)
     engine.stop()
-    engine = gateways.Gateways(KEY, "made-up", public_port=free_port(), address=ENGINE)
+    engine = gateways.Gateways(KEY, "localhost", public_port=free_port(), address=ENGINE)
     engine.start()
     # A later version has one, and from then on the pod needs its settings.
     eventually(lambda: _taken(engine, settings()))
@@ -481,7 +481,7 @@ def test_the_pod_is_ready_without_settings_when_this_version_has_no_router(
 
 def test_a_gateway_that_crashes_comes_back_with_its_settings_and_keys(pod: SimpleNamespace) -> None:
     port = free_port()
-    engine = gateways.Gateways(KEY, "made-up", public_port=port, address=ENGINE)
+    engine = gateways.Gateways(KEY, "localhost", public_port=port, address=ENGINE)
     engine.start()
     try:
         eventually(lambda: _taken(engine, settings()))
