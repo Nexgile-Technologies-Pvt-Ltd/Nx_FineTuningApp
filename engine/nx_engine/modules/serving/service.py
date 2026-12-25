@@ -81,7 +81,7 @@ def create() -> ServingService:
     processes = SavedProcesses(database.session, database.read_session, compute)
     converter = Converter(compute, database.session, database.read_session, folder / "models")
     launcher = Launcher(compute, client, processes, folder / "logs", free_port)
-    llama_cpp = LlamaCpp(compute, converter, launcher)
+    llama_cpp = LlamaCpp(compute, client, converter, launcher)
     vllm = Vllm(compute, client, launcher, folder / "vllm")
     made: list[ServingService] = []
 

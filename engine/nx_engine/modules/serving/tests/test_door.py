@@ -185,7 +185,7 @@ def test_tokens_can_be_counted(door: Door, start_server: StartServer) -> None:
     answer = caller.http.post(
         f"{caller.url}/../tokenize", json={"content": "Hello"}, headers=caller.headers
     )
-    assert answer.json() == {"path": "/tokenize"}
+    assert answer.json() == {"tokens": [5]}  # The stand-in counts letters.
 
 
 def test_words_arrive_one_by_one(door: Door, start_server: StartServer) -> None:

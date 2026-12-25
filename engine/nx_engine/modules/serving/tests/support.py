@@ -127,7 +127,12 @@ class World:
             self.folder / "vllm",
         )
         engines: dict[Engine, ServerEngine] = {
-            Engine.LLAMA_CPP: LlamaCpp(lambda: self.compute, converter, launcher),
+            Engine.LLAMA_CPP: LlamaCpp(
+                lambda: self.compute,
+                lambda: httpx.Client(trust_env=False),
+                converter,
+                launcher,
+            ),
             Engine.VLLM: self.vllm,
         }
         self.controller = Controller(

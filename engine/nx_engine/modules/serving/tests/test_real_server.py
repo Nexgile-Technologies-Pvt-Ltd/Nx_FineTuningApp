@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jinja2
 import pytest
 from nx_engine.contracts.registry import FileRole, Version, VersionFile
 from nx_engine.contracts.serving import Endpoint, ModelRef, Purpose
 from nx_engine.core.db import Database
 from nx_engine.fakes.registry import sample_new_version
+from tokenizers import Tokenizer
 
 from .real_pack import NEEDS_PACK, RealPack, make_models
 from .support import BASE, World
@@ -161,3 +164,51 @@ def test_a_damaged_file_of_ours_is_made_again(world: World) -> None:
     made.write_bytes(made.read_bytes()[:5000])
     again = world.ready(world.controller.start(ModelRef.base(BASE), Purpose.EVALUATION))
     assert ask(world, again)["message"]["content"] == said
+
+
+FIRST = "{% for message in messages %}"
+BEGIN = "{% if loop.first %}{{ '<s>' }}{% endif %}"
+
+
+@pytest.mark.parametrize(
+    "case", ["nothing is said", "a start that the template lacks", "a start", "an older one"]
+)
+def test_a_chat_has_the_same_tokens_as_in_training(
+    world: World, models: Path, tmp_path: Path, case: str
+) -> None:
+    """Found by scenario 8 (#211). Training writes the chat with the template of the model, and
+    turns it into tokens with `tokenizer.json`, without anything before or after it."""
+    folder = tmp_path / "base"
+    shutil.copytree(models / "base", folder)
+    config = json.loads((folder / "tokenizer_config.json").read_text())
+    template = folder / "chat_template.jinja"
+    assert "add_bos_token" not in config and "add_prefix_space" not in config
+    if case == "a start that the template lacks":
+        config["add_bos_token"] = True
+    if case == "a start":
+        template.write_text(template.read_text().replace(FIRST, FIRST + BEGIN))
+    if case == "an older one":
+        words = json.loads((folder / "tokenizer.json").read_text())
+        prepend = {"type": "Prepend", "prepend": "\u2581"}
+        words["normalizer"] = {"type": "Sequence", "normalizers": [prepend, words["normalizer"]]}
+        (folder / "tokenizer.json").write_text(json.dumps(words))
+    (folder / "tokenizer_config.json").write_text(json.dumps(config))
+    world.catalogue.put_local_files(BASE, folder)
+    endpoint = world.ready(world.controller.start(ModelRef.base(BASE), Purpose.EVALUATION))
+
+    environment = jinja2.Environment()
+    messages = [{"role": "user", "content": QUESTION}]
+    text = environment.from_string(template.read_text()).render(
+        messages=messages, add_generation_prompt=True
+    )
+    known = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    wanted = known.encode(text, add_special_tokens=False).ids
+    answer = world.http.post(
+        f"{endpoint.base_url}/chat/completions",
+        json={"messages": messages, "max_tokens": 1},
+        headers={"Authorization": f"Bearer {endpoint.api_key}"},
+    )
+    assert answer.json()["usage"]["prompt_tokens"] == len(wanted)
+    # The app checks one text by itself at each start, so there is something to compare.
+    group = next(iter(world.controller._groups.values()))
+    assert group.model and group.model.reads and len(group.model.reads.tokens) > 50

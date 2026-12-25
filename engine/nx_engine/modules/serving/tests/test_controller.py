@@ -28,7 +28,7 @@ from nx_engine.contracts.serving import (
 from nx_engine.core.db import Database
 from nx_engine.fakes.registry import sample_base
 from nx_engine.modules.serving import controller as module
-from nx_engine.modules.serving import engines
+from nx_engine.modules.serving import conversion, engines
 from nx_engine.modules.serving.engines import RunningServer
 from nx_engine.modules.serving.llama_cpp import free_port
 
@@ -371,3 +371,19 @@ def test_an_adapter_that_this_server_cannot_load(world: World) -> None:
     endpoint = world.controller.start(ModelRef.version(version.id), CHAT)
     with pytest.raises(StartFailedError, match="DoRA"):
         world.ready(endpoint)
+
+
+def test_a_model_that_reads_other_tokens_than_in_training(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found by scenario 8 (#211): the model answered 6 of 24 questions right instead of 24."""
+    check = {"text": "one two three", "tokens": [3, 3, 5]}
+    monkeypatch.setattr(conversion, "_read_check", lambda file: check)
+    first = world.ready(world.controller.start(ModelRef.base(BASE), CHAT))
+    assert world.said(first) == "the base"
+    world.controller.stop(first.id)
+    check["tokens"] = [1, 3, 3, 5]
+    second = world.controller.start(ModelRef.version(world.merged("I am merged").id), CHAT)
+    with pytest.raises(StartFailedError, match="in other pieces than this model did"):
+        world.ready(second)
+    assert world.servers() == []

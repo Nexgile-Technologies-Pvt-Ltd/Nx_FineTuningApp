@@ -43,6 +43,8 @@ READ_BY_THE_CONVERTER = {".safetensors", ".json", ".model", ".txt", ".jinja"}
 NEVER = {".py", ".bin", ".pt", ".pth", ".pkl", ".gguf"}
 """Code, and weights in formats that can hold code."""
 
+OURS = 2
+"""Goes up when `tools/convert.py` changes what is in a GGUF file. All of them are made again."""
 LOG_BYTES = 256 * 1024
 FREE_SPACE_LEFT = 1_000_000_000
 
@@ -66,6 +68,14 @@ class CancelledError(Exception):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Reads:
+    """A short chat, and the tokens that the model saw for it in training."""
+
+    text: str
+    tokens: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ModelFile:
     """A GGUF file that may be loaded."""
 
@@ -73,6 +83,7 @@ class ModelFile:
     sha256: str
     size_bytes: int
     precision: Precision
+    reads: Reads | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -270,6 +281,7 @@ class Converter:
             try:
                 result = work / "result.gguf"
                 make(work, result)
+                row.reads = _read_check(work / tool.CHECK_FILE)
                 target = self._place(row)
                 target.parent.mkdir(exist_ok=True)
                 _patiently(lambda: result.replace(target))
@@ -281,9 +293,24 @@ class Converter:
             row.created_at = self._clock()
             with self._session() as session:
                 session.merge(row)
+                self._remove_older(session, row)
             return self._as_file(row)
         finally:
             self._lock.release()
+
+    def _remove_older(self, session: Session, new: ModelFileRow) -> None:
+        """The same file from an earlier converter. Nobody asks for it again."""
+        same = select(ModelFileRow).where(
+            ModelFileRow.id != new.id,
+            ModelFileRow.kind == new.kind,
+            ModelFileRow.source_digest == new.source_digest,
+            ModelFileRow.base_digest.is_not_distinct_from(new.base_digest),
+            ModelFileRow.precision == new.precision,
+            ModelFileRow.converter != new.converter,
+        )
+        for old in session.scalars(same).all():
+            if _remove(self._place(old)):
+                session.delete(old)
 
     def _known(self, key: str, is_cancelled: Callable[[], bool]) -> ModelFile | None:
         """The file from before, when it is still the one that the app made. All of it is read
@@ -309,6 +336,9 @@ class Converter:
             sha256=row.sha256,
             size_bytes=row.size_bytes,
             precision=Precision(row.precision),
+            reads=Reads(text=row.reads["text"], tokens=tuple(row.reads["tokens"]))
+            if row.reads
+            else None,
         )
 
     def _place(self, row: ModelFileRow) -> Path:
@@ -514,7 +544,15 @@ def _tool(pack: InstalledPack, script: str) -> list[str]:
 
 
 def _converter(pack: InstalledPack) -> str:
-    return f"{pack.kind.value} {pack.version}"
+    return f"{pack.kind.value} {pack.version}, {OURS}"
+
+
+def _read_check(file: Path) -> dict[str, object] | None:
+    try:
+        found = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # The converter does not know the tokenizer of this model.
+    return found if isinstance(found, dict) else None
 
 
 def _key(

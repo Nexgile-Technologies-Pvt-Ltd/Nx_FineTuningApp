@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import JSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -34,6 +35,8 @@ class ModelFileRow(Base):
     base_digest: Mapped[str | None]
     trained: Mapped[list[str]] = mapped_column(JSON, server_default="[]")
     """The SHA-256 of each file with weights of the user that is in it. Empty for a base model."""
+    reads: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """A short chat and its tokens as in training, see `tools/convert.py`."""
     precision: Mapped[str]
     converter: Mapped[str]
     sha256: Mapped[str]

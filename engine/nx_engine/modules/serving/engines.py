@@ -20,6 +20,7 @@ from nx_engine.modules.serving.conversion import (
     AdapterSource,
     CancelledError,
     Precision,
+    Reads,
     tail,
 )
 from nx_engine.modules.serving.door import Upstream
@@ -48,6 +49,8 @@ class LoadedAdapter:
 class LoadedModel:
     path: Path
     size_bytes: int
+    reads: Reads | None = None
+    """What its server has to make of a short chat."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
