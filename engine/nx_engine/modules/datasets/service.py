@@ -95,6 +95,7 @@ from nx_engine.modules.datasets.imports import Imports, ImportSettings, StoredFi
 from nx_engine.modules.datasets.lines import DatasetsOfALine
 from nx_engine.modules.datasets.lookup import Lookup
 from nx_engine.modules.datasets.mix import MixService, percent, share
+from nx_engine.modules.datasets.model_place import ModelPlace, model_place
 from nx_engine.modules.datasets.models import (
     AnswerMarkRecord,
     DatasetRecord,
@@ -291,6 +292,10 @@ class DatasetsService:
     @property
     def catalogue(self) -> Catalogue:
         return self._catalogue()
+
+    def model_place(self, model_id: str) -> ModelPlace:
+        """Where a teacher or a judge would run, and what is missing."""
+        return model_place(model_id, self.llm(), self.catalogue)
 
     def hidden_rows(self) -> frozenset[str]:
         """The IDs of rows that are blind test cases now (EVL-2). Ask each time: the list changes.

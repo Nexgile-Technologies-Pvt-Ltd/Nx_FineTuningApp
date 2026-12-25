@@ -60,6 +60,14 @@ def _after(cursor: str | None) -> int | None:
     return int(cursor)
 
 
+@router.get("/model-place", openapi_extra={"x-right": "look"})
+def get_model_place(
+    model_id: Annotated[str, Query(min_length=1, max_length=300)],
+) -> v.DatasetModelPlace:
+    """Say where a teacher or a judge would run, and whether that needs a connection."""
+    return v.DatasetModelPlace(**asdict(_service().model_place(model_id)))
+
+
 # Versions
 
 

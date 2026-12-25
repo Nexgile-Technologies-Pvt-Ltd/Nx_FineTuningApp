@@ -193,10 +193,14 @@ export function ReviewNote({ review }: { review: Schemas['DatasetReviewDetails']
   );
 }
 
-/** The screen for documents, which shows the version that this row was made from. */
+/** The screen for documents. It opens the version that this row was made from, and marks the passage. */
 function documentPath(passage: Passage): string {
   const query = new URLSearchParams({ version: passage.document_version });
   if (passage.page !== null) query.set('page', String(passage.page));
+  if (passage.start !== null && passage.end !== null) {
+    query.set('start', String(passage.start));
+    query.set('end', String(passage.end));
+  }
   return `/sources/documents/${encodeURIComponent(passage.document_id)}?${query}`;
 }
 

@@ -48,6 +48,7 @@ from nx_engine.modules.datasets.documents import Flagged, PassageState
 from nx_engine.modules.datasets.facts import FactKind, FactState
 from nx_engine.modules.datasets.imports import Import, ImportSettings, Look, StoredFile
 from nx_engine.modules.datasets.mix import CategoryState, Mix, MixPlan, MixSettings
+from nx_engine.modules.datasets.model_place import Needs
 from nx_engine.modules.datasets.overlap_service import OverlapEntry, OverlapStatus
 from nx_engine.modules.datasets.pairs import PassageGroup, Preview
 from nx_engine.modules.datasets.reading import Container
@@ -391,6 +392,8 @@ class DatasetPassage(ContractModel):
     page: int | None
     last_page: int | None
     heading: str | None
+    start: int | None = Field(description="Where it stands in the text of the document")
+    end: int | None
     state: PassageState
     note: str
 
@@ -1046,6 +1049,14 @@ def run_view(run: Run) -> DatasetRun:
     values = asdict(run)
     del values["settings"], values["milliseconds"]
     return DatasetRun(**values, seconds_left=run.seconds_left)
+
+
+class DatasetModelPlace(ContractModel):
+    """Where a model would run, before anything is sent to it."""
+
+    needs: Needs
+    detail: str
+    next_step: str
 
 
 class DatasetRunFailure(ContractModel):

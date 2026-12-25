@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets
-from nx_engine.contracts.llm import GenerateRequest, Llm
+from nx_engine.contracts.llm import GenerateRequest, Llm, ModelRoute, Place
 from nx_engine.core import registry
 from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, OPEN_TEACHER_ID, FakeCatalogue
 from nx_engine.fakes.curation import FakeCuration, make_chunk
@@ -66,6 +68,34 @@ def ask(client: TestClient, method: str, path: str, status: int = 200, **body: A
     answer = client.request(method, f"{BASE}{path}", json=body or None)
     assert answer.status_code == status, answer.text
     return answer.json()
+
+
+def test_the_user_reads_before_a_run_what_a_model_needs(
+    client: TestClient, llm: FakeLlm, tmp_path: Path
+) -> None:
+    def place(model_id: str) -> Any:
+        return ask(client, "GET", f"/model-place?model_id={quote(model_id, safe='')}")
+
+    # Its files have to come here first.
+    missing = place(OPEN_TEACHER_ID)
+    assert missing["needs"] == "files"
+    assert "are not on this computer" in missing["detail"]
+    assert "download it" in missing["next_step"]
+    (tmp_path / "model.safetensors").write_bytes(b"sample")
+    assert isinstance(llm.catalogue, FakeCatalogue)
+    llm.catalogue.put_local_files(OPEN_TEACHER_ID, tmp_path)
+    assert place(OPEN_TEACHER_ID)["needs"] == "nothing"
+    # A provider answers, and then a server of the user on this computer.
+    assert place(LOCKED_TEACHER_ID)["needs"] == "connection"
+    here = ModelRoute(place=Place.CONNECTION, detail="The connection answers.", stays_here=True)
+    llm.routes[LOCKED_TEACHER_ID] = here
+    assert place(LOCKED_TEACHER_ID)["needs"] == "nothing"
+    llm.routes[LOCKED_TEACHER_ID] = ModelRoute(
+        place=Place.NOWHERE, detail="There is no connection.", next_step="Add one."
+    )
+    assert place(LOCKED_TEACHER_ID) == {
+        "needs": "set_up", "detail": "There is no connection.", "next_step": "Add one.",
+    }  # fmt: skip
 
 
 def test_from_the_passages_to_the_rows(

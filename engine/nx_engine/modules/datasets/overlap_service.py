@@ -134,7 +134,7 @@ class OverlapService:
                         if rev is not None
                     ],
                 )
-                key = version.key
+                key, dataset_id = version.key, dataset.id
             records = []
             for number, hit in enumerate(hits[: overlap.KEEP], start=1):
                 row_key, digest = texts[hit.rev]
@@ -157,6 +157,7 @@ class OverlapService:
                     }
                 )
             with self._datasets.session() as session:
+                store.lock(session, dataset_id)
                 session.execute(delete(OverlapRecord).where(OverlapRecord.version_key == key))
                 session.execute(
                     delete(OverlapCheckRecord).where(OverlapCheckRecord.version_key == key)

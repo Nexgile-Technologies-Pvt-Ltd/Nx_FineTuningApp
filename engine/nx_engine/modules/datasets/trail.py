@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,10 @@ class TrailStep:
     page: int | None
     last_page: int | None
     heading: str | None
+    # Where the passage stands in the text of its document, in characters. Known while the
+    # passage is there and comes from the version that the row cites.
+    start: int | None
+    end: int | None
     state: PassageState
     note: str
 
@@ -136,17 +141,29 @@ class Trails:
         documents = documents_of(self._datasets.sources, (c.document_id for c in row.citations))
         steps = []
         for citation in row.citations:
-            try:
-                text: str | None = self._datasets.curation.get_chunk(citation.chunk_id).text
-            except ChunkNotFoundError:
-                text = None
+            text: str | None = None
+            start = end = None
+            with contextlib.suppress(ChunkNotFoundError):
+                chunk = self._datasets.curation.get_chunk(citation.chunk_id)
+                text = chunk.text
+                if chunk.document_version == citation.document_version:
+                    start, end = chunk.position.start, chunk.position.end
             state, note = state_of(documents.get(citation.document_id), citation.document_version)
             if text is not None and state is PassageState.MISSING:
                 state = PassageState.DELETED
             elif text is None and state is not PassageState.MISSING:
                 state = PassageState.MISSING
                 note = f"The passage is not stored on this computer any more. {note}".strip()
-            steps.append(TrailStep(**asdict(citation), chunk_text=text, state=state, note=note))
+            steps.append(
+                TrailStep(
+                    **asdict(citation),
+                    chunk_text=text,
+                    start=start,
+                    end=end,
+                    state=state,
+                    note=note,
+                )
+            )
         return tuple(steps)
 
 

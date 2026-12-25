@@ -1,14 +1,33 @@
 /** Choose a model for one purpose, and see at once what the licence gate says about it. */
 import { type Schemas, unwrap } from '@nexgile/api-client';
-import { ErrorState, Notice, Refusal, SelectField, useRequest } from '@nexgile/ui';
+import { ErrorState, Notice, Refusal, SelectField, StatusLabel, useRequest } from '@nexgile/ui';
 import { engine } from '../../app/engine';
 
 type Purpose = Schemas['CheckIn']['purpose'];
+type Place = Schemas['DatasetModelPlace'];
 
 export interface ChosenModel {
   id: string;
   /** Null while the licence gate has not answered yet. */
   allowed: boolean | null;
+}
+
+/** What the user needs to know before a run starts: does it work without a connection? (DSK-4) */
+const NEEDS: Record<Place['needs'], { tone: 'good' | 'info' | 'warn'; title: string }> = {
+  nothing: { tone: 'good', title: 'Works without a connection' },
+  connection: { tone: 'info', title: 'Needs a connection' },
+  files: { tone: 'warn', title: 'Its files have to be loaded first, and that needs a connection' },
+  set_up: { tone: 'warn', title: 'Nothing can run this model yet' },
+};
+
+function Where({ place }: { place: Place }) {
+  const { tone, title } = NEEDS[place.needs];
+  if (tone === 'good') return <StatusLabel tone={tone}>{`${title}. ${place.detail}`}</StatusLabel>;
+  return (
+    <Notice tone={tone} title={title}>
+      {`${place.detail} ${place.next_step}`.trim()}
+    </Notice>
+  );
 }
 
 export function ModelField(props: {
@@ -50,6 +69,18 @@ export function ModelField(props: {
     [id, purpose, projectId, lineId],
   );
   const answer = decision.status === 'ready' ? decision.data : null;
+  const place = useRequest(
+    async (signal) =>
+      id
+        ? unwrap(
+            engine.GET('/api/v1/datasets/model-place', {
+              params: { query: { model_id: id } },
+              signal,
+            }),
+          )
+        : null,
+    [id],
+  );
 
   return (
     <div className="nx-stack">
@@ -98,6 +129,10 @@ export function ModelField(props: {
             nextStep={answer.next_step}
           />
         ))}
+      {place.status === 'error' && (
+        <ErrorState problem={place.problem} onRetry={place.reload} compact />
+      )}
+      {answer?.allowed && place.status === 'ready' && place.data && <Where place={place.data} />}
     </div>
   );
 }

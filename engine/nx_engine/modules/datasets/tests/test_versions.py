@@ -367,8 +367,12 @@ def test_the_table_of_rows_can_be_filtered_and_paged(world: World) -> None:
 
 
 def test_a_row_shows_its_trail(world: World) -> None:
-    document = world.sources.list_documents().items[0]
     chunk = a_chunk(world)
+    document = next(
+        it
+        for it in world.sources.list_documents().items
+        if str(it.version) == chunk.document_version
+    )
     citation = Citation(
         chunk_id=chunk.id,
         chunk_digest="sample-digest",
@@ -386,6 +390,7 @@ def test_a_row_shows_its_trail(world: World) -> None:
     (step,) = world.service.trails.details(version_id, row_id).steps
     assert step.state is PassageState.AVAILABLE
     assert step.chunk_text == chunk.text
+    assert (step.start, step.end) == (chunk.position.start, chunk.position.end)
     assert (step.document_name, step.folder, step.page) == (document.name, document.folder, 2)
 
     world.sources.set_state(document.id, DocumentState.DELETED, "Gone at the source.")

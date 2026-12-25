@@ -278,6 +278,7 @@ export const SHAPE: Record<keyof FilePreview['shapes'] & string, string> = {
   alpaca: 'Alpaca',
   prompt: 'Prompt and completion',
   table: 'Table of questions and answers',
+  text: 'Plain text, without questions',
   columns: 'Table with your columns',
 };
 

@@ -198,6 +198,38 @@ def test_alpaca_with_earlier_turns() -> None:
     )
 
 
+@pytest.mark.parametrize("label", [False, 0, "False", "0"])
+def test_a_bad_answer_alone_is_not_learned(label: object) -> None:
+    rated = {"prompt": "Hi", "completion": "What?", "label": label}
+    found = read(rated, PLAIN)
+    assert found.row is None
+    assert found.problem is not None
+    assert "marked as a bad answer" in found.problem
+
+
+def test_a_good_answer_alone_is_a_row() -> None:
+    for label in (True, "true", "1", None):
+        found = read({"prompt": "Hi", "completion": "Hello!", "label": label}, PLAIN)
+        assert found.row is not None
+        assert found.row.messages == (user("Hi"), said("Hello!"))
+        assert found.ignored == ()
+
+
+def test_plain_text_is_a_row_without_a_question() -> None:
+    found = read({"text": "Pumps are checked in May.", "url": "https://a.example"}, PLAIN)
+    assert found.shape is Shape.TEXT
+    assert found.row is not None
+    assert found.row.messages == (said("Pumps are checked in May."),)
+    assert found.ignored == ("url",)
+
+
+def test_a_text_with_a_label_is_not_taken_for_plain_text() -> None:
+    found = read({"text": "The pump leaks.", "label": "complaint"}, PLAIN)
+    assert found.shape is None
+    assert found.problem is not None
+    assert "Name the columns" in found.problem
+
+
 def test_a_prompt_with_a_completion() -> None:
     assert row({"prompt": "Hi", "completion": " Hello!"}).messages == (user("Hi"), said("Hello!"))
 
@@ -260,7 +292,7 @@ def test_a_role_that_nobody_knows_is_asked_about() -> None:
             "no text (image_url)",
         ),
         ({"kind": "chat", "messages": [], "origin": "a dream"}, "one of its fields is wrong"),
-        ({"text": "Only a text"}, "say nothing to the app: “text”"),
+        ({"body": "Only a text"}, "say nothing to the app: “body”"),
         ({}, "say nothing to the app: none"),
     ],
 )

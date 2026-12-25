@@ -12,6 +12,7 @@ The format is recognised for each record by its fields, so one file can mix seve
 | `instruction`, `output` | Alpaca |
 | `prompt`, `completion` | TRL, and OpenAI before chat |
 | `question`, `answer` | a table, such as the app's own CSV |
+| only `text` | plain text, from which the model learns to write on |
 | anything else | the columns that the user names |
 
 Links to the descriptions of these formats: docs/decisions/E11.9.md
@@ -53,6 +54,7 @@ class Shape(StrEnum):
     ALPACA = "alpaca"
     PROMPT = "prompt"
     TABLE = "table"
+    TEXT = "text"
     COLUMNS = "columns"
 
 
@@ -139,10 +141,14 @@ _USED = {
     },
     Shape.SHAREGPT: {"conversations", "system", "tools"},
     Shape.ALPACA: {"instruction", "input", "output", "system", "history"},
-    Shape.PROMPT: {"prompt", "completion", "tools"},
+    Shape.PROMPT: {"prompt", "completion", "label", "tools"},
     Shape.TABLE: {"question", "answer", "worse_answer", "system", "side", "made_up", "why_better"},
+    Shape.TEXT: {"text"},
     Shape.COLUMNS: set(),
 }  # fmt: skip
+# What files with plain text say about each text. Any other field, such as a label, means that the
+# text is something else, and then the user names the columns.
+_ABOUT_TEXT = {"category", "id", "meta", "metadata", "source", "title", "url"}
 
 
 def shape_of(value: Mapping[str, Any]) -> Shape | None:
@@ -167,6 +173,8 @@ def shape_of(value: Mapping[str, Any]) -> Shape | None:
         return Shape.TABLE
     if {"instruction", "output"} <= set(value):
         return Shape.ALPACA
+    if "text" in has and has <= {"text", *_ABOUT_TEXT}:
+        return Shape.TEXT
     return None
 
 
@@ -282,11 +290,18 @@ class _Reader:
             case Shape.ALPACA:
                 messages = (*self._alpaca(fields), _answer(_text(fields["output"], "output")))
             case Shape.PROMPT:
+                if _is_bad(fields.get("label")):
+                    raise _Bad(
+                        "It is marked as a bad answer, and the model would learn from it. A bad "
+                        "answer is only of use next to a better one."
+                    )
                 messages = (
                     # Files for completion models put a space in front of each answer.
                     *self._turns(fields["prompt"], "prompt", "user", strip=True),
                     *self._turns(fields["completion"], "completion", "assistant", strip=True),
                 )
+            case Shape.TEXT:
+                messages = (_answer(_text(fields["text"], "text")),)
             case _:
                 messages, rejected = self._table(shape, fields)
                 if rejected:
@@ -524,6 +539,11 @@ def _why(value: Any) -> Preference | None:
 
 def _system(text: str | None) -> tuple[Message, ...]:
     return (Message(role="system", content=text),) if text and text.strip() else ()
+
+
+def _is_bad(label: object) -> bool:
+    """Whether a file with ratings of single answers calls this one bad. In a table it is text."""
+    return str(label).strip().casefold() in ("false", "0")
 
 
 def _answer(text: str | None) -> Message:

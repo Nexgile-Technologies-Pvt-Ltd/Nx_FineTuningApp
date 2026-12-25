@@ -391,7 +391,8 @@ class CopiesService:
         m, a = MemberRecord, AnswerMarkRecord
         while True:
             with self._datasets.session() as session:
-                version, _ = self._datasets.find(session, version_id)
+                version, dataset = self._datasets.find(session, version_id)
+                store.lock(session, dataset.id)
                 found = session.execute(
                     store.member_query()
                     .outerjoin(a, a.rev == m.rev)
@@ -744,7 +745,9 @@ class CopiesService:
         for copies in sorted(groups.copies, key=lambda c: (-len(c.revs), c.revs)):
             add(GroupKind.COPIES, [copies.revs], "")
         with self._datasets.session() as session:
-            key = self._datasets.find(session, version_id)[0].key
+            version, dataset = self._datasets.find(session, version_id)
+            key = version.key
+            store.lock(session, dataset.id)
             self.forget(session, key)
             here = {"version_key": key}
             for table, values in (

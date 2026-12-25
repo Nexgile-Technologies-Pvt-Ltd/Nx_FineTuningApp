@@ -100,6 +100,8 @@ export const rowDetails: RowDetails = {
       page: 4,
       last_page: null,
       heading: null,
+      start: null,
+      end: null,
       state: 'missing',
       note: 'This document was deleted.',
     },
@@ -136,6 +138,10 @@ export function teacher(allowed: boolean) {
         warnings: [],
         note: 'This is not legal advice.',
       },
+    ] as Answer,
+    'GET /model-place': [
+      200,
+      { needs: 'nothing', detail: 'A model server on this computer answers.', next_step: '' },
     ] as Answer,
   };
 }

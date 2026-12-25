@@ -35,6 +35,7 @@ from nx_engine.modules.datasets.codec import decode, encode, questions
 from nx_engine.modules.datasets.digest import content_digest
 from nx_engine.modules.datasets.models import (
     CounterRecord,
+    DatasetRecord,
     MemberRecord,
     PassageRow,
     PreferenceRecord,
@@ -289,6 +290,20 @@ def add_members(
             }
             for index, (row, (rev, row_key)) in enumerate(zip(rows, written, strict=True))
         ],
+    )
+
+
+def lock(session: Session, dataset_id: str) -> None:
+    """Let nobody else save what a check of this dataset found until the end of this session.
+
+    With SQLite, only one session writes at a time anyway. With PostgreSQL, a job and the server
+    could otherwise save the result of the same check at the same moment. The versions of a
+    dataset share their rows, so the lock is for all of them.
+    """
+    session.execute(
+        select(DatasetRecord.id)
+        .where(DatasetRecord.id == dataset_id)
+        .with_for_update(key_share=True)
     )
 
 

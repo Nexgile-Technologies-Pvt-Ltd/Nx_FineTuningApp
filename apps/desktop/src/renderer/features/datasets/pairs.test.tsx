@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import type { PreferenceReport, Row, WorsePreview } from './api';
 import {
@@ -245,4 +245,33 @@ it('adds a pair by hand only with a reason', async () => {
     reason: 'It is right.',
     harmful: false,
   });
+});
+
+it('says before a run whether the teacher needs a connection', async () => {
+  const answers = {
+    ...teacher(true),
+    ...basics,
+    [`GET /versions/${ID}/passages`]: [
+      200,
+      [{ category_id: null, name: null, passages: 3, without_rows: 3 }],
+    ] as [number, unknown],
+  };
+  playEngine(answers);
+  open(`/datasets/versions/${ID}?part=make`);
+  await screen.findByRole('option', { name: 'Sample teacher (sample data)' });
+  const choose = (value: string) =>
+    fireEvent.change(screen.getByLabelText('Teacher'), { target: { value } });
+  choose('sample-teacher');
+  expect(await screen.findByText(/^Works without a connection\./)).toBeDefined();
+
+  answers['GET /model-place'] = [
+    200,
+    { needs: 'connection', detail: 'The connection “Sample” answers.', next_step: '' },
+  ];
+  cleanup();
+  open(`/datasets/versions/${ID}?part=make`);
+  await screen.findByRole('option', { name: 'Sample teacher (sample data)' });
+  choose('sample-teacher');
+  expect(await screen.findByText('Needs a connection')).toBeDefined();
+  expect(screen.getByText('The connection “Sample” answers.')).toBeDefined();
 });
