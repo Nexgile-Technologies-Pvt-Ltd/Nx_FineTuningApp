@@ -66,6 +66,7 @@ function playEngine(answers: Answers) {
     const [place = '', query] = path.replace(BASE, '').split('?');
     const known: Answers = {
       'GET /lines': () => [200, lines],
+      'GET /searches': () => [200, []],
       'POST /recommendation': () => [200, options.recommendation],
       ...answers,
     };

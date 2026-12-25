@@ -8,6 +8,7 @@ import {
   EmptyState,
   Form,
   formatDateTime,
+  formatNumber,
   JobStatusLabel,
   Load,
   PageHeader,
@@ -21,7 +22,15 @@ import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useUnusual } from './advice';
-import { ENDED, type Launch, type Run, type RunState, placeOf, useRefresh } from './data';
+import {
+  ENDED,
+  type Launch,
+  type Run,
+  type RunState,
+  type Search,
+  placeOf,
+  useRefresh,
+} from './data';
 import { WithLine } from './WithLine';
 import './training.css';
 
@@ -82,6 +91,27 @@ const runColumns: ReadonlyArray<Column<Run>> = [
   { id: 'created', header: 'Started', cell: (it) => formatDateTime(it.created_at), minWidth: 9 },
 ];
 
+const searchColumns: ReadonlyArray<Column<Search>> = [
+  { id: 'name', header: 'Name', cell: (it) => it.name, minWidth: 12, grow: 2 },
+  { id: 'model', header: 'Base model', cell: (it) => it.model_name, minWidth: 10, grow: 2 },
+  {
+    id: 'trials',
+    header: 'Trials',
+    cell: (it) => `${formatNumber(it.trials)} of ${formatNumber(it.most_trials)}`,
+    align: 'end',
+    minWidth: 6,
+  },
+  {
+    id: 'loss',
+    header: 'Lowest loss',
+    cell: (it) => formatNumber(it.best_loss, { maximumFractionDigits: 4 }),
+    align: 'end',
+    minWidth: 6,
+  },
+  { id: 'state', header: 'State', cell: (it) => <JobStatusLabel state={it.state} />, minWidth: 8 },
+  { id: 'created', header: 'Started', cell: (it) => formatDateTime(it.created_at), minWidth: 9 },
+];
+
 function FromFile(props: { projectId: string; lineId: string; onCancel: () => void }) {
   const navigate = useNavigate();
   const unusual = useUnusual();
@@ -137,19 +167,22 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
   const found = useRequest(
     async (signal) => {
       const params = { query: { line_id: lineId } };
-      const [launches, runs] = await Promise.all([
+      const [launches, runs, searches] = await Promise.all([
         unwrap(engine.GET('/api/v1/training/launches', { params, signal })),
         unwrap(engine.GET('/api/v1/training/runs', { params, signal })),
+        unwrap(engine.GET('/api/v1/training/searches', { params, signal })),
       ]);
-      return { launches, single: runs.filter((run) => run.launch_id === null) };
+      return { launches, searches, single: runs.filter((run) => run.launch_id === null) };
     },
     [lineId],
   );
   const active =
     found.status === 'ready' &&
-    [...found.data.launches.flatMap((it) => it.runs), ...found.data.single].some(
-      (run) => !ENDED.has(run.state),
-    );
+    [
+      ...found.data.launches.flatMap((it) => it.runs),
+      ...found.data.single,
+      ...found.data.searches,
+    ].some((it) => !ENDED.has(it.state));
   useRefresh(active, () => found.status === 'ready' && found.reload());
   const start = (
     <Button
@@ -169,6 +202,12 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
             <Button icon="document" onClick={() => setPasting(true)}>
               Start from a run file
             </Button>
+            <Button
+              icon="search"
+              onClick={() => void navigate(`/training/searches/new?${placeOf(projectId, lineId)}`)}
+            >
+              Search for good settings
+            </Button>
             {start}
           </>
         }
@@ -178,7 +217,7 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
       <Load
         state={found}
         loadingLabel="Loading the runs"
-        isEmpty={(data) => data.launches.length + data.single.length === 0}
+        isEmpty={(data) => data.launches.length + data.single.length + data.searches.length === 0}
         whenEmpty={
           <EmptyState title="Nothing was trained yet" action={start}>
             Choose up to five base models and a frozen dataset version. The app says how much
@@ -186,7 +225,7 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
           </EmptyState>
         }
       >
-        {({ launches, single }) => (
+        {({ launches, searches, single }) => (
           <div className="nx-stack">
             {launches.length > 0 && (
               <DataTable
@@ -196,6 +235,18 @@ function TrainingOfLine({ projectId, lineId }: { projectId: string; lineId: stri
                 rowId={(it) => it.id}
                 onOpenRow={(it) => void navigate(`/training/launches/${it.id}`)}
               />
+            )}
+            {searches.length > 0 && (
+              <>
+                <h2>Searches for good settings</h2>
+                <DataTable
+                  label="Searches"
+                  columns={searchColumns}
+                  rows={searches}
+                  rowId={(it) => it.id}
+                  onOpenRow={(it) => void navigate(`/training/searches/${it.id}`)}
+                />
+              </>
             )}
             {single.length > 0 && (
               <>

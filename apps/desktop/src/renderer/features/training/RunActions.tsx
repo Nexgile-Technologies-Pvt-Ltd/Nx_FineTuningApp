@@ -24,15 +24,19 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
   const firstOpen = useFirstOpenPath();
   const path = { params: { path: { run_id: run.id } } };
   // A run that never began has nothing to go on from.
-  const canResume = run.state === 'paused' || (run.state === 'failed' && run.started_at !== null);
+  // A trial of a search is paused, resumed and cancelled with its search.
+  const isAlone = run.search_id === null;
+  const canResume =
+    isAlone && (run.state === 'paused' || (run.state === 'failed' && run.started_at !== null));
   const canKeep =
-    (run.state === 'failed' || run.state === 'cancelled') &&
+    // Every other run that succeeded is a version already.
+    (run.state === 'failed' || run.state === 'cancelled' || (!isAlone && ENDED.has(run.state))) &&
     run.has_result &&
     firstOpen('/registry/versions/:id') !== null;
   return (
     <>
       {action.problem && <ErrorState problem={action.problem} compact />}
-      {run.state === 'running' && (
+      {isAlone && run.state === 'running' && (
         <Button
           icon="pause"
           busy={action.busy}
@@ -46,12 +50,12 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
           Pause run
         </Button>
       )}
-      {!ENDED.has(run.state) && (
+      {isAlone && !ENDED.has(run.state) && (
         <Button icon="close" onClick={() => setAsking(true)}>
           Cancel run
         </Button>
       )}
-      {(ENDED.has(run.state) || run.state === 'paused') && (
+      {(ENDED.has(run.state) || (isAlone && run.state === 'paused')) && (
         <Button icon="copy" onClick={() => void navigate(`/training/runs/${run.id}/fork`)}>
           Fork run
         </Button>
@@ -108,6 +112,7 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
         onClose={() => setKeeping(false)}
       >
         <KeepForm
+          isFinished={run.state === 'succeeded'}
           onCancel={() => setKeeping(false)}
           onSubmit={async (reason) => {
             const version = await unwrap(
@@ -137,7 +142,11 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
   );
 }
 
-function KeepForm(props: { onSubmit: (reason: string) => Promise<void>; onCancel: () => void }) {
+function KeepForm(props: {
+  isFinished: boolean;
+  onSubmit: (reason: string) => Promise<void>;
+  onCancel: () => void;
+}) {
   const form = useForm({
     initial: { reason: '' },
     validate: ({ reason }) => ({ reason: reason.trim() ? null : 'Write a reason.' }),
@@ -146,8 +155,9 @@ function KeepForm(props: { onSubmit: (reason: string) => Promise<void>; onCancel
   return (
     <Form form={form} submitLabel="Make a version" onCancel={props.onCancel}>
       <p>
-        This run did not finish. The version is made from its best checkpoint so far, and it is
-        marked as the result of a run that did not finish.
+        {props.isFinished
+          ? 'A trial of a search does not become a version by itself. This one is made from its best checkpoint.'
+          : 'This run did not finish. The version is made from its best checkpoint so far, and it is marked as the result of a run that did not finish.'}
       </p>
       <TextAreaField
         label="Reason"

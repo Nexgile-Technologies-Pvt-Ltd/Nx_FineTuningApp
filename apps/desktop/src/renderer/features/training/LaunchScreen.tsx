@@ -34,8 +34,17 @@ import {
   startValues,
   toChoices,
   type LaunchValues,
+  valuesLike,
 } from './choices';
-import { type Choices, type Options, type Plan, placeOf, useAction } from './data';
+import {
+  type Choices,
+  type Options,
+  type Plan,
+  placeOf,
+  type Run,
+  type RunSettings,
+  useAction,
+} from './data';
 import { ModelChoice } from './ModelChoice';
 import { PlanView } from './PlanView';
 import { WithLine } from './WithLine';
@@ -77,8 +86,19 @@ function Limits({ target }: { target: TargetOption }) {
   );
 }
 
-function Launch(props: { options: Options; projectId: string; lineId: string }) {
-  const { options, projectId, lineId } = props;
+interface Like {
+  run: Run;
+  settings: RunSettings;
+}
+
+function Launch(props: {
+  options: Options;
+  projectId: string;
+  lineId: string;
+  /** The run whose choices the form begins with. */
+  like: Like | null;
+}) {
+  const { options, projectId, lineId, like } = props;
   const navigate = useNavigate();
   const [own, setOwn] = useState<Readonly<Record<string, OwnChoices>>>({});
   const [planned, setPlanned] = useState<{ choices: Choices; plan: Plan } | null>(null);
@@ -93,8 +113,9 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
     setUnusualIsFine(false);
   }
 
+  const first = startValues(options, formatDateTime(new Date()));
   const form = useForm<LaunchValues>({
-    initial: startValues(options, formatDateTime(new Date())),
+    initial: like ? valuesLike(first, like.run, like.settings) : first,
     validate: (now) => problemsOf(now, options),
     onSubmit: async (values) => {
       await makePlan(choicesOf(values));
@@ -102,7 +123,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
     },
   });
   const { values } = form;
-  const advice = useAdvice(options, form, { projectId, lineId });
+  const advice = useAdvice(options, form, { projectId, lineId }, like !== null);
   const choicesOf = (now: LaunchValues, mine = own) =>
     toChoices(now, mine, advice.now, { projectId, lineId }, options.begin);
   const about = { advice, form };
@@ -468,9 +489,10 @@ export function LaunchScreen(props: ScreenProps) {
     <WithLine path="/training/new" screen={props}>
       {(projectId, lineId) => {
         const startRun = props.query.get('start_run');
+        const likeRun = props.query.get('like_run');
         // A form that was filled in for one line must not stay for another.
-        const key = `${lineId} ${startRun}`;
-        return <LaunchOfLine key={key} {...{ projectId, lineId, startRun }} />;
+        const key = `${lineId} ${startRun} ${likeRun}`;
+        return <LaunchOfLine key={key} {...{ projectId, lineId, startRun, likeRun }} />;
       }}
     </WithLine>
   );
@@ -481,8 +503,10 @@ function LaunchOfLine(props: {
   lineId: string;
   /** The run whose adapter the new one goes on from. */
   startRun: string | null;
+  /** The run whose choices the form begins with, for example the best trial of a search. */
+  likeRun: string | null;
 }) {
-  const { projectId, lineId, startRun } = props;
+  const { projectId, lineId, startRun, likeRun } = props;
   const options = useRequest(
     (signal) =>
       unwrap(
@@ -498,6 +522,18 @@ function LaunchOfLine(props: {
         }),
       ),
     [projectId, lineId, startRun],
+  );
+  const like = useRequest(
+    async (signal): Promise<Like | null> => {
+      if (likeRun === null) return null;
+      const about = { params: { path: { run_id: likeRun } }, signal };
+      const [run, settings] = await Promise.all([
+        unwrap(engine.GET('/api/v1/training/runs/{run_id}', about)),
+        unwrap(engine.GET('/api/v1/training/runs/{run_id}/settings', about)),
+      ]);
+      return { run, settings };
+    },
+    [likeRun],
   );
   return (
     <div className="nx-stack">
@@ -521,7 +557,21 @@ function LaunchOfLine(props: {
           </EmptyState>
         }
       >
-        {(data) => <Launch options={data} projectId={projectId} lineId={lineId} />}
+        {(data) => (
+          <Load state={like} loadingLabel="Loading the settings of the run">
+            {(found) => (
+              <>
+                {found && (
+                  <p>
+                    The form begins with the settings of{' '}
+                    <Link to={`/training/runs/${found.run.id}`}>{found.run.name}</Link>.
+                  </p>
+                )}
+                <Launch options={data} projectId={projectId} lineId={lineId} like={found} />
+              </>
+            )}
+          </Load>
+        )}
       </Load>
     </div>
   );

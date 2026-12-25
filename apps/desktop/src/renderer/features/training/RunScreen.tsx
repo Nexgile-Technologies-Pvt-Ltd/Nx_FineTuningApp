@@ -110,6 +110,13 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         </SampleDataNotice>
       )}
       {run.parent_run_id && <Origin run={run} />}
+      {run.search_id && (
+        <p>
+          A trial of{' '}
+          <Link to={`/training/searches/${run.search_id}`}>a search for good settings</Link>. Pause,
+          resume or end the search to change it.
+        </p>
+      )}
       {run.start_from_run_id && (
         <p>
           Goes on from the adapter of{' '}

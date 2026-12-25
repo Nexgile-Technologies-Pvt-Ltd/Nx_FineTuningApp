@@ -3,6 +3,8 @@ import { ForkScreen } from './ForkScreen';
 import { LaunchPage } from './LaunchPage';
 import { LaunchScreen } from './LaunchScreen';
 import { RunScreen } from './RunScreen';
+import { SearchForm } from './SearchForm';
+import { SearchPage } from './SearchPage';
 import { TrainingScreen } from './TrainingScreen';
 
 /** Train up to five base models on the same data, and watch them. */
@@ -12,6 +14,8 @@ export default defineFeature({
   routes: [
     { path: '/training', title: 'Training', screen: TrainingScreen },
     { path: '/training/new', title: 'New training', screen: LaunchScreen },
+    { path: '/training/searches/new', title: 'Search for good settings', screen: SearchForm },
+    { path: '/training/searches/:id', title: 'Search', screen: SearchPage },
     { path: '/training/launches/:id', title: 'Candidates', screen: LaunchPage },
     { path: '/training/runs/:id', title: 'Training run', screen: RunScreen },
     { path: '/training/runs/:id/fork', title: 'Fork a run', screen: ForkScreen },

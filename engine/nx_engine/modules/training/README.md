@@ -47,6 +47,12 @@ The worker checks the validation loss ten times in each stage, or every `validat
 
 `stage_end` names that checkpoint in `best_step` and `result_step`. The chart, the comparison, the record and `result_files` all use the same one. `record.stages` keeps the reason of each stage, also after a pause. Without validation rows, early stopping is off and the last checkpoint is the result. [E14.5](../../../../docs/decisions/E14.5.md) has the reasons.
 
+## Search for good settings
+
+`POST /searches/settings` lists what can be searched, with ranges to begin with. `POST /searches/plan` says what a search would do and cost, and `POST /searches` starts it. `GET /searches/{id}` has all trials, the best one, and whether its lead could be chance. The trials are runs with a `search_id`. They are not in `list_runs`, and only the search can pause, resume or cancel them.
+
+`search.py` decides which settings come next and which trials are weak. It has no clock and no database. `searches.py` starts the trials and keeps the limits. See [E14.10](../../../../docs/decisions/E14.10.md).
+
 ## Answers and preferences
 
 A run can have two parts: `sft`, and then `dpo` from the adapter of the first. Or the second part is a run of its own. Then `start_from` names the earlier run and the digest of its adapter:

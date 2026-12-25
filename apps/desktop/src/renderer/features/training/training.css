@@ -111,3 +111,30 @@
   margin: 0;
   padding-inline-start: var(--nx-4);
 }
+
+.tr-ranges {
+  display: grid;
+  gap: var(--nx-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-ranges > li {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--nx-3);
+  align-items: start;
+}
+
+.tr-range {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--nx-3);
+}
+
+.tr-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nx-3);
+}

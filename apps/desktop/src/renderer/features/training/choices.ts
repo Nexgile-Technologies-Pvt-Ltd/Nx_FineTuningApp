@@ -3,7 +3,7 @@
  * run file, for the screen and for every other program, so that both get the same file (TRN-8).
  */
 import { type FormErrors, parseNumber } from '@nexgile/ui';
-import type { Choices, Options, Recommendation, Settings } from './data';
+import type { Choices, Options, Recommendation, Run, RunSettings, Settings } from './data';
 
 export const MOST_CANDIDATES = 5;
 
@@ -132,6 +132,47 @@ export function startValues(options: Options, today: string): LaunchValues {
     ...EMPTY,
     ...suggestedValues(options.recommendation),
   } as LaunchValues;
+}
+
+/** The form with the choices of an earlier run, to start another one like it. */
+export function valuesLike(
+  values: LaunchValues,
+  run: Pick<Run, 'model_id'>,
+  { parts, adapter, precision, validation, seed }: RunSettings,
+): LaunchValues {
+  const answers = parts.find((it) => it.method === 'sft');
+  const pairs = parts.find((it) => it.method === 'dpo');
+  // Without answers it went on from another adapter, and this form does not begin with one.
+  if (!answers) return values;
+  const { settings } = answers;
+  const share = (value: number | undefined) => String(times(value ?? 0, 100));
+  return {
+    ...values,
+    models: [run.model_id],
+    dataset: answers.dataset_version_id,
+    bits: String(precision.weights_bits) as Bits,
+    epochs: String(settings.epochs),
+    learning_rate: String(settings.learning_rate),
+    scheduler: settings.scheduler as SchedulerName,
+    warmup: share(settings.warmup_ratio),
+    batch_size: String(settings.batch_size),
+    gradient_accumulation: String(settings.gradient_accumulation),
+    max_length: String(settings.max_length),
+    rank: String(adapter.rank),
+    alpha: String(adapter.alpha),
+    dropout: share(adapter.dropout),
+    early_stopping: validation.early_stopping ?? values.early_stopping,
+    patience: String(validation.patience),
+    min_change: String(validation.min_change),
+    every_steps: String(validation.every_steps ?? ''),
+    seed: String(seed),
+    ...(pairs && {
+      preferences: pairs.dataset_version_id,
+      dpo_epochs: String(pairs.settings.epochs),
+      dpo_learning_rate: String(pairs.settings.learning_rate),
+      dpo_beta: String(pairs.settings.beta),
+    }),
+  };
 }
 
 type NumberName = {

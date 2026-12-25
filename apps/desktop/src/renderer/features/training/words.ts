@@ -155,6 +155,9 @@ const FIELDS: Record<string, string> = {
 };
 const SHARES: ReadonlySet<string> = new Set(['warmup_ratio', 'dropout']);
 
+/** Shares are entered and shown in per cent. */
+export const isShare = (field: string) => SHARES.has(lastPart(field));
+
 const lastPart = (field: string) => field.split('.').at(-1) ?? field;
 
 /** `stages[0].settings.learning_rate` as people say it. A field without words keeps its name. */
@@ -168,6 +171,7 @@ export function settingValue(field: string, value: unknown): string {
   if (value === null || value === undefined) return 'nothing';
   if (typeof value === 'boolean') return value ? 'on' : 'off';
   if (typeof value !== 'number') return String(value);
-  if (SHARES.has(lastPart(field))) return `${formatNumber(value * 100)}%`;
-  return value !== 0 && Math.abs(value) < 0.001 ? value.toExponential() : formatNumber(value);
+  if (isShare(field)) return `${formatNumber(value * 100)}%`;
+  if (value !== 0 && Math.abs(value) < 0.001) return value.toExponential();
+  return formatNumber(value, Math.abs(value) < 0.1 ? { maximumSignificantDigits: 3 } : {});
 }

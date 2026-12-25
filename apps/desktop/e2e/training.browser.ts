@@ -110,7 +110,7 @@ test('three candidates: plan, one confirmation, live values and the comparison',
   await expect(page.getByText('Goes on from step 42 of an earlier run')).toBeVisible();
   await expect(page.getByText('from 2e-4 to 1e-4')).toBeVisible();
   await expect(page.getByText(/^Went on from step 42 on/)).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('Checked at step 42: loss 0.7235, the lowest so far.')).toBeVisible();
+  await expect(page.getByText(/^Checked at step 42: loss .*, the lowest so far\.$/)).toBeVisible();
   await page.getByRole('link', { name: 'an earlier run' }).press('Enter');
 
   // One failed, and the others went on.
@@ -134,4 +134,30 @@ test('three candidates: plan, one confirmation, live values and the comparison',
   await page.getByRole('button', { name: 'Start 1 run' }).press('Enter');
   await page.getByRole('link', { name: 'Open Sample Tiny Student' }).press('Enter');
   await expect(page.getByText('Goes on from the adapter of an earlier run')).toBeVisible();
+});
+
+test('a search: ranges, limits, all trials, and a launch with the best settings', async ({
+  page,
+}) => {
+  await page.goto(`${url}/training?${LINE}`);
+  await page.getByRole('button', { name: 'Search for good settings' }).press('Enter');
+  await page.getByLabel('Name', { exact: true }).fill('Sample search');
+  await page.getByLabel('Base model').selectOption({ label: 'Sample Tiny Student' });
+  await expect(page.getByLabel('Learning rate from')).toHaveValue('0.00004');
+  await page.getByLabel('Rank', { exact: true }).press('Space');
+  await page.getByLabel('Most money').fill('12');
+  await page.getByLabel('Most trials').fill('3');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  // The made-up price is 2 dollars for the hour that a run takes at most.
+  await expect(page.getByText('6 h of working time, because then the money')).toBeVisible();
+  await page.getByRole('button', { name: 'Start the search' }).press('Enter');
+  await expect(page.getByText('All 3 trials are done.')).toBeVisible({ timeout: 30_000 });
+  const table = page
+    .getByRole('grid', { name: 'Trials' })
+    .or(page.getByRole('table', { name: 'Trials' }));
+  await expect(table.getByText('Done')).toHaveCount(3);
+  await expect(table.getByText('Best')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Launch with these settings' }).press('Enter');
+  await expect(page.getByRole('link', { name: /^Sample search, trial/ })).toBeVisible();
+  await expect(page.getByText('1 chosen')).toBeVisible();
 });

@@ -43,6 +43,8 @@ export function useAdvice(
   options: Options,
   form: FormState<LaunchValues>,
   place: { projectId: string; lineId: string },
+  /** The form began with the values of another run. They stay, and the advice comes later. */
+  isPrefilled = false,
 ): Advice {
   const { values } = form;
   const [advice, setAdvice] = useState<Advice>({
@@ -72,11 +74,11 @@ export function useAdvice(
     ),
   );
   // The options came with the advice for the first choices.
-  const known = useRef({ about, changed });
+  const known = useRef(isPrefilled ? null : { about, changed });
   const { projectId, lineId } = place;
 
   useEffect(() => {
-    if (known.current.about === about && known.current.changed === changed) return undefined;
+    if (known.current?.about === about && known.current.changed === changed) return undefined;
     const controller = new AbortController();
     const ask = async () => {
       try {
@@ -93,7 +95,7 @@ export function useAdvice(
         );
         if (controller.signal.aborted) return;
         const { form: open, advice: before } = latest.current;
-        const newData = known.current.about !== about;
+        const newData = known.current !== null && known.current.about !== about;
         known.current = { about, changed };
         const steps = newData
           ? follow(open.values, suggestedValues(before.now), suggestedValues(now))
