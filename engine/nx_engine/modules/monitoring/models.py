@@ -403,3 +403,53 @@ class RefreshNoteRow(Base):
     at: Mapped[datetime]
     step: Mapped[str]
     text: Mapped[str]
+
+
+# Test cases that rest on documents (MON-7)
+
+
+class CaseLookRow(Base):
+    """The last look at the test cases of a model line."""
+
+    __tablename__ = "monitoring_case_looks"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    mark: Mapped[str]
+    """Of the documents and the test sets. The same mark gives the same result."""
+    looked_at: Mapped[datetime | None]
+    problem: Mapped[str | None]
+    blind_cases: Mapped[int]
+    not_compared: Mapped[list[str]] = mapped_column(JSON)
+
+
+class CaseSuggestionRow(Base):
+    """One case of a test set, or one new rule, that a person has to look at."""
+
+    __tablename__ = "monitoring_case_suggestions"
+    __table_args__ = (Index("ix_monitoring_case_suggestions_line_id_state", "line_id", "state"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    line_id: Mapped[str]
+    project_id: Mapped[str]
+    test_set_id: Mapped[str]
+    case_key: Mapped[str | None]
+    fingerprint: Mapped[str]
+    """Of the case and of what changed. The same change is suggested once."""
+    kind: Mapped[str]
+    rank: Mapped[str]
+    found: Mapped[dict[str, Any]] = mapped_column(JSON)
+    draft: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    ask_model: Mapped[str | None]
+    """The ID of the model that has to write a draft."""
+    ask_model_name: Mapped[str | None]
+    draft_problem: Mapped[str | None]
+    state: Mapped[str]
+    found_at: Mapped[datetime]
+    decision: Mapped[str | None]
+    decided_by: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    decided_at: Mapped[datetime | None]
+    reason: Mapped[str | None]
+    new_question: Mapped[str | None]
+    new_reference: Mapped[str | None]
+    test_set_version: Mapped[int | None]

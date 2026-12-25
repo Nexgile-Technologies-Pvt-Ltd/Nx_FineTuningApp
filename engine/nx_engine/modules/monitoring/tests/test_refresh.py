@@ -20,6 +20,7 @@ from nx_engine.contracts.cost import (
 )
 from nx_engine.contracts.datasets import DatasetVersion, RowKind, Split
 from nx_engine.contracts.evaluation import (
+    CasePassage,
     Difference,
     GateStatus,
     PairedComparison,
@@ -28,8 +29,10 @@ from nx_engine.contracts.evaluation import (
     Rule,
     RuleResult,
     RuleStatus,
+    SourcedCase,
 )
 from nx_engine.contracts.monitoring import (
+    CaseDecision,
     LineNotWatchedError,
     Refresh,
     RefreshNotPossibleError,
@@ -38,6 +41,7 @@ from nx_engine.contracts.monitoring import (
     RefreshState,
     RefreshStep,
     RefreshTrigger,
+    SuggestionKind,
 )
 from nx_engine.contracts.pricing import Money
 from nx_engine.contracts.registry import (
@@ -50,12 +54,12 @@ from nx_engine.contracts.registry import (
 from nx_engine.contracts.security import LOCAL_USER, THE_APP
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.contracts.training import Method, RunState, Settings, Stage, TrainingError
+from nx_engine.core.ids import new_id
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID, SAMPLE_PROJECT_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, sample_new_version
 
-from .library import cite
 from .road import Road
 from .support import Part, World
 
@@ -99,6 +103,28 @@ class Bench:
     def change_and_write(self) -> None:
         self.change()
         self.library.add_rows(3, 4)
+
+    def ask(
+        self, passage: str, *, number: int = 3, version: str = "1", is_blind: bool = False
+    ) -> None:
+        """A test case that rests on this passage of a guide."""
+        case = SourcedCase(
+            id=new_id(),
+            key=new_id(),
+            test_set_id=CLAIMS_TEST_SET_ID,
+            test_set_version=1,
+            is_blind=is_blind,
+            question=f"Sample question: {passage}",
+            reference=passage,
+            slice="Sample",
+            critical=False,
+            passages=(
+                CasePassage(
+                    document_id=self.library.id_of(number), document_version=version, text=passage
+                ),
+            ),
+        )
+        self.world.evaluation.sourced[case.key] = case
 
     def rows(self) -> Counter[str]:
         """The rows of the new dataset, by the document they cite."""
@@ -331,30 +357,73 @@ def test_work_of_another_module_that_fails_is_tried_again(bench: Bench) -> None:
     assert len(helpers.asked) == 2
 
 
+CASES = f"/monitoring/lines/{CLAIMS_LINE_ID}/test-cases"
+
+
 def test_test_cases_from_a_changed_passage_come_first(bench: Bench) -> None:
-    document = bench.library.sources.get_document(bench.library.id_of(3))
-    exam = bench.world.evaluation
-    exam.cited = [cite(document, "sample passage 3.4", 4), cite(document, "sample passage 3.5", 5)]
+    bench.ask("sample passage 3.4")
+    bench.ask("sample passage 3.5")
     bench.change_and_write()
     now = bench.start()
     assert (now.state, now.step, now.can_go_on) == (S.WAITING, RefreshStep.TEST_CASES, True)
-    assert now.reason is not None
-    assert now.reason.startswith("1 test case")
-    assert now.screen_path == f"/evaluation/test-sets/{CLAIMS_TEST_SET_ID}"
+    assert now.reason == (
+        "1 test case rests on something that has changed. An old case would mark a right answer "
+        "as wrong."
+    )
+    assert now.screen_path == CASES
+    assert bench.now().dataset_version_id is None, "nothing that costs money has begun"
     bench.service.go_on(now.id, actor=LOCAL_USER)
     bench.tick()
     assert bench.now().step is RefreshStep.TRAINING
 
 
-def test_it_goes_on_when_the_test_cases_were_changed(bench: Bench) -> None:
-    document = bench.library.sources.get_document(bench.library.id_of(3))
-    bench.world.evaluation.cited = [cite(document, "sample passage 3.4", 4)]
+def test_it_goes_on_when_the_decisions_are_in_the_test_set(bench: Bench) -> None:
+    bench.ask("sample passage 3.4")
     bench.change_and_write()
     assert bench.start().step is RefreshStep.TEST_CASES
-    newer = bench.library.sources.get_document(bench.library.id_of(3))
-    bench.world.evaluation.cited = [cite(newer, NEW_TEXT, 4)]
+    book = bench.world.service.test_case_book
+    [found] = [it for it in book.suggestions(CLAIMS_LINE_ID) if it.case_key]
+    book.decide(found.id, CaseDecision.REMOVE, actor=LOCAL_USER)
+    bench.wait(minutes=11)
+    assert bench.now().reason == "1 decision is not in the test set yet."
+    book.apply(bench.world.projects.get_line(CLAIMS_LINE_ID), actor=LOCAL_USER)
     bench.wait(minutes=11)
     assert bench.now().step is RefreshStep.TRAINING
+
+
+def test_a_blind_case_from_a_changed_passage_waits_for_somebody_who_may_read_it(
+    bench: Bench,
+) -> None:
+    bench.ask("sample passage 3.4", is_blind=True)
+    bench.change_and_write()
+    now = bench.start()
+    assert (now.state, now.step) == (S.WAITING, RefreshStep.TEST_CASES)
+    assert now.reason == (
+        "1 blind case rests on something that has changed. Somebody who may open blind cases has "
+        "to look at them."
+    )
+
+
+def test_new_wording_holds_up_no_refresh(bench: Bench) -> None:
+    rule = "The limit for a claim is 40 days."
+    bench.library.change(5, p1=rule)
+    bench.library.cut()
+    bench.ask(rule, number=5, version="2")
+    bench.library.change(5, p1="For a claim the limit is still 40 days.")
+    bench.library.cut()
+    assert bench.start().step is RefreshStep.PAIRS
+    assert "Only the wording changed behind 1 test case, so it stays as it is." in bench.notes()
+
+
+def test_cases_of_a_document_that_is_left_out_have_to_go_too(bench: Bench) -> None:
+    bench.ask("sample passage 4.2", number=4)
+    now = bench.start(without_documents=[bench.library.id_of(4)], from_the_start=True)
+    assert (now.state, now.step) == (S.WAITING, RefreshStep.TEST_CASES)
+    [found] = bench.world.service.test_case_book.suggestions(CLAIMS_LINE_ID)
+    assert (found.kind, found.why) == (
+        SuggestionKind.REMOVE,
+        ("“Sample guide 4.pdf” is not used any more. Left out for this refresh.",),
+    )
 
 
 def no_money() -> BudgetRefusedError:

@@ -10,7 +10,6 @@ lets a candidate go live by itself, and then it has to pass the same tests.
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -48,6 +47,7 @@ from nx_engine.contracts.evaluation import (
 from nx_engine.contracts.evaluation import RunState as TestState
 from nx_engine.contracts.monitoring import (
     TOPIC_REFRESH,
+    CaseWatch,
     CheckState,
     LiveCheck,
     Refresh,
@@ -110,7 +110,7 @@ from nx_engine.core.ids import new_id
 from nx_engine.modules.monitoring.alerts import Alerts
 from nx_engine.modules.monitoring.models import RefreshLineRow, RefreshNoteRow, RefreshRow
 from nx_engine.modules.monitoring.ports import Clock, OpenSession, Publish, amount, one_line
-from nx_engine.modules.monitoring.refresh_data import Choice, CitedPassage, DataParts, RefreshData
+from nx_engine.modules.monitoring.refresh_data import Choice, DataParts, RefreshData
 
 _log = logging.getLogger(__name__)
 
@@ -205,6 +205,8 @@ class RefreshParts:
     publish: Publish
     clock: Clock
     as_the_app: Callable[[], AbstractContextManager[object]]
+    look_at_cases: Callable[[ModelLine], CaseWatch]
+    """What the changed documents mean for the test cases, compared now."""
     checks: Callable[[str], Sequence[LiveCheck]]
     """The newest checks of a version."""
     is_stepping_back: Callable[[str], bool]
@@ -223,8 +225,8 @@ class Refreshes:
         self._looked_at: datetime | None = None
         self._do: Mapping[RefreshStep, Callable[[RefreshRow], _Outcome]] = {
             RefreshStep.APPROVAL: self._approval,
-            RefreshStep.TEST_CASES: self._test_cases,
             RefreshStep.PASSAGES: self._passages,
+            RefreshStep.TEST_CASES: self._test_cases,
             RefreshStep.PAIRS: self._pairs,
             RefreshStep.DATASET: self._dataset,
             RefreshStep.TRAINING: self._training,
@@ -432,7 +434,7 @@ class Refreshes:
                 without=sorted(without),
                 keep_percent=rules.keep_percent,
                 state=RefreshState.RUNNING,
-                step=RefreshStep.TEST_CASES if by_hand else RefreshStep.APPROVAL,
+                step=RefreshStep.PASSAGES if by_hand else RefreshStep.APPROVAL,
                 reason=None,
                 next_step=None,
                 screen_path=None,
@@ -565,39 +567,44 @@ class Refreshes:
         )
 
     def _test_cases(self, row: RefreshRow) -> _Outcome:
+        """An old case would mark a right answer as wrong, so these come before the training."""
         if row.may_go_on:
             return Go("Somebody said that the test cases can stay as they are.")
-        version = self._parts.registry.get(row.from_version_id)
-        changed = self._data.documents_behind(version)
-        if not changed:
-            return Go()
-        found = self._affected_cases(version, changed)
-        count = sum(found.values())
-        if not count:
-            return Go("No test case was made from what changed.")
-        return Wait(
-            reason=f"{amount(count, 'test case')} cite something that has changed. An old case "
-            "would mark a right answer as wrong.",
-            next_step="Open the test set, change or keep each case, then press “Go on”.",
-            path=f"/evaluation/test-sets/{next(iter(found))}",
-            can_go_on=True,
-            again_in=PERSON_AGAIN,
-        )
-
-    def _affected_cases(self, version: Version, changed: Mapping[str, str]) -> dict[str, int]:
-        """How many open cases of each test set cite a passage that does not say the same any
-        more. The blind ones are left out, because nobody may read them."""
-        found = {}
-        for test_set in self._parts.evaluation.list_test_sets(version.line_id):
-            if test_set.kind is not TestSetKind.QUALITY:
-                continue
-            lines = iter(self._parts.evaluation.export_test_set(test_set.id))
-            next(lines, None)  # the head
-            cited = [_passages_of(line) for line in lines]
-            count = self._data.count_affected(version.project_id, cited)
-            if count:
-                found[test_set.id] = count
-        return found
+        found = self._parts.look_at_cases(self._parts.projects.get_line(row.line_id))
+        if found.problem is not None:
+            raise _StepFailedError(f"The test cases could not be compared. {found.problem}")
+        said = []
+        if found.to_decide:
+            said.append(
+                f"{amount(found.to_decide, 'test case')} {_verb(found.to_decide, 'rests', 'rest')} "
+                "on something that has changed. An old case would mark a right answer as wrong."
+            )
+        if found.to_apply:
+            said.append(
+                f"{amount(found.to_apply, 'decision')} {_verb(found.to_apply, 'is', 'are')} not "
+                "in the test set yet."
+            )
+        if found.blind_cases:
+            said.append(
+                f"{amount(found.blind_cases, 'blind case')} "
+                f"{_verb(found.blind_cases, 'rests', 'rest')} on something that has changed. "
+                "Somebody who may open blind cases has to look at them."
+            )
+        if said:
+            return Wait(
+                reason=" ".join(said),
+                next_step="Open the suggestions, and decide about each one.",
+                path=f"/monitoring/lines/{row.line_id}/test-cases",
+                can_go_on=True,
+                again_in=PERSON_AGAIN,
+            )
+        if found.only_wording:
+            count = found.only_wording
+            return Go(
+                f"Only the wording changed behind {amount(count, 'test case')}, so "
+                f"{_verb(count, 'it stays as it is', 'they stay as they are')}."
+            )
+        return Go("No test case rests on what changed.")
 
     def _passages(self, row: RefreshRow) -> _Outcome:
         choice = self._choose(row)
@@ -1397,6 +1404,11 @@ class Refreshes:
             raise RefreshNotFoundError
         return row
 
+    def left_out(self, line_id: str) -> Collection[str]:
+        """The documents that the open refresh does without."""
+        row = self._open(line_id)
+        return () if row is None else tuple(row.without)
+
     def _open(self, line_id: str) -> RefreshRow | None:
         query = select(RefreshRow).where(
             RefreshRow.line_id == line_id, RefreshRow.ended_at.is_(None)
@@ -1504,7 +1516,11 @@ def _page(line_id: str) -> str:
 
 
 def _have(count: int) -> str:
-    return "has" if count == 1 else "have"
+    return _verb(count, "has", "have")
+
+
+def _verb(count: int, one: str, more: str) -> str:
+    return one if count == 1 else more
 
 
 def _all_hold(choice: Choice) -> str:
@@ -1547,15 +1563,6 @@ def _missing(rows: Iterable[tuple[str, NewRow]], there: Collection[str]) -> Iter
 
 def _needs(method: Method) -> RowKind:
     return RowKind.PREFERENCE if method.compares else RowKind.CHAT
-
-
-def _passages_of(line: str) -> list[CitedPassage]:
-    """From one line of an exported test set."""
-    return [
-        CitedPassage(it["document_id"], it.get("document_version") or "", it["chunk_digest"])
-        for it in json.loads(line).get("passages", ())
-        if it.get("document_id") and it.get("chunk_digest")
-    ]
 
 
 def _why_worse(run: EvaluationRun, rules: Sequence[RuleResult]) -> str | None:

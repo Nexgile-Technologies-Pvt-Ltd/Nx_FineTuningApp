@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from nx_engine.contracts.monitoring import (
     DEFAULT_LIMIT,
     AlertKind,
+    CaseWatch,
     ChangedDocument,
     CheckFinding,
     CheckState,
@@ -301,6 +302,20 @@ class FakeMonitoring:
             )
             for line_id, plan in self.plans.items()
         }
+        self.case_watches: dict[str, CaseWatch] = {
+            line_id: CaseWatch(
+                line_id=line_id,
+                looked_at=_NOW,
+                problem=None,
+                to_decide=0,
+                only_wording=0,
+                new_rules=0,
+                to_apply=0,
+                blind_cases=0,
+                not_compared=(),
+            )
+            for line_id in (CLAIMS_LINE_ID, FRAUD_LINE_ID)
+        }
         self.kept_points: dict[str, list[TrafficPoint]] = {CLAIMS_LINE_ID: [_INPUTS, _QUALITY]}
         self.kept_checks: list[LiveCheck] = [_CHECK]
         self.kept_alerts: list[WatchAlert] = []
@@ -416,6 +431,11 @@ class FakeMonitoring:
         if line_id not in self.step_backs:
             raise LineNotWatchedError
         return self.step_backs[line_id]
+
+    def test_cases(self, line_id: str) -> CaseWatch:
+        if line_id not in self.case_watches:
+            raise LineNotWatchedError
+        return self.case_watches[line_id]
 
     def refresh(self, line_id: str) -> RefreshWatch:
         if line_id not in self.refreshes:

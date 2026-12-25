@@ -30,6 +30,7 @@ from nx_engine.contracts.monitoring import (
 from nx_engine.contracts.security import Actor, Security
 from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, Money, UtcDatetime
+from nx_engine.modules.monitoring.api_cases import router as cases_router
 from nx_engine.modules.monitoring.api_refresh import router as refresh_router
 from nx_engine.modules.monitoring.live import MOST_A_DAY
 from nx_engine.modules.monitoring.schedule import LONGEST_LIMIT, SHORTEST_LIMIT
@@ -37,6 +38,7 @@ from nx_engine.modules.monitoring.service import the_service
 
 router = APIRouter()
 router.include_router(refresh_router)
+router.include_router(cases_router)
 
 Limit = Annotated[int, Query(ge=1, le=500)]
 

@@ -50,7 +50,7 @@ export function LineScreen({ params }: ScreenProps) {
   const path = { line_id: id };
   const state = useRequest(
     async (signal) => {
-      const [watch, checks, alerts, stepBack] = await Promise.all([
+      const [watch, checks, alerts, stepBack, cases] = await Promise.all([
         unwrap(engine.GET('/api/v1/monitoring/lines/{line_id}', { params: { path }, signal })),
         unwrap(
           engine.GET('/api/v1/monitoring/lines/{line_id}/checks', {
@@ -67,8 +67,14 @@ export function LineScreen({ params }: ScreenProps) {
         unwrap(
           engine.GET('/api/v1/monitoring/lines/{line_id}/step-back', { params: { path }, signal }),
         ),
+        unwrap(
+          engine.GET('/api/v1/monitoring/lines/{line_id}/test-cases/watch', {
+            params: { path },
+            signal,
+          }),
+        ),
       ]);
-      return { watch, checks, alerts, stepBack };
+      return { watch, checks, alerts, stepBack, waiting: cases.to_decide + cases.blind_cases };
     },
     [id],
   );
@@ -90,10 +96,12 @@ interface LineProps {
   checks: readonly LiveCheck[];
   alerts: readonly Alert[];
   stepBack: StepBackWatch;
+  /** Test cases that rest on a document that changed. */
+  waiting: number;
   reload: () => void;
 }
 
-function Line({ watch, checks, alerts, stepBack, reload }: LineProps) {
+function Line({ watch, checks, alerts, stepBack, waiting, reload }: LineProps) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem>();
@@ -134,6 +142,9 @@ function Line({ watch, checks, alerts, stepBack, reload }: LineProps) {
           <>
             <Link to={`/monitoring/lines/${watch.line_id}/traffic`}>Live traffic</Link>
             <Link to={`/monitoring/lines/${watch.line_id}/refresh`}>Refresh</Link>
+            <Link to={`/monitoring/lines/${watch.line_id}/test-cases`}>
+              Test cases{waiting > 0 && ` (${formatNumber(waiting)} to decide)`}
+            </Link>
             <Button onClick={() => setEditing(true)}>Change the schedule</Button>
             <Button busy={busy} blockedReason={blocked()} onClick={checkNow}>
               Check now

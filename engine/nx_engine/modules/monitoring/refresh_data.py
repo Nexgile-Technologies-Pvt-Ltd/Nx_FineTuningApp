@@ -53,7 +53,7 @@ class DataParts:
 
 
 class _Cited(Protocol):
-    """A passage that a row or a test case was made from."""
+    """A passage that a row was made from."""
 
     @property
     def document_id(self) -> str: ...
@@ -61,13 +61,6 @@ class _Cited(Protocol):
     def document_version(self) -> str: ...
     @property
     def chunk_digest(self) -> str: ...
-
-
-@dataclass(frozen=True, slots=True)
-class CitedPassage:
-    document_id: str
-    document_version: str
-    chunk_digest: str
 
 
 @dataclass(slots=True, kw_only=True)
@@ -175,7 +168,7 @@ class RefreshData:
         found = {}
         for ids in batched(cited, _AT_ONCE):
             for id, document in documents_now(self._parts.sources, ids).items():
-                effect = _effect(document, cited[id])
+                effect = effect_on(document, cited[id])
                 if effect is not None:
                     found[id] = _mark(document)
         return found
@@ -224,15 +217,6 @@ class RefreshData:
             in_test = self._parts.datasets.find_test_overlaps(line_id, rows)
             yield from (it for place, it in enumerate(some) if place not in in_test)
 
-    def count_affected(self, project_id: str, cases: Iterable[Sequence[CitedPassage]]) -> int:
-        """How many of these cite a passage that does not say the same any more."""
-        now = _Now(self._parts, project_id, ())
-        count = 0
-        for some in batched(cases, _AT_ONCE):
-            now.get_to_know([it for case in some for it in case])
-            count += sum(not now.holds(case) for case in some)
-        return count
-
     def _count(self, seen: _Seen, look: _Look, count: _Count, seed: str) -> None:
         row = seen.row
         if seen.holds:
@@ -244,7 +228,7 @@ class RefreshData:
         ids = {it.document_id for it in row.citations}
         count.of_document.update(ids)
         count.of_changed += any(
-            _effect(look.known[it.document_id].document, it.document_version) is not None
+            effect_on(look.known[it.document_id].document, it.document_version) is not None
             for it in row.citations
         )
         for it in row.citations:
@@ -262,7 +246,7 @@ class RefreshData:
         found = []
         for id, version in count.newest.items():
             document = look.known[id].document
-            effect = _effect(document, version)
+            effect = effect_on(document, version)
             if id in look.without:
                 effect = DocumentEffect.GONE
             if effect is None:
@@ -272,7 +256,7 @@ class RefreshData:
                     id=id,
                     name=look.names[id],
                     effect=effect,
-                    detail=_detail(document, effect, version),
+                    detail=detail_of(document, effect, version),
                     rows=count.of_document[id],
                 )
             )
@@ -295,7 +279,7 @@ class _Now:
             if it.document_id in self.without:
                 return False
             known = self.known[it.document_id]
-            effect = _effect(known.document, it.document_version)
+            effect = effect_on(known.document, it.document_version)
             if effect is None:
                 continue
             if effect is not DocumentEffect.CHANGED or known.passages is None:
@@ -313,7 +297,7 @@ class _Now:
             known = self.known[it.document_id]
             if known.document is None or known.was_looked_up:
                 continue
-            if _effect(known.document, it.document_version) is DocumentEffect.CHANGED:
+            if effect_on(known.document, it.document_version) is DocumentEffect.CHANGED:
                 found = self.cut(known.document)
                 known.passages = frozenset(digest_of(chunk.text) for chunk in found) or None
                 known.was_looked_up = True
@@ -453,7 +437,7 @@ def digest_of(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _effect(document: Document | None, version: str) -> DocumentEffect | None:
+def effect_on(document: Document | None, version: str) -> DocumentEffect | None:
     """How a document stands to the version that a row was made from. None: as it was, or a
     document that this workspace never had, such as one behind an imported row."""
     if document is None:
@@ -467,7 +451,7 @@ def _effect(document: Document | None, version: str) -> DocumentEffect | None:
     return DocumentEffect.CHANGED
 
 
-def _detail(document: Document | None, effect: DocumentEffect, version: str) -> str:
+def detail_of(document: Document | None, effect: DocumentEffect, version: str) -> str:
     if document is None or (effect is DocumentEffect.GONE and document.state not in _OUT):
         is_deleted = document is not None and document.state is DocumentState.DELETED
         return "Deleted at its source." if is_deleted else "Left out for this refresh."

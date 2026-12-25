@@ -1,5 +1,6 @@
 import { defineFeature } from '../../app/feature';
 import { AlertBell } from './AlertBell';
+import { CasesScreen } from './CasesScreen';
 import { CheckScreen } from './CheckScreen';
 import { LineScreen } from './LineScreen';
 import { MonitoringScreen } from './MonitoringScreen';
@@ -18,6 +19,11 @@ export default defineFeature({
       path: '/monitoring/lines/:id/refresh',
       title: 'Refresh of a model line',
       screen: RefreshScreen,
+    },
+    {
+      path: '/monitoring/lines/:id/test-cases',
+      title: 'Test cases and changed documents',
+      screen: CasesScreen,
     },
     { path: '/monitoring/checks/:id', title: 'Check', screen: CheckScreen },
   ],

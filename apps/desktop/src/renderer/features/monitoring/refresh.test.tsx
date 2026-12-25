@@ -199,8 +199,8 @@ it('says what a refresh waits for, where that is, and lets a person go on withou
   const steps = within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem');
   expect(steps.map((it) => it.textContent)).toEqual([
     'A person allows it, done',
-    'Test cases from changed documents, done',
     'New passages, done',
+    'Test cases from changed documents, done',
     'Rows for the new passages, here now',
     'New dataset, not yet',
     'Training, not yet',
