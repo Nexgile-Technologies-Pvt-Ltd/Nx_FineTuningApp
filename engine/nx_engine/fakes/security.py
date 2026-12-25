@@ -602,6 +602,20 @@ class FakeWorkspaceFiles:
     def private_folder(self) -> FakePrivateFolder:
         return FakePrivateFolder()
 
+    def lock_folder(self, folder: Path) -> None:
+        for file in [path for path in folder.rglob("*") if path.is_file()]:
+            if file.suffix != ".locked":
+                content = _NOT_ENCRYPTED + file.read_bytes() + _end(file.name)
+                file.with_name(f"{file.name}.locked").write_bytes(content)
+                file.unlink()
+
+    def unlock_folder(self, folder: Path) -> None:
+        for locked in folder.rglob("*.locked"):
+            file = locked.with_suffix("")
+            with self.reader(locked.open("rb"), file.name) as source:
+                file.write_bytes(source.read())
+            locked.unlink()
+
 
 class _FakeWriter:
     def __init__(self, target: BinaryIO) -> None:

@@ -469,6 +469,43 @@ class WorkspaceFilesSuite:
             assert list(other.path.iterdir()) == []
         assert not other.path.exists()
 
+    def test_a_folder_is_locked_and_opened_again(
+        self, files: WorkspaceFiles, tmp_path: Path
+    ) -> None:
+        run = tmp_path / "run"
+        run.mkdir()
+        content = {"checkpoint-10/state.bin": b"weights" * 100_000, "rows.jsonl": b"", "a": b"x"}
+        for name, data in content.items():
+            (run / name).parent.mkdir(exist_ok=True)
+            (run / name).write_bytes(data)
+        files.lock_folder(run)
+        (run / "b").write_bytes(b"later")
+        files.lock_folder(run)
+        assert not any((run / name).exists() for name in (*content, "b"))
+        files.unlock_folder(run)
+        files.unlock_folder(run)
+        found = {
+            path.relative_to(run).as_posix(): path.read_bytes()
+            for path in run.rglob("*")
+            if path.is_file()
+        }
+        assert found == {**content, "b": b"later"}
+
+    def test_a_changed_file_stays_locked(self, files: WorkspaceFiles, tmp_path: Path) -> None:
+        run = tmp_path / "run"
+        run.mkdir()
+        (run / "state").write_bytes(b"weights")
+        files.lock_folder(run)
+        (locked,) = run.iterdir()
+        locked.write_bytes(locked.read_bytes()[:-1])
+        with pytest.raises(FileDamagedError):
+            files.unlock_folder(run)
+        assert list(run.iterdir()) == [locked]
+
+    def test_a_folder_that_was_never_made(self, files: WorkspaceFiles, tmp_path: Path) -> None:
+        files.lock_folder(tmp_path / "none")
+        files.unlock_folder(tmp_path / "none")
+
     @staticmethod
     def write(files: WorkspaceFiles, path: Path, *pieces: bytes) -> None:
         with path.open("wb") as target:

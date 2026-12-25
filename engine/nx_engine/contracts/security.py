@@ -785,6 +785,17 @@ class WorkspaceFiles(Protocol):
         user of the computer can open the folder. Close it as soon as the worker is done."""
         ...
 
+    def lock_folder(self, folder: Path) -> None:
+        """Encrypt each file in place, for what a worker left there and may need again, such as
+        checkpoints. Call it when the worker has ended, and for all folders without a worker
+        when the app starts: a power cut may have left one readable. Doing it twice is fine."""
+        ...
+
+    def unlock_folder(self, folder: Path) -> None:
+        """Make the files readable for a worker, or for you. Then lock the folder again.
+        Raises FileDamagedError when a file was changed. That file stays locked."""
+        ...
+
 
 # --------------------------------------------------------------------------- #
 # Files from outside

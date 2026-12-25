@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,6 +50,7 @@ FILES = "artifacts"
 PRIVATE = Path("temp") / "private"
 """The core empties `temp` as well when it opens the workspace."""
 LOCKED_AWAY = ".locked"
+_DRAFT = ".new"
 _FORMAT = 1
 
 
@@ -69,16 +71,44 @@ class Files:
         return private_folder.Folder(self._private)
 
     def lock_away(self, file: Path) -> None:
-        """Encrypt a file that is kept for support only, in the same place."""
-        self._encrypt(file, file.with_name(file.name + LOCKED_AWAY))
+        """Encrypt a file in its place. Its new name ends with ".locked"."""
+        locked = file.with_name(file.name + LOCKED_AWAY)
+        draft = file.with_name(locked.name + _DRAFT)
+        self._encrypt(file, draft)
+        disk.replace(draft, locked)
         file.unlink()
+
+    def lock_folder(self, folder: Path) -> None:
+        # A readable file beside its locked one is what a stop in the middle left, so both have
+        # the same content, or a worker wrote it afterwards. In both cases the readable one counts.
+        for file in _files_in(folder):
+            if file.name.endswith(LOCKED_AWAY + _DRAFT):
+                file.unlink(missing_ok=True)
+            elif not file.name.endswith(LOCKED_AWAY):
+                self.lock_away(file)
+
+    def unlock_folder(self, folder: Path) -> None:
+        for locked in _files_in(folder):
+            if not locked.name.endswith(LOCKED_AWAY):
+                continue
+            file = locked.with_name(locked.name.removesuffix(LOCKED_AWAY))
+            draft = locked.with_name(locked.name + _DRAFT)
+            try:
+                with self.reader(locked.open("rb"), file.name) as source, draft.open("wb") as plain:
+                    shutil.copyfileobj(source, plain, 1024 * 1024)
+            except BaseException:
+                draft.unlink(missing_ok=True)
+                raise
+            disk.sync_file(draft)
+            disk.replace(draft, file)
+            locked.unlink()
 
     def encrypt_stored(self, file: Path) -> None:
         """Encrypt a stored file that is still readable. Its name is its digest."""
         try:
             self.reader(file.open("rb"), file.name).close()
         except FileDamagedError:
-            draft = file.with_name(file.name + ".new")
+            draft = file.with_name(file.name + _DRAFT)
             self._encrypt(file, draft)
             disk.replace(draft, file)
 
@@ -89,6 +119,11 @@ class Files:
                 writer.write(piece)
             writer.finish(file.name)
         disk.sync_file(target)
+
+
+def _files_in(folder: Path) -> list[Path]:
+    """Without links, because what they lead to may lie anywhere."""
+    return [path for path in folder.rglob("*") if path.is_file() and not path.is_symlink()]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

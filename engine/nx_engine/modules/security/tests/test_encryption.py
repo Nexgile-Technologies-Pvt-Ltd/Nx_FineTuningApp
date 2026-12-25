@@ -725,5 +725,69 @@ def test_a_link_in_a_private_folder_does_not_lead_out(tmp_path: Path, private: P
     assert (outside / "letter").read_text() == "keep me"
 
 
+def test_a_locked_folder_shows_nothing(folder: Path, store: MemoryStore) -> None:
+    files = keeper(folder, store).unlock().files
+    run = folder / "runs" / "sample" / "data"
+    run.mkdir(parents=True)
+    (run / "rows.jsonl").write_text(MARKER * 1000)
+    files.lock_folder(folder / "runs")
+    assert MARKER.encode() not in b"".join(everything(folder).values())
+    files.unlock_folder(folder / "runs")
+    assert (run / "rows.jsonl").read_text() == MARKER * 1000
+
+
+@pytest.mark.parametrize("step", ["sync_file", "replace"])
+@pytest.mark.parametrize("nth", [1, 2])
+@pytest.mark.parametrize("unlocking", [False, True])
+def test_a_stop_while_a_folder_is_locked_loses_nothing(
+    folder: Path,
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    nth: int,
+    unlocking: bool,
+) -> None:
+    files = keeper(folder, store).unlock().files
+    run = folder / "run"
+    run.mkdir()
+    content = {"a": "first " + MARKER, "b": "second " + MARKER}
+    for name, text in content.items():
+        (run / name).write_text(text)
+    if unlocking:
+        files.lock_folder(run)
+    real, calls = getattr(disk, step), iter(range(1, 100))
+
+    def stops(*paths: Path) -> None:
+        if next(calls) == nth:
+            raise KeyboardInterrupt
+        real(*paths)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(disk, step, stops)
+        with pytest.raises(KeyboardInterrupt):
+            (files.unlock_folder if unlocking else files.lock_folder)(run)
+
+    files.lock_folder(run)
+    assert MARKER.encode() not in b"".join(everything(folder).values())
+    files.unlock_folder(run)
+    assert {path.name: path.read_text() for path in run.iterdir()} == content
+
+
+def test_a_link_in_a_folder_of_a_worker_is_left_alone(
+    tmp_path: Path, folder: Path, store: MemoryStore
+) -> None:
+    letter = tmp_path / "letter of the user"
+    letter.write_text("keep me")
+    run = folder / "run"
+    run.mkdir()
+    try:
+        (run / "link").symlink_to(letter)
+    except OSError:
+        pytest.skip("not run: this Windows account may not make links")
+    keeper(folder, store).unlock().files.lock_folder(run)
+    assert letter.read_text() == "keep me"
+    assert [path.name for path in run.iterdir()] == ["link"]
+
+
 def test_secret_is_what_the_contract_says() -> None:
     assert isinstance(new_recovery_key(), Secret)
