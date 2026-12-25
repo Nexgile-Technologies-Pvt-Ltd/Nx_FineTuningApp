@@ -23,7 +23,13 @@ def run_command(
     parser = argparse.ArgumentParser(prog=program, description="Trains one run.")
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
+    parser.add_argument("--teacher-dir", type=Path, action="append", default=[])
     parser.add_argument("--version", action="version", version=version)
     options = parser.parse_args(arguments)
     os.environ.update(SETTINGS)
-    return run_worker(options.run_dir.resolve(), options.model_dir.resolve(), make_backend)
+    return run_worker(
+        options.run_dir.resolve(),
+        options.model_dir.resolve(),
+        make_backend,
+        teacher_dirs=[folder.resolve() for folder in options.teacher_dir],
+    )
