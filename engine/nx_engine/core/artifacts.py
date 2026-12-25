@@ -710,14 +710,30 @@ def _to_file(row: FileRow, uses: tuple[FileUse, ...]) -> StoredFile:
 
 @in_engine
 def delete(digest: str, *, project_id: str | None = None) -> None:
-    """Remove a file at once. Raises `FileInUseError` while an object uses it."""
-    here, place = _here(), _find(digest, project_id)
+    """Remove a file at once. Raises `FileInUseError` while an object uses it.
+
+    On a team server that means the copy of this project and the one for everybody, or all copies when nobody says
+    a project. A copy that is in use stays, and is an error only when there was nothing to remove.
+    """
+    _check_digest(digest)
+    here = _here()
+    wanted = _wanted(here, project_id)
+    used: tuple[FileUse, ...] = ()
+    removed = False
     with db.session() as session:
-        if uses := _users(digest, place):
-            raise FileInUseError(digest, uses)
-        this = sa.and_(FileRow.project_id == place, FileRow.digest == digest)
-        session.execute(sa.delete(FileRow).where(this))
-        here.store.delete(name_of(digest, place))
+        this = FileRow.digest == digest
+        if wanted != SHARED:
+            this = sa.and_(this, FileRow.project_id.in_((wanted, SHARED)))
+        for row in session.scalars(sa.select(FileRow).where(this).with_for_update()).all():
+            if uses := _users(digest, row.project_id):
+                used += uses
+                continue
+            session.delete(row)
+            session.flush()
+            here.store.delete(name_of(digest, row.project_id))
+            removed = True
+    if used and not removed:
+        raise FileInUseError(digest, used)
 
 
 @in_engine

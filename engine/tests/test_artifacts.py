@@ -432,6 +432,25 @@ def test_a_project_that_uses_the_file_of_another_one_gets_a_copy(separate: Store
     assert len(artifacts.users(base)) == 2
 
 
+def test_deleting_removes_each_copy_that_nothing_uses(separate: Store) -> None:
+    digest = put_for(ONE, b"a document that both have")
+    put_for(TWO, b"a document that both have")
+    artifacts.use(digest, "sources.document", "1", label="Handbook.pdf", project_id=ONE)
+    with artifacts.working_for(TWO):
+        artifacts.delete(digest)
+    assert names(separate) == {f"{ONE}/{digest}"}
+    # Whoever does not say the project gets the same: the unused copy goes, the used one stays.
+    put_for(TWO, b"a document that both have")
+    artifacts.delete(digest)
+    assert names(separate) == {f"{ONE}/{digest}"}
+    with pytest.raises(artifacts.FileInUseError):
+        artifacts.delete(digest)
+    artifacts.delete(
+        digest, project_id=TWO
+    )  # there is nothing of this project, and that is no error
+    assert names(separate) == {f"{ONE}/{digest}"}
+
+
 def test_a_job_stores_for_its_project(separate: Store) -> None:
     with artifacts.working_for(ONE):
         digest = put(b"from a job")
