@@ -68,6 +68,16 @@ export function damagedFileProblem(file: string, state: 'missing' | 'changed'): 
   };
 }
 
+/** An update left a file of the old version behind. */
+export function leftoverFileProblem(file: string): StartProblem {
+  return {
+    status: 500,
+    code: 'engine_files_mixed',
+    detail: `The app has files of two versions. This one does not belong to it: ${file}`,
+    next_step: 'Remove the app and install it again. Your workspaces stay.',
+  };
+}
+
 export function exitProblem(code: number | null, signal: NodeJS.Signals | null): StartProblem {
   const how = signal
     ? `was stopped by the system (${signal})`

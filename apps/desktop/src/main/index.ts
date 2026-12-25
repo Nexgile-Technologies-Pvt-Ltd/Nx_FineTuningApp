@@ -12,7 +12,7 @@ import { detectCapabilities, type Capabilities } from './capabilities';
 import { AttachedEngine } from './engine/attached';
 import { EngineClient } from './engine/client';
 import { engineCommand, readEngineBuild } from './engine/command';
-import { findDamagedFile } from './engine/files';
+import { findDamagedFile, findLeftoverFile } from './engine/files';
 import type { EngineLink } from './engine/link';
 import { mixedVersionProblem } from './engine/problems';
 import { cleanEngineLine } from './engine/stderr';
@@ -102,15 +102,27 @@ async function main(): Promise<void> {
     lockContents(contents, { openLink: (address) => void openLink(address) });
   });
 
+  const resources = resourcesFolder();
+  const engineFolder = path.join(resources, 'engine');
+  const build = readEngineBuild(resources);
   const supervisor = new EngineSupervisor({
+    // After an install or an update, so that old and new files never run together.
+    prepare: async (progress) => {
+      const version = build ? `${build.app_version} ${build.lock}` : '';
+      if (settings.get('checkedEngine') === version) return null;
+      progress('Checking the files of this version');
+      const problem =
+        (await findDamagedFile(engineFolder)) ?? (await findLeftoverFile(engineFolder));
+      if (!problem) settings.set('checkedEngine', version);
+      return problem;
+    },
     command: () => {
-      const build = readEngineBuild(process.resourcesPath);
-      if (app.isPackaged && build && build.app_version !== app.getVersion()) {
+      if (build && build.app_version !== app.getVersion()) {
         throw new StartFailure(mixedVersionProblem(app.getVersion(), build.app_version));
       }
       return engineCommand({
         packaged: app.isPackaged,
-        resources: process.resourcesPath,
+        resources,
         dataFolder,
         env: process.env,
         platform: process.platform,
@@ -121,7 +133,7 @@ async function main(): Promise<void> {
       if (clean !== null) log.write('engine', clean);
     },
     onNote: note,
-    diagnose: () => findDamagedFile(path.join(process.resourcesPath, 'engine')),
+    diagnose: () => findDamagedFile(engineFolder),
   });
 
   // `nx dev` runs the engine itself, so that a change of the screens does not restart it.
@@ -240,4 +252,10 @@ function developmentAddress(): URL | null {
 function rendererFolder(): string {
   const replaced = app.isPackaged ? undefined : process.env['NX_RENDERER_DIR'];
   return replaced ?? path.join(here, '..', 'renderer');
+}
+
+/** Holds the folder `engine`. The tests use one that `build/engine.py` made. */
+function resourcesFolder(): string {
+  const replaced = app.isPackaged ? undefined : process.env['NX_RESOURCES_DIR'];
+  return replaced ?? process.resourcesPath;
 }

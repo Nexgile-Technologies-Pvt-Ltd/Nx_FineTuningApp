@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { EngineClient } from './client';
 import { fakeEngine, type FakeEngine } from './fake-link';
 import { mixedVersionProblem } from './problems';
-import { StartFailure } from './supervisor';
+import { StartFailure, type SupervisorOptions } from './supervisor';
 
 const open: FakeEngine[] = [];
 const make = (...args: Parameters<typeof fakeEngine>): FakeEngine => {
@@ -179,6 +179,41 @@ describe('starting', () => {
     const fake = make('normal', {}, { command });
     fake.engine.start();
     expect((await fake.reached('failed')).problem?.code).toBe('engine_version_mismatch');
+  });
+
+  it('checks the files once before the first start, and shows that it does', async () => {
+    const found = { status: 500, code: 'engine_files_mixed', detail: 'x', next_step: 'y' };
+    const answers = [found, null];
+    let checks = 0;
+    const prepare: SupervisorOptions['prepare'] = (progress) => {
+      progress('Checking');
+      checks += 1;
+      return Promise.resolve(answers.shift() ?? null);
+    };
+    const fake = make('normal', {}, { prepare });
+    fake.engine.start();
+    expect((await fake.reached('failed')).problem).toEqual(found);
+    expect(fake.states[1]?.progress).toEqual({ step: 'Checking' });
+    expect(existsSync(path.join(fake.dataFolder, 'starts.txt'))).toBe(false);
+
+    fake.engine.retry();
+    fake.engine.start(); // A second call during the check changes nothing.
+    await fake.reached('ready');
+    process.kill(fake.engine.pid()!, 'SIGKILL');
+    await fake.reached('ready', fake.states.length);
+    expect(checks).toBe(2);
+    expect(starts(fake)).toBe(2);
+  });
+
+  it('does not start the engine when the user quits during the check', async () => {
+    let finish: (problem: null) => void = () => {};
+    const prepare = (): Promise<null> => new Promise((resolve) => (finish = resolve));
+    const fake = make('normal', {}, { prepare });
+    fake.engine.start();
+    await fake.engine.stop();
+    finish(null);
+    await wait(100);
+    expect(existsSync(path.join(fake.dataFolder, 'starts.txt'))).toBe(false);
   });
 
   it('refuses an engine that speaks another protocol', async () => {

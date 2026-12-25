@@ -82,9 +82,13 @@ describe('the engine folder', () => {
     mkdirSync(path.join(resources, 'engine'));
     writeFileSync(
       path.join(resources, 'engine', 'build.json'),
-      '{"app_version":"1.0.0","python":"3.12.1"}',
+      '{"app_version":"1.0.0","python":"3.12.1","lock":"abc"}',
     );
-    expect(readEngineBuild(resources)).toEqual({ app_version: '1.0.0', python: '3.12.1' });
+    expect(readEngineBuild(resources)).toEqual({
+      app_version: '1.0.0',
+      python: '3.12.1',
+      lock: 'abc',
+    });
     writeFileSync(path.join(resources, 'engine', 'build.json'), '{"app_version":1}');
     expect(readEngineBuild(resources)).toBeNull();
   });

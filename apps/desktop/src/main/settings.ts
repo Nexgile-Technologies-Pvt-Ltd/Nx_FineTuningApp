@@ -8,9 +8,11 @@ import type { Theme } from '../preload/contract';
 
 export interface DesktopSettings {
   theme: Theme;
+  /** The engine whose files were found to be complete. */
+  checkedEngine: string;
 }
 
-const DEFAULTS: DesktopSettings = { theme: 'system' };
+const DEFAULTS: DesktopSettings = { theme: 'system', checkedEngine: '' };
 
 const isTheme = (value: unknown): value is Theme =>
   value === 'system' || value === 'light' || value === 'dark';
@@ -36,7 +38,11 @@ export class SettingsFile {
   private read(): DesktopSettings {
     try {
       const value = JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, unknown> | null;
-      return { theme: isTheme(value?.['theme']) ? value['theme'] : DEFAULTS.theme };
+      const { theme, checkedEngine } = value ?? {};
+      return {
+        theme: isTheme(theme) ? theme : DEFAULTS.theme,
+        checkedEngine: typeof checkedEngine === 'string' ? checkedEngine : DEFAULTS.checkedEngine,
+      };
     } catch {
       return { ...DEFAULTS };
     }

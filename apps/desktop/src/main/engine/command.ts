@@ -13,6 +13,8 @@ export interface EngineCommand {
 export interface EngineBuild {
   app_version: string;
   python: string;
+  /** Digest of the lockfile that the packages came from. */
+  lock: string;
 }
 
 /**
@@ -85,8 +87,9 @@ export function readEngineBuild(resources: string): EngineBuild | null {
   try {
     const file = path.join(resources, 'engine', 'build.json');
     const value = JSON.parse(readFileSync(file, 'utf8')) as Partial<EngineBuild> | null;
-    if (typeof value?.app_version !== 'string' || typeof value.python !== 'string') return null;
-    return { app_version: value.app_version, python: value.python };
+    const { app_version, python, lock } = value ?? {};
+    if (typeof app_version !== 'string' || typeof python !== 'string') return null;
+    return { app_version, python, lock: String(lock) };
   } catch {
     return null;
   }

@@ -21,6 +21,7 @@ import { problemResponse, type EngineClient } from './engine/client';
 import { EventStream } from './engine/events';
 import type { EngineLink } from './engine/link';
 import type { FileHandles } from './file-handles';
+import { putPaths, putPathsInText, UnknownHandle } from './handle-paths';
 import type { Bridge } from './ipc';
 import { safeRoute } from './shell/pages';
 import {
@@ -100,6 +101,26 @@ function readQuery(text: string): Record<string, string[]> {
 export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   const { client, files, link } = parts;
 
+  /** Sends a request after its handles became paths. */
+  const send = async (request: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> => {
+    const { json, body: raw, ...rest } = request;
+    try {
+      return await client.request(
+        {
+          ...rest,
+          ...(json === undefined ? {} : { json: putPaths(json, files) }),
+          ...(raw === undefined
+            ? {}
+            : { body: typeof raw === 'string' ? putPathsInText(raw, files) : raw }),
+        },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof UnknownHandle) return fileGone();
+      throw error;
+    }
+  };
+
   // Requests
   const running = new Map<string, AbortController>();
   bridge.handle(CHANNELS.apiRequest, apiRequest, async (request, from) => {
@@ -107,7 +128,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
     const controller = new AbortController();
     running.set(key, controller);
     try {
-      return await client.request(request as ApiRequest, controller.signal);
+      return await send(request as ApiRequest, controller.signal);
     } finally {
       running.delete(key);
     }
@@ -117,7 +138,7 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
     object({ method: METHOD, path: apiPath, body: textOrNull }),
     async ({ method, path: target, body: text }): Promise<EngineResponse> => {
       const at = target.indexOf('?');
-      const answer = await client.request({
+      const answer = await send({
         method,
         path: at === -1 ? target : target.slice(0, at),
         query: at === -1 ? {} : readQuery(target.slice(at + 1)),

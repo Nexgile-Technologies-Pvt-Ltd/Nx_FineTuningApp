@@ -49,6 +49,8 @@ export const DEFAULT_TIMING: Timing = {
 };
 
 export interface SupervisorOptions {
+  /** Runs once before the first start. The engine is not started when it finds a problem. */
+  prepare?(progress: (step: string) => void): Promise<StartProblem | null>;
   /** Called for each start. Throws a `StartFailure` when a start makes no sense. */
   command(): EngineCommand;
   timing?: Partial<Timing>;
@@ -85,6 +87,7 @@ export class EngineSupervisor implements EngineLink {
   private run: Run | null = null;
   private failures = 0;
   private stopping = false;
+  private preparation: 'open' | 'running' | 'done' = 'open';
   private restartTimer: NodeJS.Timeout | null = null;
   private stableTimer: NodeJS.Timeout | null = null;
   private silenceTimer: NodeJS.Timeout | null = null;
@@ -113,12 +116,25 @@ export class EngineSupervisor implements EngineLink {
   }
 
   start(): void {
-    if (this.run || this.stopping) return;
+    if (this.run || this.stopping || this.preparation === 'running') return;
     this.setState({
       status: this.failures === 0 ? 'starting' : 'restarting',
       attempt: this.failures,
     });
-    this.launch();
+    if (this.preparation === 'open' && this.options.prepare) void this.prepareAndLaunch();
+    else this.launch();
+  }
+
+  private async prepareAndLaunch(): Promise<void> {
+    this.preparation = 'running';
+    const problem = await this.options
+      .prepare?.((step) => this.setState({ ...this.current, progress: { step } }))
+      // A check that cannot run must not keep the engine from starting.
+      .catch(() => null);
+    this.preparation = problem ? 'open' : 'done';
+    if (this.stopping) return;
+    if (problem) this.fail(problem);
+    else this.launch();
   }
 
   /** The user chose "Try again". */
