@@ -1,5 +1,7 @@
 # Nx FineTuningApp
 
+[![checks](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/actions/workflows/checks.yml) [![systems](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/actions/workflows/systems.yml/badge.svg?branch=main)](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/actions/workflows/systems.yml)
+
 A desktop app for Windows, macOS and Linux that turns a company's documents into small, tested open models. It fine-tunes or distils, says plainly when neither is worth doing, and keeps its work in a local SQLite database.
 
 Version 1 (release R1) is for one user, with no login and no roles. A shared team server follows in R2.
