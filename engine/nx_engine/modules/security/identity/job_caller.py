@@ -12,10 +12,16 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Final
 
-from nx_engine.contracts.security import THE_APP, Actor, ActorKind
+from nx_engine.contracts.security import THE_APP, Actor, ActorKind, Right
 from nx_engine.modules.security.identity import who
 from nx_engine.modules.security.identity.rights import EVERYWHERE, Reach
-from nx_engine.modules.security.identity.roles import EVERY_PROJECT, Grant, Role
+from nx_engine.modules.security.identity.roles import (
+    EVERY_PROJECT,
+    AnyRole,
+    CustomRole,
+    Grant,
+    Role,
+)
 
 _APP: Final = who.Caller(
     actor=THE_APP,
@@ -36,7 +42,7 @@ def read() -> str | None:
             "kind": caller.actor.kind,
             "name": caller.actor.name,
             "id": caller.actor.id,
-            "roles": [[it.role, it.project_id] for it in caller.grants],
+            "roles": [[_said(it.role), it.project_id] for it in caller.grants],
             "projects": None if caller.reach.everywhere else sorted(caller.reach.projects),
         }
     )
@@ -54,11 +60,23 @@ def act_as(text: str | None, project_id: str | None = None) -> Iterator[None]:
         yield
 
 
+def _said(role: AnyRole) -> str | dict[str, Any]:
+    if isinstance(role, Role):
+        return role.value
+    return {"id": role.id, "title": role.title, "rights": sorted(role.rights)}
+
+
+def _role(said: str | dict[str, Any]) -> AnyRole:
+    if isinstance(said, str):
+        return Role(said)
+    return CustomRole(said["id"], said["title"], frozenset(map(Right, said["rights"])))
+
+
 def _caller(said: dict[str, Any]) -> who.Caller:
     return who.Caller(
         actor=Actor(kind=ActorKind(said["kind"]), name=said["name"], id=said["id"]),
         session_id=None,
-        grants=tuple(Grant(Role(role), project) for role, project in said["roles"]),
+        grants=tuple(Grant(_role(role), project) for role, project in said["roles"]),
         ends_at=None,
         reach=EVERYWHERE if said["projects"] is None else Reach(frozenset(said["projects"])),
     )

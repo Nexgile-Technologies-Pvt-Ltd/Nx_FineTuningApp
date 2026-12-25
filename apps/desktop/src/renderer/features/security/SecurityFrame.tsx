@@ -10,7 +10,11 @@ const TABS = [
   { id: '/security/secrets', label: 'Passwords and keys', needs: 'manage' },
   { id: '/security/console', label: 'Health', needs: 'manage' },
   { id: '/security/sign-in', label: 'Sign-in', needs: 'manage' },
+  { id: '/security/people', label: 'People and roles', needs: 'manage' },
 ] as const;
+
+/** There is no login in the desktop app, so there are no people either. */
+const ONLY_WITH_LOGIN: readonly string[] = ['/security/sign-in', '/security/people'];
 
 export type Place = (typeof TABS)[number]['id'];
 
@@ -26,7 +30,7 @@ export function SecurityFrame(props: {
   const tabs = TABS.filter(
     (tab) =>
       tab.id === props.active ||
-      (can(tab.needs, null) && (tab.id !== '/security/sign-in' || peopleSignIn)),
+      (can(tab.needs, null) && (peopleSignIn || !ONLY_WITH_LOGIN.includes(tab.id))),
   );
   return (
     <div className="nx-stack">

@@ -30,7 +30,8 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { useOpenProject } from '../../app/projects';
+import { PeopleList } from './PeopleList';
+import { useProjectNames } from './projects';
 import { useMe } from './rights';
 import { SecurityFrame } from './SecurityFrame';
 import { ROLES } from './words';
@@ -38,7 +39,7 @@ import { ROLES } from './words';
 type Settings = Schemas['IdentityView'];
 type Provider = Schemas['ProviderView'];
 type Rule = Schemas['RoleRuleView'];
-type Role = Rule['role'];
+type Role = Schemas['Role'];
 
 const KINDS: Record<Provider['kind'], string> = { oidc: 'OIDC', saml: 'SAML' };
 
@@ -147,7 +148,8 @@ function Address({ found, onSaved }: { found: Settings; onSaved: () => void }) {
 // -- login services ------------------------------------------------------------------------------------ //
 
 type Doing =
-  { what: 'oidc' | 'saml' } | { what: 'secret' | 'certificates' | 'remove'; provider: Provider };
+  | { what: 'oidc' | 'saml' }
+  | { what: 'secret' | 'certificates' | 'people' | 'remove'; provider: Provider };
 
 function Providers({ found, onChanged }: { found: Settings; onChanged: () => void }) {
   const [doing, setDoing] = useState<Doing | null>(null);
@@ -182,16 +184,21 @@ function Providers({ found, onChanged }: { found: Settings; onChanged: () => voi
   }
 
   const columns: Array<Column<Provider>> = [
-    { id: 'name', header: 'Name', cell: (row) => row.name, minWidth: 9 },
-    { id: 'kind', header: 'Kind', cell: (row) => KINDS[row.kind], minWidth: 4 },
-    { id: 'address', header: 'Calls itself', cell: (row) => row.address, minWidth: 14, grow: 2 },
+    {
+      id: 'name',
+      header: 'Name',
+      cell: (row) => `${row.name} (${KINDS[row.kind]})`,
+      minWidth: 9,
+    },
+    { id: 'address', header: 'Calls itself', cell: (row) => row.address, minWidth: 11, grow: 2 },
     {
       id: 'ends',
       header: 'Certificates',
       cell: (row) => <Certificates provider={row} />,
-      minWidth: 12,
+      minWidth: 10,
       grow: 2,
     },
+    { id: 'people', header: 'Who gets in', cell: whoGetsIn, minWidth: 9 },
     {
       id: 'change',
       header: 'Change',
@@ -209,12 +216,15 @@ function Providers({ found, onChanged }: { found: Settings; onChanged: () => voi
               Certificates
             </Button>
           )}
+          <Button size="small" onClick={() => setDoing({ what: 'people', provider: row })}>
+            People list
+          </Button>
           <Button size="small" onClick={() => setDoing({ what: 'remove', provider: row })}>
             Remove
           </Button>
         </div>
       ),
-      minWidth: 17,
+      minWidth: 14,
       grow: 2,
     },
   ];
@@ -268,6 +278,13 @@ function Providers({ found, onChanged }: { found: Settings; onChanged: () => voi
       >
         {chosen && <CertificateList provider={chosen} onChanged={onChanged} />}
       </Dialog>
+      <Dialog
+        open={doing?.what === 'people'}
+        title={`People list of “${chosen?.name ?? ''}”`}
+        onClose={close}
+      >
+        {chosen && <PeopleList provider={chosen} onChanged={onChanged} />}
+      </Dialog>
       <ConfirmDialog
         open={doing?.what === 'remove'}
         title={`Remove “${chosen?.name ?? ''}”?`}
@@ -288,6 +305,13 @@ function Providers({ found, onChanged }: { found: Settings; onChanged: () => voi
       </ConfirmDialog>
     </Card>
   );
+}
+
+function whoGetsIn({ people_list }: Provider): string {
+  if (!people_list) return 'Each sign-in says it';
+  return people_list.decides
+    ? `${people_list.people} people from its list`
+    : `Each sign-in says it. ${people_list.people} people in its list`;
 }
 
 function Certificates({ provider }: { provider: Provider }) {
@@ -536,15 +560,6 @@ function CertificateList({ provider, onChanged }: { provider: Provider; onChange
 
 const EVERY_PROJECT = 'all';
 
-function useProjectNames(): {
-  all: Array<{ id: string; name: string }>;
-  nameOf: (id: string) => string;
-} {
-  const { projects } = useOpenProject();
-  const all = projects?.status === 'ready' ? [...projects.data] : [];
-  return { all, nameOf: (id) => all.find((one) => one.id === id)?.name ?? id };
-}
-
 function Rules({ found, onChanged }: { found: Settings; onChanged: () => void }) {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Rule | null>(null);
@@ -554,7 +569,7 @@ function Rules({ found, onChanged }: { found: Settings; onChanged: () => void })
   const columns: Array<Column<Rule>> = [
     { id: 'group', header: 'Group', cell: (row) => row.group, minWidth: 12, grow: 2 },
     { id: 'provider', header: 'Login service', cell: providerOf, minWidth: 9 },
-    { id: 'role', header: 'Role', cell: (row) => ROLES[row.role].title, minWidth: 7 },
+    { id: 'role', header: 'Role', cell: (row) => row.role_title, minWidth: 7 },
     {
       id: 'project',
       header: 'Project',
@@ -610,7 +625,7 @@ function Rules({ found, onChanged }: { found: Settings; onChanged: () => void })
       </Dialog>
       <ConfirmDialog
         open={removing !== null}
-        title={`Take the role “${removing ? ROLES[removing.role].title : ''}” away from “${removing?.group ?? ''}”?`}
+        title={`Take the role “${removing?.role_title ?? ''}” away from “${removing?.group ?? ''}”?`}
         confirmLabel="Take the role away"
         onClose={() => setRemoving(null)}
         onConfirm={async () => {
@@ -628,13 +643,21 @@ function Rules({ found, onChanged }: { found: Settings; onChanged: () => void })
   );
 }
 
+const isBuiltIn = (role: string): role is Role => Object.hasOwn(ROLES, role);
+
 function RuleForm({ providers, onSaved, onCancel }: Closing & { providers: Provider[] }) {
   const { all } = useProjectNames();
+  // The code for the first setup does not open them, and then there are none yet.
+  const custom = useRequest(
+    (signal) => unwrap(engine.GET('/api/v1/security/custom-roles', { signal })),
+    [],
+  );
+  const customRoles = custom.status === 'ready' ? custom.data : [];
   const form = useForm({
     initial: {
       provider_id: providers.length === 1 ? (providers[0]?.id ?? '') : '',
       group: '',
-      role: '' as Role | '',
+      role: '',
       project: EVERY_PROJECT,
     },
     validate: (values) => ({
@@ -643,7 +666,6 @@ function RuleForm({ providers, onSaved, onCancel }: Closing & { providers: Provi
       role: values.role ? null : 'Choose a role.',
     }),
     onSubmit: async ({ provider_id, group, role, project }) => {
-      if (!role) return;
       const project_id = project === EVERY_PROJECT ? null : project;
       const body = { provider_id, group: group.trim(), role, project_id };
       await unwrap(engine.POST('/api/v1/security/identity/role-rules', { body }));
@@ -664,16 +686,16 @@ function RuleForm({ providers, onSaved, onCancel }: Closing & { providers: Provi
         hint="Exactly as the login service sends it. Microsoft Entra ID sends the ID of the group, and not its name."
         {...form.field('group')}
       />
-      <SelectField<Role>
+      <SelectField
         label="Role"
         placeholder="Choose a role"
-        options={(Object.keys(ROLES) as Role[]).map((value) => ({
-          value,
-          label: ROLES[value].title,
-        }))}
+        options={[
+          ...Object.entries(ROLES).map(([value, { title }]) => ({ value, label: title })),
+          ...customRoles.map((one) => ({ value: one.key, label: one.title })),
+        ]}
         {...form.field('role')}
       />
-      {role && <p>{ROLES[role].explains}</p>}
+      {isBuiltIn(role) && <p>{ROLES[role].explains}</p>}
       <SelectField
         label="Project"
         options={[
@@ -716,7 +738,7 @@ function Limits({ found, onSaved }: { found: Settings; onSaved: () => void }) {
           label="At most"
           unit="minutes"
           inputMode="numeric"
-          hint="Somebody whose account was closed at the login service is out after this time at the latest."
+          hint="Without a people list, somebody whose account was closed at the login service is out after this time at the latest."
           {...form.field('longest')}
         />
         <TextField

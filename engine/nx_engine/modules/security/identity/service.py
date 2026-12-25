@@ -20,10 +20,12 @@ from nx_engine.core.types import utc_now
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.service import EgressService
 from nx_engine.modules.security.identity import separation, who
+from nx_engine.modules.security.identity.custom_roles import CustomRoles
 from nx_engine.modules.security.identity.options import Options
+from nx_engine.modules.security.identity.people import People
 from nx_engine.modules.security.identity.providers import Providers
 from nx_engine.modules.security.identity.rights import EVERYWHERE, Need, reach_of
-from nx_engine.modules.security.identity.roles import RoleRules, manages_the_server
+from nx_engine.modules.security.identity.roles import Role, RoleRules
 from nx_engine.modules.security.identity.scim.directory import TOKEN_START, Directory
 from nx_engine.modules.security.identity.sessions import OpenSessions, SignedOutError
 from nx_engine.modules.security.identity.sign_in import SignIns
@@ -47,7 +49,10 @@ class IdentityService:
         now: Callable[[], datetime] = utc_now,
     ) -> None:
         self.options = Options(sessions, audit)
-        self.rules = RoleRules(sessions, audit)
+        self.custom_roles = CustomRoles(sessions, audit)
+        self.rules = RoleRules(
+            sessions, audit, lambda it: self.custom_roles.get(it).role, self.custom_roles.spread
+        )
         self.providers = Providers(sessions, audit, secrets, egress, self.options, self.rules)
         self.directory = Directory(sessions, audit, self.rules, now)
         self.sessions = OpenSessions(sessions, audit, self.options, self.rules, self.directory, now)
@@ -61,6 +66,7 @@ class IdentityService:
             self.sessions,
             now,
         )
+        self.people = People(sessions, self.rules, self.directory, self.sessions)
         self.now = now
         self._audit = audit
         self._refused: dict[tuple[str, str], datetime] = {}
@@ -82,7 +88,7 @@ class IdentityService:
 
     def manages(self, caller: who.Caller) -> bool:
         """Whether they may change what all projects share, and see the folders of the server."""
-        return manages_the_server(caller.grants)
+        return reach_of(caller.grants, Right.MANAGE).everywhere
 
     def note_refusal(self, caller: who.Caller, method: str, route: str, need: Need) -> None:
         now, key = self.now(), (caller.actor.id, f"{method} {route}")
@@ -127,7 +133,8 @@ def _in_words(caller: who.Caller) -> str:
     """The roles, such as "builder in 2 projects, viewer"."""
     counted: dict[str, set[str]] = {}
     for grant in caller.grants:
-        counted.setdefault(grant.role.value, set()).add(grant.project_id)
+        name = grant.role.value if isinstance(grant.role, Role) else grant.role.title
+        counted.setdefault(name, set()).add(grant.project_id)
     return ", ".join(
         role if "" in projects else f"{role} in {len(projects)} projects"
         for role, projects in sorted(counted.items())

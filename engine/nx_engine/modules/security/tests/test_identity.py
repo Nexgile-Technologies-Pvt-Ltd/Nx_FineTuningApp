@@ -172,7 +172,7 @@ def test_sign_in_with_oidc(server: Server, oidc: str) -> None:
     token = server.sign_in(oidc, "ana-1")
     me = server.call("GET", "/session", token).json()
     assert me["name"] == "Ana Diaz"
-    assert me["grants"] == [{"role": "admin", "project_id": None}]
+    assert me["grants"] == [{"role": "admin", "title": "Admin", "project_id": None}]
     [entry] = server.log("security.signed_in")
     assert entry.actor.name == "Ana Diaz"
     assert entry.actor.id == me["person_id"]
@@ -385,7 +385,7 @@ def test_the_same_mail_address_at_two_providers_is_two_users(server: Server, oid
     token = server.exchange(server.bring_back(form), verifier).json()["token"]
     other = server.call("GET", "/session", token).json()
     assert other["person_id"] != ana["person_id"]
-    assert other["grants"] == [{"role": "viewer", "project_id": None}]
+    assert other["grants"] == [{"role": "viewer", "title": "Viewer", "project_id": None}]
 
 
 @pytest.mark.parametrize("kind", ["oidc", "saml"])

@@ -201,7 +201,7 @@ class Directory:
                 .where(SyncedMemberRow.group_id == group.id)
                 .where(SyncedPersonRow.active, SyncedPersonRow.paused.is_(False))
             )
-            if any(_signed_in_as(session, member) for member in members):
+            if any(signed_in_as(session, member) for member in members):
                 return True
         return False
 
@@ -214,7 +214,7 @@ class Directory:
             sync = session.get(SyncRow, provider_id)
             if sync is None:
                 return Standing()
-            found = _with_subject(session, provider_id, subject)
+            found = with_subject(session, provider_id, subject)
             if any(not it.active for it in found):
                 return Standing(Refusal.SWITCHED_OFF)
             if any(it.paused for it in found):
@@ -225,6 +225,17 @@ class Directory:
                 return Standing(Refusal.NOT_IN_LIST)
             groups = self.groups_of(session, found[0].id)
             return Standing(groups=[name for group in groups for name in _names(group)])
+
+    def name_of_group(self, provider_id: str, name_or_id: str) -> str:
+        """A rule can have the ID of a group, which tells people nothing."""
+        with self._sessions.read_session() as session:
+            named = session.scalar(
+                sa.select(SyncedGroupRow.name)
+                .where(SyncedGroupRow.provider_id == provider_id)
+                .where(SyncedGroupRow.external_id == name_or_id)
+                .limit(1)
+            )
+        return named or name_or_id
 
     @staticmethod
     def groups_of(session: Session, synced_person_id: str) -> Sequence[SyncedGroupRow]:
@@ -276,12 +287,12 @@ class Directory:
             after = change(before)
             if after == before:
                 return row  # the same message again
-            people = set(_signed_in_as(session, row))
+            people = set(signed_in_as(session, row))
             self._write(session, row, after, now)
             if before["active"] and not after["active"]:
                 row.paused = True
                 # The same message may bring a new name, so both names count.
-                self._shut_out(session, people | set(_signed_in_as(session, row)))
+                self._shut_out(session, people | set(signed_in_as(session, row)))
             row.version += 1
             self._note(
                 session, "security.synced_person_changed", "synced_person", row.id, _about(after)
@@ -291,7 +302,7 @@ class Directory:
     def remove_person(self, provider_id: str, resource_id: str) -> None:
         with self._sessions.session() as session:
             row = _get(session, SyncedPersonRow, provider_id, resource_id, lock=True)
-            self._shut_out(session, _signed_in_as(session, row))
+            self._shut_out(session, signed_in_as(session, row))
             self._note(
                 session, "security.synced_person_removed", "synced_person", row.id,
                 _about(document_of(row)),
@@ -510,7 +521,7 @@ def _names(group: SyncedGroupRow) -> list[str]:
     return [group.name, *([group.external_id] if group.external_id else [])]
 
 
-def _with_subject(session: Session, provider_id: str, subject: str) -> Sequence[SyncedPersonRow]:
+def with_subject(session: Session, provider_id: str, subject: str) -> Sequence[SyncedPersonRow]:
     """Whom the login service means with this ID: the one with this `externalId`, or else the one
     with this `userName`. The mail address does not count, because some login services let people
     change their own."""
@@ -521,7 +532,7 @@ def _with_subject(session: Session, provider_id: str, subject: str) -> Sequence[
     return [named] if named and _is_same_name(json.loads(named.data)["userName"], subject) else []
 
 
-def _signed_in_as(session: Session, row: SyncedPersonRow) -> Sequence[str]:
+def signed_in_as(session: Session, row: SyncedPersonRow) -> Sequence[str]:
     """The other way round: the IDs of the people who signed in with one of these names."""
     user_name = json.loads(row.data)["userName"]
     subject = PersonRow.subject

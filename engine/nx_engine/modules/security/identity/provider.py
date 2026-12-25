@@ -117,6 +117,17 @@ class Provider(Protocol):
         ...
 
 
+def words_for(why: Refusal) -> str:
+    """For an admin who wants to know why somebody cannot come in."""
+    return {
+        Refusal.NO_ROLE: "None of their groups has a role on this server.",
+        Refusal.NOT_IN_LIST: "The login service does not have them in its list for this app.",
+        Refusal.SWITCHED_OFF: "The login service has switched them off.",
+        Refusal.WAS_AWAY: "The login service switched them off once and on again. An admin has to "
+        "let them in.",
+    }.get(why, "The login service refuses them.")
+
+
 def refused_by_list(why: Refusal) -> SignInRefusedError:
     return SignInRefusedError(why, _NOT_FROM_LIST[why])
 

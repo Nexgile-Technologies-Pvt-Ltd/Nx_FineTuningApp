@@ -28,8 +28,9 @@ from nx_engine.modules.security.identity.rights import (
     ROLE_TITLES,
     TITLES,
     in_order,
+    title_of,
 )
-from nx_engine.modules.security.identity.roles import Grant, Role, RoleRule
+from nx_engine.modules.security.identity.roles import Grant, Role, RoleRule, key_of
 from nx_engine.modules.security.identity.saml import read_metadata
 from nx_engine.modules.security.identity.service import IdentityService
 from nx_engine.modules.security.identity.sessions import OpenSession, SignedOutError
@@ -208,13 +209,15 @@ def exchange_sign_in_code(service: Service, body: SignInCode) -> NewSessionView:
 
 
 class GrantView(ContractModel):
-    role: Role
+    role: str
+    title: str
     project_id: Id | None
     """None means every project."""
 
     @classmethod
     def of(cls, grant: Grant) -> Self:
-        return cls(role=grant.role, project_id=grant.project_id or None)
+        role = grant.role
+        return cls(role=key_of(role), title=title_of(role), project_id=grant.project_id or None)
 
 
 class SessionView(ContractModel):
@@ -400,7 +403,9 @@ class RoleRuleView(ContractModel):
     id: Id
     provider_id: Id
     group: str
-    role: Role
+    role: str
+    """One of the four roles, or `custom:` and the ID of a custom role."""
+    role_title: str
     project_id: Id | None
 
     @classmethod
@@ -409,7 +414,8 @@ class RoleRuleView(ContractModel):
             id=rule.id,
             provider_id=rule.provider_id,
             group=rule.group,
-            role=rule.role,
+            role=key_of(rule.role),
+            role_title=title_of(rule.role),
             project_id=rule.project_id or None,
         )
 
@@ -463,10 +469,15 @@ class NewClientSecret(ContractModel):
     client_secret: SecretStr
 
 
+RoleKey = Annotated[
+    str, Field(pattern=r"^(admin|builder|approver|viewer|custom:[0-9a-f-]{1,64})$", max_length=80)
+]
+
+
 class NewRoleRule(ContractModel):
     provider_id: Id
     group: Text
-    role: Role
+    role: RoleKey
     project_id: Id | None = None
 
 

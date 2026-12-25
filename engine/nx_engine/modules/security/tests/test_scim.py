@@ -31,10 +31,12 @@ ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
 class Sender:
     """A login service that sends its people and groups."""
 
-    def __init__(self, server: Server, provider: str) -> None:
+    def __init__(self, server: Server, provider: str, admin: str = SETUP_CODE) -> None:
         self.server = server
         self.provider = provider
-        made = server.set_up("POST", f"/identity/providers/{provider}/people-list/token")
+        answer = server.call("POST", f"/identity/providers/{provider}/people-list/token", admin)
+        assert answer.status_code == 201, answer.text
+        made = answer.json()
         self.token = str(made["token"])
         self.place = str(made["address"])
 

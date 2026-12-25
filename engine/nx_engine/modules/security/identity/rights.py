@@ -17,7 +17,7 @@ from typing import Any, Final
 from starlette.routing import compile_path
 
 from nx_engine.contracts.security import Right, RightRequiredError, SecurityError
-from nx_engine.modules.security.identity.roles import EVERY_PROJECT, Grant, Role
+from nx_engine.modules.security.identity.roles import EVERY_PROJECT, AnyRole, Grant, Role
 
 MARK: Final = "x-right"
 API: Final = "/api/v1/"
@@ -85,9 +85,17 @@ NOWHERE: Final = Reach()
 EVERYWHERE: Final = Reach(everywhere=True)
 
 
+def rights_of(role: AnyRole) -> frozenset[Right]:
+    return RIGHTS_OF[role] if isinstance(role, Role) else role.rights
+
+
+def title_of(role: AnyRole) -> str:
+    return ROLE_TITLES[role] if isinstance(role, Role) else role.title
+
+
 def reach_of(grants: Iterable[Grant], right: Right) -> Reach:
     """Several roles are added up."""
-    projects = {it.project_id for it in grants if right in RIGHTS_OF[it.role]}
+    projects = {it.project_id for it in grants if right in rights_of(it.role)}
     return EVERYWHERE if EVERY_PROJECT in projects else Reach(frozenset(projects))
 
 

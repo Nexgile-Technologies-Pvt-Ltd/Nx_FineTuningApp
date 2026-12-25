@@ -1,43 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactElement } from 'react';
-import { MemoryRouter } from 'react-router';
-import { afterEach, expect, it, vi } from 'vitest';
-import type { Bridge } from '../../../shared/bridge';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
 import { ActivityScreen } from './ActivityScreen';
 import { ConnectionsScreen } from './ConnectionsScreen';
 import { COMMAND, ConsoleScreen } from './ConsoleScreen';
+import { type Answer, everything, open, playEngine } from './play-engine';
 import { SecretsScreen } from './SecretsScreen';
 import { SignInScreen } from './SignInScreen';
 import { actionWords, addressWords } from './words';
-
-// The simulated browser has no dialogs yet.
-HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
-  this.open = true;
-};
-HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
-  this.open = false;
-};
-
-/** What the user of the desktop app may do. */
-const everything = { everywhere: ['look', 'manage'], projects: [], people_sign_in: false };
-
-type Answer = [status: number, body: unknown];
-
-/** Play the engine. The key is the method and the path without the query. */
-function playEngine(answers: Record<string, (body: string | null) => Answer>) {
-  const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
-    const plain = path.split('?')[0]?.replace('/api/v1/security', '');
-    const known: typeof answers = { 'GET /my-rights': () => [200, everything], ...answers };
-    const [status, value] = known[`${method} ${plain}`]?.(body) ?? [404, {}];
-    return { status, contentType: 'application/json', body: JSON.stringify(value) };
-  });
-  window.nx = { request };
-  return request;
-}
-
-function open(screenUnderTest: ReactElement) {
-  render(<MemoryRouter>{screenUnderTest}</MemoryRouter>);
-}
 
 afterEach(() => {
   cleanup();
@@ -373,6 +342,7 @@ const provider = {
   groups_from: 'groups',
   certificates: [{ fingerprint: 'ab:cd', ends_at: at(-86_400) }],
   ends_soon_at: at(-86_400),
+  people_list: null,
 };
 const ready = {
   ...empty,

@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
 
-from nx_engine.contracts.security import AuditCategory, SecurityError
+from nx_engine.contracts.security import AuditCategory, Right, SecurityError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.security.audit.service import AuditService
-from nx_engine.modules.security.models import RoleRuleRow, Sessions
+from nx_engine.modules.security.models import CustomRoleRow, RoleRuleRow, Sessions
 
 EVERY_PROJECT = ""
 
@@ -27,8 +28,32 @@ class Role(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class CustomRole:
+    """A role that an admin made from the rights of the app (`custom_roles.py`)."""
+
+    id: str
+    title: str
+    rights: frozenset[Right]
+
+
+type AnyRole = Role | CustomRole
+
+_CUSTOM = "custom:"
+
+
+def key_of(role: AnyRole) -> str:
+    """How the database, the API and the activity log call it."""
+    return role.value if isinstance(role, Role) else f"{_CUSTOM}{role.id}"
+
+
+def custom_id(key: str) -> str | None:
+    """None: it is one of the four roles."""
+    return key.removeprefix(_CUSTOM) if key.startswith(_CUSTOM) else None
+
+
+@dataclass(frozen=True, slots=True)
 class Grant:
-    role: Role
+    role: AnyRole
     project_id: str
     """Empty means every project."""
 
@@ -38,7 +63,7 @@ class RoleRule:
     id: str
     provider_id: str
     group: str
-    role: Role
+    role: AnyRole
     project_id: str
 
 
@@ -59,10 +84,18 @@ class LastAdminError(SecurityError):
     next_step = "First give another group the role Admin for the whole server."
 
 
+type Find = Callable[[str], CustomRole]
+"""Finds a custom role by its ID. Raises CustomRoleNotFoundError."""
+type Spread = Callable[[CustomRole, str], Sequence[Grant]]
+"""The projects in which a custom role counts, by its limits."""
+
+
 class RoleRules:
-    def __init__(self, sessions: Sessions, audit: AuditService) -> None:
+    def __init__(self, sessions: Sessions, audit: AuditService, find: Find, spread: Spread) -> None:
         self._sessions = sessions
         self._audit = audit
+        self._find = find
+        self._spread = spread
 
     def all(self) -> Sequence[RoleRule]:
         with self._sessions.read_session() as session:
@@ -71,29 +104,45 @@ class RoleRules:
                     RoleRuleRow.group_name, RoleRuleRow.role, RoleRuleRow.project_id
                 )
             )
-            return [_rule(row) for row in rows]
+            return [self._rule(row) for row in rows]
 
     def grants(self, provider_id: str, groups: Sequence[str]) -> Sequence[Grant]:
         """The roles of somebody who is in these groups."""
+        found = {it for _, grants in self.reasons(provider_id, groups) for it in grants}
+        return sorted(found, key=lambda grant: (grant.project_id, key_of(grant.role)))
+
+    def reasons(
+        self, provider_id: str, groups: Sequence[str]
+    ) -> Sequence[tuple[RoleRule, Sequence[Grant]]]:
+        """Each rule that gives them a role, and in which projects. With limits, a custom role
+        may fit no project at this moment."""
         if not groups:
             return ()
         wanted = set(groups)
-        return sorted(
-            {
-                Grant(rule.role, rule.project_id)
-                for rule in self.all()
-                if rule.provider_id == provider_id and rule.group in wanted
-            },
-            key=lambda grant: (grant.project_id, grant.role),
-        )
+        return [
+            (
+                rule,
+                [Grant(rule.role, rule.project_id)]
+                if isinstance(rule.role, Role)
+                else self._spread(rule.role, rule.project_id),
+            )
+            for rule in self.all()
+            if rule.provider_id == provider_id and rule.group in wanted
+        ]
 
-    def add(self, *, provider_id: str, group: str, role: Role, project_id: str) -> RoleRule:
+    def add(self, *, provider_id: str, group: str, role: str, project_id: str) -> RoleRule:
         rule = RoleRule(
-            id=new_id(), provider_id=provider_id, group=group, role=role, project_id=project_id
+            id=new_id(),
+            provider_id=provider_id,
+            group=group,
+            role=self._role(role),
+            project_id=project_id,
         )
         if any(_same(rule, it) for it in self.all()):
             raise RoleRuleExistsError("This group has this role already.")
         with self._sessions.session() as session:
+            if role_id := custom_id(role):
+                self._keep(session, role_id)
             self._audit.record(
                 "security.role_rule_added", "role_rule", rule.id, _details(rule),
                 category=AuditCategory.SECURITY, project_id=project_id or None, session=session,
@@ -103,7 +152,7 @@ class RoleRules:
                     id=rule.id,
                     provider_id=provider_id,
                     group_name=group,
-                    role=role.value,
+                    role=role,
                     project_id=project_id,
                     added_at=utc_now(),
                 )
@@ -127,6 +176,24 @@ class RoleRules:
             )  # fmt: skip
             session.execute(sa.delete(RoleRuleRow).where(RoleRuleRow.id == rule_id))
 
+    def _keep(self, session: Session, role_id: str) -> None:
+        """Nobody removes this role while a rule with it is written."""
+        if session.get(CustomRoleRow, role_id, with_for_update={"read": True}) is None:
+            self._find(role_id)
+
+    def _rule(self, row: RoleRuleRow) -> RoleRule:
+        return RoleRule(
+            id=row.id,
+            provider_id=row.provider_id,
+            group=row.group_name,
+            role=self._role(row.role),
+            project_id=row.project_id,
+        )
+
+    def _role(self, key: str) -> AnyRole:
+        role_id = custom_id(key)
+        return Role(key) if role_id is None else self._find(role_id)
+
 
 def is_admin_rule(rule: RoleRule) -> bool:
     return rule.role is Role.ADMIN and rule.project_id == EVERY_PROJECT
@@ -145,17 +212,7 @@ def _same(first: RoleRule, second: RoleRule) -> bool:
 def _details(rule: RoleRule) -> dict[str, str]:
     return {
         "group": rule.group,
-        "role": rule.role.value,
+        "role": rule.role.value if isinstance(rule.role, Role) else rule.role.title,
         "projects": rule.project_id or "all",
         "provider_id": rule.provider_id,
     }
-
-
-def _rule(row: RoleRuleRow) -> RoleRule:
-    return RoleRule(
-        id=row.id,
-        provider_id=row.provider_id,
-        group=row.group_name,
-        role=Role(row.role),
-        project_id=row.project_id,
-    )

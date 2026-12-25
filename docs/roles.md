@@ -4,7 +4,7 @@ This page is made from the table in the code. Do not edit it by hand:
 `uv run python -m nx_engine.modules.security.identity.roles_page`.
 
 The desktop app has one user, who may do everything. On the team server, each person has one or more
-of four roles, for one project or for every project. The roles come from their groups at the login
+of four roles, or a custom role, for one project or for every project. The roles come from their groups at the login
 service. [Set up the login](sign-in.md) says how.
 
 | What | Admin | Builder | Approver | Viewer | Name in the code |
@@ -33,6 +33,27 @@ service. [Set up the login](sign-in.md) says how.
 - **A role that is taken away** ends at once. A job that already runs goes on.
 - **Some things work only in the app on one computer,** such as choosing a folder for the workspace.
 - **Refused requests** are in the activity log.
+
+## What may this person do, and why?
+
+Security › People and roles has everybody who has signed in once, and everybody whom a login service has
+sent. For each person it shows what they may do, in which projects, and because of which group and role.
+When the login service sends no list, the groups are those of the last sign-in, and the page says so.
+
+## Custom roles
+
+The four roles are enough for most companies. If you have to split duties further, an Admin can make a role
+from the rights in the table above, and limit it to business units, classes of data and regions.
+
+- **Nobody makes a role that may do more than they may do themselves.** Whoever makes it needs each of its
+  rights for every project. An Admin alone can make a role that manages. For a role that builds, the
+  same person has to be a Builder for every project as well.
+- **Limits.** The business unit is in the project. An Admin sets the class of data and the region of each
+  project on the same page, in the words of your company. All limits have to fit. A project without a
+  class or a region fits no such limit, so the role does not cover it.
+- **A change counts from the next request on,** for everybody who has the role.
+- **A role that a group still has cannot be removed.** The app names the groups.
+- **Nobody approves their own work,** with a custom role neither.
 
 ## The database
 
