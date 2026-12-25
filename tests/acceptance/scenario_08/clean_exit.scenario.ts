@@ -13,7 +13,7 @@ import type { EngineClient } from '../../../packages/api-client/src/index';
 import { type Line, makeLine, testVersion } from '../scenario_05/own-engine';
 import { expect, unwrap } from '../support/app';
 import { type OwnEngine, withEngine } from '../support/own-engine';
-import type { Page } from '../support/playwright.mjs';
+import type { Page, Response } from '../support/playwright.mjs';
 import {
   answersInApp,
   askThere,
@@ -94,14 +94,24 @@ async function exportOnPage(
   await expect(screens.getByRole('checkbox', { name: '1 dataset' })).toBeChecked();
   await expect(screens.getByRole('checkbox', { name: 'The open test cases' })).toBeChecked();
 
-  const prepared = screens.waitForResponse(
-    (it) => it.request().method() === 'POST' && it.url().endsWith('/export'),
-  );
+  const isExport = (it: Response) =>
+    it.request().method() === 'POST' && it.url().endsWith('/export');
+  // The desktop window asks the engine through its bridge, which a test cannot listen to. And a
+  // dialog of the system asks there for the place, which no test can press. So there the page
+  // makes its export, and the file is that of the same request once more.
+  const prepared = WINDOW ? null : screens.waitForResponse(isExport);
   await screens.getByRole('button', { name: 'Prepare the export' }).click();
   await expect(screens.getByRole('heading', { name: 'The export is ready' })).toBeVisible();
-  const { id } = (await (await prepared).json()) as { id: string };
+  const same = {
+    method: 'POST',
+    headers: { authorization: `Bearer ${own.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ base }),
+  };
+  const again = `${own.url}/api/v1/registry/versions/${version_id}/export`;
+  const { id } = (await (prepared ? await prepared : await fetch(again, same)).json()) as {
+    id: string;
+  };
   if (!WINDOW) {
-    // In the desktop window, a dialog of the system asks for the place, and no test can press it.
     const download = screens.waitForEvent('download');
     await screens.getByRole('button', { name: 'Save the file' }).click();
     expect((await download).url()).toContain(`/api/v1/registry/exports/${id}/file`);
