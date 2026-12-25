@@ -154,13 +154,30 @@ def check_a_dropped_original_is_gone(sources: Sources) -> None:
     after = sources.get_document(doc.id)
     assert after.state is DocumentState.EXCLUDED
     assert after.state_reason == "Its redacted copy is enough."
-    assert after.name == doc.name
+    assert (after.name, after.original_dropped) == (doc.name, True)
     for version in (None, doc.version):
         with pytest.raises(TextNotAvailableError):
             sources.get_text(doc.id, version=version, allow_unchecked=True)
         with pytest.raises(TextNotAvailableError):
             sources.get_page(doc.id, 1, version=version, allow_unchecked=True)
     assert sources.get_text(copy.document_id).text, "the copy is another document"
+    assert not sources.get_document(copy.document_id).original_dropped
+
+
+def check_a_name_can_be_forgotten_too(sources: Sources) -> None:
+    first, second = [doc for doc in iter_documents(sources) if not doc.also_at][:2]
+    sources.drop_original(first.id, reason="A person asked for it.", forget_name=True)
+    sources.drop_original(second.id, reason="Its redacted copy is enough.")
+    sources.drop_original(second.id, reason="A person asked for it.", forget_name=True)
+    for doc in (first, second):
+        after = sources.get_document(doc.id)
+        assert (after.name, after.path, after.folder) == (
+            "Removed document",
+            "Removed document",
+            "",
+        )
+        assert (after.author, after.original_dropped) == (None, True)
+        assert after.state_reason == "A person asked for it."
 
 
 def check_a_document_goes_back_to_the_queue(sources: Sources) -> None:
@@ -244,6 +261,7 @@ CONTRACT_CHECKS = [
     check_not_ready_is_refused,
     check_deleted_version_stays_readable,
     check_a_dropped_original_is_gone,
+    check_a_name_can_be_forgotten_too,
     check_a_document_goes_back_to_the_queue,
     check_unknown_ids,
     check_same_content_in_two_places,

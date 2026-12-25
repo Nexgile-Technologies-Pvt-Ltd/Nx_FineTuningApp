@@ -528,7 +528,7 @@ class Sharing:
                     "sources.narrowing_settled",
                     "document",
                     row.id,
-                    {"path": row.path[:_NAMES_IN_THE_LOG], "reason": reason[:_NAMES_IN_THE_LOG]},
+                    {"reason": reason[:_NAMES_IN_THE_LOG]},
                     project_id=project_id,
                     actor=actor,
                     session=session,

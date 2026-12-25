@@ -207,16 +207,18 @@ class FakeSources:
         why = f"Sent back by a person: {reason}"
         self.set_state(document_id, DocumentState.NEEDS_REVIEW, why)
 
-    def drop_original(self, document_id: str, *, reason: str) -> None:
+    def drop_original(self, document_id: str, *, reason: str, forget_name: bool = False) -> None:
         self._entry(document_id, None)
-        self._versions[document_id] = [
-            (
-                replace(document, state=DocumentState.EXCLUDED, state_reason=reason),
-                replace(text, text="", passages=()),
-                method,
+        dropped = []
+        for document, text, method in self._versions[document_id]:
+            left = replace(
+                document, state=DocumentState.EXCLUDED, state_reason=reason, original_dropped=True
             )
-            for document, text, method in self._versions[document_id]
-        ]
+            if forget_name:
+                name = "Removed document"
+                left = replace(left, name=name, path=name, folder="", author=None)
+            dropped.append((left, replace(text, text="", passages=()), method))
+        self._versions[document_id] = dropped
 
     # For tests
 

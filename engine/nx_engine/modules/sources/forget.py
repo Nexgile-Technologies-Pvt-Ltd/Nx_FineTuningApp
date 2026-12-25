@@ -17,6 +17,7 @@ from nx_engine.modules.sources.models import (
     ComparisonRow,
     DecisionRow,
     DocumentRow,
+    ForgottenRow,
     HeldRow,
     IdentityRow,
     ProjectRow,
@@ -75,6 +76,8 @@ def delete_project_data(ports: Ports, project_id: str) -> None:
             session.execute(delete(VersionRow).where(VersionRow.document_id.in_(document_ids)))
             session.execute(delete(DecisionRow).where(DecisionRow.document_id.in_(document_ids)))
             session.execute(delete(HeldRow).where(HeldRow.document_id.in_(document_ids)))
+            forgotten = delete(ForgottenRow).where(ForgottenRow.document_id.in_(document_ids))
+            session.execute(forgotten)
             session.execute(delete(DocumentRow).where(DocumentRow.id.in_(document_ids)))
         delete_files(ports, digests)
         if not document_ids:

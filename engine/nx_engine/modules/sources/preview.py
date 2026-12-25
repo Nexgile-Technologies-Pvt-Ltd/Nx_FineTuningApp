@@ -116,10 +116,14 @@ def look(
     max_bytes: int,
     progress: Callable[[int], None],
     should_stop: Callable[[], bool],
+    leaves_out: Callable[[SourceItem], bool] = lambda _: False,
 ) -> Look | None:
-    """Lists the source and opens a few files. ``None`` when it was stopped."""
+    """Lists the source and opens a few files. ``None`` when it was stopped.
+
+    What ``leaves_out`` says yes to is not even named in the list.
+    """
     try:
-        return _look(connector, rules, max_bytes, progress, should_stop)
+        return _look(connector, rules, max_bytes, progress, should_stop, leaves_out)
     except StoppedError:
         return None
 
@@ -130,6 +134,7 @@ def _look(
     max_bytes: int,
     progress: Callable[[int], None],
     should_stop: Callable[[], bool],
+    leaves_out: Callable[[SourceItem], bool],
 ) -> Look | None:
     connector.check()
     chosen: list[tuple[int, str, SourceItem]] = []
@@ -141,6 +146,8 @@ def _look(
         for item in connector.list_items():
             if should_stop():
                 return None
+            if leaves_out(item):
+                continue
             found += 1
             problem = _known_problem(item, max_bytes)
             if problem is not None:

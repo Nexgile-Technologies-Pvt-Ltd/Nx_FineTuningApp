@@ -53,6 +53,15 @@ from nx_engine.modules.sources.connectors.base import (
     search_key,
 )
 from nx_engine.modules.sources.filetypes import guess_from_name
+from nx_engine.modules.sources.forget import ORIGINAL_DROPPED
+from nx_engine.modules.sources.forgotten import (
+    IF_ANOTHER,
+    NEW_NAME,
+    NOT_AGAIN,
+    Forgotten,
+    remember_inside,
+    remember_place,
+)
 from nx_engine.modules.sources.held import (
     HeldState,
     close_open,
@@ -211,6 +220,8 @@ class Syncer:
         """``None`` for uploads, because a person chose each file."""
         self._arrived: list[_Arrived] = []
         self._people: dict[str, str] = {}
+        with ports.read_session() as session:
+            self._forgotten = Forgotten(session, source.project_id, source.id)
 
     def run(self, trigger: str = "manual") -> str:
         """Returns the ID of the report. A failure is in the report, not an exception."""
@@ -271,13 +282,16 @@ class Syncer:
                         self._leave_out(outside)
                 continue
             self._counts["found"] += 1
-            if entry.changed_by is not None:
-                self._people[entry.changed_by.key] = entry.changed_by.name
             key = match_key(entry.path)
             if key in used_keys:
                 # Two names that look the same but are different files on this system.
                 key = f"{key}\0{entry.id}"
             used_keys.add(key)
+            if self._forgotten.at(entry.id, key):
+                self._note_forgotten()
+                continue
+            if entry.changed_by is not None:
+                self._people[entry.changed_by.key] = entry.changed_by.name
             match = by_item.get(entry.id) or by_key.get(key)
             if match is not None:
                 unseen.pop(match.id, None)
@@ -440,6 +454,17 @@ class Syncer:
             with self._ports.session() as session:
                 self._move(session, session.get_one(DocumentRow, known.id), item, key)
 
+    def _note_forgotten(self) -> None:
+        """Its name was deleted for good, so the report does not say it either."""
+        self._counts["put_aside"] += 1
+        if self._source.kind == UPLOADS:
+            with self._ports.session() as session:
+                entry = self._entry(EntryKind.SKIPPED, NEW_NAME, None)
+                entry.code = ORIGINAL_DROPPED
+                entry.message = NOT_AGAIN
+                entry.next_step = IF_ANOTHER
+                session.add(entry)
+
     def _leave_out(self, known: _Known) -> None:
         """A document was moved to a place that the rules leave out."""
         with self._ports.session() as session:
@@ -472,6 +497,12 @@ class Syncer:
             with fetch(self._connector, item, max_bytes=self._limits.file_bytes) as content:
                 if content.detected.problem is not None:
                     self._save_problem(content.item, key, known, content.detected.problem)
+                    return None
+                if known is None and (gone := self._forgotten.with_content(content.digest)):
+                    with self._ports.session() as session:
+                        where = (self._source.project_id, self._source.id, gone)
+                        remember_place(session, *where, item.id, key)
+                    self._note_forgotten()
                     return None
                 origin = known or _take_moved(movable, content)
                 if origin is not None and origin.is_put_aside:
@@ -680,6 +711,10 @@ class Syncer:
                 self._counts["left_out"] += 1
                 continue
             self._counts["in_archives"] += 1
+            inner = path.removeprefix(archive_path)
+            if self._forgotten.inside(archive_id, inner):
+                self._note_forgotten()
+                continue
             if match is not None and match.is_put_aside:
                 self._counts["put_aside"] += 1
                 continue
@@ -688,6 +723,12 @@ class Syncer:
                 self._save_problem(item, member_key, match, problem, archive_id)
                 continue
             with read_content(member.file, item, max_bytes=self._limits.file_bytes) as copy:
+                if match is None and (gone := self._forgotten.with_content(copy.digest)):
+                    with self._ports.session() as session:
+                        where = (self._source.project_id, self._source.id, gone)
+                        remember_inside(session, *where, archive_id, inner)
+                    self._note_forgotten()
+                    continue
                 if match is None:
                     if movable is None:
                         movable = _by_digest(
@@ -720,6 +761,8 @@ class Syncer:
         now = self._ports.now()
         with self._ports.session() as session:
             row = session.get(DocumentRow, known.id) if known is not None else None
+            if row is not None and _is_put_aside(row):
+                return  # Somebody excluded it while this sync ran.
             if row is None and problem.code not in _NOT_DOCUMENTS:
                 row = self._new_row(item, key, archive_id, now)
                 session.add(row)
@@ -747,6 +790,8 @@ class Syncer:
             row_id = waiting.pop()
             with self._ports.session() as session:
                 row = session.get_one(DocumentRow, row_id)
+                if _is_put_aside(row):
+                    continue  # Somebody excluded it while this sync ran.
                 if row.is_archive:
                     members = select(DocumentRow.id).where(
                         DocumentRow.archive_id == row.id, DocumentRow.state != _DELETED
@@ -802,12 +847,16 @@ class Syncer:
             row.size_bytes = item.size
 
     def _move(self, session: Session, row: DocumentRow, item: SourceItem, key: str) -> None:
+        if row.is_forgotten:
+            return  # Somebody deleted its name while this sync ran.
         previous = row.path
         self._describe(row, item)
         row.path_key = key
         row.changed_at = self._ports.now()
         if row.is_archive:
-            members = select(DocumentRow).where(DocumentRow.archive_id == row.id)
+            members = select(DocumentRow).where(
+                DocumentRow.archive_id == row.id, DocumentRow.item_id != ""
+            )
             for member in session.scalars(members):
                 inner = member.path[len(previous) :]
                 member.path = row.path + inner
@@ -844,7 +893,11 @@ class Syncer:
             DocumentRow.state_code,
             DocumentRow.size_bytes,
             DocumentRow.is_archive,
-        ).where(DocumentRow.source_id == self._source.id, DocumentRow.archive_id == archive_id)
+        ).where(
+            DocumentRow.source_id == self._source.id,
+            DocumentRow.archive_id == archive_id,
+            DocumentRow.item_id != "",
+        )
         with self._ports.read_session() as session:
             return [_Known(*cast("Any", row)) for row in session.execute(found)]
 

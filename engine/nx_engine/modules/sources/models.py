@@ -112,6 +112,12 @@ class DocumentRow(Base):
     access_narrowed_at: Mapped[datetime | None]
 
     @property
+    def is_forgotten(self) -> bool:
+        """Its name was deleted for good. No item of a source has an empty ID. See
+        ``forgotten.py``."""
+        return not self.item_id
+
+    @property
     def is_held(self) -> bool:
         return self.held_version is not None and self.held_version == self.version
 
@@ -337,6 +343,18 @@ class UploadRow(Base):
     size_bytes: Mapped[int]
     modified_at: Mapped[datetime | None]
     uploaded_at: Mapped[datetime]
+
+
+class ForgottenRow(Base):
+    """How a sync knows a file again whose name was deleted. See ``forgotten.py``."""
+
+    __tablename__ = "sources_forgotten"
+
+    document_id: Mapped[str] = mapped_column(primary_key=True)
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    """Of its place at the source, or of a content that it had."""
+    project_id: Mapped[str] = mapped_column(index=True)
+    source_id: Mapped[str]
 
 
 class PreviewRow(Base):

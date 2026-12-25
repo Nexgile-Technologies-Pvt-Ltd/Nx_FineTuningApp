@@ -161,8 +161,9 @@ def test_every_stored_file_is_in_use(world: World) -> None:
     first = set(world.artifacts.files)
     upload(world, {"a.txt": b"two"})
     assert set(world.artifacts.files) > first
-    [archive] = world.artifacts.unused()
-    assert world.artifacts.files[archive].startswith(b"PK")  # Its members are stored on their own.
+    assert world.artifacts.unused() == set()
+    zips = [data for data in world.artifacts.files.values() if data.startswith(b"PK")]
+    assert zips == [], "its members are stored on their own"
     assert ("sources.version", f"{document_id(world, 'a.txt')}/1") in world.artifacts.uses
 
 

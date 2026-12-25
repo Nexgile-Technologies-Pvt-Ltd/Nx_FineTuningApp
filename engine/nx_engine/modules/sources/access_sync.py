@@ -79,6 +79,7 @@ class AccessSync:
             DocumentRow.source_id == self._source.id,
             DocumentRow.state != DocumentState.DELETED,
             DocumentRow.digest.is_not(None),
+            DocumentRow.item_id != "",
         )
         with self._ports.read_session() as session:
             rows = session.execute(found).all()
