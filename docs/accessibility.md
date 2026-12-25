@@ -2,7 +2,7 @@
 
 NFR-15 asks for [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA on every screen. **We do not claim that yet.** Nobody has used the app with a screen reader, and three findings are open. This page says what was tested, how, and what does not meet the standard. Owner: dev168 ([#58](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/58)).
 
-State of December 25, 2026, 18:50 UTC. Everything here was tested on Linux in Chromium 159, with the screens as the desktop app has them. Not in the desktop window, and not on Windows or macOS.
+State of December 25, 2026, 18:45 UTC. Everything here was tested on Linux in Chromium 159, with the screens as the desktop app has them. Not in the desktop window, and not on Windows or macOS.
 
 ## What does not meet the standard
 
