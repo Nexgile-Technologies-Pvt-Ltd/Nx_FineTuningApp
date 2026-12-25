@@ -184,7 +184,9 @@ class Host:
             self._runner = job_runner.JobRunner(self._settings, info, names, held=held)
             jobs.use(self._runner)
             if self.server and self.telemetry:
-                gateways.open_door(self.server.gateways, self.telemetry.entries)
+                gateways.open_door(
+                    self.server.gateways, self.telemetry.entries, is_used="router" in names
+                )
             self._started = _start(self._modules)
             self._runner.start()
         except Exception as error:

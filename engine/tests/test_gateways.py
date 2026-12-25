@@ -27,7 +27,7 @@ import httpx
 import psutil
 import pytest
 import uvicorn
-from nx_engine.core import gateway_pod, gateways, pipes
+from nx_engine.core import gateway_pod, gateways, outside, pipes
 from nx_gateway.control import Control
 from nx_gateway.log import Entry
 from nx_gateway.runtime import Runtime
@@ -232,6 +232,21 @@ def test_every_gateway_gets_the_settings_also_one_that_starts_later(
     assert door.get("/control/status", headers={"Authorization": "Bearer x"}).status_code == 401
 
 
+def test_the_engine_declares_each_connection_to_its_gateways(
+    pods: Pods, door: httpx.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise `security` stops them on a real server. Here all of them stay on this computer, so it would not."""
+    declared: set[str] = set()
+
+    def permit(host: str) -> contextlib.AbstractContextManager[None]:
+        declared.add(host)
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(outside, "_permit", permit)
+    pods.add(ONE)
+    eventually(lambda: declared == {"made-up", ONE})
+
+
 def test_the_entries_of_two_gateways_arrive_once_each(pods: Pods, door: httpx.Client) -> None:
     old, new = pods.add(ONE), pods.add(TWO)
     old.answered("a1", "a2", "a3")
@@ -393,6 +408,22 @@ def test_a_pod_that_stops_ends_its_answers_and_hands_over_its_log(pod: SimpleNam
         assert [entry["result"] for entry in entries] == ["answered", "answered"]
     finally:
         engine.stop()
+
+
+def test_the_pod_is_ready_without_settings_when_this_version_has_no_router(
+    pod: SimpleNamespace,
+) -> None:
+    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE, is_used=False)
+    engine.start()
+    eventually(is_ready)
+    engine.stop()
+    engine = gateways.Gateways(KEY, "made-up", public_port=17860, address=ENGINE)
+    engine.start()
+    # A later version has one, and from then on the pod needs its settings.
+    eventually(lambda: _taken(engine, settings()))
+    assert not pod.made._is_idle
+    eventually(is_ready)
+    engine.stop()
 
 
 def test_a_gateway_that_crashes_comes_back_with_its_settings_and_keys(pod: SimpleNamespace) -> None:
