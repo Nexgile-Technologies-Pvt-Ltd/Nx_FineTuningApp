@@ -219,6 +219,26 @@ def test_a_file_that_changes_after_the_list_is_never_a_mix_of_both(office: Offic
     assert office.document(office.remote.folder + "b.txt").version == versions
 
 
+def test_the_source_says_who_made_each_version(office: Office) -> None:
+    """Not who made the file first. Somebody else can have changed it since."""
+    if not office.remote.names_people:
+        pytest.skip("this service names nobody")
+    office.remote.work_as("id-1", "Sample Person")
+    office.put("a.txt", "b.txt")
+    office.remote.work_as("id-2", "Somebody Else")
+    office.remote.put("b.txt", b"changed by somebody else")
+    source = office.connect()
+    access = Access(source.id, office.world.security)
+    connector = open_connector(source.kind, source.settings, access)
+    try:
+        found = {item.name: item.changed_by for item in connector.list_items()}
+    finally:
+        connector.close()
+    assert found["a.txt"] is not None and found["a.txt"].key == "id-1"
+    assert found["b.txt"] is not None and found["b.txt"].key == "id-2"
+    assert found["b.txt"].name in {"Somebody Else", "Atlassian account id-2"}
+
+
 def test_a_place_from_the_list_can_be_chosen_and_read(office: Office) -> None:
     office.put("a.txt")
     source = office.connect()

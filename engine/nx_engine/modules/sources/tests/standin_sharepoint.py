@@ -42,6 +42,7 @@ class Item:
     extra: dict[str, Any] = field(default_factory=dict)
     change: int = 0
     deleted: bool = False
+    changed_by: tuple[str, str] = ("", "")
 
 
 @dataclass
@@ -75,6 +76,8 @@ class StandInSharePoint:
         self.troubles: list[Trouble] = []
         self.calls: list[str] = []
         self.methods: set[tuple[str, str]] = set()
+        self.person = ("person-1", "Sample Person")
+        """The ID and the name of who makes the next changes."""
         self.tells_versions = True
         """Whether the list of changes knows the published version of each file."""
         self.allowed = True
@@ -92,13 +95,21 @@ class StandInSharePoint:
         versions = [("1.0", content)] if content is not None else []
         parent = parent if parent is not None or not self.items else self.root
         self.items[id_] = Item(
-            id_, name, parent, content, versions, dict(extra), next(self._changes)
+            id_,
+            name,
+            parent,
+            content,
+            versions,
+            dict(extra),
+            next(self._changes),
+            changed_by=self.person,
         )
         return id_
 
     def edit(self, id_: str, content: bytes, label: str | None = None) -> None:
         item = self.items[id_]
         item.content = content
+        item.changed_by = self.person
         major = int(item.versions[0][0].partition(".")[0])
         item.versions.insert(0, (label or f"{major + 1}.0", content))
         item.change = next(self._changes)
@@ -272,6 +283,9 @@ class StandInSharePoint:
             "eTag": f'"{{{item.id}}},{item.change}"',
             "webUrl": f"{SITE}/Shared%20Documents/{item.id}",
             "createdBy": {"user": {"displayName": "Sample Person"}},
+            "lastModifiedBy": {
+                "user": {"id": item.changed_by[0], "displayName": item.changed_by[1]}
+            },
             "createdDateTime": "2026-01-05T08:00:00Z",
             "lastModifiedDateTime": "2026-02-05T08:00:00Z",
         }

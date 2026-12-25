@@ -40,6 +40,8 @@ class StandInGoogleDrive:
         self.contents: dict[str, bytes] = {}
         self.keys: dict[str, str] = {}
         """Files that only open together with a key."""
+        self.person = ("person-1", "Sample Person")
+        """The ID and the name of who makes the next changes."""
         self._last = 0
         self.add("Claims", FOLDER, id=SHARED, sharedWithMe=True, parents=[])
 
@@ -74,6 +76,8 @@ class StandInGoogleDrive:
         self.contents[file] = content
         entry["size"] = str(len(content))
         entry["modifiedTime"] = self._now()
+        key, person = self.person
+        entry["lastModifyingUser"] = {"permissionId": key, "displayName": person}
         if not entry["mimeType"].startswith("application/vnd.google-apps."):
             entry["md5Checksum"] = hashlib.md5(content, usedforsecurity=False).hexdigest()
             entry["sha256Checksum"] = hashlib.sha256(content).hexdigest()

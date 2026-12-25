@@ -30,6 +30,15 @@ class ReadStream(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class Person:
+    """Somebody at the source, or a program that works there."""
+
+    key: str
+    """Their ID there. A name is not enough, because two people can have the same."""
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class SourceItem:
     """One file as its source describes it, before its content is read."""
 
@@ -43,6 +52,9 @@ class SourceItem:
     created_at: datetime | None = None
     modified_at: datetime | None = None
     author: str | None = None
+    """Who made the file first."""
+    changed_by: Person | None = None
+    """Who made this version of it. ``None`` when the source does not say."""
     url: str | None = None
     """Opens the original for a person, if the source offers that."""
     version_label: str | None = None

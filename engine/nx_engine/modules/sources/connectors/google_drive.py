@@ -26,6 +26,7 @@ from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     ItemChangedError,
     ItemProblemError,
+    Person,
     Place,
     PlaceKind,
     ReadStream,
@@ -76,7 +77,8 @@ _ON_A_PAGE = "1000"
 _DRIVES_ON_A_PAGE = "100"
 _FIELDS = (
     "id,name,mimeType,size,trashed,parents,createdTime,modifiedTime,webViewLink,"
-    "owners(displayName),md5Checksum,sha256Checksum,headRevisionId,capabilities(canDownload),"
+    "owners(displayName),lastModifyingUser(permissionId,emailAddress,displayName),"
+    "md5Checksum,sha256Checksum,headRevisionId,capabilities(canDownload),"
     "shortcutDetails(targetId,targetMimeType,targetResourceKey)"
 )
 _ALSO_SHARED = {"supportsAllDrives": "true"}
@@ -326,6 +328,7 @@ class GoogleDriveConnector:
             created_at=_time(entry.get("createdTime")),
             modified_at=_time(entry.get("modifiedTime")),
             author=owners[0].get("displayName"),
+            changed_by=_person(entry.get("lastModifyingUser") or {}),
             url=entry.get("webViewLink"),
             problem=self._problem(entry, kind, path),
         )
@@ -505,3 +508,11 @@ def _time(text: str | None) -> datetime | None:
         return datetime.fromisoformat(text) if text else None
     except ValueError:
         return None
+
+
+def _person(user: Mapping[str, Any]) -> Person | None:
+    """Google names nobody when somebody without an account made the last change."""
+    email = str(user.get("emailAddress") or "")
+    key = str(user.get("permissionId") or email)
+    name = str(user.get("displayName") or email or key)
+    return Person(key, f"{name} ({email})" if email and email != name else name) if key else None

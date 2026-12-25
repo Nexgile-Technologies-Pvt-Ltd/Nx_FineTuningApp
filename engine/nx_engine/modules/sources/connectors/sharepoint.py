@@ -24,6 +24,7 @@ from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     ItemChangedError,
     ItemProblemError,
+    Person,
     Place,
     PlaceKind,
     ReadStream,
@@ -49,7 +50,7 @@ USER_AGENT = "ISV|Nexgile|NxFineTuningApp/1.0"
 #: Microsoft names this field for a file, and not for the list of changes.
 _WITH_VERSION = ",publication"
 _FIELDS = (
-    "id,name,size,cTag,eTag,webUrl,createdBy,createdDateTime,lastModifiedDateTime,file,folder,"
+    "id,name,size,cTag,eTag,webUrl,createdBy,lastModifiedBy,createdDateTime,lastModifiedDateTime,file,folder,"
     f"package,root,deleted,malware,remoteItem,parentReference{_WITH_VERSION}"
 )
 #: SharePoint lists the versions with the newest one first.
@@ -453,10 +454,19 @@ def _describe(value: Mapping[str, Any], path: str) -> SourceItem:
         created_at=_time(value.get("createdDateTime")),
         modified_at=_time(value.get("lastModifiedDateTime")),
         author=((value.get("createdBy") or {}).get("user") or {}).get("displayName"),
+        changed_by=_person(value.get("lastModifiedBy") or {}),
         url=value.get("webUrl"),
         version_label=label if label and not _is_draft(label) else None,
         problem=_problem(value, path, size, str(publication.get("level") or "")),
     )
+
+
+def _person(identities: Mapping[str, Any]) -> Person | None:
+    """A person, or an app that changed the file by itself."""
+    found = identities.get("user") or identities.get("application") or {}
+    name = str(found.get("displayName") or found.get("email") or "")
+    key = str(found.get("id") or found.get("email") or name)
+    return Person(key, name or key) if key else None
 
 
 def _problem(value: Mapping[str, Any], path: str, size: int | None, level: str) -> Problem | None:

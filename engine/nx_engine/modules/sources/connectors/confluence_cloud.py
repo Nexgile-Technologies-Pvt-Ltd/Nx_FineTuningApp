@@ -9,7 +9,11 @@ from itertools import islice
 from typing import Any
 from urllib.parse import quote
 
-from nx_engine.modules.sources.connectors.base import ConnectionProblemError, ItemProblemError
+from nx_engine.modules.sources.connectors.base import (
+    ConnectionProblemError,
+    ItemProblemError,
+    Person,
+)
 from nx_engine.modules.sources.connectors.confluence import (
     Attachment,
     Page,
@@ -204,6 +208,7 @@ class CloudApi:
             space=space,
             above=above,
             created_at=as_time(entry.get("createdAt")),
+            changed_by=_person(entry),
             modified_at=as_time((entry.get("version") or {}).get("createdAt")),
             url=self._shown_at(entry),
         )
@@ -216,6 +221,7 @@ class CloudApi:
             name=str(entry.get("title") or entry["id"]),
             version=_version(entry),
             size=size if isinstance(size, int) else None,
+            changed_by=_person(entry),
             created_at=as_time((entry.get("version") or {}).get("createdAt")),
             url=self._shown_at(entry),
         )
@@ -227,3 +233,10 @@ class CloudApi:
 
 def _version(entry: Mapping[str, Any]) -> str:
     return str((entry.get("version") or {}).get("number") or "")
+
+
+def _person(entry: Mapping[str, Any]) -> Person | None:
+    """Only the ID. The names can only be asked for with a POST, and our connection to a source
+    can only send GET (SRC-7)."""
+    key = str((entry.get("version") or {}).get("authorId") or "")
+    return Person(key, f"Atlassian account {key}") if key else None

@@ -43,6 +43,8 @@ class Entry:
     """Every version of each file."""
     numbers: dict[str, int] = field(default_factory=dict)
     """A file keeps its number, also when it gets another name."""
+    changed_by: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """By the number of the file. "" is the page itself."""
 
 
 class StandInConfluence(ABC):
@@ -55,6 +57,8 @@ class StandInConfluence(ABC):
         self.troubles: list[httpx.Response] = []
         self.page_size = 250
         self.asked_lists = 0
+        self.person = ("person-1", "Sample Person")
+        """The ID and the name of who makes the next changes."""
         self._last = 1000
 
     # What people do in the browser
@@ -64,16 +68,19 @@ class StandInConfluence(ABC):
         self._last += 1
         page = str(self._last)
         self.entries[page] = Entry(page, title, more.pop("space", SPACE), text=text, **more)
+        self.entries[page].changed_by[""] = self.person
         return page
 
     def write(self, page: str, text: str) -> None:
         self.entries[page].text = text
         self.entries[page].version += 1
+        self.entries[page].changed_by[""] = self.person
 
     def attach(self, page: str, name: str, content: bytes) -> None:
         entry = self.entries[page]
         entry.attachments.setdefault(name, []).append(content)
         entry.numbers.setdefault(name, max(entry.numbers.values(), default=-1) + 1)
+        entry.changed_by[str(entry.numbers[name])] = self.person
 
     def rename(self, page: str, old: str, new: str) -> None:
         entry = self.entries[page]
@@ -223,7 +230,11 @@ class StandInCloud(StandInConfluence):
             "parentType": "folder" if parent and parent.is_folder else "page",
             "authorId": "made-up-account",
             "createdAt": "2026-02-05T08:00:00.123Z",
-            "version": {"number": entry.version, "createdAt": "2026-03-01T08:00:00.123Z"},
+            "version": {
+                "number": entry.version,
+                "createdAt": "2026-03-01T08:00:00.123Z",
+                "authorId": entry.changed_by[""][0],
+            },
             "_links": {"webui": f"/spaces/{entry.space}/pages/{entry.id}"},
         }
 
@@ -238,7 +249,11 @@ class StandInCloud(StandInConfluence):
             "title": name,
             "pageId": entry.id,
             "fileSize": len(versions[-1]),
-            "version": {"number": len(versions), "createdAt": "2026-03-01T08:00:00.123Z"},
+            "version": {
+                "number": len(versions),
+                "createdAt": "2026-03-01T08:00:00.123Z",
+                "authorId": entry.changed_by[str(entry.numbers[name])][0],
+            },
             "_links": {"webui": f"/pages/viewpageattachments.action?pageId={entry.id}"},
         }
 
@@ -315,7 +330,11 @@ class StandInServer(StandInConfluence):
             "_links": {"webui": f"/display/{entry.space}/{entry.id}"},
         }
         if "version" in expand:
-            page["version"] = {"number": entry.version, "when": "2026-03-01T08:00:00.000+01:00"}
+            page["version"] = {
+                "number": entry.version,
+                "when": "2026-03-01T08:00:00.000+01:00",
+                "by": _user(entry.changed_by[""]),
+            }
         if "space" in expand:
             page["space"] = self._space(entry.space)
         if "ancestors" in expand:
@@ -346,8 +365,13 @@ class StandInServer(StandInConfluence):
         }
         if "version" in expand:
             when = "2026-03-01T08:00:00.000+01:00"
-            file["version"] = {"number": len(versions), "when": when}
+            person = _user(entry.changed_by[str(entry.numbers[name])])
+            file["version"] = {"number": len(versions), "when": when, "by": person}
         return file
+
+
+def _user(person: tuple[str, str]) -> dict[str, str]:
+    return {"type": "known", "userKey": person[0], "displayName": person[1]}
 
 
 def _not_there() -> httpx.Response:

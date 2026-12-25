@@ -8,6 +8,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from nx_engine.modules.sources.connectors.base import Person
 from nx_engine.modules.sources.connectors.confluence import (
     Attachment,
     Page,
@@ -117,6 +118,7 @@ class ServerApi:
             created_at=as_time(history.get("createdDate")),
             modified_at=as_time((entry.get("version") or {}).get("when")),
             author=(history.get("createdBy") or {}).get("displayName"),
+            changed_by=_person((entry.get("version") or {}).get("by") or {}),
             url=self._shown_at(entry),
             attachments=self._brought_along(entry, page),
         )
@@ -145,6 +147,7 @@ class ServerApi:
             size=size if isinstance(size, int) else None,
             created_at=as_time((entry.get("version") or {}).get("when")),
             author=(history.get("createdBy") or {}).get("displayName"),
+            changed_by=_person((entry.get("version") or {}).get("by") or {}),
             url=self._shown_at(entry),
         )
 
@@ -161,3 +164,9 @@ def _as_space(space: Mapping[str, Any]) -> Space:
 
 def _version(entry: Mapping[str, Any]) -> str:
     return str((entry.get("version") or {}).get("number") or "")
+
+
+def _person(user: Mapping[str, Any]) -> Person | None:
+    """Somebody who did not sign in has no key and no user name."""
+    key = str(user.get("userKey") or user.get("username") or "")
+    return Person(key, str(user.get("displayName") or key)) if key else None

@@ -36,6 +36,8 @@ class Remote(ABC):
     """In front of each name, as the app shows it."""
     from_the_start = 0
     """So many documents are there before a test puts any."""
+    names_people = False
+    """Whether the service says who changed a file."""
     shows_pages = True
     """Whether ``lists`` counts each page of a long list."""
 
@@ -47,6 +49,10 @@ class Remote(ABC):
     @property
     @abstractmethod
     def secrets(self) -> dict[str, str]: ...
+
+    def work_as(self, key: str, name: str) -> None:
+        """This person makes the next changes."""
+        raise AssertionError(f"{self.kind} does not say who changed a file")
 
     # What people do there
 
@@ -194,6 +200,7 @@ class _HttpRemote(Remote):
 
 class SharePointRemote(_HttpRemote):
     kind = "sharepoint"
+    names_people = True
     settings: ClassVar[dict[str, Any]] = {
         "site": standin_sharepoint.SITE,
         "tenant": standin_sharepoint.TENANT,
@@ -208,6 +215,9 @@ class SharePointRemote(_HttpRemote):
     @property
     def secrets(self) -> dict[str, str]:
         return {connect.CLIENT_SECRET: standin_sharepoint.SECRET}
+
+    def work_as(self, key: str, name: str) -> None:
+        self._site.person = (key, name)
 
     def put(self, name: str, content: bytes) -> None:
         known = self._id_of(name)
@@ -347,6 +357,7 @@ class GoogleStorageRemote(_StoreRemote):
 
 class GoogleDriveRemote(_HttpRemote):
     kind = "google_drive"
+    names_people = True
     settings: ClassVar[dict[str, Any]] = {"folder": standin_google_drive.SHARED}
 
     def __init__(self) -> None:
@@ -357,6 +368,9 @@ class GoogleDriveRemote(_HttpRemote):
     @property
     def secrets(self) -> dict[str, str]:
         return {connect.KEY_FILE: standin_google.key_file()}
+
+    def work_as(self, key: str, name: str) -> None:
+        self._drive.person = (key, name)
 
     def put(self, name: str, content: bytes) -> None:
         known = self._drive.find(name)
@@ -390,6 +404,7 @@ class _ConfluenceRemote(_HttpRemote):
     """The files are attached to one page, which is a document too."""
 
     kind = "confluence"
+    names_people = True
     folder = "Claims handling/Files/"
     from_the_start = 1
     secrets = {connect.TOKEN: standin_confluence.TOKEN}  # noqa: RUF012
@@ -399,6 +414,9 @@ class _ConfluenceRemote(_HttpRemote):
         self._wiki = wiki
         wiki.page_size = self.page_size
         self._page = wiki.add("Files")
+
+    def work_as(self, key: str, name: str) -> None:
+        self._wiki.person = (key, name)
 
     def put(self, name: str, content: bytes) -> None:
         self._wiki.attach(self._page, name, content)

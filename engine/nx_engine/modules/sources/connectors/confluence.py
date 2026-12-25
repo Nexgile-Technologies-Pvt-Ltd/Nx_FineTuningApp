@@ -28,6 +28,7 @@ from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     ItemChangedError,
     ItemProblemError,
+    Person,
     Place,
     PlaceKind,
     ReadStream,
@@ -77,6 +78,7 @@ class Attachment:
     size: int | None = None
     created_at: datetime | None = None
     author: str | None = None
+    changed_by: Person | None = None
     url: str | None = None
 
 
@@ -91,6 +93,7 @@ class Page:
     created_at: datetime | None = None
     modified_at: datetime | None = None
     author: str | None = None
+    changed_by: Person | None = None
     url: str | None = None
     attachments: Sequence[Attachment] | None = None
     """``None`` when they have to be asked for."""
@@ -254,6 +257,7 @@ class ConfluenceConnector:
             created_at=found.created_at,
             modified_at=found.created_at,
             author=found.author,
+            changed_by=found.changed_by,
             url=found.url,
             problem=_problem(found),
         )
@@ -443,6 +447,7 @@ def _describe_page(page: Page, path: str) -> SourceItem:
         created_at=page.created_at,
         modified_at=page.modified_at,
         author=page.author,
+        changed_by=page.changed_by,
         url=page.url,
         version_label=page.version,
     )
