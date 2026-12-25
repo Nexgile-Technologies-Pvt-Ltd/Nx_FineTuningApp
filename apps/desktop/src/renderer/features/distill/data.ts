@@ -11,6 +11,11 @@ export type Plan = Schemas['DistilPlan'];
 export type Estimate = Schemas['DistilEstimate'];
 export type Cost = Schemas['CostRange'];
 export type Run = Schemas['DistilRunView'];
+export type AnswersView = Schemas['DistilAnswers'];
+export type AnswerItem = Schemas['DistilAnswer'];
+export type LostPrompt = Schemas['DistilLostPrompt'];
+/** Why an answer was left out. */
+export type Why = AnswersView['rejected'][number]['why'];
 
 /** The part of an address that names the model line. The project is in it too, so that a link
  * works from another project. */

@@ -66,6 +66,14 @@ a.ds-way:hover {
   font-weight: 600;
 }
 
+.ds-more > h3 {
+  margin-block: var(--nx-5) var(--nx-3);
+}
+
+.ds-more > .nx-field {
+  margin-block-end: var(--nx-3);
+}
+
 .ds-actions {
   display: flex;
   flex-wrap: wrap;
@@ -93,6 +101,7 @@ a.ds-way:hover {
   border-block-start: 1px solid var(--nx-line);
 }
 
+.ds-text,
 .ds-prompts p {
   margin: 0;
   overflow-wrap: anywhere;

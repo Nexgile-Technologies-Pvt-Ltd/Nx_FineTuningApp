@@ -11,6 +11,7 @@ import {
   formatNumber,
   KeyValueList,
   Notice,
+  plural,
   Refusal,
   SampleDataNotice,
   StatusLabel,
@@ -61,6 +62,15 @@ export function PlanView(props: {
         {plan.test_set_name !== null &&
           `First, both of them answer the test set “${plan.test_set_name}”.`}
       </p>
+      {plan.experts && (
+        <p>
+          It also learns from {plural(plan.experts.rows, 'row', 'rows')} of experts in “
+          {plan.experts.name}”
+          {plan.experts.weight > 1 && `, and each of them counts ${plan.experts.weight} times`}.
+          {plan.experts.most_characters !== null &&
+            ` Answers of the teacher with more than ${formatNumber(plan.experts.most_characters)} characters are left out.`}
+        </p>
+      )}
       {plan.problems.map((problem) => (
         <Stop
           key={problem.code}

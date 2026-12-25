@@ -108,9 +108,11 @@ def test_every_answer_has_one_reason_and_the_counts_add_up(bench: Bench, choices
     assert reasons(view) == dict(wanted)
     assert view["kept"] == kept
     assert view["kept"] + sum(reasons(view).values()) == view["total"] == 20
-    table = bench.get(f"/runs/{run['id']}/answers/rejected", limit=100)["items"]
+    table = bench.get(f"/runs/{run['id']}/answers/list", kept="false", limit=100)["items"]
     assert Counter(row["why"] for row in table) == wanted
-    refused = bench.get(f"/runs/{run['id']}/answers/rejected", why="refused")["items"]
+    learned = bench.get(f"/runs/{run['id']}/answers/list", kept="true", limit=100)["items"]
+    assert (len(learned), {row["why"] for row in learned}) == (kept, {None})
+    refused = bench.get(f"/runs/{run['id']}/answers/list", why="refused")["items"]
     assert [row["number"] for row in refused] == [2, 4, 10]
     assert refused[0]["prompt"] == "How many days does a claim of kind 1 take?"
     assert refused[0]["answer"].startswith("I'm sorry")
@@ -257,12 +259,16 @@ def test_answers_longer_than_those_of_experts(bench: Bench, choices: Make) -> No
     bench.jobs.run_all()
     view = answers_of(bench, run)
     assert (view["experts"]["long_characters"], view["experts"]["most_characters"]) == (100, 300)
-    lengths = view["lengths"]
-    assert lengths["parts"] == sorted(lengths["parts"])
-    assert len(lengths["parts"]) == 10
-    assert lengths["parts"][-1] > 400
-    assert lengths["parts"][0] < 100
-    long = bench.get(f"/runs/{run['id']}/answers/rejected", why="too_long", limit=100)["items"]
+    parts = view["lengths"]["parts"]
+    typical = [part["typical"] for part in parts]
+    assert typical == sorted(typical)
+    assert (typical[0] < 100, typical[-1] > 400) == (True, True)
+    assert [(part["first"], part["last"]) for part in parts] == [
+        (start, start + 3) for start in range(1, 40, 4)
+    ]
+    in_part = bench.get(f"/runs/{run['id']}/answers/list", first=5, last=8)["items"]
+    assert [row["number"] for row in in_part] == [5, 6, 7, 8]
+    long = bench.get(f"/runs/{run['id']}/answers/list", why="too_long", limit=100)["items"]
     assert long
     assert all(row["characters"] > 300 for row in long)
     assert reasons(view) == {"too_long": len(long)}
@@ -392,7 +398,7 @@ def test_an_answer_that_fails_again_and_again_is_listed(
     bench.llm.next_results(ResultStatus.ERROR, ResultStatus.ERROR)
     run = bench.start(choices(20))
     bench.jobs.run_all()
-    (lost,) = bench.get(f"/runs/{run['id']}/answers/rejected")["items"]
+    (lost,) = bench.get(f"/runs/{run['id']}/answers/list", kept="false")["items"]
     assert (lost["why"], lost["number"]) == ("no_answer", 1)
     assert lost["detail"] == "The sample service failed on purpose."
     assert bench.get(f"/runs/{run['id']}")["step"] == "training"

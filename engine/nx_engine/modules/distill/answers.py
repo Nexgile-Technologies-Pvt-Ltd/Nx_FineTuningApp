@@ -63,6 +63,14 @@ class Counts:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class LengthOfPart:
+    first: int
+    """The place of its first prompt."""
+    last: int
+    typical: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Lengths:
     """Of the answers that the teacher finished, in characters, also those that were rejected
     because of their length."""
@@ -70,8 +78,8 @@ class Lengths:
     answers: int
     typical: int
     long: int
-    parts: tuple[int, ...]
-    """The typical length in equal parts of the run, in the order of the prompts."""
+    parts: tuple[LengthOfPart, ...]
+    """Equal parts of the run, in the order of the prompts."""
 
 
 class Answers:
@@ -198,7 +206,7 @@ class Answers:
     def lengths(self, run_id: str) -> Lengths | None:
         a = AnswerRow
         query = (
-            sa.select(a.characters)
+            sa.select(a.place, a.characters)
             .where(
                 a.run_id == run_id,
                 a.characters > 0,
@@ -216,18 +224,22 @@ class Answers:
             .order_by(a.place, a.sample)
         )
         with db.read_session() as session:
-            found = list(session.scalars(query))
+            found = [(place, characters) for place, characters in session.execute(query)]
         if not found:
             return None
         count = min(PARTS, len(found))
         edges = [len(found) * part // count for part in range(count + 1)]
-        ordered = sorted(found)
+        ordered = sorted(characters for _, characters in found)
         return Lengths(
             answers=len(found),
             typical=quantile(ordered, 0.5),
             long=quantile(ordered, 0.9),
             parts=tuple(
-                quantile(sorted(found[start:end]), 0.5)
+                LengthOfPart(
+                    first=found[start][0],
+                    last=found[end - 1][0],
+                    typical=quantile(sorted(characters for _, characters in found[start:end]), 0.5),
+                )
                 for start, end in zip(edges, edges[1:], strict=False)
             ),
         )
@@ -236,20 +248,27 @@ class Answers:
         self,
         run_id: str,
         *,
+        kept: bool | None = None,
         why: WhyRejected | None = None,
+        first: int = 0,
+        last: int | None = None,
         after: int = 0,
         limit: int = 50,
     ) -> list[AnswerRow]:
-        """Rejected answers. Those that nobody asked for hold no text, so they are only shown
+        """Answers to the prompts from `first` to `last`. With `kept=False`, those that the student
+        does not learn from. Answers that nobody asked for hold no text, so they are only there
         when somebody asks for that reason."""
         a = AnswerRow
-        query = sa.select(a).where(a.run_id == run_id, a.key > after)
+        query = sa.select(a).where(a.run_id == run_id, a.key > after, a.place >= first)
+        if last is not None:
+            query = query.where(a.place <= last)
         if why is not None:
             query = query.where(a.why == why.value)
+        elif kept is True:
+            query = query.where(a.why.is_(None))
         else:
-            query = query.where(
-                a.why.is_not(None), a.why.not_in([one.value for one in NOT_THE_TEACHER])
-            )
+            asked = a.why.not_in([one.value for one in NOT_THE_TEACHER])
+            query = query.where(asked if kept is False else sa.or_(a.why.is_(None), asked))
         with db.read_session() as session:
             return list(session.scalars(query.order_by(a.key).limit(limit)))
 

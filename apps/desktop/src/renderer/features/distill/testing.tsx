@@ -6,7 +6,7 @@ import optionsFile from '../../../../../../fixtures/distill/start-options.json';
 import type { Bridge } from '../../../shared/bridge';
 import type { FeatureRoute } from '../../app/feature';
 import { OpenPathsContext } from '../../app/open-paths';
-import type { Estimate, Options, Plan, PromptSet, Run } from './data';
+import type { AnswersView, Estimate, Options, Plan, PromptSet, Run } from './data';
 import feature from './feature';
 
 // The options are what the engine answers for its stand-ins.
@@ -195,6 +195,35 @@ export function run(values: Partial<Run> = {}): Run {
     started_at: '2026-12-25T09:00:01Z',
     ended_at: null,
     sample: true,
+    ...values,
+  };
+}
+
+/** 400 answers, of which 300 are kept. */
+export function answers(values: Partial<AnswersView> = {}): AnswersView {
+  return {
+    total: 400,
+    there: 400,
+    kept: 300,
+    rejected: [
+      { why: 'expert_answered', count: 10 },
+      { why: 'refused', count: 60 },
+      { why: 'not_supported', count: 30 },
+    ],
+    with_reasoning: 0,
+    prompts_without_answer: 0,
+    input_tokens: '6800',
+    output_tokens: '51200',
+    cost_micros: '520000',
+    currency: 'USD',
+    lengths: null,
+    experts: null,
+    rows: null,
+    support: {},
+    left_to_check: 0,
+    without_passage: 0,
+    can_go_on: false,
+    can_use_answers_so_far: false,
     ...values,
   };
 }

@@ -65,6 +65,42 @@ it('needs a teacher, a student, prompts and a budget, and nothing else', async (
   expect(started.mock.calls[0]?.[0]).toMatchObject({ confirmed: 'sha256:one' });
 });
 
+it('mixes in rows of experts, with a weight and a limit for the length', async () => {
+  const sent = vi.fn((_body: unknown): Answer => {
+    const experts = {
+      version_id: 'v1',
+      name: 'Sample: Answers of experts, version 1',
+      rows: 40,
+      weight: 3,
+      typical_characters: 75,
+      long_characters: 100,
+      most_characters: 200,
+    };
+    return [200, plan({ experts })];
+  });
+  const datasets = [{ version_id: 'v1', name: 'Sample: Answers of experts, version 1', rows: 40 }];
+  playEngine({
+    'GET /options': () => [200, { ...withPrompts, datasets }],
+    'POST /plan': sent,
+  });
+  open(NEW);
+  await screen.findByRole('heading', { name: 'Learn from a teacher' });
+  expect(screen.queryByLabelText('Weight of an expert row')).toBeNull();
+  type('Rows of experts (optional)', 'v1');
+  type('Weight of an expert row', '3');
+  type('Longest answer against the experts (optional)', '2');
+  await showPlan();
+  expect(sent.mock.calls[0]?.[0]).toMatchObject({
+    expert_version_id: 'v1',
+    every_expert_row: false,
+    expert_weight: 3,
+    longer_than_experts: 2,
+  });
+  expect(screen.getByText(/each of them counts 3 times/).textContent).toContain(
+    'more than 200 characters are left out',
+  );
+});
+
 it('says which field is missing, in words', () => {
   const values = startValues({ ...options, default_teacher_id: null });
   expect(Object.keys(problemsOf(values, [])).sort()).toEqual(['budget', 'prompts', 'teacher']);
@@ -73,6 +109,8 @@ it('says which field is missing, in words', () => {
     sample: 'Enter a whole number from 1 to 400, or leave it empty for all.',
     answers: 'Enter a whole number from 1 to 8.',
   });
+  const heavy = { ...startValues(withPrompts), budget: '5', expert_weight: '1.5' };
+  expect(problemsOf(heavy, [prompts]).expert_weight).toContain('from 1 to 20');
   const same = { ...startValues(withPrompts), budget: '5', answers: '3', temperature: '0' };
   expect(problemsOf(same, [prompts]).temperature).toContain('more than 0');
 });

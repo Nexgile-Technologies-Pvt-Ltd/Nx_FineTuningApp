@@ -20,6 +20,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { useLiveReload } from '../../app/live';
+import { AnswersPart } from './AnswersPart';
 import { placeOf, type Run } from './data';
 import { EstimateView } from './PlanView';
 import { TestPart } from './TestPart';
@@ -91,6 +92,7 @@ function Details({ run, onChanged }: { run: Run; onChanged: () => void }) {
         </div>
         <Steps run={run} />
       </Card>
+      {run.step !== 'test' && <AnswersPart run={run} onChanged={onChanged} />}
       <TestPart run={run} onChanged={onChanged} />
       <Card title="What was estimated before the start">
         <EstimateView estimate={run.estimate} />

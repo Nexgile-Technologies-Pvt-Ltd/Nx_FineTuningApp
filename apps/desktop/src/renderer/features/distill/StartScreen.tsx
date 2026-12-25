@@ -8,6 +8,7 @@ import {
   EmptyState,
   ErrorState,
   Form,
+  formatNumber,
   Icon,
   Load,
   Notice,
@@ -210,6 +211,42 @@ function Start(props: { options: Options; projectId: string; lineId: string }) {
               </Button>
             )}
           </div>
+          <SelectField
+            label="Rows of experts"
+            optional
+            hint="A dataset version with answers that people wrote or accepted. The student learns from them too, and they win over the teacher."
+            options={[
+              { value: '', label: 'None' },
+              ...options.datasets.map((it) => ({
+                value: it.version_id,
+                label: `${it.name}, ${formatNumber(it.rows)} rows`,
+              })),
+            ]}
+            {...form.field('experts')}
+          />
+          {values.experts !== '' && (
+            <>
+              <CheckboxField
+                label="Experts wrote every row of it"
+                hint="Without this, only rows count that somebody wrote, edited or accepted in the app."
+                {...form.check('every_expert_row')}
+              />
+              <div className="ds-settings">
+                <NumberField
+                  label="Weight of an expert row"
+                  hint="From 1 to 20. With 3, each of them counts as much as three answers of the teacher."
+                  {...form.field('expert_weight')}
+                />
+                <NumberField
+                  label="Longest answer against the experts"
+                  unit="times"
+                  optional
+                  hint="An answer that is so many times as long as a long expert row is left out. Empty means no limit."
+                  {...form.field('longer_than_experts')}
+                />
+              </div>
+            </>
+          )}
           <div className="ds-budget">
             <NumberField
               label="Budget"
@@ -320,7 +357,7 @@ function Settings(props: {
         />
         <NumberField
           label="Answers for each prompt"
-          hint="From 1 to 8. The best ones are kept. Each one costs money."
+          hint="From 1 to 8. All good ones that differ are kept. Each one costs money."
           {...form.field('answers')}
         />
         <NumberField
@@ -345,6 +382,18 @@ function Settings(props: {
         label="Learn the reasoning steps too"
         hint="Longer answers, for models that think before they answer. Without it, only the answer is kept."
         {...form.check('keep_reasoning')}
+      />
+      <h3>Check against the passages</h3>
+      <SelectField
+        label="Who compares the answers with their passages"
+        hint="The app compares numbers, dates and names by itself. A model finds more, and what it costs is not part of the estimate."
+        options={[
+          { value: '', label: 'Only the app' },
+          ...options.judges
+            .filter((it) => it.blocked_reason === null)
+            .map((it) => ({ value: it.id, label: it.name })),
+        ]}
+        {...form.field('judge')}
       />
       <h3>Training of the student</h3>
       <div className="ds-settings">

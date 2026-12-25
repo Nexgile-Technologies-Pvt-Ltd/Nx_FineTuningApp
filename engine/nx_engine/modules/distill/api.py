@@ -265,6 +265,13 @@ class DistilReason(ContractModel):
     count: int
 
 
+class DistilLengthOfPart(ContractModel):
+    first: int
+    """The number of its first prompt, counted from 1."""
+    last: int
+    typical: int
+
+
 class DistilLengths(ContractModel):
     """Characters of the answers that the teacher finished."""
 
@@ -273,8 +280,8 @@ class DistilLengths(ContractModel):
     """Half of them are shorter."""
     long: int
     """90 % of them are shorter."""
-    parts: list[int]
-    """The typical length in equal parts of the run, from its first prompts to its last."""
+    parts: list[DistilLengthOfPart]
+    """Equal parts of the run, from its first prompts to its last."""
 
 
 class DistilAnswers(ContractModel):
@@ -304,7 +311,7 @@ class DistilAnswers(ContractModel):
     can_use_answers_so_far: bool
 
 
-class DistilRejectedAnswer(ContractModel):
+class DistilAnswer(ContractModel):
     key: BigInt
     number: int
     """Of the prompt, counted from 1."""
@@ -314,12 +321,13 @@ class DistilRejectedAnswer(ContractModel):
     """The last message of the user."""
     answer: str
     characters: int
-    why: WhyRejected
+    why: WhyRejected | None
+    """None when the student learns from it."""
     detail: str | None
 
 
-class DistilRejectedAnswers(ContractModel):
-    items: list[DistilRejectedAnswer]
+class DistilAnswerPage(ContractModel):
+    items: list[DistilAnswer]
     next_after: BigInt | None
 
 
@@ -615,7 +623,10 @@ def get_distil_answers(run_id: Id) -> DistilAnswers:
             answers=lengths.answers,
             typical=lengths.typical,
             long=lengths.long,
-            parts=list(lengths.parts),
+            parts=[
+                DistilLengthOfPart(first=one.first + 1, last=one.last + 1, typical=one.typical)
+                for one in lengths.parts
+            ],
         ),
         experts=_experts(row, choice),
         rows=None if row.rows_added is None else RowsAdded.model_validate(row.rows_added),
@@ -627,29 +638,41 @@ def get_distil_answers(run_id: Id) -> DistilAnswers:
     )
 
 
-@router.get("/runs/{run_id}/answers/rejected")
-def list_rejected_answers(
+@router.get("/runs/{run_id}/answers/list")
+def list_distil_answers(
     run_id: Id,
+    kept: bool | None = None,
     why: WhyRejected | None = None,
+    first: Annotated[int, Query(ge=1)] = 1,
+    last: Annotated[int | None, Query(ge=1)] = None,
     after: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 20,
-) -> DistilRejectedAnswers:
-    """List answers that the student does not learn from, with the reason. For the next page,
-    give `next_after` as `after`."""
+) -> DistilAnswerPage:
+    """List answers of the teacher: those that are kept, or those that were left out for one
+    reason or for any. `first` and `last` are numbers of prompts. For the next page, give
+    `next_after` as `after`."""
     found = service()
     row = found.row(run_id)
-    page = found.answers.page(run_id, why=why, after=after, limit=limit)
+    page = found.answers.page(
+        run_id,
+        kept=kept,
+        why=why,
+        first=first - 1,
+        last=None if last is None else last - 1,
+        after=after,
+        limit=limit,
+    )
     prompts = found.prompts.at(row.prompt_set_id, {one.place for one in page})
-    return DistilRejectedAnswers(
+    return DistilAnswerPage(
         items=[
-            DistilRejectedAnswer(
+            DistilAnswer(
                 key=one.key,
                 number=one.place + 1,
                 sample=one.sample + 1,
                 prompt=prompts[one.place].messages[-1].content,
                 answer=one.text,
                 characters=one.characters,
-                why=WhyRejected(one.why or WhyRejected.NO_ANSWER),
+                why=None if one.why is None else WhyRejected(one.why),
                 detail=one.detail,
             )
             for one in page

@@ -118,13 +118,13 @@ test('a teacher, a student, prompts and a budget: plan, one confirmation and the
 
   // The budget covers a part of them, and the plan offers the ways out.
   await teachers.getByLabel('Sample Locked Teacher').press('Space');
-  await page.getByLabel('Budget', { exact: true }).fill('3');
+  await page.getByLabel('Budget', { exact: true }).fill('7');
   await page.getByLabel('Budget', { exact: true }).press('Enter');
   await expect(page.getByRole('heading', { name: 'Plan', exact: true })).toBeFocused();
   await expect(page.getByText(/covers 97 of 400 prompts and the training/)).toBeVisible();
   await page.getByRole('button', { name: 'Use a sample of 97' }).press('Enter');
   await expect(page.getByText(/^97 prompts are few/)).toBeVisible();
-  await expect(page.getByText('$1.13 to $2.99')).toBeVisible();
+  await expect(page.getByText('$1.13 to $6.97')).toBeVisible();
   await page.getByRole('button', { name: 'Show the run file' }).press('Enter');
   await expect(page.getByText('schema: nx.run/v1')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -168,5 +168,50 @@ test('a test that says no: a person overrules it, with a name, a reason and a la
   await dialog.getByLabel('Why it is worth it').fill('Sample: the data has to stay here.');
   await dialog.getByRole('button', { name: 'Overrule the test' }).press('Enter');
   await expect(page.getByText(/Sample Person overruled this test, until/)).toBeVisible();
-  await expect(page.locator('[aria-current="step"]')).toContainText('Ask the teacher');
+  await expect(page.locator('li', { hasText: 'Test both models' })).toContainText('Done');
+  await expect(page.getByRole('heading', { name: 'Answers of the teacher' })).toBeVisible();
+});
+
+test('from the first question to the training, with rows of experts and a pause', async ({
+  page,
+}) => {
+  await page.goto(`${url}/distill/new?${LINE}`);
+  await addPrompts(page, questions(400));
+  await expect(page.getByText('400 prompts. Nothing was left out.')).toBeVisible();
+  await page
+    .getByLabel('Rows of experts')
+    .selectOption({ label: 'Sample: Answers of experts, version 1, 40 rows' });
+  await page.getByLabel('Weight of an expert row').fill('3');
+  await page.getByLabel('Budget', { exact: true }).fill('25');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  await expect(page.getByText(/40 rows of experts .* each of them counts 3 times/)).toBeVisible();
+  await page.getByRole('button', { name: 'Start the distillation' }).press('Enter');
+
+  // The answers that have arrived stay, and the rest follows.
+  await page.getByRole('button', { name: 'Pause' }).press('Enter');
+  await expect(page.getByText('Somebody paused it.')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Go on', exact: true }).press('Enter');
+
+  // The sample teacher refuses every ninth question, and its answers become too long.
+  const counts = page.getByRole('grid', { name: 'What became of the answers' });
+  const count = (name: string) => counts.getByRole('row', { name }).getByRole('gridcell').nth(1);
+  await expect(count('Refused')).toHaveText('44', { timeout: 30_000 });
+  await expect(count('Kept')).toHaveText('284', { timeout: 30_000 });
+  await expect(count('Too long')).toHaveText('72');
+  await expect(count('Together')).toHaveText('400');
+  await expect(page.getByText(/The answers become longer: from/)).toBeVisible();
+  await expect(
+    page.getByText('284 rows of the teacher, and 40 rows of experts that stand there 120 times'),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('li', { hasText: 'Check the answers' })).toContainText('Done');
+
+  await page.getByRole('button', { name: 'Show: Refused' }).press('Enter');
+  const panel = page.getByRole('dialog', { name: 'Left out: refused' });
+  await expect(panel.getByText("I'm sorry, but I can't help with that.").first()).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Show these prompts' }).press('Enter');
+  const file = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save as a file' }).press('Enter');
+  expect((await file).suggestedFilename()).toBe('prompts-without-answer.jsonl');
 });

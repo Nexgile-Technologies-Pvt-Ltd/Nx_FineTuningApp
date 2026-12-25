@@ -9,7 +9,7 @@ import {
   StatusLabel,
 } from '@nexgile/ui';
 import type { ReactNode } from 'react';
-import { big, type Cost, type ModelOption, type PromptSet, type Run } from './data';
+import { big, type Cost, type ModelOption, type PromptSet, type Run, type Why } from './data';
 
 export const STEPS: ReadonlyArray<{ id: Run['step']; title: string; about: string }> = [
   {
@@ -30,6 +30,37 @@ export const STEPS: ReadonlyArray<{ id: Run['step']; title: string; about: strin
     about: 'The student is tested and compared with the teacher and with its untuned self.',
   },
 ];
+
+/** In the order in which the engine looks for them. */
+export const WHY: Readonly<Record<Why, { name: string; about: string }>> = {
+  expert_answered: {
+    name: 'An expert answered',
+    about: 'An expert row has the same prompt, so the teacher was not asked.',
+  },
+  not_asked: { name: 'Not asked', about: 'Somebody went on before the teacher had answered them.' },
+  passage_gone: {
+    name: 'Passage changed',
+    about: 'The passage of the document is not the one that the prompt was made from.',
+  },
+  no_answer: {
+    name: 'No answer',
+    about: 'The service failed each time, the prompt is too long, or the answer was empty.',
+  },
+  refused: { name: 'Refused', about: 'The teacher says that it cannot answer.' },
+  cut: { name: 'Cut off', about: 'It did not end before the longest answer that you allow.' },
+  reasoning_left: {
+    name: 'Reasoning mixed in',
+    about: 'Reasoning steps could not be told apart from the answer.',
+  },
+  loops: { name: 'Loop', about: 'The same words again and again.' },
+  too_long: { name: 'Too long', about: 'Much longer than what the experts write.' },
+  repeated: { name: 'Repeated', about: 'Another answer to the same prompt says the same.' },
+  in_test_data: { name: 'In the test set', about: 'The test set asks the same.' },
+  not_supported: {
+    name: 'Not supported',
+    about: 'The passages that it cites do not say this.',
+  },
+};
 
 const LEFT_OUT: Record<PromptSet['left_out'][number]['reason'], string> = {
   repeated: 'repeated',
