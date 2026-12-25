@@ -137,9 +137,11 @@ class NewRollout(ContractModel):
     steps: list[RolloutPlanStep] | None = Field(
         default=None, description="Leave it out for the usual plan."
     )
-    limits: list[RolloutLimitValues] = Field(default=[], description="One for each value at most.")
-    goes_on_alone: bool = Field(
-        default=False,
+    limits: list[RolloutLimitValues] | None = Field(
+        default=None, description="One for each value at most."
+    )
+    goes_on_alone: bool | None = Field(
+        default=None,
         description="Let the app take the next step. It needs at least one limit, and it never "
         "goes on with too few requests.",
     )
@@ -254,8 +256,8 @@ def start_rollout(body: NewRollout, service: Service) -> RolloutView:
         reason=body.reason,
         steps=steps,
         from_target_id=body.from_target_id,
-        limits=[_as_limit(values) for values in body.limits],
-        goes_on_alone=body.goes_on_alone,
+        limits=[_as_limit(values) for values in body.limits or ()],
+        goes_on_alone=bool(body.goes_on_alone),
     )
     return _view(service, move)
 

@@ -436,6 +436,9 @@ class RolloutStore:
             details = {**details, **act.details}
             if act.is_alert:
                 row.alert, row.alert_at = reason, self._parts.clock()
+                # For whoever tells a person about it. The data of an event holds no texts.
+                alert = {"rollout_id": row.id, "alert": str(row.state)}
+                self._parts.publish(TOPIC_ROLLOUT_CHANGED, alert)
         self._parts.security.audit.record(
             action,
             "rollout",
