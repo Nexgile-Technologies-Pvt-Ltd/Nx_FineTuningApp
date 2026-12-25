@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.security import Audit
 from nx_engine.core import db, registry
 from nx_engine.core.settings import Settings
@@ -271,6 +272,17 @@ def test_the_test_part_of_a_dataset_becomes_a_test_set(client: TestClient) -> No
     assert made["open_cases"] > 0
     info = client.get(f"{BASE}/test-sets/{made['id']}").json()
     assert info["overlapping_cases"] is not None
+
+
+def test_a_changed_test_set_is_compared_with_the_training_data_again(client: TestClient) -> None:
+    made = make(client)
+    path = f"{BASE}/test-sets/{made['id']}"
+    assert client.get(path).json()["overlapping_cases"] == 0
+    row = next(iter(registry.get(Datasets).iter_rows(CHAT_VERSION_ID)))
+    case = {"question": row.messages[0].content, "reference": "Sample"}
+    change = {"base_version": 1, "reason": "Sample", "add": [case]}
+    assert client.post(f"{path}/versions", json=change).status_code == 201
+    assert client.get(path).json()["overlapping_cases"] == 1
 
 
 def test_an_export_can_be_imported_again(client: TestClient) -> None:

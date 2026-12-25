@@ -365,6 +365,7 @@ class EvaluationService:
             system_prompt=system_prompt,
             put_in_use=put_in_use,
         )
+        self.test_sets.check_overlap(made.id, made.version)
         self.decide_again(made.line_id)
         return made
 
