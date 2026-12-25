@@ -22,6 +22,8 @@ from nx_engine.modules.sources.connectors.confluence import (
     Space,
     as_time,
 )
+from nx_engine.modules.sources.connectors.confluence_permissions import CloudPermissions
+from nx_engine.modules.sources.connectors.permissions import Known, Who
 from nx_engine.modules.sources.connectors.web import Web
 
 GATEWAY = "api.atlassian.com"
@@ -65,6 +67,20 @@ class CloudApi:
             self._questions.ask(self._url(f"pages/{quote(str(page['id']))}/attachments"), one)
 
     def pages(self, space: Space | None) -> Sequence[Page]:
+        spaces, entries = self._listed(space)
+        above: dict[str, tuple[str, ...]] = {}
+        folders: dict[str, Mapping[str, Any]] = {}
+        return [
+            self._as_page(
+                entry, spaces[str(entry["spaceId"])], self._above(entry, entries, folders, above)
+            )
+            for entry in entries.values()
+        ]
+
+    def _listed(
+        self, space: Space | None
+    ) -> tuple[Mapping[str, Space], Mapping[str, Mapping[str, Any]]]:
+        """The spaces and their pages, by their ID."""
         if space is not None:
             spaces = {space.id: space}
             url = self._url(f"spaces/{quote(space.id)}/pages")
@@ -77,14 +93,7 @@ class CloudApi:
             for entry in found
             if str(entry.get("spaceId")) in spaces
         }
-        above: dict[str, tuple[str, ...]] = {}
-        folders: dict[str, Mapping[str, Any]] = {}
-        return [
-            self._as_page(
-                entry, spaces[str(entry["spaceId"])], self._above(entry, entries, folders, above)
-            )
-            for entry in entries.values()
-        ]
+        return spaces, entries
 
     def page(self, page: str) -> Page | None:
         found = self._questions.ask_for_one(self._url(f"pages/{quote(page)}"))
@@ -139,6 +148,15 @@ class CloudApi:
             f"{self._start()}/rest/api/content/{page}/child/attachment/{attachment}/download"
             f"?version={quote(found.version)}"
         )
+
+    def permissions(self, space: Space | None) -> CloudPermissions:
+        return CloudPermissions(
+            self._questions, address=self._start(), entries=self._listed(space)[1]
+        )
+
+    def look_up(self, people: Sequence[Who]) -> Iterator[tuple[Who, Known]]:
+        asks = CloudPermissions(self._questions, address=self._start(), entries={})
+        yield from asks.look_up(people)
 
     def close(self) -> None:
         """Holds nothing open."""

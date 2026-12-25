@@ -45,6 +45,9 @@ class Entry:
     """A file keeps its number, also when it gets another name."""
     changed_by: dict[str, tuple[str, str]] = field(default_factory=dict)
     """By the number of the file. "" is the page itself."""
+    only_for: list[tuple[str, str]] = field(default_factory=list)
+    """Who may see it: ``("group", "hr")``. Everybody of the space when it is empty."""
+    only_edit: list[tuple[str, str]] = field(default_factory=list)
 
 
 class StandInConfluence(ABC):
@@ -59,6 +62,14 @@ class StandInConfluence(ABC):
         self.asked_lists = 0
         self.person = ("person-1", "Sample Person")
         """The ID and the name of who makes the next changes."""
+        self.space_for: dict[str, list[tuple[str, str]]] = {SPACE: [("group", "claims")]}
+        """Who may see each space."""
+        self.groups: dict[str, list[tuple[str, str, str]]] = {
+            "claims": [("ana", "Ana Novak", "ana@company.example")],
+            "hr": [("ben", "Ben Ito", "")],
+        }
+        """The ID, the name and the address of each member. Some people show no address."""
+        self.people = {"ana": "Ana Novak", "ben": "Ben Ito"}
         self._last = 1000
 
     # What people do in the browser
@@ -142,6 +153,8 @@ class StandInCloud(StandInConfluence):
         self.host = GATEWAY if with_scopes else SITE
         self.ids = {key: str(number) for number, key in enumerate(self.spaces, 1)}
         self.missing_scope = ""
+        self.with_roles = False
+        """The space gives roles in place of single permissions."""
 
     def _answer(self, request: httpx.Request, asked: Mapping[str, str]) -> httpx.Response:
         path = request.url.path
@@ -170,11 +183,88 @@ class StandInCloud(StandInConfluence):
                 return _not_there()
             target = f"https://{MEDIA}/file/{download[2]}/{asked['version']}?token=made-up"
             return httpx.Response(302, headers={"Location": target})
+        if path.startswith("/rest/api/"):
+            return self._older_api(path.removeprefix("/rest/api/").split("/"), request, asked)
         return self._api(path.removeprefix("/api/v2/").split("/"), path, asked)
+
+    def _older_api(
+        self, parts: list[str], request: httpx.Request, asked: Mapping[str, str]
+    ) -> httpx.Response:
+        match parts:
+            case ["user", "bulk"]:
+                accounts = request.url.params.get_list("accountId")
+                assert len(accounts) <= 100
+                return httpx.Response(200, json={"results": [self._user(it) for it in accounts]})
+            case ["group", "by-id"]:
+                if asked["id"] not in self.groups:
+                    return _not_there()
+                group = {"type": "group", "id": asked["id"], "name": f"{asked['id']}-team"}
+                return httpx.Response(200, json=group)
+            case ["group", group, "membersByGroupId"]:
+                members = [
+                    {"type": "known", "accountId": id_, "displayName": name, "email": mail}
+                    for id_, name, mail in self.groups[group]
+                ]
+                return httpx.Response(200, json={"results": members, "_links": {}})
+        raise AssertionError(parts)
+
+    def _user(self, account: str) -> dict[str, Any]:
+        if account not in self.people:
+            return {"type": "unknown", "accountId": account, "displayName": "Former user"}
+        return {"type": "known", "accountId": account, "displayName": self.people[account]}
 
     def _api(self, parts: list[str], path: str, asked: Mapping[str, str]) -> httpx.Response:
         assert "limit" not in asked or int(asked["limit"]) <= 250
         match parts:
+            case ["spaces", space, "permissions"]:
+                key = next(key for key, id_ in self.ids.items() if id_ == space)
+                people = [] if self.with_roles else self.space_for.get(key, [])
+                lines = [
+                    {
+                        "id": f"{number}/{what}",
+                        "principal": {"type": kind, "id": id_},
+                        "operation": {"key": what, "targetType": "space"},
+                    }
+                    for number, (kind, id_) in enumerate(people)
+                    for what in ("read", "export")
+                ]
+                lines.append(
+                    {
+                        "id": "x",
+                        "principal": {"type": "user", "id": "somebody-who-only-comments"},
+                        "operation": {"key": "create", "targetType": "comment"},
+                    }
+                )
+                return httpx.Response(200, json=self._cut(lines, asked, path))
+            case ["spaces", space, "role-assignments"]:
+                key = next(key for key, id_ in self.ids.items() if id_ == space)
+                lines = [
+                    {
+                        "principal": {"principalType": kind.upper(), "principalId": id_},
+                        "roleId": "viewer",
+                    }
+                    for kind, id_ in self.space_for.get(key, [])
+                ]
+                return httpx.Response(200, json=self._cut(lines, asked, path))
+            case [("pages" | "folders") as what, content, ("restriction-state" | "permissions")]:
+                entry = self._there(content, folder=what == "folders")
+                if entry is None:
+                    return _not_there()
+                if parts[2] == "restriction-state":
+                    state = "VIEW_RESTRICTED" if entry.only_for else "OPEN"
+                    if entry.only_edit and not entry.only_for:
+                        state = "EDIT_RESTRICTED"
+                    return httpx.Response(200, json={"state": state})
+                edit = [("update", who) for who in entry.only_edit]
+                read = [("read", who) for who in entry.only_for if who not in entry.only_edit]
+                lines = [
+                    {
+                        "operation": what,
+                        "principal": {"principalType": kind, "principalId": id_},
+                    }
+                    for what, (kind, id_) in [*read, *edit]
+                ]
+                return httpx.Response(200, json=self._cut(lines, asked, path))
             case ["spaces"]:
                 keys = [asked["keys"]] if "keys" in asked else list(self.spaces)
                 lines = [self._space(key) for key in keys if key in self.spaces]
@@ -267,6 +357,8 @@ class StandInServer(StandInConfluence):
         super().__init__()
         self.brings_attachments = 25
         """So many files come along with each page. ``None``: none do."""
+        self.is_admin = True
+        """Only an administrator of the space sees who may see it."""
 
     def _answer(self, request: httpx.Request, asked: Mapping[str, str]) -> httpx.Response:
         assert request.url.host == SERVER
@@ -292,6 +384,27 @@ class StandInServer(StandInConfluence):
                 keys = [asked["spaceKey"]] if "spaceKey" in asked else list(self.spaces)
                 lines = [self._space(key) for key in keys if key in self.spaces]
                 return httpx.Response(200, json=self._cut(lines, asked, path))
+            case ["space", space, "permissions"]:
+                if not self.is_admin:
+                    return httpx.Response(403, json={"message": "made up"})
+                rights = [
+                    {
+                        "operation": {"targetType": "space", "operationKey": what},
+                        "subject": self._subject(kind, id_),
+                        "spaceKey": space,
+                    }
+                    for kind, id_ in self.space_for.get(space, [])
+                    for what in ("read", "export")
+                ]
+                return httpx.Response(200, json=rights)
+            case ["content", content, "restriction", "byOperation", "read"]:
+                entry = self._there(content)
+                assert entry is not None
+                kind = asked["expand"].removeprefix("restrictions.")
+                start = int(asked["start"])
+                people = [self._subject(*it) for it in entry.only_for if it[0] == kind]
+                some = people[start : start + int(asked["limit"])]
+                return httpx.Response(200, json={"restrictions": {kind: {"results": some}}})
             case ["content", "scan"]:
                 assert asked["type"] == "page"
                 pages = self._pages(asked.get("spaceKey"))
@@ -312,6 +425,15 @@ class StandInServer(StandInConfluence):
                     return httpx.Response(200, json=self._file(*found, expand))
                 return _not_there()
         raise AssertionError(path)
+
+    def _subject(self, kind: str, id_: str) -> dict[str, Any]:
+        if kind == "group":
+            return {"type": "group", "name": f"{id_}-team"}
+        if kind == "anonymous":
+            return {"type": "anonymous"}
+        name = self.people.get(id_)
+        shown = {"displayName": name or "Unknown User"}
+        return {"type": "known" if name else "unknown", "username": id_, "userKey": id_, **shown}
 
     def _space(self, key: str) -> dict[str, Any]:
         kind = "personal" if key.startswith("~") else "global"
@@ -339,6 +461,15 @@ class StandInServer(StandInConfluence):
             page["space"] = self._space(entry.space)
         if "ancestors" in expand:
             page["ancestors"] = above
+        if "restrictions.read.restrictions.user" in expand:
+            listed = {
+                kind: {
+                    "results": [self._subject(*it) for it in entry.only_for if it[0] == kind][:200],
+                    "limit": 200,
+                }
+                for kind in ("user", "group")
+            }
+            page["restrictions"] = {"read": {"operation": "read", "restrictions": listed}}
         if "history" in expand:
             person = {"displayName": "Sample Person"}
             page["history"] = {"createdBy": person, "createdDate": "2026-02-05T08:00:00.000Z"}

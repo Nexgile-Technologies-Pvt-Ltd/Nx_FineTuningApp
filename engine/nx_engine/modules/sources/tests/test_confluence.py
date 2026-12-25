@@ -3,6 +3,7 @@ real one."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -303,8 +304,11 @@ def test_folders_of_the_cloud_are_a_part_of_the_path(monkeypatch: pytest.MonkeyP
         f"{HOME}/Home/Archive 2025/Quarter 1/Old rules.html",
         f"{HOME}/Home/Archive 2025/Quarter 1/Older rules.html",
     ]
-    asked = [call for call in remote.calls if "/folders/" in call.url.path]
-    assert len(asked) == 3, "each folder once"
+    asked = [call.url.path.partition("/folders/")[2] for call in remote.calls]
+    once_for_the_list_and_once_for_the_people = 2
+    assert Counter(it for it in asked if it.isdigit()) == dict.fromkeys(
+        (folder, inner, hidden), once_for_the_list_and_once_for_the_people
+    )
 
 
 def test_a_small_space_in_a_large_site_is_asked_page_by_page(

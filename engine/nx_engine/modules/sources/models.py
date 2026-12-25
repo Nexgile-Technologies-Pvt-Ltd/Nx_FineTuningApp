@@ -47,6 +47,9 @@ class SourceRow(Base):
     """Where the next ``list_changes`` starts."""
     holding: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
     """What counts as unusual here (SRC-10). See ``HoldRules``."""
+    sharing: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    """What a person entered about who may see the documents, and how the last look at the
+    permissions went (SRC-6). See ``Sharing``."""
 
 
 class DocumentRow(Base):
@@ -99,6 +102,14 @@ class DocumentRow(Base):
     held_version: Mapped[int | None]
     """The version of the file at the source, when it was held back or rejected (SRC-10). It is
     the same as ``version`` when there is no earlier one that can stay in use."""
+    access_id: Mapped[str | None] = mapped_column(index=True)
+    """Who may see it, as an ``AccessRow`` (SRC-6). ``None`` when nobody knows."""
+    access_checked_at: Mapped[datetime | None]
+    access_note: Mapped[str | None]
+    """Why the source did not say who may see it."""
+    access_before_id: Mapped[str | None]
+    """Who could see it before somebody lost the access. ``None`` once they all have it again."""
+    access_narrowed_at: Mapped[datetime | None]
 
     @property
     def is_held(self) -> bool:
@@ -222,6 +233,46 @@ class HeldRow(Base):
     decided_at: Mapped[datetime | None]
     decided_by: Mapped[str | None]
     decision_reason: Mapped[str | None]
+
+
+class AccessRow(Base):
+    """Who may see some documents of a source. Documents with the same access share it."""
+
+    __tablename__ = "sources_access"
+    __table_args__ = (Index(None, "source_id", "digest", unique=True),)
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str]
+    source_id: Mapped[str]
+    digest: Mapped[str]
+    gates: Mapped[dict[str, Any]]
+    """See ``access.py``. It names people and groups by their ``IdentityRow``."""
+    by_hand: Mapped[bool] = mapped_column(default=False)
+    made_at: Mapped[datetime]
+
+
+class IdentityRow(Base):
+    """A person or a group that a source names, and who that is at the login of the company."""
+
+    __tablename__ = "sources_identity"
+    __table_args__ = (Index(None, "source_id", "kind", "key", unique=True),)
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    project_id: Mapped[str]
+    source_id: Mapped[str]
+    kind: Mapped[str]
+    key: Mapped[str]
+    name: Mapped[str]
+    mail: Mapped[str | None]
+    login_id: Mapped[str | None]
+    members: Mapped[dict[str, Any] | None]
+    """For a group: the addresses of its members, and how many have none."""
+    gone_at: Mapped[datetime | None]
+    seen_at: Mapped[datetime]
+    matched_login: Mapped[str | None]
+    matched_by: Mapped[str | None]
+    """Who said who this is. With it, ``matched_login`` counts, also when it is empty."""
+    matched_at: Mapped[datetime | None]
 
 
 class ProjectRow(Base):

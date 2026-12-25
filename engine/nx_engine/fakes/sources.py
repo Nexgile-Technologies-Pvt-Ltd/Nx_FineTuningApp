@@ -14,15 +14,17 @@ from __future__ import annotations
 import hashlib
 import struct
 import zlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from nx_engine.contracts.sources import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
+    AccessState,
     Box,
     Document,
+    DocumentAccess,
     DocumentFilter,
     DocumentList,
     DocumentLocation,
@@ -31,6 +33,7 @@ from nx_engine.contracts.sources import (
     DocumentState,
     DocumentText,
     FormField,
+    Grant,
     InvalidCursorError,
     PageImage,
     PageMethod,
@@ -79,6 +82,7 @@ class FakeSources:
     def __init__(self, *, samples: bool = True) -> None:
         self._versions: dict[str, list[tuple[Document, DocumentText, PageMethod]]] = {}
         self._sample_ids: set[str] = set()
+        self._access: dict[str, DocumentAccess] = {}
         if samples:
             self._add_samples()
 
@@ -175,6 +179,21 @@ class FakeSources:
         height = round(width * _HEIGHT / _WIDTH)
         return PageImage(_white_png(width, height), "image/png", width, height)
 
+    def get_access(self, document_ids: Collection[str]) -> Mapping[str, DocumentAccess]:
+        for document_id in document_ids:
+            self._entry(document_id, None)
+        return {
+            document_id: self._access.get(
+                document_id,
+                DocumentAccess(
+                    document_id,
+                    AccessState.UNKNOWN,
+                    note="The source does not say who may see its documents.",
+                ),
+            )
+            for document_id in document_ids
+        }
+
     def drop_original(self, document_id: str, *, reason: str) -> None:
         self._entry(document_id, None)
         self._versions[document_id] = [
@@ -187,6 +206,19 @@ class FakeSources:
         ]
 
     # For tests
+
+    def set_access(
+        self, document_id: str, *gates: Sequence[Grant], narrowed_at: datetime | None = None
+    ) -> None:
+        """Says who may see a document. Without this, nobody knows it."""
+        self._entry(document_id, None)
+        self._access[document_id] = DocumentAccess(
+            document_id,
+            AccessState.KNOWN,
+            tuple(tuple(gate) for gate in gates),
+            checked_at=SAMPLE_START,
+            narrowed_at=narrowed_at,
+        )
 
     def add(
         self,

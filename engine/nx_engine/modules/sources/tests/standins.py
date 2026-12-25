@@ -18,6 +18,7 @@ from nx_engine.core.modules import all_modules
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.security import FakeSecurity
+from nx_engine.modules.sources.directory import Directory
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.filetypes import PDF, decode_text
 from nx_engine.modules.sources.models import SourceRow
@@ -144,6 +145,7 @@ class World:
         self.jobs = RecordedJobs()
         self.gates = FakeGates()
         self.projects = FakeProjects()
+        self.directory: Directory | None = None
         self.ports = Ports(
             self.database.session,
             self.database.read_session,
@@ -154,6 +156,7 @@ class World:
             lambda: self.gates,
             lambda: self.projects,
             self.clock,
+            lambda: self.directory,
         )
 
         self.parser = LineParser()

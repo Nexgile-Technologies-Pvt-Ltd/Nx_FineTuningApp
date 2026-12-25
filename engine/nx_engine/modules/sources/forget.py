@@ -13,9 +13,11 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.sources import DocumentState
 from nx_engine.modules.sources.models import (
+    AccessRow,
     DecisionRow,
     DocumentRow,
     HeldRow,
+    IdentityRow,
     ProjectRow,
     ReadingRow,
     SourceRow,
@@ -79,6 +81,8 @@ def delete_project_data(ports: Ports, project_id: str) -> None:
     sources = select(SourceRow.id).where(SourceRow.project_id == project_id)
     syncs = select(SyncRow.id).where(SyncRow.project_id == project_id)
     with ports.session() as session:
+        session.execute(delete(AccessRow).where(AccessRow.project_id == project_id))
+        session.execute(delete(IdentityRow).where(IdentityRow.project_id == project_id))
         session.execute(delete(UploadRow).where(UploadRow.source_id.in_(sources)))
         session.execute(delete(SyncEntryRow).where(SyncEntryRow.sync_id.in_(syncs)))
         session.execute(delete(SyncRow).where(SyncRow.project_id == project_id))

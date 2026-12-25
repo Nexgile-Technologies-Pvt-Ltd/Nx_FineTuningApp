@@ -20,7 +20,7 @@ Rules a caller can rely on:
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -278,6 +278,87 @@ class PageImage:
     height: int
 
 
+class AccessState(StrEnum):
+    """How the app knows who may see a document at its source."""
+
+    KNOWN = "known"
+    """The source said it."""
+    BY_HAND = "by_hand"
+    """The source does not say it, and a person entered it for all of its documents."""
+    UNKNOWN = "unknown"
+    """Nobody said it. The document counts as restricted: nobody but the people of its project
+    may see it, or anything that was made from it."""
+
+
+class GranteeKind(StrEnum):
+    PERSON = "person"
+    GROUP = "group"
+    COMPANY = "company"
+    """Everybody who has an account at the company."""
+    ANYONE = "anyone"
+    """Everybody, also without signing in."""
+
+
+class GrantOrigin(StrEnum):
+    """Where somebody got the access."""
+
+    DOCUMENT = "document"
+    """It was given for this document."""
+    ABOVE = "above"
+    """It comes from a folder or a page above the document."""
+    PLACE = "place"
+    """It comes from the whole site, drive or space."""
+    LINK = "link"
+    """It comes from a link. Only those who have the link can use it."""
+    BY_HAND = "by_hand"
+    """A person entered it in the app."""
+
+
+@dataclass(frozen=True, slots=True)
+class Grantee:
+    """A person or a group with access, or everybody."""
+
+    id: str
+    kind: GranteeKind
+    name: str
+    mail: str | None = None
+    login: str | None = None
+    """The same person or group at the login service of the company: the email address of a
+    person, the ID or the name of a group. ``None`` as long as nobody knows it. Compare people by
+    this, and never by their name."""
+    members: tuple[str, ...] | None = None
+    """For a group whose members the source names: the ``login`` of each of them, also of those
+    who are in it through another group. ``None`` when the source does not say."""
+    is_gone: bool = False
+    """The account or the group was deleted. It stays here, and nobody can use it."""
+
+
+@dataclass(frozen=True, slots=True)
+class Grant:
+    grantee: Grantee
+    origin: GrantOrigin
+    through: str = ""
+    """The name of the folder, site, space or page where this was set."""
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentAccess:
+    """Who may see a document at its source (SRC-6)."""
+
+    document_id: str
+    state: AccessState
+    gates: tuple[tuple[Grant, ...], ...] = ()
+    """A person needs to pass every gate, and passes a gate when one of its grants is for them.
+    Most sources have one. Documents with the same access share the same object."""
+    checked_at: datetime | None = None
+    """When the source said this for the last time."""
+    note: str | None = None
+    """Why the access is not known, in a sentence for a person."""
+    narrowed_at: datetime | None = None
+    """Set while somebody who had access before does not have it now. What was made from this
+    document before that time may show them something that they may not see any more."""
+
+
 @dataclass(frozen=True, slots=True)
 class DocumentFilter:
     """All conditions must hold. An empty value means "any"."""
@@ -318,6 +399,8 @@ class DocumentChange:
     at: datetime
     previous_version: int | None = None
     reason: str | None = None
+    narrowed: bool = False
+    """Only for ``AUDIENCE_CHANGED``: somebody lost their access. See ``get_access``."""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -329,6 +412,7 @@ class DocumentChange:
             "at": self.at.isoformat(),
             "previous_version": self.previous_version,
             "reason": self.reason,
+            "narrowed": self.narrowed,
         }
 
 
@@ -433,6 +517,16 @@ class Sources(Protocol):
         """
         ...
 
+    def get_access(self, document_ids: Collection[str]) -> Mapping[str, DocumentAccess]:
+        """Who may see each of these documents at its source, now (SRC-6).
+
+        Raises ``DocumentNotFoundError`` when one of them is not there. A document that is gone
+        at its source keeps the last answer. Ask again on ``ChangeKind.AUDIENCE_CHANGED``, which
+        is published when this changes for a document. A group can get other members without any
+        such event.
+        """
+        ...
+
     def drop_original(self, document_id: str, *, reason: str) -> None:
         """Delete the file, the text and the page pictures of every version, for good.
 
@@ -485,9 +579,11 @@ __all__ = [
     "MAX_LIMIT",
     "TOPIC_DOCUMENT_CHANGED",
     "TOPIC_SYNC_FINISHED",
+    "AccessState",
     "Box",
     "ChangeKind",
     "Document",
+    "DocumentAccess",
     "DocumentChange",
     "DocumentFilter",
     "DocumentList",
@@ -497,6 +593,10 @@ __all__ = [
     "DocumentState",
     "DocumentText",
     "FormField",
+    "Grant",
+    "GrantOrigin",
+    "Grantee",
+    "GranteeKind",
     "InvalidCursorError",
     "PageImage",
     "PageMethod",

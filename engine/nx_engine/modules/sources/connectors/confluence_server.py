@@ -17,6 +17,8 @@ from nx_engine.modules.sources.connectors.confluence import (
     Space,
     as_time,
 )
+from nx_engine.modules.sources.connectors.confluence_permissions import ServerPermissions
+from nx_engine.modules.sources.connectors.permissions import Known, Who
 from nx_engine.modules.sources.connectors.web import Web
 
 _ON_A_PAGE = "100"
@@ -24,6 +26,9 @@ _ON_A_PAGE = "100"
 _ATTACHMENT = "version,history"
 _PAGE = "version,history,space,ancestors"
 _WITH_ATTACHMENTS = "children.attachment,children.attachment.version,children.attachment.history"
+_PERMISSIONS = (
+    "space,ancestors,restrictions.read.restrictions.user,restrictions.read.restrictions.group"
+)
 _TOO_OLD = "The app needs Confluence 7.18 or newer."
 
 
@@ -87,6 +92,19 @@ class ServerApi:
     def download(self, found: Attachment) -> str:
         page, name = quote(found.page, safe=""), quote(found.name, safe="")
         return f"{self._address}/download/attachments/{page}/{name}?version={quote(found.version)}"
+
+    def permissions(self, space: Space | None) -> ServerPermissions:
+        question = {**self._scan(space, _ON_A_PAGE), "expand": _PERMISSIONS}
+        entries = {
+            str(entry["id"]): entry
+            for found in self._questions.pages(f"{self._api}/content/scan", question)
+            for entry in found
+        }
+        return ServerPermissions(self._questions, api=self._api, entries=entries)
+
+    def look_up(self, people: Sequence[Who]) -> Iterator[tuple[Who, Known]]:
+        """The server names the members without an address, so they would lead to nobody."""
+        yield from ()
 
     def close(self) -> None:
         """Holds nothing open."""

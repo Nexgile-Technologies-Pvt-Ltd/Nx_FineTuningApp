@@ -42,6 +42,10 @@ class StandInGoogleDrive:
         """Files that only open together with a key."""
         self.person = ("person-1", "Sample Person")
         """The ID and the name of who makes the next changes."""
+        self.grants: dict[str, list[dict[str, Any]]] = {}
+        """What people gave for one file, folder or shared drive."""
+        self.may_share = True
+        """Google shows the permissions only to those who may share the file."""
         self._last = 0
         self.add("Claims", FOLDER, id=SHARED, sharedWithMe=True, parents=[])
 
@@ -99,6 +103,35 @@ class StandInGoogleDrive:
             start = self.find(name, start) or self.add(name, FOLDER, parent=start)
         return start
 
+    def share(self, file: str, *permissions: dict[str, Any]) -> None:
+        self.grants[file] = list(permissions)
+
+    def permissions_of(self, file: str) -> list[dict[str, Any]]:
+        """Its own, and those of the folders above it."""
+        found: dict[str, dict[str, Any]] = {}
+        place: str | None = file
+        passed: set[str] = set()
+        while place is not None and place not in passed:
+            passed.add(place)
+            for entry in self.grants.get(place, ()):
+                inherited: dict[str, Any] = {"inherited": place != file}
+                if place != file and self._drive_of(self.files[file]):
+                    inherited["inheritedFrom"] = place
+                found.setdefault(entry["id"], {**entry, "permissionDetails": [inherited]})
+            above = self.files.get(place, {}).get("parents") or [None]
+            place = above[0]
+        return list(found.values())
+
+    def _with_permissions(self, entry: dict[str, Any], asked: Mapping[str, str]) -> dict[str, Any]:
+        if "permissions(" not in asked["fields"]:
+            return entry
+        people = self.permissions_of(entry["id"])
+        entry = {**entry, "permissionIds": [it["id"] for it in people]}
+        if self._drive_of(entry) is not None:
+            own = bool(self.grants.get(entry["id"]))
+            return {**entry, "hasAugmentedPermissions": own}
+        return {**entry, "permissions": people} if self.may_share else entry
+
     def _inside(self, folder: str) -> list[dict[str, Any]]:
         return [f for f in self.files.values() if folder in f["parents"] and not f["trashed"]]
 
@@ -128,7 +161,8 @@ class StandInGoogleDrive:
         if parts == ["files"]:
             if asked.get("driveId", DRIVE) not in self.drives:
                 return error(404, "notFound", f"Shared drive not found: {asked['driveId']}")
-            return httpx.Response(200, json=self._page(self._found(asked), asked, "files"))
+            found = [self._with_permissions(entry, asked) for entry in self._found(asked)]
+            return httpx.Response(200, json=self._page(found, asked, "files"))
         return self._one(parts[1], parts[2:], asked, request)
 
     def _page(
@@ -158,7 +192,9 @@ class StandInGoogleDrive:
         return [f for f in found if drive is None or self._drive_of(f) == drive]
 
     def _drive_of(self, file: Mapping[str, Any] | None) -> str | None:
-        while file is not None and file["parents"]:
+        passed: set[str] = set()
+        while file is not None and file["parents"] and file["id"] not in passed:
+            passed.add(file["id"])
             if file["parents"][0] in self.drives:
                 return str(file["parents"][0])
             file = self.files.get(file["parents"][0])
@@ -174,8 +210,16 @@ class StandInGoogleDrive:
         sent = request.headers.get("X-Goog-Drive-Resource-Keys")
         if entry is None or (key is not None and sent != f"{file}/{key}"):
             return error(404, "notFound", f"File not found: {file}.")
+        if more == ["permissions"]:
+            assert asked["supportsAllDrives"] == "true"
+            if not self.may_share:
+                text = "The user does not have sufficient permissions for this file."
+                return error(403, "insufficientFilePermissions", text)
+            return httpx.Response(
+                200, json=self._page(self.permissions_of(file), asked, "permissions")
+            )
         if not more and asked.get("alt") != "media":
-            return httpx.Response(200, json=entry)
+            return httpx.Response(200, json=self._with_permissions(entry, asked))
         if not entry["capabilities"]["canDownload"]:
             return error(403, "cannotDownloadFile", "This file cannot be downloaded by the user.")
         is_googles_own = entry["mimeType"].startswith("application/vnd.google-apps.")

@@ -32,6 +32,8 @@ class ProblemCode(StrEnum):
     CONNECTION = "connection"
     TOO_SLOW = "too_slow"
     NOT_PARSED = "not_parsed"
+    PERMISSIONS = "permissions"
+    """The source does not say who may see the file."""
     OUTSIDE_RULES = "outside_rules"
     """The file is there, and the rules of its source leave it out."""
 
@@ -322,6 +324,14 @@ def too_much_inside() -> Problem:
         "The file becomes far too large when it is unpacked.",
         "Check where the file comes from. Save a smaller copy if you trust it.",
     )
+
+
+def permissions_not_told(
+    why: str,
+    next_step: str = "Sync again. If this stays, enter by hand who may see these documents.",
+) -> Problem:
+    """``why`` begins a sentence and has no full stop."""
+    return Problem(ProblemCode.PERMISSIONS, f"{why}.", next_step)
 
 
 def readable_size(size: int) -> str:

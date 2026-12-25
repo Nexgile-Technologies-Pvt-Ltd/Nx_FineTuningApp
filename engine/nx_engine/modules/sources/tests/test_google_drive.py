@@ -240,8 +240,10 @@ def test_a_whole_shared_drive_comes_in_one_list(google: Google, size: int) -> No
     source = google.connect(drive=DRIVE)
     google.sync(source)
     assert google.paths() == ["Claims/2026/a.txt", "b.txt"]
-    lists = [call for call in google.remote.calls if call.url.path.endswith("/files")]
-    assert len(lists) == (5 if size == 1 else 2), "one is the check"
+    lists = [call.url for call in google.remote.calls if call.url.path.endswith("/files")]
+    of_files = [url for url in lists if "permissionIds" not in url.params["fields"]]
+    assert len(of_files) == (5 if size == 1 else 2), "one is the check"
+    assert len(lists) - len(of_files) == (4 if size == 1 else 1), "who may see them"
 
 
 def test_one_folder_of_a_shared_drive(google: Google) -> None:

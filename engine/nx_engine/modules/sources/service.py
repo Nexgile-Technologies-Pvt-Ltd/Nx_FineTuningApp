@@ -23,6 +23,7 @@ from nx_engine.contracts.sources import (
     TOPIC_DOCUMENT_CHANGED,
     ChangeKind,
     Document,
+    DocumentAccess,
     DocumentChange,
     DocumentFilter,
     DocumentList,
@@ -92,6 +93,7 @@ from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.review import Review
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Schedule
+from nx_engine.modules.sources.sharing import Sharing
 from nx_engine.modules.sources.signin import SignIn
 from nx_engine.modules.sources.sync import Limits, Progress, Syncer, has_content, leave_out
 
@@ -160,6 +162,8 @@ class SourcesService:
         """The queue of doubtful documents, and what a person decides about them."""
         self.holding = Holding(ports, self.start_reading)
         """What was held back as unusual, and what a person decides about it."""
+        self.sharing = Sharing(ports)
+        """Who may see each document, and what a person entered about it."""
         self.of_a_project = SourcesOfAProject(ports, self._previews, self.connections)
 
     def now(self) -> datetime:
@@ -292,6 +296,9 @@ class SourcesService:
                     yield block
 
         return Original(found.path.rpartition("/")[2], found.size_bytes, blocks())
+
+    def get_access(self, document_ids: Collection[str]) -> Mapping[str, DocumentAccess]:
+        return self.sharing.access(document_ids)
 
     def drop_original(self, document_id: str, *, reason: str, actor: Actor | None = None) -> None:
         now = self._ports.now()

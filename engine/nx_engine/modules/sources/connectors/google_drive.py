@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, ClassVar
@@ -33,6 +33,11 @@ from nx_engine.modules.sources.connectors.base import (
     Scan,
     SourceItem,
 )
+from nx_engine.modules.sources.connectors.google_drive_permissions import (
+    FIELDS as PERMISSION_FIELDS,
+)
+from nx_engine.modules.sources.connectors.google_drive_permissions import DrivePermissions
+from nx_engine.modules.sources.connectors.permissions import Known, Permissions, Who
 from nx_engine.modules.sources.connectors.web import (
     BearerAuth,
     Body,
@@ -131,7 +136,7 @@ class GoogleDriveConnector:
         self._page({"q": _in_folder(self._start()), "pageSize": "1"})
 
     def list_items(self) -> Iterator[SourceItem]:
-        folders: set[str] = set()
+        folders: dict[str, str] = {}
         files: set[str] = set()
         shortcuts: list[tuple[str, Mapping[str, Any]]] = []
         for folder, entry in self._everything(folders):
@@ -199,19 +204,46 @@ class GoogleDriveConnector:
         places += sorted(self._shared_drives(), key=lambda place: place.name.casefold())
         return [*places, *self._folders("sharedWithMe = true", "")]
 
+    def list_permissions(self, wanted: Mapping[str, str]) -> Iterator[tuple[str, Permissions]]:
+        permissions = DrivePermissions(self._web, api=_API, key_for=self._key_for)
+        folders: dict[str, str] = {}
+        files: list[Mapping[str, Any]] = []
+        elsewhere: list[str] = []
+        for _, entry in self._everything(folders, PERMISSION_FIELDS):
+            target = entry.get("shortcutDetails") or {}
+            if entry["id"] in wanted:
+                files.append(entry)
+            elif target.get("targetId") in wanted:
+                elsewhere.append(str(target["targetId"]))
+                if target.get("targetResourceKey"):
+                    self._keys[elsewhere[-1]] = str(target["targetResourceKey"])
+        for entry in files:
+            yield entry["id"], permissions.of(entry, folders)
+        for file in set(elsewhere) - {entry["id"] for entry in files}:
+            question = {"fields": PERMISSION_FIELDS, **_ALSO_SHARED}
+            response = self._web.get(f"{_API}/files/{quote(file)}", question, self._key_for(file))
+            if response.is_success:
+                yield file, permissions.of(read_json(response, SERVICE), folders)
+
+    def look_up(self, people: Sequence[Who]) -> Iterator[tuple[Who, Known]]:
+        """Google tells this only to an administrator, in another service."""
+        yield from ()
+
     def close(self) -> None:
         self._web.close()
         self._tokens.close()
 
     # The list
 
-    def _everything(self, folders: set[str]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    def _everything(
+        self, folders: dict[str, str], fields: str = _FIELDS
+    ) -> Iterator[tuple[str, Mapping[str, Any]]]:
         """Each file with the names of its folders before it, such as ``Claims/2026/``. The IDs
-        of all folders are in ``folders`` when it ends."""
+        and the names of all folders are in ``folders`` when it ends."""
         start = self._start()
-        folders.add(start)
+        folders[start] = ""
         if start == self._drive:
-            yield from self._whole_drive(folders)
+            yield from self._whole_drive(folders, fields)
             return
         waiting = deque([(start, "")])
         found = 0
@@ -219,26 +251,28 @@ class GoogleDriveConnector:
             # One folder for each question. Google allows several, but then it can leave out
             # files without saying so, and they would look deleted. See the decisions.
             folder, path = waiting.popleft()
-            for entry in self._list(_in_folder(folder), self._drive):
+            for entry in self._list(_in_folder(folder), self._drive, fields):
                 if entry["mimeType"] != _FOLDER:
                     found += 1
                     yield path, entry
                 elif entry["id"] not in folders:
-                    folders.add(entry["id"])
+                    folders[entry["id"]] = _name(entry)
                     waiting.append((entry["id"], f"{path}{_name(entry)}/"))
             self._access.found(found)
 
-    def _whole_drive(self, folders: set[str]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    def _whole_drive(
+        self, folders: dict[str, str], fields: str
+    ) -> Iterator[tuple[str, Mapping[str, Any]]]:
         """Google lists a shared drive in one go, in any order."""
         files: list[Mapping[str, Any]] = []
         inner: dict[str, Mapping[str, Any]] = {}
-        for entry in self._list("trashed = false", self._drive):
+        for entry in self._list("trashed = false", self._drive, fields):
             if entry["mimeType"] == _FOLDER:
                 inner[entry["id"]] = entry
             else:
                 files.append(entry)
                 self._access.found(len(files))
-        folders.update(inner)
+        folders.update({id_: _name(entry) for id_, entry in inner.items()})
         paths = {self._drive: ""}
 
         def path_of(folder: str) -> str:
@@ -254,11 +288,13 @@ class GoogleDriveConnector:
         for entry in files:
             yield path_of(_parent(entry)), entry
 
-    def _list(self, query: str, drive: str) -> Iterator[Mapping[str, Any]]:
+    def _list(self, query: str, drive: str, fields: str = _FIELDS) -> Iterator[Mapping[str, Any]]:
         question = {"q": query, "pageSize": _ON_A_PAGE}
         after = ""
         while True:
-            page = self._page({**question, **({"pageToken": after} if after else {})}, drive)
+            page = self._page(
+                {**question, **({"pageToken": after} if after else {})}, drive, fields
+            )
             yield from page.get("files", ())
             following = str(page.get("nextPageToken") or "")
             if not following and not page.get("incompleteSearch"):
@@ -273,12 +309,14 @@ class GoogleDriveConnector:
                 )
             after = following
 
-    def _page(self, question: Mapping[str, str], drive: str | None = None) -> dict[str, Any]:
+    def _page(
+        self, question: Mapping[str, str], drive: str | None = None, fields: str = _FIELDS
+    ) -> dict[str, Any]:
         drive = self._drive if drive is None else drive
         return self._ask(
             f"{_API}/files",
             {
-                "fields": f"nextPageToken,incompleteSearch,files({_FIELDS})",
+                "fields": f"nextPageToken,incompleteSearch,files({fields})",
                 "includeItemsFromAllDrives": "true",
                 **({"corpora": "drive", "driveId": drive} if drive else {}),
                 **question,
@@ -286,7 +324,7 @@ class GoogleDriveConnector:
         )
 
     def _follow(
-        self, path: str, entry: Mapping[str, Any], folders: set[str], files: set[str]
+        self, path: str, entry: Mapping[str, Any], folders: Collection[str], files: set[str]
     ) -> SourceItem:
         """The file behind a shortcut. It can be in another drive, and is read once."""
         details = entry.get("shortcutDetails") or {}

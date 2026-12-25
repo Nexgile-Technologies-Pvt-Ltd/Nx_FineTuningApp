@@ -117,7 +117,8 @@ def test_an_archive_that_did_not_open_is_a_lost_file(world: World, tmp_path: Pat
 
 
 def test_each_problem_has_words() -> None:
-    assert set(ProblemCode) <= losses._BY_CODE.keys()
+    # A document is not lost when nobody knows who may see it.
+    assert set(ProblemCode) - {ProblemCode.PERMISSIONS} <= losses._BY_CODE.keys()
     assert set(DocumentState) - {DocumentState.READY, DocumentState.DELETED} == set(
         losses._BY_STATE
     )

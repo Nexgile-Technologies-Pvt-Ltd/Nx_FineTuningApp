@@ -11,7 +11,9 @@ from __future__ import annotations
 import base64
 import html
 import io
+import json
 import re
+from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,6 +37,11 @@ from nx_engine.modules.sources.connectors.base import (
     Scan,
     SourceItem,
 )
+from nx_engine.modules.sources.connectors.confluence_permissions import (
+    PagePermissions,
+    PermissionApi,
+)
+from nx_engine.modules.sources.connectors.permissions import Known, Permissions, Who
 from nx_engine.modules.sources.connectors.web import Body, Breaks, Web, read_json
 from nx_engine.modules.sources.marks import not_read_mark
 from nx_engine.modules.sources.problems import Problem
@@ -135,6 +142,12 @@ class Api(Protocol):
         """The address of the content, in this version if there is a way to say so."""
         ...
 
+    def permissions(self, space: Space | None) -> PermissionApi:
+        """How to ask who may see the pages of this space, or of all but the personal ones."""
+        ...
+
+    def look_up(self, people: Sequence[Who]) -> Iterator[tuple[Who, Known]]: ...
+
     def close(self) -> None: ...
 
 
@@ -209,6 +222,17 @@ class ConfluenceConnector:
         spaces = sorted(self._api.spaces(), key=lambda it: (it.is_personal, it.name.casefold()))
         places = [_place(ALL_SPACES, "All spaces, without the personal ones")] if spaces else []
         return [*places, *(_place(it.key, f"{it.name} ({it.key})") for it in spaces)]
+
+    def list_permissions(self, wanted: Mapping[str, str]) -> Iterator[tuple[str, Permissions]]:
+        """An attachment has no permissions of its own. It has those of its page."""
+        items = defaultdict(list)
+        for id_, path in wanted.items():
+            items[_parts(SourceItem(id=id_, path=path))[0]].append(id_)
+        for page, permissions in PagePermissions(self._api.permissions(self._chosen())).of(items):
+            yield from ((id_, permissions) for id_ in items[page])
+
+    def look_up(self, people: Sequence[Who]) -> Iterator[tuple[Who, Known]]:
+        yield from self._api.look_up(people)
 
     def close(self) -> None:
         self._api.close()
@@ -344,6 +368,15 @@ class Questions:
         if not response.is_success:
             raise ItemProblemError(problem_of(response))
         return read_json(response, SERVICE)
+
+    def ask_for_list(self, url: str) -> list[dict[str, Any]] | None:
+        """For an answer that is a bare list. ``None`` when the app may not have it."""
+        response = self._web.get(url)
+        try:
+            found = response.json() if response.is_success else None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        return found if isinstance(found, list) else None
 
     def pages(self, url: str, question: Mapping[str, str]) -> Iterator[list[dict[str, Any]]]:
         asked = dict(question)

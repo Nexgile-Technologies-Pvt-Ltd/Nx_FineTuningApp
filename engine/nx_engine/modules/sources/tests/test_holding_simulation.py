@@ -74,9 +74,7 @@ class Company:
         self.shelf.sync()
 
     def text(self, words: int = 120) -> list[str]:
-        return [
-            f"{self.random.choice(WORDS)}{self.random.randrange(40)}" for _ in range(words)
-        ]
+        return [f"{self.random.choice(WORDS)}{self.random.randrange(40)}" for _ in range(words)]
 
     def write(self, path: str) -> None:
         self.shelf.put(path, " ".join(self.text()), self.random.choice(self.people))

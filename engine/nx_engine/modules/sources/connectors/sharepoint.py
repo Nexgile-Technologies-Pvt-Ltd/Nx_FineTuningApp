@@ -37,6 +37,8 @@ from nx_engine.modules.sources.connectors.microsoft import (
     GUIDE,
     Tokens,
 )
+from nx_engine.modules.sources.connectors.permissions import Known, Permissions, Who
+from nx_engine.modules.sources.connectors.sharepoint_permissions import LibraryPermissions
 from nx_engine.modules.sources.connectors.web import BearerAuth, Body, Breaks, Web, read_json
 from nx_engine.modules.sources.problems import Problem
 
@@ -152,9 +154,20 @@ class SharePointConnector:
         library, _, folder = rest.partition("/")
         return self._folders(library, folder or None)
 
+    def list_permissions(self, wanted: Mapping[str, str]) -> Iterator[tuple[str, Permissions]]:
+        yield from self._permissions().read(wanted)
+
+    def look_up(self, people: Sequence[Who]) -> Iterator[tuple[Who, Known]]:
+        yield from self._permissions().look_up(people)
+
     def close(self) -> None:
         self._web.close()
         self._tokens.close()
+
+    def _permissions(self) -> LibraryPermissions:
+        return LibraryPermissions(
+            self._web, api=GRAPH, library=self._library_url(), start=self._folder or "root"
+        )
 
     # The list
 

@@ -25,6 +25,7 @@ from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.api_holding import SyncActivity, activity_info
 from nx_engine.modules.sources.api_holding import router as holding_router
 from nx_engine.modules.sources.api_review import router as review_router
+from nx_engine.modules.sources.api_sharing import router as sharing_router
 from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
 from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
@@ -41,6 +42,7 @@ from nx_engine.modules.sources.signin import SignIn, SignInState
 router = APIRouter()
 router.include_router(review_router)
 router.include_router(holding_router)
+router.include_router(sharing_router)
 
 
 def _service() -> SourcesService:

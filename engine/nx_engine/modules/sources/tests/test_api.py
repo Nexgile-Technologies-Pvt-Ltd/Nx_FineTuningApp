@@ -313,3 +313,48 @@ def test_hold_back_look_and_decide(client: TestClient, folder: Path) -> None:
     assert decided[0]["decision_reason"] == "Ours"
     assert len(client.get(holding).json()["types"]) == 3
     assert client.get(f"{BASE}/held", params={"project_id": PROJECT}).json()["waiting"] == 0
+
+
+def test_enter_and_read_who_may_see_the_documents(client: TestClient, folder: Path) -> None:
+    source_id = connect(client, folder)
+    client.post(f"{BASE}/connections/{source_id}/syncs")
+    wait_for(client, source_id, "ready", 1)
+    way = f"{BASE}/connections/{source_id}/access"
+    before = client.get(way).json()
+    assert (before["source_tells"], before["needs_an_answer"], before["unknown"]) == (
+        False,
+        True,
+        2,
+    )
+    assert before["reasons"] == [
+        {"message": "Nobody has said yet who may see the documents of this source.", "count": 2}
+    ]
+    refused = client.put(way, json={"audience": "chosen", "people": ["Ana"]})
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "sources.sharing_not_valid"
+
+    client.put(way, json={"audience": "company"})
+    names = [f"person{number}@company.example" for number in range(120)]
+    after = client.put(way, json={"audience": "chosen", "people": names, "groups": ["Claims"]})
+    assert after.status_code == 200, after.text
+    [everybody] = after.json()["lists"]
+    [gate] = everybody["gates"]
+    assert (everybody["count"], everybody["is_by_hand"], gate["count"]) == (2, True, 121)
+    assert (len(gate["grants"]), gate["grants"][0]["grantee"]["name"]) == (100, "Claims")
+
+    listed = client.get(f"{BASE}/access/narrowed", params={"project_id": PROJECT}).json()["items"]
+    assert [(it["name"], it["lost"]) for it in listed] == [
+        ("note.txt", ["Everybody in the company"]),
+        ("report.pdf", ["Everybody in the company"]),
+    ]
+    document = client.get(f"{BASE}/documents/{listed[0]['document_id']}/access").json()
+    assert (document["state"], document["narrowed_at"]) == ("by_hand", listed[0]["at"])
+
+    people = client.get(f"{BASE}/connections/{source_id}/identities", params={"limit": 200}).json()
+    assert len(people["items"]) == 121
+    group = next(it["grantee"] for it in people["items"] if it["grantee"]["kind"] == "group")
+    matched = client.post(f"{BASE}/identities/{group['id']}/match", json={"login": "claims-ad"})
+    assert matched.json()["grantee"]["login"] == "claims-ad"
+    assert matched.json()["matched_by"]
+    nobody = f"{BASE}/identities/01900000-0000-7000-8000-00000000abcd/match"
+    assert client.post(nobody, json={}).status_code == 404

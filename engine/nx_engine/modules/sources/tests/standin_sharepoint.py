@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -30,6 +31,31 @@ LOGIN = "login.microsoftonline.com"
 GRAPH = "graph.microsoft.com"
 
 
+def permission(id_: str, role: str = "read", **more: Any) -> dict[str, Any]:
+    return {"id": id_, "roles": [role], **more}
+
+
+def for_group(id_: str, name: str, role: str = "read") -> dict[str, Any]:
+    """A group of Microsoft Entra."""
+    named = {"group": {"id": id_, "displayName": name}}
+    return permission(f"made-up-{id_}", role, grantedToV2=named)
+
+
+def for_person(id_: str, name: str, mail: str, role: str = "read") -> dict[str, Any]:
+    site = {"id": "7", "displayName": name, "loginName": f"i:0#.f|membership|{mail}"}
+    named = {"user": {"id": id_, "displayName": name}, "siteUser": site}
+    return permission(f"made-up-{id_}", role, grantedToV2=named)
+
+
+OWNERS = permission(
+    "made-up-owners",
+    "owner",
+    grantedToV2={
+        "siteGroup": {"id": "3", "displayName": "Claims Owners", "loginName": "Claims Owners"}
+    },
+)
+
+
 @dataclass
 class Item:
     id: str
@@ -43,6 +69,8 @@ class Item:
     change: int = 0
     deleted: bool = False
     changed_by: tuple[str, str] = ("", "")
+    permissions: list[dict[str, Any]] | None = None
+    """``None`` for those of the folder above."""
 
 
 @dataclass
@@ -85,7 +113,14 @@ class StandInSharePoint:
         self.forgets = False
         """The next list of changes is refused, because its place is too old."""
         self.on_download: Callable[[Item], httpx.Response | None] = lambda _: None
+        self.expands = True
+        """Whether the list of a folder brings the permissions along."""
+        self.groups: dict[str, list[tuple[str, str, str]] | None] = {}
+        """The ID, the name and the address of each member. ``None`` for a deleted group."""
+        self.deleted_people: set[str] = set()
+        self.may_ask_entra = True
         self.root = self.add(None, "root")
+        self.items[self.root].permissions = [OWNERS]
         self.items[self.root].extra["root"] = {}
 
     # What people do at the source
@@ -134,6 +169,17 @@ class StandInSharePoint:
     def set(self, id_: str, **extra: Any) -> None:
         self.items[id_].extra.update(extra)
         self.items[id_].change = next(self._changes)
+
+    def share(self, id_: str, *permissions: dict[str, Any]) -> None:
+        """Gives this file or folder permissions of its own. The change is not one of the file."""
+        self.items[id_].permissions = [OWNERS, *permissions]
+
+    def permissions_of(self, id_: str) -> list[dict[str, Any]]:
+        item = self.items[id_]
+        while item.permissions is None:
+            assert item.parent is not None
+            item = self.items[item.parent]
+        return item.permissions
 
     # What the app asks
 
@@ -214,6 +260,8 @@ class StandInSharePoint:
                 return httpx.Response(200, json={"value": [drive]})
             known = rest.casefold() in {f"{HOST}:/sites/claims", SITE_ID.casefold()}
             return httpx.Response(200, json=self._site()) if known else _gone()
+        if path.startswith(("/groups/", "/users")):
+            return self._entra(path, params)
         assert path.startswith(f"/drives/{DRIVE}/"), path
         rest = path.removeprefix(f"/drives/{DRIVE}/")
         if rest == "root/delta":
@@ -228,7 +276,14 @@ class StandInSharePoint:
         if rest == "children":
             inside = [i for i in self.items.values() if i.parent == id_ and not i.deleted]
             found = [self._describe(i, params["$select"]) for i in inside]
+            if params.get("$expand") == "permissions":
+                if not self.expands:
+                    return _error(400, "invalidRequest", "The expand is not supported")
+                for value in found:
+                    value["permissions"] = self.permissions_of(value["id"])
             return httpx.Response(200, json={"value": found})
+        if rest == "permissions":
+            return httpx.Response(200, json={"value": self.permissions_of(id_)})
         if rest == "versions":
             listed = [{"id": label} for label, _ in item.versions]
             return httpx.Response(200, json={"value": listed})
@@ -238,6 +293,22 @@ class StandInSharePoint:
         query = f"file={id_}" + ("" if version == "content" else f"&version={version}")
         place = f"https://{HOST}/_layouts/15/download.aspx?{query}&tempauth=made-up"
         return httpx.Response(302, headers={"Location": place})
+
+    def _entra(self, path: str, params: httpx.QueryParams) -> httpx.Response:
+        if not self.may_ask_entra:
+            return _error(403, "Authorization_RequestDenied", "Insufficient privileges")
+        if path == "/users":
+            asked = re.findall("'([^']+)'", params["$filter"])
+            assert len(asked) <= 15
+            there = [{"id": id_} for id_ in asked if id_ not in self.deleted_people]
+            return httpx.Response(200, json={"value": there})
+        group = path.split("/")[2]
+        assert path == f"/groups/{group}/transitiveMembers/microsoft.graph.user"
+        members = self.groups.get(group, [])
+        if members is None:
+            return _gone()
+        found = [{"id": id_, "displayName": name, "mail": mail} for id_, name, mail in members]
+        return httpx.Response(200, json={"value": found})
 
     def _delta(self, params: httpx.QueryParams) -> httpx.Response:
         if "token" in params:

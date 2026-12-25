@@ -22,11 +22,16 @@ from nx_engine.modules.sources.connectors.confluence import ConfluenceConnector
 from nx_engine.modules.sources.connectors.google_drive import GoogleDriveConnector
 from nx_engine.modules.sources.connectors.google_storage import GoogleStorageConnector
 from nx_engine.modules.sources.connectors.local import LocalFolderConnector
+from nx_engine.modules.sources.connectors.permissions import (
+    ALLOWED_FOR_PERMISSIONS,
+    TellsPermissions,
+)
 from nx_engine.modules.sources.connectors.s3 import S3Connector
 from nx_engine.modules.sources.connectors.sharepoint import SharePointConnector
 from nx_engine.modules.sources.connectors.smb import SmbConnector
 from nx_engine.modules.sources.connectors.uploads import UploadsConnector
 from nx_engine.modules.sources.connectors.web import Web
+from nx_engine.modules.sources.sharing import TELLING_KINDS
 from nx_engine.modules.sources.sync import Syncer
 from nx_engine.modules.sources.tests import samples
 from nx_engine.modules.sources.tests.standins import World
@@ -74,14 +79,16 @@ def test_the_interface_has_only_reading_calls() -> None:
     assert public_methods(Connector) == ALLOWED_METHODS
     assert public_methods(HasPlaces) == ALLOWED_WITH_PLACES - ALLOWED_METHODS
     assert public_methods(ReadStream) == {"read"}
-    for name in ALLOWED_WITH_PLACES:
+    assert public_methods(TellsPermissions) == ALLOWED_FOR_PERMISSIONS
+    for name in ALLOWED_WITH_PLACES | ALLOWED_FOR_PERMISSIONS:
         for word in ("write", "put", "delete", "remove", "move", "update", "create", "set"):
             assert word not in name
 
 
 @pytest.mark.parametrize("kind", CONNECTORS)
 def test_each_connector_offers_nothing_more(kind: type[Any]) -> None:
-    assert public_methods(kind) in (ALLOWED_METHODS, ALLOWED_WITH_PLACES)
+    tells = ALLOWED_FOR_PERMISSIONS if kind.kind in TELLING_KINDS else frozenset()
+    assert public_methods(kind) in (ALLOWED_METHODS | tells, ALLOWED_WITH_PLACES | tells)
 
 
 def test_what_a_connector_asks_over_the_internet_only_reads() -> None:
@@ -111,7 +118,7 @@ def test_a_new_connector_cannot_be_forgotten_here() -> None:
             if (
                 inspect.isclass(found)
                 and found.__module__ == module.__name__
-                and "kind" in vars(found)
+                and isinstance(vars(found).get("kind"), str)
             ):
                 assert found in CONNECTORS, f"add {found.__name__} to CONNECTORS"
 

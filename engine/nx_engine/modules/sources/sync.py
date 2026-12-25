@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from itertools import batched
 from typing import Any, cast
 
 from sqlalchemy import select, update
@@ -35,6 +36,7 @@ from nx_engine.contracts.sources import (
 )
 from nx_engine.core.ids import new_id
 from nx_engine.modules.sources import problems
+from nx_engine.modules.sources.access_sync import AccessSync
 from nx_engine.modules.sources.approval import place_of
 from nx_engine.modules.sources.archives import ArchiveLimits, read_archive
 from nx_engine.modules.sources.connect import UPLOADS
@@ -70,6 +72,7 @@ from nx_engine.modules.sources.models import (
 from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, Ports
 from nx_engine.modules.sources.problems import Problem, ProblemCode
 from nx_engine.modules.sources.rules import Rules
+from nx_engine.modules.sources.sharing import as_document_change
 from nx_engine.modules.sources.states import settle_again
 from nx_engine.modules.sources.unusual import (
     NEXT_STEP,
@@ -98,6 +101,7 @@ _NOT_DOCUMENTS = frozenset(
 
 
 _SHOW_EVERY_SECONDS = 1.0
+_ENTRIES_AT_ONCE = 200
 
 
 class SyncState(StrEnum):
@@ -118,6 +122,8 @@ class EntryKind(StrEnum):
     SKIPPED = "skipped"
     HELD = "held"
     """New or changed, and unusual. Nothing uses it until a person has decided."""
+    ACCESS = "access"
+    """Other people may see it than before. Its content can be the same."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,7 +322,25 @@ class Syncer:
             )
             if is_first:
                 self._learn(session)
-        return True
+        return self._look_who_may_see()
+
+    def _look_who_may_see(self) -> bool:
+        """After everything else, because the documents are complete without it."""
+        outcome = AccessSync(self._ports, self._source, self._connector, self._should_stop).run()
+        later = [change for change in outcome.changes if not change.is_first]
+        self._counts["narrowed"] += sum(change.narrowed for change in later)
+        for some in batched(later, _ENTRIES_AT_ONCE):
+            with self._ports.session() as session:
+                for change in some:
+                    row = session.get_one(DocumentRow, change.document_id)
+                    self._report(session, EntryKind.ACCESS, row, message=change.in_words)
+        new = {change.document_id for change in self._changes if change.kind is ChangeKind.ADDED}
+        self._changes += [
+            as_document_change(self._source.project_id, self._source.id, change, self._ports.now())
+            for change in outcome.changes
+            if change.document_id not in new
+        ]
+        return outcome.is_complete
 
     def _start_watching(self, documents: int) -> Watch | None:
         if self._source.kind == UPLOADS:
@@ -904,6 +928,8 @@ class Syncer:
         details: dict[str, str | int | bool | None] = {"sync_id": self._sync_id}
         for name in ("found", "added", "changed", "moved", "deleted", "restored", "held"):
             details[f"{name}_count"] = self._counts[name]
+        details["access_changed_count"] = self._counts[EntryKind.ACCESS]
+        details["access_narrowed_count"] = self._counts["narrowed"]
         details["skipped_count"] = self._skipped.total()
         self._ports.security.audit.record(
             action,

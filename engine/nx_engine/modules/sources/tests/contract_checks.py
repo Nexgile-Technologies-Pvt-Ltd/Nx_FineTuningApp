@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from nx_engine.contracts.sources import (
+    AccessState,
     DocumentFilter,
     DocumentNotFoundError,
     DocumentState,
@@ -200,6 +201,22 @@ def check_filters(sources: Sources) -> None:
     assert found(media_types=("application/x-none",)) == []
 
 
+def check_access(sources: Sources) -> None:
+    ids = [doc.id for doc in iter_documents(sources)]
+    access = sources.get_access(ids)
+    assert set(access) == set(ids)
+    for id_, found in access.items():
+        assert found.document_id == id_
+        if found.state is AccessState.UNKNOWN:
+            assert found.gates == (), "nobody may conclude anything from it"
+            assert found.note
+        else:
+            assert found.gates
+    assert sources.get_access([]) == {}
+    with pytest.raises(DocumentNotFoundError):
+        sources.get_access([ids[0], "01900000-0000-7000-8000-ffffffffffff"])
+
+
 CONTRACT_CHECKS = [
     check_interface,
     check_only_ready_by_default,
@@ -214,4 +231,5 @@ CONTRACT_CHECKS = [
     check_unknown_ids,
     check_same_content_in_two_places,
     check_filters,
+    check_access,
 ]
