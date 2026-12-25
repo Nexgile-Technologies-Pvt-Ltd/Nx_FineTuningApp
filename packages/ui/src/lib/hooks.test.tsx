@@ -99,6 +99,28 @@ describe('useCursorRows', () => {
     expect(result.current.at(29)).toBe(29);
   });
 
+  it('goes on by itself when a page has no rows but a cursor', async () => {
+    const pages: Record<string, { items: string[]; nextCursor: string | null }> = {
+      start: { items: [], nextCursor: 'a' },
+      a: { items: [], nextCursor: 'b' },
+      b: { items: ['found'], nextCursor: 'c' },
+      c: { items: [], nextCursor: 'd' },
+      d: { items: [], nextCursor: null },
+    };
+    const fetchPage = vi.fn(async ({ cursor }: { cursor: string | null }) => {
+      const page = pages[cursor ?? 'start'];
+      if (!page) throw new Error('No such page.');
+      return page;
+    });
+    const { result } = renderHook(() => useCursorRows(fetchPage, [], 10));
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(result.current.at(0)).toBe('found'));
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+    act(() => result.current.onVisible(0, 1));
+    await waitFor(() => expect(result.current.total).toBe(1));
+    expect(fetchPage).toHaveBeenCalledTimes(5);
+  });
+
   it('keeps the rows when the next page fails, and goes on after a new try', async () => {
     let broken = true;
     const { result } = renderHook(() =>
