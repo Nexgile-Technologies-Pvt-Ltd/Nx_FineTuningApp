@@ -30,6 +30,7 @@ from nx_engine.contracts.training import (
     PhaseName,
     RunSpec,
     TargetKind,
+    Teacher,
     tuning_name,
 )
 from peft import LoraConfig, PeftConfig, PeftModel, get_peft_model
@@ -125,13 +126,14 @@ class TorchBackend:
                 "This worker found no NVIDIA GPU that PyTorch can use.",
                 "Check the GPU under Compute, or send the run to a GPU server.",
             )
-        if spec.precision.weights_bits != 16:
+        teachers = [stage.teacher.weights_bits for stage in spec.stages if stage.teacher]
+        fewest = min([spec.precision.weights_bits, *teachers])
+        if fewest != 16:
             problem = quantization_problem()
             if problem:
                 raise WorkerFailure(
                     "quantization_not_available",
-                    f"Weights in {spec.precision.weights_bits} bits cannot be loaded here. "
-                    f"{problem}",
+                    f"Weights in {fewest} bits cannot be loaded here. {problem}",
                     "Load the weights in 16 bits, or use a computer with an NVIDIA GPU.",
                 )
 
@@ -173,10 +175,13 @@ class TorchBackend:
         names = spec.adapter.target_modules
         if spec.adapter.type is AdapterType.NONE or isinstance(names, str):
             return
-        if method.compares and "lm_head" in names:
+        reads_the_layer = method.compares or method is Method.DISTIL_ON_POLICY
+        if reads_the_layer and "lm_head" in names:
+            name = method.short_name if method is Method.DISTIL_ON_POLICY else "preference tuning"
             raise WorkerFailure(
                 "adapter_on_the_output_layer",
-                "Preference tuning cannot train an adapter on the output layer (lm_head).",
+                f"{name[0].upper()}{name[1:]} cannot train an adapter on the output layer "
+                "(lm_head).",
                 "Leave lm_head out of the layers of the adapter.",
             )
 
@@ -185,11 +190,13 @@ class TorchBackend:
         device = "The GPU" if self.cuda else "The computer"
         return out_of_memory(stage, session.spec.precision.weights_bits, device)
 
-    def load_model(self, session: Session, folder: Path, *, whole: bool = False) -> Any:
+    def load_model(
+        self, session: Session, folder: Path, *, whole: bool = False, bits: int | None = None
+    ) -> Any:
         """The model of a folder, with its weights in 16, 8 or 4 bits. With `whole` they are in
         32 bits, because every weight is trained. In 16 bits, most steps are too small to change a
-        weight."""
-        bits = session.spec.precision.weights_bits
+        weight. `bits` is for another model than the one of the run."""
+        bits = bits or session.spec.precision.weights_bits
         dtype = FORMATS.get(session.compute, torch.bfloat16)
         if self.cuda and session.compute is ComputeFormat.FP32:
             has_bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
@@ -265,6 +272,7 @@ class TorchStage(StageRun):
                 Simulator(tool_set, test=True),
             )
         self.trainer: Any = None
+        self.teacher_bytes = 0
         self.weights_file, self.adapter_format = "adapter_model.safetensors", AdapterFormat.PEFT
         if self.is_whole:
             self.weights_file, self.adapter_format = "model.safetensors", AdapterFormat.MODEL
@@ -348,6 +356,7 @@ class TorchStage(StageRun):
 
     def _trainer(self, model: Any) -> Any:
         settings, spec = self.stage.settings, self.session.spec
+        teacher = self._teacher(model)
         model, new_adapter = self._model_with_adapter(model)
         # Everything the methods share.
         shared: dict[str, Any] = {
@@ -363,7 +372,7 @@ class TorchStage(StageRun):
             "warmup_steps": math.ceil(settings.warmup_ratio * self.rows.total_steps),
             "per_device_train_batch_size": settings.batch_size,
             "per_device_eval_batch_size": settings.batch_size,
-            "gradient_accumulation_steps": settings.gradient_accumulation,
+            "gradient_accumulation_steps": self.rows.accumulation,
             "activation_checkpointing": settings.gradient_checkpointing,
             "weight_decay": settings.weight_decay,
             "max_grad_norm": settings.max_grad_norm,
@@ -407,6 +416,7 @@ class TorchStage(StageRun):
             rewards=self.rewards,
             simulator=self.simulators[0] if self.simulators else None,
             max_turns=self.max_turns,
+            teacher=teacher,
         )
         for name in tools.unknown:
             del shared[name]
@@ -440,6 +450,35 @@ class TorchStage(StageRun):
     def max_turns(self) -> int:
         tools = self.stage.tools
         return tools.max_turns if tools is not None else 0
+
+    def _teacher(self, model: Any) -> tuple[Teacher, Any] | None:
+        """The teacher of this stage, after a check that it means the same words."""
+        choice, session = self.stage.teacher, self.session
+        if choice is None:
+            return None
+        from nx_trainer.on_policy import (
+            check_vocabulary,
+            end_answers_with_the_turn,
+            load_teacher,
+        )
+
+        folder = session.teacher_folder(self.number)
+        kept = session.inputs.stages[self.number].teacher_adapter if choice.adapter else None
+        adapter = session.folder.resolve(kept) if kept else None
+        if choice.adapter and (adapter is None or not adapter.is_dir()):
+            raise WorkerFailure(
+                "teacher_missing",
+                "The run file names the adapter of a teacher, and its files are not in the run "
+                "folder.",
+                "Start the run again, so that it is prepared again.",
+            )
+        teacher = load_teacher(self.backend, session, choice, folder, adapter)
+        sizes = [one.config.get_text_config().vocab_size for one in (model, teacher)]
+        check_vocabulary(self.tokenizer, folder, (sizes[0], sizes[1]))
+        end_answers_with_the_turn(model, self.tokenizer)
+        session.teacher_parameters = int(teacher.num_parameters())
+        self.teacher_bytes = sum(value.nbytes for value in teacher.parameters())
+        return choice, teacher
 
     def _name_the_base(self, model: Any) -> None:
         """The adapter's own settings file names the base model by its ID and commit, and not
@@ -502,7 +541,7 @@ class Watcher(TrainerCallback):
             control.should_training_stop = True
 
     def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
-        after = self.run.step_ends(state.global_step)
+        after = self.run.step_ends(state.global_step, loops=self.trainer.new_loops())
         control.should_evaluate, control.should_save = after.check, after.save
         control.should_training_stop = control.should_training_stop or after.stop
         if self.run.rewards is not None:
@@ -525,6 +564,7 @@ class Watcher(TrainerCallback):
             margin=_number(logs.get("rewards/margins")),
             reward_chosen=_number(logs.get("rewards/chosen")),
             reward_rejected=_number(logs.get("rewards/rejected")),
+            **self.trainer.measured(),
         )
         if not good:
             control.should_training_stop = True
@@ -543,7 +583,9 @@ class Watcher(TrainerCallback):
     def on_evaluate(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         run, checked = self.run, self.run.checked
         run.checked = Checked()
-        after = run.report_check(state.global_step, checked.loss.value, checked.margin)
+        after = run.report_check(
+            state.global_step, checked.loss.value, checked.margin, **self.trainer.measured()
+        )
         control.should_save = control.should_save or after.save
         control.should_training_stop = control.should_training_stop or after.stop
 
@@ -580,6 +622,7 @@ class Watcher(TrainerCallback):
                 self.trainer.model,
                 self.trainer.optimizer,
                 whole=self.run.is_whole,
+                teacher=self.run.teacher_bytes,
                 highest=torch.cuda.max_memory_allocated(0),
                 reserved=torch.cuda.memory_reserved(0),
                 used=limit - free,
@@ -604,7 +647,14 @@ def marked_template(tokenizer: Any) -> str | None:
 
 
 def memory_parts(
-    model: Any, optimizer: Any, *, whole: bool = False, highest: int, reserved: int, used: int
+    model: Any,
+    optimizer: Any,
+    *,
+    whole: bool = False,
+    teacher: int = 0,
+    highest: int,
+    reserved: int,
+    used: int,
 ) -> dict[str, int]:
     """The measured memory, in the parts of the memory chart."""
     states = optimizer.state_dict()["state"].values() if optimizer is not None else ()
@@ -612,6 +662,7 @@ def memory_parts(
         frozen=sum(p.nbytes for p in model.parameters() if not p.requires_grad),
         trained=sum(p.nbytes for p in model.parameters() if p.requires_grad),
         whole=whole,
+        teacher=teacher,
         optimizer=sum(
             value.nbytes
             for state in states
