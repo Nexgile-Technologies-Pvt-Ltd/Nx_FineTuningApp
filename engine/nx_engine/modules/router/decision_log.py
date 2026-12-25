@@ -31,10 +31,12 @@ from nx_engine.contracts.router import (
     UsageRow,
     Verdict,
 )
+from nx_engine.contracts.security import THE_APP, AuditCategory, AuditResult
 from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.log_queries import narrow
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
+    AgentRow,
     DecisionRow,
     ExplanationRow,
     GatewayRow,
@@ -73,7 +75,7 @@ class DecisionLog:
     def store(self, instance: str, items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """Store the entries and how far we are, in one step. An entry that comes twice
         counts once. Their costs come from the ledger later. Returns the new ones."""
-        entries = [item for item in items if "gap" not in item]
+        entries = [item for item in items if "gap" not in item and "notice" not in item]
         prepared = {e["id"]: _explain(e) for e in entries}
         new: list[Mapping[str, Any]] = []
         with self._parts.session() as session:
@@ -91,7 +93,7 @@ class DecisionLog:
                     .on_conflict_do_nothing()
                 )
             gateway = session.get_one(GatewayRow, GATEWAY_ROW)
-            before = gateway.log_number if gateway.log_instance == instance else 0
+            stored = before = gateway.log_number if gateway.log_instance == instance else 0
             rows, gaps = [], []
             for item in items:
                 if (missing := item["number"] - before - 1) > 0:
@@ -100,6 +102,9 @@ class DecisionLog:
                 before = item["number"]
                 if "gap" in item:
                     gaps.append(_as_gap(item, last))
+                elif "notice" in item:
+                    if item["number"] > stored:
+                        self._note(session, item["notice"])
                 elif item["id"] not in known:
                     known.add(item["id"])
                     last += 1
@@ -113,6 +118,28 @@ class DecisionLog:
             gateway.log_instance, gateway.log_number = instance, before
             self._count(session, new)
         return new
+
+    def _note(self, session: Session, notice: Mapping[str, Any]) -> None:
+        """Somebody tried many keys. The activity log shows it, and never any key."""
+        agent = session.get(AgentRow, notice["agent_id"]) if notice["agent_id"] else None
+        self._parts.security.audit.record(
+            notice["code"],
+            "gateway",
+            "gateway",
+            {
+                "address": notice["address"],
+                "tries": notice["tries"],
+                "since": notice["from"],
+                "until": notice["to"],
+                "agent_id": agent.id if agent is not None else None,
+                "agent_name": agent.name if agent is not None else None,
+            },
+            category=AuditCategory.SECURITY,
+            result=AuditResult.REFUSED,
+            project_id=agent.project_id if agent is not None else None,
+            actor=THE_APP,
+            session=session,
+        )
 
     # Reading
 
@@ -166,7 +193,7 @@ def _numbers_missing(
     instance: str, before: int, missing: int, position: int, item: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The gateway had no room for some entries while the engine was away."""
-    at = item["at"] if "gap" not in item else item["gap"]["to"]
+    at = item["at"] if "at" in item else (item.get("gap") or item["notice"])["to"]
     return {
         "id": f"{instance}:{before}",
         "position": position,

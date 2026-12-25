@@ -19,6 +19,7 @@ from nx_engine.contracts.router import (
     RouterNotFoundError,
     UsageGroup,
 )
+from nx_engine.contracts.security import AuditCategory, AuditResult
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogDaysError
 from nx_engine.modules.router.models import DecisionRow, ExplanationRow, LogHourRow
 
@@ -118,6 +119,33 @@ def test_missing_numbers_are_a_gap(world: World) -> None:
     world.router.store("start-2", [gap(1)])
     assert len(world.router.history.state().gaps) == 2
     assert world.router.usage()[0].requests == 3
+
+
+def wrong_keys(number: int, agent_id: str | None) -> dict[str, Any]:
+    times = {"from": NOW.isoformat(), "to": (NOW + timedelta(minutes=1)).isoformat()}
+    values = {"code": "router.many_wrong_keys", "address": "192.0.2.7", "tries": 11}
+    return {
+        "number": number,
+        "id": new_id(),
+        "notice": values | times | {"agent_id": agent_id},
+    }
+
+
+def test_many_wrong_keys_are_in_the_activity_log(world: World) -> None:
+    agent_id = world.add_agent(None)
+    items = [item(1), wrong_keys(2, agent_id), wrong_keys(3, "removed meanwhile")]
+    world.router.store("start-1", items)
+    world.router.store("start-1", items)
+    # Numbers are missing before it.
+    world.router.store("start-1", [wrong_keys(9, None)])
+    found = [e for e in world.security.audit.entries if e.action == "router.many_wrong_keys"]
+    assert [e.details["agent_id"] for e in found] == [agent_id, None, None]
+    first = found[0]
+    assert (first.category, first.result) == (AuditCategory.SECURITY, AuditResult.REFUSED)
+    assert (first.details["address"], first.details["tries"]) == ("192.0.2.7", 11)
+    assert first.project_id is not None
+    assert len(ids(world)) == 1
+    assert [g.lost for g in world.router.history.state().gaps] == [5]
 
 
 def test_nothing_is_stored_by_half(world: World) -> None:

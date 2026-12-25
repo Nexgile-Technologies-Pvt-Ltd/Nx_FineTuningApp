@@ -166,6 +166,12 @@ class EntryLog:
         self._add(entry.id, _encode(entry.as_dict()))
         return self._last
 
+    def notice(self, values: dict[str, Any]) -> None:
+        """Something that the engine has to know and that is no request. It takes the same
+        way, so it is not lost when the engine is away."""
+        notice_id = new_id()
+        self._add(notice_id, _encode({"id": notice_id, "notice": values}))
+
     def left_behind(self) -> list[tuple[str, dict[int, bytes]]]:
         """What earlier starts have left, the oldest start first."""
         return [(start.instance, dict(start.entries)) for start in self._starts]

@@ -19,13 +19,15 @@ from typing import Any
 import httpx2
 from pydantic import SecretStr, ValidationError
 
-from nx_gateway import errors
 from nx_gateway.budgets import Tally
 from nx_gateway.decide import Book
+from nx_gateway.errors import KeyRefusedError, model_error
 from nx_gateway.fallback import Breaker
+from nx_gateway.guard import Guard
 from nx_gateway.ids import Digests
 from nx_gateway.limits import RateLimits
 from nx_gateway.log import EntryLog
+from nx_gateway.masking import Masker
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
 from nx_gateway.timing import AddedTimes
 
@@ -54,6 +56,10 @@ class Runtime:
         self.breaker = Breaker()
         self.limits = RateLimits()
         self.tally = Tally(self.log.instance)
+        self.guard = Guard(self.log.notice)
+        self.masker = Masker()
+        self.masker.know([token])
+        self._token = token
         self._knows_budgets = False
         self._secrets: dict[str, SecretStr] = {}
         self._agents: dict[str, Agent] = {}
@@ -90,6 +96,7 @@ class Runtime:
         self._keys = {key.digest: key for key in settings.keys}
         self.limits.keep(settings.keys)
         self._secrets = dict(bundle.secrets)
+        self.masker.know([self._token, *(s.get_secret_value() for s in self._secrets.values())])
         self.settings, self.book = settings, Book(settings)
 
     def recover(self) -> None:
@@ -98,16 +105,26 @@ class Runtime:
         starts = self.log.left_behind()
         self.tally.recover(starts, self.book.targets, self.settings.budgets)
 
-    def authenticate(self, slug: str, authorization: str | None) -> tuple[Agent, Key]:
+    async def let_in(self, slug: str, authorization: str | None, address: str) -> tuple[Agent, Key]:
+        """Whose request this is. Raises KeyRefusedError, and later and later when many wrong
+        keys come from one ``address``."""
+        try:
+            return self._authenticate(slug, authorization)
+        except KeyRefusedError as error:
+            if error.tried:
+                await self.guard.wrong_key(address, error.agent_id)
+            raise
+
+    def _authenticate(self, slug: str, authorization: str | None) -> tuple[Agent, Key]:
         match = _BEARER.fullmatch(authorization or "")
         if match is None:
-            raise errors.key_refused()
+            raise KeyRefusedError(tried=False)
         key = self._keys.get(hashlib.sha256(match[1].encode()).hexdigest())
         agent = self._agents.get(slug)
         if key is None or agent is None or key.agent_id != agent.id:
-            raise errors.key_refused()
+            raise KeyRefusedError(tried=True, agent_id=agent.id if agent is not None else None)
         if key.expires_at is not None and key.expires_at <= datetime.now(UTC):
-            raise errors.key_refused()
+            raise KeyRefusedError(tried=True, agent_id=agent.id)
         return agent, key
 
     def client_for(self, target: Target) -> httpx2.AsyncClient:
@@ -119,7 +136,7 @@ class Runtime:
         secret = self._secrets.get(target.secret)
         if secret is None:
             # After a restart without the engine, the keys of the services are not there.
-            raise errors.model_error(
+            raise model_error(
                 "router.model_key_missing",
                 f"The gateway has no key for the model “{target.name}”.",
                 "Open the app, so that it can hand over the key, or enter it again.",

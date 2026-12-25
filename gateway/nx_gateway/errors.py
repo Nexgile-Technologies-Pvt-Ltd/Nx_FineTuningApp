@@ -47,16 +47,21 @@ class GatewayError(Exception):
         return json.dumps(self.body(), ensure_ascii=False).encode()
 
 
-def key_refused() -> GatewayError:
+class KeyRefusedError(GatewayError):
     """The same answer for every reason, so that nobody can find out which keys exist."""
-    return GatewayError(
-        401,
-        "router.key_refused",
-        "This key does not open this address.",
-        "Check the key and the address of the agent on the router screen.",
-        kind="authentication_error",
-        headers={"www-authenticate": "Bearer"},
-    )
+
+    def __init__(self, *, tried: bool, agent_id: str | None = None) -> None:
+        super().__init__(
+            401,
+            "router.key_refused",
+            "This key does not open this address.",
+            "Check the key and the address of the agent on the router screen.",
+            kind="authentication_error",
+            headers={"www-authenticate": "Bearer"},
+        )
+        self.tried = tried
+        """There was a key, and it was wrong."""
+        self.agent_id = agent_id
 
 
 def model_error(code: str, message: str, next_step: str, *, status: int = 502) -> GatewayError:

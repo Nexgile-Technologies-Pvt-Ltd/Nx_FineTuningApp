@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
 from nx_gateway.errors import GatewayError
 from nx_gateway.ids import new_id
-from nx_gateway.proxy import AUTO, OPERATIONS, Exchange, Message, Receive, Reply, Send
+from nx_gateway.proxy import AUTO, OPERATIONS, Exchange, Message, Receive, Reply, Send, caller_of
 from nx_gateway.runtime import Runtime
 from nx_gateway.timing import Stopwatch
 
@@ -22,9 +23,9 @@ class PublicApp:
     async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             raise RuntimeError("Only HTTP is spoken here.")
-        reply = Reply(send, new_id(), Stopwatch())
+        reply = Reply(send, new_id(), Stopwatch(), self.runtime.masker)
         try:
-            self._check_host(scope)
+            self._check_caller(scope)
             await self._route(scope, receive, send, reply)
         except GatewayError as error:
             await reply.error(error)
@@ -45,7 +46,8 @@ class PublicApp:
         elif operation == "models" or operation.startswith("models/"):
             if method != "GET":
                 raise _wrong_method("GET")
-            self.runtime.authenticate(slug, _header(scope, b"authorization"))
+            authorization = _header(scope, b"authorization")
+            await self.runtime.let_in(slug, authorization, caller_of(scope))
             await self._models(operation.removeprefix("models").removeprefix("/"), reply)
         else:
             raise _unknown_path()
@@ -66,11 +68,24 @@ class PublicApp:
             f"Use the model name “{AUTO}”.",
         )
 
-    def _check_host(self, scope: Message) -> None:
-        """A web page can point a name of its own at this computer. Such a request
-        carries the name of the page, and so it is refused."""
+    def _check_caller(self, scope: Message) -> None:
+        """Only this computer may ask, unless the network access is on.
+
+        The port is closed for others then. This check also holds for a connection that
+        was open when somebody turned the access off.
+
+        A web page can point a name of its own at this computer. Such a request carries
+        the name of the page, and so it is refused too."""
         if self.runtime.settings.listen.network_access:
             return
+        if not is_this_computer(caller_of(scope)):
+            raise GatewayError(
+                403,
+                "router.network_access_off",
+                "The gateway only answers programs on its own computer.",
+                "Ask the person at that computer to turn on network access on the router screen.",
+                kind="permission_error",
+            )
         try:
             name = urlsplit("//" + (_header(scope, b"host") or "")).hostname
         except ValueError:
@@ -83,6 +98,13 @@ class PublicApp:
                 "Use the address of the agent as the router screen shows it.",
                 kind="permission_error",
             )
+
+
+def is_this_computer(address: str) -> bool:
+    try:
+        return ip_address(address).is_loopback
+    except ValueError:
+        return False
 
 
 def _header(scope: Message, name: bytes) -> str | None:

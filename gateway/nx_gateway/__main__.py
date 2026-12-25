@@ -26,6 +26,7 @@ from nx_gateway import __version__
 from nx_gateway.control import Control
 from nx_gateway.journal import Journal
 from nx_gateway.listener import Listener, make_server, open_socket
+from nx_gateway.masking import MaskingFormatter
 from nx_gateway.public import PublicApp
 from nx_gateway.runtime import Runtime, SettingsFile
 from nx_gateway.settings import Bundle
@@ -36,6 +37,8 @@ MIN_TOKEN_LENGTH = 32
 
 async def serve(token: str, folder: Path) -> None:
     runtime = Runtime(token)
+    for handler in logging.getLogger().handlers:
+        handler.setFormatter(MaskingFormatter(runtime.masker))
     listener = Listener(PublicApp(runtime))
     file = SettingsFile(folder, token)
     if (settings := file.load()) is not None:
@@ -64,6 +67,7 @@ async def serve(token: str, folder: Path) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await listen_task
         await listener.close(drain_seconds=control.drain_seconds)
+        runtime.guard.close()
         await runtime.log.close()
         door_server.should_exit = True
         await asyncio.gather(door_task, return_exceptions=True)
@@ -87,9 +91,7 @@ def _write_whole(path: Path, content: dict[str, Any]) -> None:
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    logging.basicConfig(level=logging.WARNING)
     try:
         start = json.loads(sys.stdin.readline())
         token, folder = start["token"], Path(start["folder"])

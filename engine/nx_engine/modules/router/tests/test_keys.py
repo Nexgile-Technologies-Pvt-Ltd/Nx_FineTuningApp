@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,7 +14,7 @@ from nx_engine.contracts.router import RouterNotFoundError
 from nx_engine.fakes.projects import CLAIMS_PROJECT_ID
 from nx_engine.modules.router.agents import AgentNotAllowedError, KeyValues
 
-from .support import World
+from .support import World, until
 from .test_gateway_process import ModelServer, ask, models, running
 
 __all__ = ["models"]
@@ -135,6 +137,61 @@ def test_a_replaced_key_in_the_real_gateway(
     )
     assert ask(world, agent_id, second).status_code == 401
     assert ask(world, agent_id, third).status_code == 429
+
+
+def test_no_key_is_anywhere_but_in_its_own_answer(
+    world: World,
+    gateway_port: int,
+    models: tuple[ModelServer, ModelServer],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Search the database, the files and the log of the gateway, the log of the app and the
+    activity log for every key."""
+    caplog.set_level(logging.DEBUG)
+    service_key = "sample-service-key-marker-4711"
+    model_id = world.add_model(models[0].base_url)
+    world.router.set_target_key(model_id, service_key)
+    agent_id = world.add_agent(model_id)
+    old, first = world.router.add_key(agent_id)
+    ended, revoked = world.router.add_key(agent_id)
+    _, second = world.router.replace_key(old.id, overlap=timedelta(hours=1))
+    world.router.start()
+    running(world)
+    for key in (first, second, revoked):
+        assert ask(world, agent_id, key).status_code == 200
+    world.router.revoke_key(ended.id)
+    # An agent goes on with the key that was revoked. After ten tries it gets slower.
+    begin = time.monotonic()
+    assert {ask(world, agent_id, revoked).status_code for _ in range(11)} == {401}
+    assert time.monotonic() - begin > 1
+
+    def noticed() -> list[Any]:
+        found = world.security.audit.entries
+        return [e for e in found if e.action == "router.many_wrong_keys"]
+
+    until(lambda: noticed())
+    (entry,) = noticed()
+    assert (entry.details["agent_id"], entry.details["tries"]) == (agent_id, 11)
+    until(lambda: len(world.router.list_decisions().items) == 3)
+    world.router.stop()
+
+    found = {
+        "the log of the app": caplog.text,
+        "the activity log": repr(world.security.audit.entries),
+        "the list of agents": repr(world.router.agents.keys(agent_id)),
+        "the decision log": repr(world.router.list_decisions().items),
+        "an object": repr(world.router.snapshot().bundle.settings),
+    }
+    for file in world.folder.rglob("*"):
+        if file.is_file():
+            found[file.name] = file.read_bytes().decode("utf-8", errors="replace")
+    assert {"workspace.db", "settings.json"} <= found.keys()
+    for place, text in found.items():
+        for key in (first, second, revoked, service_key):
+            assert key not in text, place
+    # The search works: it finds what may be there. SQLite writes new rows beside its file first.
+    database = [text for place, text in found.items() if place.startswith("workspace.db")]
+    assert any(old.ending in text for text in database)
 
 
 def test_the_routes_for_keys(client: TestClient) -> None:

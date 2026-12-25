@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from nx_gateway import sse
 from nx_gateway.attempt import CHAT, OPERATIONS, Attempt, Message, Reply, Send, count
 from nx_gateway.decide import (
     BUDGET_REACHED,
@@ -69,6 +68,12 @@ CHECK_FAILED = "router.check_failed"
 _BUDGET_IS_USED = (BUDGET_REACHED, BUDGET_SWITCH)
 
 
+def caller_of(scope: Message) -> str:
+    """The address of the computer that asks."""
+    client = scope.get("client")
+    return str(client[0]) if client else ""
+
+
 class CallerGoneError(Exception):
     """The caller hung up. Nobody is left to answer."""
 
@@ -80,7 +85,7 @@ class Exchange:
         self.runtime = runtime
         self.watch = Stopwatch()
         self.entry = Entry(id=new_id(), at=datetime.now(UTC), operation=operation)
-        self.reply = Reply(send, self.entry.id, self.watch)
+        self.reply = Reply(send, self.entry.id, self.watch, runtime.masker)
         self._admission: Admission | None = None
         self._target: Target | None = None
         self._scope = scope
@@ -89,7 +94,9 @@ class Exchange:
     async def run(self, slug: str) -> None:
         headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in self._scope["headers"]}
         try:
-            agent, key = self.runtime.authenticate(slug, headers.get("authorization"))
+            agent, key = await self.runtime.let_in(
+                slug, headers.get("authorization"), caller_of(self._scope)
+            )
         except GatewayError as error:
             await self.reply.error(error)
             return
@@ -251,13 +258,9 @@ class Exchange:
         busy = error.code == "router.model_busy"
         failed = busy or (error.status >= 500 and error.code != CHECK_FAILED)
         self.entry.result = Result.FAILED if failed else Result.REFUSED
-        if not self.reply.started:
-            await self.reply.error(error)
-        else:
-            # Part of a stream is out, so the status cannot change any more. This event
-            # makes the client raise an error, and then the stream ends.
+        if self.reply.started:
             self.entry.result = Result.INTERRUPTED
-            await self.reply.write(sse.error_event(error.body()), more=False)
+        await self.reply.error(error)
 
     # The request
 

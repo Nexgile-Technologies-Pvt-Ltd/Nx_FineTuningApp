@@ -14,6 +14,7 @@ import httpx2
 from nx_gateway import sse
 from nx_gateway.errors import GatewayError, model_error
 from nx_gateway.log import Entry
+from nx_gateway.masking import Masker
 from nx_gateway.settings import Settings, Target
 from nx_gateway.timing import Stopwatch
 
@@ -36,8 +37,9 @@ _NOT_TEXT = ("role", "id", "type", "index", "finish_reason", "logprobs")
 class Reply:
     """The answer to the caller. It knows whether anything was sent yet."""
 
-    def __init__(self, send: Send, request_id: str, watch: Stopwatch) -> None:
+    def __init__(self, send: Send, request_id: str, watch: Stopwatch, masker: Masker) -> None:
         self._send = send
+        self._masker = masker
         self._request_id = request_id
         self._watch = watch
         self.status: int | None = None
@@ -64,9 +66,13 @@ class Reply:
         await self.write(data, more=False)
 
     async def error(self, error: GatewayError) -> None:
-        await self.whole(
-            error.status, error.encode(), {"content-type": "application/json"} | error.headers
-        )
+        headers = {"content-type": "application/json"} | error.headers
+        if self.started:
+            # A part of a stream is out, so the status cannot change any more. This event
+            # makes the client raise an error, and then the stream ends.
+            await self.write(self._masker.data(sse.error_event(error.body())), more=False)
+        else:
+            await self.whole(error.status, self._masker.data(error.encode()), headers)
 
     async def _pass_on(self, message: Message) -> None:
         with self._watch.waiting():
