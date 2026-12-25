@@ -5,6 +5,8 @@
  * Without NX_SIGN=1 the result is an unsigned test build, and says so in its file name and
  * on the screen.
  */
+import { readFileSync } from 'node:fs';
+
 import { finishFolder } from './after-pack.mjs';
 
 const signed = process.env.NX_SIGN === '1';
@@ -15,6 +17,31 @@ function required(name) {
   const value = process.env[name];
   if (!value) throw new Error(`A signed build needs the variable ${name}. See docs/decisions/E03.5.md.`);
   return value;
+}
+
+/**
+ * Whose signature an update has to carry (docs/decisions/E20.5.md). A test build can take one
+ * more key, `<ID>:<public part>`, so that the way of an update can be tried without the real ones.
+ */
+function updateKeys() {
+  const file = new URL(
+    '../../../engine/nx_engine/modules/security/supply/keys.json',
+    import.meta.url,
+  );
+  /** @type {{ keys: { id: string, ed25519: string, role: string }[] }} */
+  const { keys } = JSON.parse(readFileSync(file, 'utf8'));
+  const trusted = keys.filter(({ role }) => role !== 'withdrawn');
+  if (signed) {
+    if (trusted.length === 0) {
+      throw new Error('A signed build needs the keys for updates. See docs/decisions/E20.5.md.');
+    }
+    return Object.fromEntries(trusted.map(({ id, ed25519 }) => [id, ed25519]));
+  }
+  const [id, ed25519] = (process.env.NX_UPDATE_TEST_KEY ?? '').split(':');
+  return Object.fromEntries([
+    ...trusted.map((key) => [key.id, key.ed25519]),
+    ...(id && ed25519 ? [[id, ed25519]] : []),
+  ]);
 }
 
 /** @type {import('electron-builder').Configuration} */
@@ -30,6 +57,9 @@ export default {
     homepage: 'https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp',
     description: 'Fine-tune models on your own data, on your own computer',
     testBuild: !signed,
+    // Where a new version is looked for until somebody changes it. Empty: nowhere.
+    updateAddress: process.env.NX_UPDATE_ADDRESS ?? '',
+    updateKeys: updateKeys(),
     // Lets a Linux desktop show the window under the entry of the app.
     desktopName: 'nx-finetuningapp.desktop',
   },

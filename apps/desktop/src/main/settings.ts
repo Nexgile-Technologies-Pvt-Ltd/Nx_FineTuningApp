@@ -4,7 +4,9 @@
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
-import type { KeepAwake, Theme } from '../preload/contract';
+import type { KeepAwake, Theme, UpdateSettings } from '../preload/contract';
+import { isVersion } from './updates/release';
+import { checkUpdateAddress } from './updates/source';
 
 export interface DesktopSettings {
   theme: Theme;
@@ -18,6 +20,8 @@ export interface DesktopSettings {
   goOn: readonly string[];
   /** When the last window was closed while jobs worked, or empty. The next window tells what happened since. */
   awaySince: string;
+  /** Null until somebody changes them, so that a later version may bring other defaults. */
+  updates: UpdateSettings | null;
 }
 
 const DEFAULTS: DesktopSettings = {
@@ -27,6 +31,7 @@ const DEFAULTS: DesktopSettings = {
   startAtLogin: false,
   goOn: [],
   awaySince: '',
+  updates: null,
 };
 
 const text = (value: unknown): value is string => typeof value === 'string';
@@ -38,6 +43,18 @@ const CHECKS: { [K in keyof DesktopSettings]: (value: unknown) => boolean } = {
   startAtLogin: (value) => typeof value === 'boolean',
   goOn: (value) => Array.isArray(value) && value.length <= 1000 && value.every(text),
   awaySince: text,
+  updates: (value) => {
+    const { mode, address, delayDays, stayOn } = (value ?? {}) as Record<string, unknown>;
+    return (
+      (mode === 'automatic' || mode === 'ask' || mode === 'off') &&
+      text(address) &&
+      checkUpdateAddress(address) === address &&
+      Number.isInteger(delayDays) &&
+      (delayDays as number) >= 0 &&
+      text(stayOn) &&
+      (stayOn === '' || isVersion(stayOn))
+    );
+  },
 };
 
 export class SettingsFile {

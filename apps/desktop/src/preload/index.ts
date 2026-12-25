@@ -11,6 +11,7 @@ import {
   type AppCommand,
   type EngineEvent,
   type EngineState,
+  type UpdateState,
   type EventBatch,
   type EventStreamState,
   type NxBridge,
@@ -94,6 +95,17 @@ const bridge: NxBridge = {
     change: (settings) => ipcRenderer.invoke(CHANNELS.backgroundChange, settings),
     away: () => ipcRenderer.invoke(CHANNELS.backgroundAway),
     seen: () => ipcRenderer.invoke(CHANNELS.backgroundSeen),
+  },
+  updates: {
+    state: () => ipcRenderer.invoke(CHANNELS.updatesState),
+    onState: (listener) => listen<UpdateState>(CHANNELS.updatesStateChanged, listener),
+    change: (settings) => ipcRenderer.invoke(CHANNELS.updatesChange, settings),
+    look: () => ipcRenderer.invoke(CHANNELS.updatesLook),
+    load: () => ipcRenderer.invoke(CHANNELS.updatesLoad),
+    install: () => ipcRenderer.invoke(CHANNELS.updatesInstall),
+    fromFile: (handle) => ipcRenderer.invoke(CHANNELS.updatesFromFile, handle),
+    goBack: () => ipcRenderer.invoke(CHANNELS.updatesGoBack),
+    seen: () => ipcRenderer.invoke(CHANNELS.updatesSeen),
   },
 };
 

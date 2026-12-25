@@ -1,7 +1,7 @@
 /** What happens to jobs when the window closes, the user quits, or the computer shuts down. */
 import { APP_NAME } from '../folders';
 import { isWorking, type Job, type JobAction } from './watcher';
-import { count, names, news, quitQuestion, type Question } from './words';
+import { count, installQuestion, names, news, quitQuestion, type Question } from './words';
 
 /** Saving a large checkpoint to a slow disk takes this long at most (proposed). */
 const PAUSE_WITHIN = 180_000;
@@ -73,8 +73,11 @@ export class Background {
     if (text) this.parts.notify(text.title, text.body, job);
   }
 
-  /** The user, or an update, wants the app to quit. Returns whether it may. */
-  async mayQuit(): Promise<boolean> {
+  /**
+   * The user wants the app to quit, or to install this version, which quits it as well.
+   * Returns whether it may.
+   */
+  async mayQuit(newVersion?: string): Promise<boolean> {
     if (this.endsNow) return true;
     if (this.asking) return false;
     this.asking = true;
@@ -82,14 +85,18 @@ export class Background {
       await this.parts.jobs.look();
       const working = this.working();
       if (working.length === 0) return true;
-      const answer = await this.parts.ask(quitQuestion(working, this.parts.hasTray()));
+      const answer = await this.parts.ask(
+        newVersion
+          ? installQuestion(working, newVersion)
+          : quitQuestion(working, this.parts.hasTray()),
+      );
       if (this.endsNow) return true;
       if (answer === 1) return await this.pauseAll();
       if (answer === 2) {
         await this.stopAll();
         return true;
       }
-      if (this.parts.hasWindow()) this.parts.closeWindow();
+      if (!newVersion && this.parts.hasWindow()) this.parts.closeWindow();
       return false;
     } finally {
       this.asking = false;

@@ -63,24 +63,49 @@ export interface Question {
 }
 
 export function quitQuestion(jobs: readonly Job[], hasTray: boolean): Question {
+  const where = hasTray ? 'an icon beside the clock' : 'a small window';
+  return question(
+    jobs,
+    [
+      `Keep running: the window closes, and ${where} shows the progress.`,
+      'Pause and quit: the work goes on from its last saved point when you open the app again.',
+      'Stop and quit: the work ends for good.',
+    ],
+    ['Keep running', 'Pause and quit', 'Stop and quit'],
+  );
+}
+
+export const installQuestion = (jobs: readonly Job[], version: string): Question =>
+  question(
+    jobs,
+    [
+      `Install later: the work goes on, and version ${version} is installed when you quit the app.`,
+      'Pause and install: the app closes, and the work goes on from its last saved point in the new version.',
+      'Stop and install: the work ends for good.',
+    ],
+    ['Install later', 'Pause and install', 'Stop and install'],
+  );
+
+function question(
+  jobs: readonly Job[],
+  choices: readonly string[],
+  buttons: Question['buttons'],
+): Question {
   const working = jobs.filter(isWorking);
   const [first] = working;
   const one = working.length === 1 && first;
   const lost = working.filter((job) => !job.can_pause && job.state === 'running');
-  const where = hasTray ? 'an icon beside the clock' : 'a small window';
   return {
     message: one
       ? `“${short(one.title)}” is still working.`
       : `${count(working.length, 'job')} are still working.`,
     detail: [
-      `Keep running: the window closes, and ${where} shows the progress.`,
-      'Pause and quit: the work goes on from its last saved point when you open the app again.',
-      'Stop and quit: the work ends for good.',
+      ...choices,
       ...(lost.length > 0
         ? [`Cannot pause, so its work is lost when the app quits: ${names(lost)}.`]
         : []),
     ].join('\n\n'),
-    buttons: ['Keep running', 'Pause and quit', 'Stop and quit'],
+    buttons,
   };
 }
 

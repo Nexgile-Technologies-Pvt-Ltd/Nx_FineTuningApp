@@ -20,7 +20,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { appFolder, expect, isRunning, readLines, test } from './app';
+import { appFolder, createFirst, expect, isRunning, readLines, test } from './app';
 
 const target = { win32: 'win-x64', darwin: 'mac-arm64' }[process.platform as string] ?? 'linux-x64';
 const bundle = path.join(appFolder, 'dist', 'engine', target);
@@ -35,6 +35,8 @@ function bundled(): Record<string, string> {
     NX_ENGINE_COMMAND: '',
     NX_RESOURCES_DIR: resources,
     NX_RENDERER_DIR: path.join(appFolder, 'out', 'renderer'),
+    // The secret store of the system is not touched.
+    NX_TEST_SECRET_STORE: `file:${path.join(resources, 'secrets.json')}`,
   };
 }
 
@@ -118,6 +120,7 @@ test('runs with its own Python, whatever the user has installed', async ({ launc
       VIRTUAL_ENV: theirs,
     },
   });
+  await createFirst(page, 'Claims');
   await page.getByRole('link', { name: 'Hello' }).click();
   // The frame moves the focus to the title of a new screen. Typing has to wait for that.
   await expect(page.getByRole('heading', { name: 'Hello', exact: true })).toBeFocused();

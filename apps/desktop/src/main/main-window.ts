@@ -5,7 +5,14 @@ import { BrowserWindow, dialog, nativeTheme, screen, type Rectangle } from 'elec
 
 import { APP_ORIGIN } from '../preload/contract';
 import { APP_NAME } from './folders';
-import { CLOSING_PAGE, CRASHED_PAGE, SHELL_PATH, safeRoute, startPageFor } from './shell/pages';
+import {
+  CLOSING_PAGE,
+  CRASHED_PAGE,
+  INSTALLING_PAGE,
+  SHELL_PATH,
+  safeRoute,
+  startPageFor,
+} from './shell/pages';
 import { loadWindowState, MIN_SIZE, placeWindow, saveWindowState } from './window-state';
 
 /** After this many crashes within this time, the same screen is not opened again. */
@@ -116,6 +123,11 @@ export class MainWindow {
     const route = this.route();
     this.window?.webContents.loadURL(APP_ORIGIN + CLOSING_PAGE).catch(() => {});
     return () => this.open(route);
+  }
+
+  /** Says that the app closes and starts again as another version. */
+  showInstalling(): void {
+    this.window?.webContents.loadURL(APP_ORIGIN + INSTALLING_PAGE).catch(() => {});
   }
 
   private recover(reason: string): void {

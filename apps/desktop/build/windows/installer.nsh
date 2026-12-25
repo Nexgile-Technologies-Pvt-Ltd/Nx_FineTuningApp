@@ -78,6 +78,35 @@
       Quit
     ${loop}
   ${endif}
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro nxPrepareForPowerCut
+  !endif
+!macroend
+
+!define NX_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
+!define NX_KEPT "$LOCALAPPDATA\${PRODUCT_NAME}\updates\${VERSION}"
+
+; From here on the old version is taken apart. When the computer loses its power now, Windows
+; starts this installer again at the next login, and that one completes the new version. The "!"
+; keeps the entry until the command has ended:
+; https://learn.microsoft.com/windows/win32/setupapi/run-and-runonce-registry-keys
+;
+; The installer keeps a copy of itself. It is what brings this version back when the next one
+; does not work (docs/decisions/E03.6.md).
+!macro nxPrepareForPowerCut
+  ${if} $EXEDIR != "${NX_KEPT}"
+    CreateDirectory "${NX_KEPT}"
+    CopyFiles /SILENT "$EXEPATH" "${NX_KEPT}\$EXEFILE"
+  ${endif}
+  WriteRegStr HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}" '"${NX_KEPT}\$EXEFILE" /S --updated'
+  ; What is left of an install that was cut off. Files of two versions must never mix.
+  ${ifNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+    RMDir /r "$INSTDIR"
+  ${endif}
+!macroend
+
+!macro customInstall
+  DeleteRegValue HKCU "${NX_RUN_ONCE}" "!${APP_PACKAGE_NAME}"
 !macroend
 
 ; Runs only when the user removes the app, and not during an update.

@@ -238,6 +238,27 @@ export class EngineClient {
     });
   }
 
+  /** An answer that is read piece by piece. Without the start of one, the problem. */
+  async open(
+    apiPath: string,
+    query: ApiRequest['query'],
+    signal: AbortSignal,
+  ): Promise<http.IncomingMessage | ApiResponse> {
+    let opened: http.IncomingMessage | null = null;
+    const answer = await this.withEngine(apiPath, async (address, checkedPath) => {
+      const target = checkedPath + buildQuery(query);
+      const outgoing = openRequest(address, 'GET', target, {}, signal);
+      const waiting = waitForAnswer(outgoing);
+      outgoing.end();
+      const message = await waiting;
+      const status = message.statusCode ?? 502;
+      if (status < 200 || status >= 300) return readAnswer(message);
+      opened = message;
+      return { status, ok: true, headers: answerHeaders(message), body: new Uint8Array() };
+    });
+    return opened ?? answer;
+  }
+
   private async withEngine(
     apiPath: string,
     run: (address: EngineAddress, checkedPath: EnginePath) => Promise<ApiResponse>,

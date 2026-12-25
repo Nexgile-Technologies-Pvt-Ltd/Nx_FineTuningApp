@@ -22,6 +22,7 @@ import {
   type AppCommand,
   type AppInfo,
   type NotificationRequest,
+  type UpdateState,
 } from '../preload/contract';
 import { createAppProtocol } from './app-protocol';
 import { connectBridge } from './bridge-handlers';
@@ -53,6 +54,17 @@ import { showNotification } from './notifications';
 import { lockContents, lockSession } from './session-lock';
 import { SettingsFile } from './settings';
 import { screenAddress } from './shell/pages';
+import { HeldEngine } from './updates/held-engine';
+import {
+  appImageOf,
+  findInstallation,
+  type Installation,
+  installInto,
+} from './updates/installation';
+import type { TrustedKeys } from './updates/release';
+import { checkUpdateAddress, fetchThroughEngine } from './updates/source';
+import { Updater } from './updates/updater';
+import { Workspaces } from './updates/workspaces';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const QUIT = '--quit';
@@ -99,7 +111,7 @@ async function main(): Promise<void> {
   const settings = new SettingsFile(path.join(app.getPath('userData'), 'settings.json'));
   nativeTheme.themeSource = settings.get('theme');
   let capabilities: Capabilities = { notifications: false, tray: false };
-  const testBuild = isTestBuild();
+  const { testBuild, updateKeys, updateAddress } = readBuild();
 
   // The window: its files, its locks and its bridge.
   const developmentServer = developmentAddress();
@@ -174,7 +186,8 @@ async function main(): Promise<void> {
 
   // `nx dev` runs the engine itself, so that a change of the screens does not restart it.
   const attached = app.isPackaged ? null : AttachedEngine.fromEnvironment(process.env);
-  const engine: EngineLink = attached ?? supervisor;
+  const realEngine: EngineLink = attached ?? supervisor;
+  const engine = new HeldEngine(realEngine);
 
   /** The jobs were asked, and the app is on its way out. */
   let leaving = false;
@@ -298,6 +311,50 @@ async function main(): Promise<void> {
     void power.look();
   });
 
+  // Other versions of the app
+  let quitForUpdate = false;
+  const appImage = appImageOf({ env: process.env, program: process.execPath });
+  const pretended = app.isPackaged ? undefined : process.env['NX_UPDATE_INTO'];
+  const installation = pretended
+    ? installInto(pretended)
+    : findInstallation({
+        platform: process.platform,
+        env: process.env,
+        program: process.execPath,
+        args: process.argv.slice(1).filter((argument) => argument.startsWith('--data-dir=')),
+        releaseLock: () => app.releaseSingleInstanceLock(),
+      });
+  const updater = new Updater({
+    version: app.getVersion(),
+    folder: path.join(dataFolder, 'updates'),
+    keys: updateKeys,
+    installation,
+    blocked: whyNoUpdate(installation, updateKeys, testBuild, Boolean(pretended)),
+    settings: {
+      get: () =>
+        settings.get('updates') ?? {
+          mode: 'ask',
+          address: updateAddress,
+          delayDays: 0,
+          stayOn: '',
+        },
+      set: (value) => settings.set('updates', value),
+    },
+    fetch: (...file) => fetchThroughEngine(client, ...file),
+    mayQuit: (newVersion) => background.mayQuit(newVersion),
+    quit: () => {
+      quitForUpdate = true;
+      mainWindow.showInstalling();
+      app.quit();
+    },
+    startAgain: () => app.relaunch(appImage ? { execPath: appImage } : {}),
+    changed: (state) => {
+      mainWindow.current?.webContents.send(CHANNELS.updatesStateChanged, state);
+    },
+    notify: (title, body) => void notify({ title, body, route: '/settings' }),
+    note,
+  });
+
   const files = new FileHandles();
   connectBridge(bridge, {
     link: engine,
@@ -360,6 +417,7 @@ async function main(): Promise<void> {
       away: () => settings.get('awaySince') || null,
       seen: () => settings.set('awaySince', ''),
     },
+    updates: updater,
   });
   engine.onState((state) => {
     mainWindow.current?.webContents.send(CHANNELS.engineStateChanged, state);
@@ -389,7 +447,8 @@ async function main(): Promise<void> {
   // The main window decides in `onClosed`. Without this listener, Electron would quit.
   app.on('window-all-closed', () => {});
 
-  const stopAndQuit = async (): Promise<void> => {
+  const stopAndQuit = async (mayInstall: boolean): Promise<void> => {
+    updater.close();
     power.close();
     jobs.close();
     tray.hide();
@@ -397,14 +456,15 @@ async function main(): Promise<void> {
     await supervisor.stop();
     stopped = true;
     note('Stopped.');
+    if (mayInstall) await updater.exit();
     app.quit();
   };
   app.on('before-quit', async (event) => {
     if (stopped) return;
     event.preventDefault();
-    if (leaving || !(await background.mayQuit()) || leaving) return;
+    if (leaving || !(quitForUpdate || (await background.mayQuit())) || leaving) return;
     leaving = true;
-    await stopAndQuit();
+    await stopAndQuit(true);
   });
   /** The user logs out, or the computer shuts down. */
   const endNow = async (): Promise<void> => {
@@ -412,7 +472,8 @@ async function main(): Promise<void> {
     leaving = true;
     note('The session ends.');
     await background.endNow();
-    await stopAndQuit();
+    // The computer would stop an installer in the middle.
+    await stopAndQuit(false);
   };
   const endWithSession = (window: Electron.BrowserWindow): void => {
     window.on('session-end', () => void endNow());
@@ -432,6 +493,9 @@ async function main(): Promise<void> {
     });
   });
   const wentOn = ready.then((works) => (works ? background.goOn() : undefined));
+  await updater.begin();
+  void lookAfterWorkspaces(engine, realEngine, updater);
+  updater.start();
   jobs.start();
   power.start();
   if (!attached) supervisor.start();
@@ -445,6 +509,57 @@ async function main(): Promise<void> {
   if (mainWindow.current || leaving) return;
   if (jobs.active().some(isWorking)) background.startBehind();
   else app.quit();
+}
+
+function whyNoUpdate(
+  installation: Installation,
+  keys: TrustedKeys,
+  testBuild: boolean,
+  pretended: boolean,
+): UpdateState['blocked'] {
+  if (!app.isPackaged && !pretended) return 'development';
+  if (Object.keys(keys).length === 0) return 'no_keys';
+  // macOS replaces an app only when both versions carry the same certificate.
+  if (process.platform === 'darwin' && testBuild) return 'unsigned';
+  return installation.mayReplace() ? null : 'administrator';
+}
+
+/**
+ * The first start of another version. The window waits until each workspace was opened, or
+ * put back, because the app may still return to the version before.
+ */
+async function lookAfterWorkspaces(
+  engine: HeldEngine,
+  realEngine: EngineLink,
+  updater: Updater,
+): Promise<void> {
+  if (!updater.toCheck && !updater.cameBackFrom) return;
+  const text = updater.toCheck
+    ? 'Checking your workspaces with the new version'
+    : 'Putting your workspaces back to how they were before the update';
+  const progress = (done: number, total: number): void => engine.hold(text, done, total);
+  engine.hold(text);
+  const works = await new Promise<boolean>((resolve) => {
+    const look = (): void => {
+      const { status } = realEngine.state();
+      if (status === 'ready') resolve(true);
+      if (status === 'failed') resolve(false);
+    };
+    realEngine.onState(look);
+    look();
+  });
+  const workspaces = new Workspaces(new EngineClient(realEngine));
+  if (updater.toCheck) {
+    const broken = works
+      ? await workspaces.tryAll(progress)
+      : (realEngine.state().problem?.code ?? 'engine_not_started');
+    if (broken !== null && (await updater.returnByItself(broken))) return;
+    updater.accept();
+  } else if (works) {
+    const { restored, failed } = await workspaces.putBack(progress);
+    updater.settled(restored, failed);
+  }
+  engine.release();
 }
 
 /**
@@ -462,11 +577,27 @@ function refuseWithoutSandbox(note: (text: string) => void): void {
   app.exit(1);
 }
 
+interface Build {
+  testBuild: boolean;
+  /** Who may sign an update. Empty until the company has made its keys. */
+  updateKeys: TrustedKeys;
+  /** Where updates come from until the user or the company says otherwise. */
+  updateAddress: string;
+}
+
 /** `build/electron-builder.mjs` writes this into the packed `package.json`. */
-function isTestBuild(): boolean {
-  if (!app.isPackaged) return false;
+function readBuild(): Build {
+  if (!app.isPackaged) {
+    const keys = JSON.parse(process.env['NX_UPDATE_KEYS'] ?? '{}') as TrustedKeys;
+    return { testBuild: false, updateKeys: keys, updateAddress: '' };
+  }
   const file = path.join(app.getAppPath(), 'package.json');
-  return (JSON.parse(readFileSync(file, 'utf8')) as { testBuild?: boolean }).testBuild !== false;
+  const written = JSON.parse(readFileSync(file, 'utf8')) as Partial<Build>;
+  return {
+    testBuild: written.testBuild !== false,
+    updateKeys: written.updateKeys ?? {},
+    updateAddress: checkUpdateAddress(written.updateAddress ?? '') ?? '',
+  };
 }
 
 /** Set by the development server. A packaged app never looks at it. */

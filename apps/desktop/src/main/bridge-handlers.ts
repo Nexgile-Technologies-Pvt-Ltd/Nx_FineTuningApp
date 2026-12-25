@@ -17,6 +17,8 @@ import {
   type NotificationRequest,
   type OpenLinkResult,
   type Theme,
+  type UpdateSettings,
+  type UpdateState,
 } from '../preload/contract';
 import { type EngineResponse, REQUEST_CHANNEL } from '../shared/bridge';
 import { problemResponse, type EngineClient } from './engine/client';
@@ -27,9 +29,12 @@ import { putPaths, putPathsInText, UnknownHandle } from './handle-paths';
 import type { Bridge } from './ipc';
 import { diskProblem, saveWhole } from './save-file';
 import { safeRoute } from './shell/pages';
+import { isVersion } from './updates/release';
+import { checkUpdateAddress } from './updates/source';
 import {
   boolean,
   bytes,
+  InvalidMessage,
   list,
   object,
   oneOf,
@@ -37,6 +42,7 @@ import {
   record,
   string,
   type Check,
+  wholeNumber,
 } from './validate';
 
 /** For bytes that the window made itself. Anything bigger comes from the engine with `download`. */
@@ -64,6 +70,17 @@ const body: Check<string | Uint8Array> = (value, where) =>
 
 const textOrNull: Check<string | null> = (value, where) =>
   value === null ? null : string(50_000_000, { empty: true })(value, where);
+
+const updateAddress: Check<string> = (value, where) => {
+  const address = checkUpdateAddress(string(2000, { empty: true })(value, where));
+  if (address === null) throw new InvalidMessage(where, 'the HTTPS address of a folder');
+  return address;
+};
+const versionOrNothing: Check<string> = (value, where) => {
+  const text = string(20, { empty: true })(value, where);
+  if (text !== '' && !isVersion(text)) throw new InvalidMessage(where, 'a version such as 1.2.3');
+  return text;
+};
 
 const METHOD = oneOf('GET', 'POST', 'PUT', 'PATCH', 'DELETE');
 const apiRequest = object({
@@ -93,6 +110,16 @@ export interface HandlerParts {
     change(settings: Partial<BackgroundSettings>): void;
     away(): string | null;
     seen(): void;
+  };
+  updates: {
+    state(): UpdateState;
+    change(settings: Partial<UpdateSettings>): UpdateState;
+    look(): Promise<UpdateState>;
+    load(): Promise<UpdateState>;
+    install(): Promise<UpdateState>;
+    fromFile(file: string): Promise<UpdateState>;
+    goBack(): Promise<UpdateState>;
+    seen(): UpdateState;
   };
 }
 
@@ -323,4 +350,27 @@ export function connectBridge(bridge: Bridge, parts: HandlerParts): void {
   );
   bridge.handle(CHANNELS.backgroundAway, nothing, () => parts.background.away());
   bridge.handle(CHANNELS.backgroundSeen, nothing, () => parts.background.seen());
+
+  // Updates
+  const { updates } = parts;
+  bridge.handle(CHANNELS.updatesState, nothing, () => updates.state());
+  bridge.handle(
+    CHANNELS.updatesChange,
+    object({
+      mode: optional(oneOf('automatic', 'ask', 'off')),
+      address: optional(updateAddress),
+      delayDays: optional(wholeNumber(0, 365)),
+      stayOn: optional(versionOrNothing),
+    }),
+    (settings) => updates.change(settings as Partial<UpdateSettings>),
+  );
+  bridge.handle(CHANNELS.updatesLook, nothing, () => updates.look());
+  bridge.handle(CHANNELS.updatesLoad, nothing, () => updates.load());
+  bridge.handle(CHANNELS.updatesInstall, nothing, () => updates.install());
+  bridge.handle(CHANNELS.updatesFromFile, id, (handle) => {
+    const file = files.resolve(handle, 'file');
+    return file === null ? updates.state() : updates.fromFile(file);
+  });
+  bridge.handle(CHANNELS.updatesGoBack, nothing, () => updates.goBack());
+  bridge.handle(CHANNELS.updatesSeen, nothing, () => updates.seen());
 }

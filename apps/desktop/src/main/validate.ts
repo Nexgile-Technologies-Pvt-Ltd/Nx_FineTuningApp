@@ -27,6 +27,15 @@ export const boolean: Check<boolean> = (value, where) => {
   return value;
 };
 
+export function wholeNumber(least: number, most: number): Check<number> {
+  return (value, where) => {
+    if (!Number.isInteger(value) || (value as number) < least || (value as number) > most) {
+      throw new InvalidMessage(where, `a whole number from ${least} to ${most}`);
+    }
+    return value as number;
+  };
+}
+
 export const bytes: Check<Uint8Array> = (value, where) => {
   if (!(value instanceof Uint8Array)) throw new InvalidMessage(where, 'bytes');
   return value;

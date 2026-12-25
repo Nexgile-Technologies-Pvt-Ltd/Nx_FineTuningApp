@@ -43,6 +43,15 @@ export const CHANNELS = {
   backgroundChange: 'nx:background:change',
   backgroundAway: 'nx:background:away',
   backgroundSeen: 'nx:background:seen',
+  updatesState: 'nx:updates:state',
+  updatesStateChanged: 'nx:updates:state-changed',
+  updatesChange: 'nx:updates:change',
+  updatesLook: 'nx:updates:look',
+  updatesLoad: 'nx:updates:load',
+  updatesInstall: 'nx:updates:install',
+  updatesFromFile: 'nx:updates:from-file',
+  updatesGoBack: 'nx:updates:go-back',
+  updatesSeen: 'nx:updates:seen',
 } as const;
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -223,6 +232,66 @@ export interface BackgroundSettings {
   startAtLogin: boolean | null;
 }
 
+/** `automatic` loads a new version and installs it when the app quits. `ask` only says that there is one. */
+export type UpdateMode = 'automatic' | 'ask' | 'off';
+
+export interface UpdateSettings {
+  mode: UpdateMode;
+  /** The HTTPS address of the folder that holds the releases. Empty when nobody has set one. */
+  address: string;
+  /** Leave a new version alone until it is this many days old. */
+  delayDays: number;
+  /** Take no version after this one. Empty for no limit. */
+  stayOn: string;
+}
+
+/** A newer version that carries our signature. */
+export interface FoundUpdate {
+  version: string;
+  builtAt: string;
+  /** Null when the release has no installer for this computer. */
+  file: { name: string; size: number } | null;
+  /** Why the app does not take it by itself. */
+  held: 'delay' | 'stay_on' | 'did_not_work' | null;
+}
+
+/** Something about versions that the user has not seen yet. */
+export type UpdateNews =
+  | { kind: 'updated'; from: string; to: string }
+  | { kind: 'not_installed'; from: string; to: string }
+  | {
+      kind: 'went_back';
+      from: string;
+      to: string;
+      /** False when the app did it by itself, because the new version did not work. */
+      asked: boolean;
+      /** The error of the new version. */
+      reason: string;
+      /** The workspaces that were put back to the copy from before the update. */
+      restored: { name: string; copyFrom: string }[];
+      /** The workspaces that this version still cannot open. */
+      failed: string[];
+    };
+
+export interface UpdateState {
+  version: string;
+  settings: UpdateSettings;
+  /** Why this copy of the app cannot replace itself. */
+  blocked: 'development' | 'administrator' | 'unsigned' | 'no_keys' | null;
+  /** `ready`: the new version is on this computer and was checked. */
+  step: 'idle' | 'looking' | 'loading' | 'ready' | 'installing';
+  progress: { done: number; total: number } | null;
+  lastLook: string | null;
+  found: FoundUpdate | null;
+  /** The user wants it, so it is installed as soon as the app quits. */
+  agreed: boolean;
+  /** Why the last step did not work. The version that runs now is not affected. */
+  problem: Problem | null;
+  /** The version that this computer can go back to. */
+  previous: { version: string; updatedAt: string } | null;
+  news: UpdateNews | null;
+}
+
 export type Unsubscribe = () => void;
 
 /** `request` of the shared bridge carries text only. `api` also carries files, bytes and cancelling. */
@@ -286,5 +355,23 @@ export interface NxBridge extends Bridge {
     away(): Promise<string | null>;
     /** The user has seen what happened in that time. */
     seen(): Promise<void>;
+  };
+  /** Every call resolves to the state as it is then. A step that fails sets `problem`. */
+  updates: {
+    state(): Promise<UpdateState>;
+    onState(listener: (state: UpdateState) => void): Unsubscribe;
+    change(settings: Partial<UpdateSettings>): Promise<UpdateState>;
+    /** Asks the update address now. It does nothing while updates are off. */
+    look(): Promise<UpdateState>;
+    /** Loads and checks the version that was found. */
+    load(): Promise<UpdateState>;
+    /** Quits, installs the version that is ready, and starts it. Asks first when jobs are working. */
+    install(): Promise<UpdateState>;
+    /** Takes an installer that the user chose, with `release.json` and `release.json.sig` beside it. */
+    fromFile(handle: string): Promise<UpdateState>;
+    /** Quits, installs the previous version, and starts it. */
+    goBack(): Promise<UpdateState>;
+    /** The user has seen the news. */
+    seen(): Promise<UpdateState>;
   };
 }

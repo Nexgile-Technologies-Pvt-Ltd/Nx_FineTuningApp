@@ -16,7 +16,7 @@ import path from 'node:path';
 
 import type { ElectronApplication, Page } from '@playwright/test';
 
-import { appFolder, expect, test } from './app';
+import { appFolder, createFirst, expect, test } from './app';
 
 /** A folder of its own for each test. */
 let place: string;
@@ -31,8 +31,7 @@ const realApp = () => ({
   env: {
     NX_ENGINE_COMMAND: JSON.stringify([python, '-X', 'utf8', '-m', 'nx_engine']),
     NX_RENDERER_DIR: path.join(appFolder, 'out', 'renderer'),
-    // Projects note each change in the activity log. The secret store of the system is not touched.
-    NX_ENABLE_MODULES: 'security',
+    // The secret store of the system is not touched.
     NX_TEST_SECRET_STORE: `file:${path.join(place, 'secrets.json')}`,
   },
 });
@@ -47,15 +46,6 @@ const chooseNext = (app: ElectronApplication, folder: string) =>
   app.evaluate(({ dialog }, chosen) => {
     dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [chosen] });
   }, folder);
-
-/** The first steps of a new user. */
-async function createFirst(page: Page, name: string): Promise<void> {
-  await expect(page.getByRole('heading', { name: 'Welcome to Nx FineTuningApp' })).toBeVisible();
-  await page.getByLabel('Name', { exact: true }).fill(name);
-  await page.getByRole('button', { name: 'Create workspace' }).click();
-  await page.getByRole('button', { name: 'Start working' }).click();
-  await expect(page.getByRole('link', { name: `Workspace: ${name}` })).toBeVisible();
-}
 
 const openList = async (page: Page) => {
   await page.getByRole('link', { name: 'Workspaces', exact: true }).click();

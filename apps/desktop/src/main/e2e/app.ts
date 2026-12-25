@@ -10,7 +10,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { _electron, test as base, type ElectronApplication, type Page } from '@playwright/test';
+import {
+  _electron,
+  expect,
+  test as base,
+  type ElectronApplication,
+  type Page,
+} from '@playwright/test';
 
 import type { NxBridge } from '../../preload/contract';
 
@@ -94,7 +100,7 @@ export const test = base.extend<{ launch: (options?: LaunchOptions) => Promise<R
   },
 });
 
-export { expect } from '@playwright/test';
+export { expect };
 
 export function readLines(file: string): string[] {
   return readFileSync(file, 'utf8').trim().split('\n');
@@ -107,6 +113,15 @@ export function isRunning(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** The first steps of a new user, with the real screens and the real engine. */
+export async function createFirst(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole('heading', { name: 'Welcome to Nx FineTuningApp' })).toBeVisible();
+  await page.getByLabel('Name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Create workspace' }).click();
+  await page.getByRole('button', { name: 'Start working' }).click();
+  await expect(page.getByRole('link', { name: `Workspace: ${name}` })).toBeVisible();
 }
 
 /** Replaces the message boxes of the system. Returns what the app would have asked. */

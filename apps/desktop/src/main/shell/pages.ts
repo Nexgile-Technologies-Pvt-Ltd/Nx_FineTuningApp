@@ -1,7 +1,8 @@
 /**
  * The few pages that have to work without the engine and without the React screens:
  * the start screen, "Something is wrong", the page after a screen crashed often, the small
- * window that shows the jobs, and the page while the app saves the work before it quits.
+ * window that shows the jobs, and the pages while the app saves the work before it quits
+ * and while it installs another version.
  *
  * They are plain files in code, so that there is nothing to copy when the app is built.
  */
@@ -12,6 +13,7 @@ export const START_PAGE = `${SHELL_PATH}start.html`;
 export const CRASHED_PAGE = `${SHELL_PATH}crashed.html`;
 export const JOBS_PAGE = `${SHELL_PATH}jobs.html`;
 export const CLOSING_PAGE = `${SHELL_PATH}closing.html`;
+export const INSTALLING_PAGE = `${SHELL_PATH}installing.html`;
 
 const page = (title: string, body: string, script?: string): string => `<!doctype html>
 <html lang="en">
@@ -160,6 +162,10 @@ const closingBody = `<h1>Saving the work</h1>
 <progress aria-label="Saving"></progress>
 <p role="status">The app quits when every job has saved where it is. This can take a few minutes for a large model.</p>`;
 
+const installingBody = `<h1>Installing another version</h1>
+<progress aria-label="Installing"></progress>
+<p role="status">The app closes and starts again by itself. This can take a few minutes. Your workspaces stay as they are.</p>`;
+
 const jobsBody = `<section class="small">
 <h1>Working in the background</h1>
 <ul id="jobs" aria-label="Jobs"></ul>
@@ -227,6 +233,7 @@ export const shellFiles: Readonly<Record<string, ShellFile>> = {
   [CRASHED_PAGE]: { type: html, content: page('Screen closed', crashedBody) },
   [JOBS_PAGE]: { type: html, content: page('Jobs', jobsBody, `${SHELL_PATH}jobs.js`) },
   [CLOSING_PAGE]: { type: html, content: page('Saving', closingBody) },
+  [INSTALLING_PAGE]: { type: html, content: page('Installing', installingBody) },
   [`${SHELL_PATH}jobs.js`]: { type: 'text/javascript; charset=utf-8', content: jobsScript },
   [`${SHELL_PATH}start.js`]: { type: 'text/javascript; charset=utf-8', content: startScript },
   [`${SHELL_PATH}shell.css`]: { type: 'text/css; charset=utf-8', content: css },
