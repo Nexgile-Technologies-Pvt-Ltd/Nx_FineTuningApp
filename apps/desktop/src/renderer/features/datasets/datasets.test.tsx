@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import type { Preview, Row, Run, SupportStatus } from './api';
 import {
+  type Answer,
   details,
   ID,
   one,
