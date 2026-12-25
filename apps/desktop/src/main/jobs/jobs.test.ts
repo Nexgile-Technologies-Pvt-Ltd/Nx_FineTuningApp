@@ -175,6 +175,13 @@ describe('when the user quits', () => {
     expect(engine.calls).toEqual([]);
   });
 
+  it('lets the work go on in the open window when a new version can wait', async () => {
+    const { background, said, engine } = setUp(job());
+    await expect(background.mayQuit('1.1.0')).resolves.toBe(false);
+    expect(said).toEqual(['asked: “Sample: Train Claims” is still working.']);
+    expect(engine.calls).toEqual([]);
+  });
+
   it('asks only once, also when the user quits twice', async () => {
     const { background, said } = setUp(job());
     const first = background.mayQuit();

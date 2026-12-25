@@ -180,6 +180,12 @@ class Check:
         computer.user(f"cp '{STICK}'/0.1.0/*.AppImage 'Desktop/My app.AppImage'")
         computer.sign_in()
 
+        say("- a folder where only an administrator may write")
+        computer.user("rm -rf Admin; mkdir Admin; ln Desktop/*.AppImage Admin/")
+        computer.root(f"cd '{USER_HOME}' && chown root:root Admin && chmod 755 Admin")
+        self.start("0.1.0", "Admin/My app.AppImage")
+        expect(self.state()["blocked"] == "administrator", str(self.state()))
+
         self.start("0.1.0")
         self.create_workspace()
         self.greet("Before")
@@ -241,15 +247,15 @@ class Check:
 
     # --- The app from the outside ---
 
-    def app(self, arguments: str) -> str:
-        return self.computer.user(f"'./Desktop/My app.AppImage' {arguments}", False)
+    def app(self, arguments: str, file: str = "Desktop/My app.AppImage") -> str:
+        return self.computer.user(f"'./{file}' {arguments}", False)
 
-    def start(self, version: str) -> None:
+    def start(self, version: str, file: str = "Desktop/My app.AppImage") -> None:
         """Start it with a port for this check. An app that restarted by itself has none."""
         self.app("--quit")
         self.wait_until(lambda: self.processes() == "", "The app did not stop.")
         port = f"--remote-debugging-port={PORT}"
-        self.app(f"{port} >start.log 2>&1 &")
+        self.app(f"{port} >start.log 2>&1 &", file)
         got = self.computer.in_page(
             "return (await nx.engine.state()).status === 'ready' && (await nx.app.info()).version"
         )

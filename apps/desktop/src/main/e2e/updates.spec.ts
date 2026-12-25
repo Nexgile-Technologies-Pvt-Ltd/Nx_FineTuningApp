@@ -15,7 +15,7 @@ import path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 
 import { type Made, Publisher, write } from '../updates/publisher';
-import { appFolder, createFirst, expect, test } from './app';
+import { answerQuestions, appFolder, createFirst, expect, test } from './app';
 
 const NAME = 'app 9.9.9.test-installer';
 const PROGRAM = Buffer.alloc(3_000_000, 'the new program. ');
@@ -162,6 +162,47 @@ test('a changed byte is refused, and the app goes on as before', async ({ launch
   await expect(page.getByRole('heading', { name: 'Workspaces', level: 1 })).toBeVisible();
   await app.close();
   expect(existsSync(path.join(installed, NAME))).toBe(false);
+});
+
+test('an update waits for a job, until the job has ended or the user agrees', async ({
+  launch,
+}) => {
+  const release = path.join(place, 'release');
+  write(release, newVersion());
+  const env = {
+    NX_UPDATE_KEYS: JSON.stringify(publisher.keys),
+    NX_UPDATE_INTO: installed,
+  };
+  for (const agrees of [false, true]) {
+    const { app, page, dataFolder } = await launch({ env });
+    const job = (state: string) =>
+      page.evaluate(
+        (json) => window.nx.api.request({ method: 'POST', path: '/api/v1/fake/job', json }),
+        { id: 'one', title: 'Sample: Train Claims', state },
+      );
+    await job('running');
+    await chooseNext(app, path.join(release, NAME));
+    await page.evaluate(async () => {
+      const [file] = await window.nx.files.choose({ kind: 'file' });
+      if (file) await window.nx.updates.fromFile(file.id);
+    });
+    const said = await answerQuestions(app, agrees ? 1 : 0);
+    const closed = app.waitForEvent('close');
+    const install = () => page.evaluate(() => void window.nx.updates.install());
+    await install();
+    if (!agrees) {
+      await expect.poll(said).toEqual(['asked: “Sample: Train Claims” is still working.']);
+      expect(await page.evaluate(async () => (await window.nx.updates.state()).step)).toBe('ready');
+      expect(existsSync(path.join(installed, NAME))).toBe(false);
+      await job('succeeded');
+      await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    }
+    await closed;
+    const calls = path.join(dataFolder, 'job-calls.txt');
+    expect(existsSync(calls) ? readFileSync(calls, 'utf8') : '').toBe(agrees ? 'pause one\n' : '');
+    expect(readFileSync(path.join(installed, NAME)).equals(PROGRAM)).toBe(true);
+    rmSync(path.join(installed, NAME));
+  }
 });
 
 test('with updates off nobody is asked, and a file works without a network', async ({ launch }) => {
