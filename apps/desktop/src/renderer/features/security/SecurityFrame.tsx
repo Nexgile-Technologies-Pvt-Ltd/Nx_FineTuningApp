@@ -8,13 +8,20 @@ const TABS = [
   { id: '/security', label: 'Activity log', needs: 'look' },
   { id: '/security/connections', label: 'Outgoing connections', needs: 'look' },
   { id: '/security/secrets', label: 'Passwords and keys', needs: 'manage' },
+  { id: '/security/log-export', label: 'Log export', needs: 'manage' },
   { id: '/security/console', label: 'Health', needs: 'manage' },
   { id: '/security/sign-in', label: 'Sign-in', needs: 'manage' },
   { id: '/security/people', label: 'People and roles', needs: 'manage' },
+  // Everybody can use a code, whatever their roles are.
+  { id: '/security/emergency', label: 'Emergency access', needs: null },
 ] as const;
 
 /** There is no login in the desktop app, so there are no people either. */
-const ONLY_WITH_LOGIN: readonly string[] = ['/security/sign-in', '/security/people'];
+const ONLY_WITH_LOGIN: readonly string[] = [
+  '/security/sign-in',
+  '/security/people',
+  '/security/emergency',
+];
 
 export type Place = (typeof TABS)[number]['id'];
 
@@ -30,7 +37,8 @@ export function SecurityFrame(props: {
   const tabs = TABS.filter(
     (tab) =>
       tab.id === props.active ||
-      (can(tab.needs, null) && (peopleSignIn || !ONLY_WITH_LOGIN.includes(tab.id))),
+      ((tab.needs === null || can(tab.needs, null)) &&
+        (peopleSignIn || !ONLY_WITH_LOGIN.includes(tab.id))),
   );
   return (
     <div className="nx-stack">

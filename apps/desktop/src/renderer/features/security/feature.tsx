@@ -2,7 +2,9 @@ import { defineFeature } from '../../app/feature';
 import { ActivityScreen } from './ActivityScreen';
 import { ConnectionsScreen } from './ConnectionsScreen';
 import { ConsoleScreen } from './ConsoleScreen';
+import { EmergencyScreen } from './EmergencyScreen';
 import { LicencesCard } from './Licences';
+import { LogExportScreen } from './LogExportScreen';
 import { PeopleScreen } from './PeopleScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SignInScreen } from './SignInScreen';
@@ -15,9 +17,11 @@ export default defineFeature({
     { path: '/security', title: 'Activity log', screen: ActivityScreen },
     { path: '/security/connections', title: 'Outgoing connections', screen: ConnectionsScreen },
     { path: '/security/secrets', title: 'Passwords and keys', screen: SecretsScreen },
+    { path: '/security/log-export', title: 'Log export', screen: LogExportScreen },
     { path: '/security/console', title: 'Health', screen: ConsoleScreen },
     { path: '/security/sign-in', title: 'Sign-in', screen: SignInScreen },
     { path: '/security/people', title: 'People and roles', screen: PeopleScreen },
+    { path: '/security/emergency', title: 'Emergency access', screen: EmergencyScreen },
   ],
   about: LicencesCard,
   problemScreens: { 'security.workspace_locked': WorkspaceLockedScreen },

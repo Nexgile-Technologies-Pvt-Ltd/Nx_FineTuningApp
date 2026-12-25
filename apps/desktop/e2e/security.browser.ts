@@ -30,7 +30,8 @@ test('the console shows each part, and checks the activity log', async ({ page }
 
 /**
  * The pages for a team server. This engine has no login service, so its answers are played here. All
- * names are made up. What the engine really answers is in `test_custom_roles.py` and `test_scim.py`.
+ * names are made up. What the engine really answers is in `test_custom_roles.py`, `test_scim.py`,
+ * `test_log_export.py` and `test_emergency.py`.
  */
 const ANA = '01900000-0000-7000-8000-0000000000b1';
 const LOGIN = '01900000-0000-7000-8000-00000000000a';
@@ -42,6 +43,19 @@ const ana = {
   signed_in_at: '2026-12-24T09:00:00Z',
   listed_id: ANA,
   waits: false,
+};
+const EMERGENCY = {
+  id: ANA,
+  name: 'Ben Osei',
+  signed_in: true,
+  place: 'Safe on the second floor',
+  why: 'The gateway is down and nobody is there',
+  started_at: '2026-12-25T10:00:00Z',
+  ends_at: '2026-12-25T11:00:00Z',
+  ended_at: '2026-12-25T11:00:00Z',
+  ended_because: 'time',
+  checked_by: null,
+  checked_at: null,
 };
 const PLAYED: Record<string, unknown> = {
   'my-rights': { everywhere: ['look', 'manage'], projects: [], people_sign_in: true },
@@ -122,16 +136,77 @@ const PLAYED: Record<string, unknown> = {
       },
     ],
   },
+  emergency: {
+    codes: [
+      {
+        id: LOGIN,
+        place: 'Safe on the second floor',
+        made_by: 'Ana Diaz',
+        made_at: '2026-12-24T10:00:00Z',
+        used_at: null,
+      },
+    ],
+    uses: [EMERGENCY],
+    lasts_minutes: 60,
+    lately: 4,
+    lately_days: 30,
+    is_often: true,
+  },
+  'emergency/mine': { use: null, lasts_minutes: 60 },
+  [`emergency/uses/${ANA}`]: {
+    use: EMERGENCY,
+    done: [{ action: 'security.role_rule_added', result: 'succeeded', count: 2 }],
+    entries: [
+      {
+        number: 41,
+        at: '2026-12-25T10:05:00Z',
+        action: 'security.role_rule_added',
+        result: 'succeeded',
+        object_type: 'role_rule',
+        object_id: 'claims-team',
+      },
+    ],
+    alerts: [{ about: 'security.emergency_started', state: 'sent' }],
+  },
+  'log-targets': {
+    targets: [
+      {
+        id: LOGIN,
+        name: 'Company SIEM',
+        kind: 'syslog',
+        url: 'tls://siem.example.com:6514',
+        internal: true,
+        header: 'Authorization',
+        short_names: true,
+        is_on: true,
+        added_at: '2026-12-24T09:00:00Z',
+        last_sent_at: '2026-12-22T09:00:00Z',
+        waiting_entries: 12400,
+        waiting_mb: 9.5,
+        oldest_waiting_at: '2026-12-22T09:00:00Z',
+        failing_since: '2026-12-22T09:00:00Z',
+        problem: 'The other side did not answer.',
+        next_step: 'Check whether it runs.',
+      },
+    ],
+    limit_mb: 1000,
+  },
+  alerts: { place: { host: 'chat.example.com', port: 443 }, not_arrived: 1 },
 };
 
-test('the pages for people and roles work with the keyboard and a screen reader', async ({
-  page,
-}) => {
+/** Answers for a team server come from the list above, and all others from the real engine. */
+async function playServer(page: Page): Promise<void> {
   await page.route('**/api/v1/security/**', async (route) => {
     const name = new URL(route.request().url()).pathname.replace('/api/v1/security/', '');
     if (name in PLAYED) await route.fulfill({ json: PLAYED[name] });
     else await route.fallback();
   });
+}
+
+test('the pages for people and roles work with the keyboard and a screen reader', async ({
+  page,
+}) => {
+  await playServer(page);
   await page.goto('/#/security/people');
   await page.getByRole('button', { name: 'Rights of Ana Diaz' }).focus();
   await expect(page.getByRole('grid', { name: 'Custom roles' })).toBeVisible();
@@ -148,5 +223,27 @@ test('the pages for people and roles work with the keyboard and a screen reader'
   await page.goto('/#/security/sign-in');
   await page.getByRole('button', { name: 'People list' }).click();
   await expect(page.getByRole('button', { name: 'Let the list decide' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the pages for log export and emergency access work with a screen reader', async ({
+  page,
+}) => {
+  await playServer(page);
+  await page.goto('/#/security/log-export');
+  await expect(page.getByRole('button', { name: 'Try now' })).toBeVisible();
+  await expect(page.getByText('They go to chat.example.com.')).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Add a SIEM' }).press('Enter');
+  await expect(page.getByLabel('Token', { exact: true })).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('tab', { name: 'Emergency access' }).click();
+  await expect(page.getByRole('button', { name: 'Begin emergency access' })).toBeVisible();
+  await expect(page.getByRole('grid', { name: 'Codes for emergency access' })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: /^Open the report about Ben Osei/ }).press('Enter');
+  await expect(page.getByRole('grid', { name: 'What happened, added up' })).toBeVisible();
   await expectAccessible(page);
 });

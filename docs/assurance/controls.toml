@@ -36,15 +36,18 @@ id = "ACC-2"
 says = "People sign in through the identity provider of the customer, with its second factor. Sessions end."
 soc2 = ["CC6.1", "CC6.2"]
 iso = ["A.5.16", "A.8.5"]
-missing = "Login comes with the team server. The desktop app has one local user and no login of its own."
-issue = 190
+tests = ["engine/nx_engine/modules/security/tests/test_identity.py"]
+files = ["docs/decisions/E20.6.md"]
+limits = "Tried with identity providers that we run ourselves for tests, and with no account at Entra ID, Okta or Google. The second factor is up to the identity provider. The desktop app has one local user and no login of its own."
 
 [[control]]
 id = "ACC-3"
 says = "Four roles for each project, with no more rights than each one needs. Each project keeps its data apart."
 soc2 = ["CC6.1", "CC6.3"]
 iso = ["A.5.15", "A.5.18", "A.8.2", "A.8.3"]
-missing = "Roles come with the team server."
+tests = ["engine/nx_engine/modules/security/tests/test_rights.py", "engine/nx_engine/modules/security/tests/test_separation.py", "engine/nx_engine/modules/security/tests/test_custom_roles.py"]
+files = ["docs/decisions/E20.7.md", "docs/roles.md"]
+missing = "The files of the projects lie in one folder on the server. Only the app separates them."
 issue = 191
 
 [[control]]
@@ -62,8 +65,9 @@ id = "ACC-5"
 says = "Whoever is removed at the identity provider loses access within minutes."
 soc2 = ["CC6.2"]
 iso = ["A.5.11", "A.5.18"]
-missing = "SCIM comes after login and roles."
-issue = 195
+tests = ["engine/nx_engine/modules/security/tests/test_scim.py"]
+files = ["docs/decisions/E20.11.md"]
+limits = "Tried with requests as the documentation of Entra ID and Okta describes them, and with neither service itself."
 
 [[control]]
 id = "ACC-6"
@@ -78,8 +82,9 @@ id = "ACC-7"
 says = "Emergency access needs a reason, warns others at once and ends by itself."
 soc2 = ["CC6.3", "CC7.2"]
 iso = ["A.8.2", "A.8.18"]
-missing = "Not built yet."
-issue = 196
+tests = ["engine/nx_engine/modules/security/tests/test_emergency.py"]
+files = ["docs/decisions/E20.12.md"]
+limits = "The alert goes to a web address that the customer enters. Without one, only the admin console shows it."
 
 [[control]]
 id = "ACC-8"
@@ -196,16 +201,17 @@ id = "LOG-2"
 says = "The events go to the monitoring tool of the customer, and none is lost when the connection breaks."
 soc2 = ["CC7.2"]
 iso = ["A.8.15", "A.8.16"]
-missing = "Not built yet."
-issue = 196
+tests = ["engine/nx_engine/modules/security/tests/test_log_export.py"]
+files = ["docs/decisions/E20.12.md"]
+limits = "Tried with receivers that we wrote ourselves and with rsyslog, and with no Splunk, Sentinel or QRadar."
 
 [[control]]
 id = "LOG-3"
 says = "Admins see the health, the capacity and the last backup of every part."
 soc2 = ["CC7.2", "A1.1"]
 iso = ["A.8.6", "A.8.16"]
-missing = "The console comes after the roles."
-issue = 194
+tests = ["engine/nx_engine/modules/security/tests/test_console.py"]
+files = ["docs/decisions/E20.10.md"]
 
 # How we build it
 

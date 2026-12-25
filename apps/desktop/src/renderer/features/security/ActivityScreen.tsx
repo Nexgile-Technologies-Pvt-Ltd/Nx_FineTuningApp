@@ -24,6 +24,7 @@ import { useState } from 'react';
 import { engine } from '../../app/engine';
 import { useMe } from './rights';
 import { SecurityFrame } from './SecurityFrame';
+import { save } from './save';
 import { actionWords, CATEGORIES, type Category, detailWords, type Entry, RESULTS } from './words';
 
 const columns: Array<Column<Entry>> = [
@@ -239,13 +240,4 @@ function EntryDetails({ entry }: { entry: Entry }) {
       />
     </div>
   );
-}
-
-function save(name: string, text: string): void {
-  const address = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = address;
-  link.download = name;
-  link.click();
-  URL.revokeObjectURL(address);
 }
