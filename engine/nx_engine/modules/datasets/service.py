@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import tempfile
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
@@ -86,6 +88,8 @@ from nx_engine.modules.datasets.runs import RunKind, Runs
 from nx_engine.modules.datasets.split_service import SplitNotPossibleError, SplitService
 from nx_engine.modules.datasets.trail import Trails
 from nx_engine.modules.datasets.validate import require_valid
+
+log = logging.getLogger(__name__)
 
 type SessionFactory = Callable[[], AbstractContextManager[Session]]
 
@@ -196,6 +200,9 @@ class DatasetsService:
         self.runs.register(RunKind.PAIRS, self.pairs)
         # The counts of drafts, with the `changes` they were counted at.
         self._counted: dict[int, tuple[int, dict[str, Any]]] = {}
+        # Large drafts whose check was asked for and has not begun.
+        self._checking: set[str] = set()
+        self._checking_lock = threading.Lock()
 
     @property
     def audit(self) -> Audit:
@@ -886,10 +893,30 @@ class DatasetsService:
     def _after_edit(self, version_id: str) -> None:
         """The same after a change by hand, but nobody waits for it in a very large draft.
 
-        The check is then marked as out of date, and runs before the version is frozen.
+        The check then runs in the background. A freeze waits for its result.
         """
         if self.get_version(version_id).row_count <= CHECK_AT_ONCE:
             self.after_change(version_id)
+            return
+        with self._checking_lock:
+            waiting = version_id in self._checking
+            self._checking.add(version_id)
+        if not waiting:
+            threading.Thread(
+                target=self._check_later, args=(version_id,), name="datasets-check", daemon=True
+            ).start()
+
+    def _check_later(self, version_id: str) -> None:
+        with self._checking_lock:
+            # An edit from now on starts another check, because this one may not see it.
+            self._checking.discard(version_id)
+        try:
+            self.overlaps.check(version_id)
+        except DatasetsError:
+            pass  # The version was deleted in the meantime.
+        except Exception:
+            # The check stays marked as out of date, so a freeze runs it again.
+            log.exception("The overlap check of a large draft stopped because of an error.")
 
     def member(self, session: Session, version_key: int, row_id: str) -> Any:
         found = session.execute(

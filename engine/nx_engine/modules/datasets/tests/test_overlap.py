@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import pytest
@@ -267,3 +268,22 @@ def test_many_questions_of_one_pattern_do_not_fill_the_memory() -> None:
     small = Finder(named)
     assert len(list(small.near(named, most=300, step=100))) <= len(names)
     assert not small.complete
+
+
+def test_a_large_draft_is_checked_in_the_background(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("nx_engine.modules.datasets.service.CHECK_AT_ONCE", 1)
+    service = world.service
+    large = draft(world)
+    service.add_rows(large, [chat("Who pays?"), chat("Who files a claim?", split=Split.TEST)])
+    first = next(service.iter_rows(large))
+    for question in ("Who decides?", "Who files a claim?"):
+        service.edit_row(large, first.row_id, messages=chat(question).messages)
+    for _ in range(200):
+        if not service.overlaps.status(large).out_of_date:
+            break
+        time.sleep(0.02)
+    assert service.overlaps.status(large).open == 1
+    with pytest.raises(VersionNotReadyError):
+        service.freeze(large)
