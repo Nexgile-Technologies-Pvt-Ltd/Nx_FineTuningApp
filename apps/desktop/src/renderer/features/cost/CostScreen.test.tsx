@@ -147,6 +147,32 @@ it('opens the training run that a cost belongs to, and shows the ID of a job wit
   expect(screen.queryByRole('link', { name: /judge-trial|Test run/ })).toBeNull();
 });
 
+it('opens the request of an agent in the decision log, as long as the log has it', async () => {
+  const old = { ...entry, id: 'cost-2', item: 'old-model', source_id: 'request-2' };
+  const details = { corrections: [], amount_now: null, exact_now: null };
+  playEngine({
+    'GET /totals': { group_by: 'project', rows: [{ ...total, label: 'Sample project' }], total },
+    'GET /entries': { items: [entry, old], next_cursor: null },
+    [`GET /entries/${entry.id}`]: { entry, ...details },
+    'GET /entries/cost-2': { entry: old, ...details },
+    'GET /api/v1/router/log/entries/request-1': {},
+  });
+  render(
+    <MemoryRouter>
+      <OpenPathsContext value={new Set(['/router/log'])}>
+        <CostScreen />
+      </OpenPathsContext>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Show them' }));
+  fireEvent.click(await screen.findByText('sample-model'));
+  const link = await screen.findByRole('link', { name: 'Open it in the decision log' });
+  expect(link.getAttribute('href')).toBe('/router/log?entry=request-1');
+  fireEvent.click(screen.getByText('old-model'));
+  await screen.findByText('request-2');
+  expect(screen.queryByRole('link', { name: /decision log/ })).toBeNull();
+});
+
 it('shows a budget that is passed, with the amount under way', async () => {
   playEngine({
     'GET /totals': { group_by: 'project', rows: [], total: { ...total, entries: 0 } },
