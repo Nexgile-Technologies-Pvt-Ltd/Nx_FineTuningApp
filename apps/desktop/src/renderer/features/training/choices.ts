@@ -67,11 +67,30 @@ export const FIELD = {
 
 export type SettingName = keyof typeof FIELD;
 
+/** With an adapter to begin with, preferences can be the only part of the run. */
+const ONLY_PREFERENCES: Partial<Record<SettingName, string>> = {
+  bits: FIELD.bits,
+  batch_size: FIELD.batch_size,
+  gradient_accumulation: FIELD.gradient_accumulation,
+  max_length: FIELD.max_length,
+  dpo_epochs: FIELD.epochs,
+  dpo_learning_rate: FIELD.learning_rate,
+  dpo_beta: 'stages[0].settings.beta',
+  patience: FIELD.patience,
+  seed: FIELD.seed,
+};
+
+/** The fields of the run file that a recommendation is about. */
+export function fieldsOf(advice: Recommendation): Partial<Record<SettingName, string>> {
+  const isAlone = advice.settings.some((it) => it.field === ONLY_PREFERENCES.dpo_beta);
+  return isAlone ? ONLY_PREFERENCES : FIELD;
+}
+
 /** The recommended values as they stand in the form. Those of a part that is left out are missing. */
 export function suggestedValues(advice: Recommendation): Partial<Record<SettingName, string>> {
   const values = new Map(advice.settings.map((it) => [it.field, it.value]));
   const found: Partial<Record<SettingName, string>> = {};
-  for (const [name, field] of Object.entries(FIELD) as [SettingName, string][]) {
+  for (const [name, field] of Object.entries(fieldsOf(advice)) as [SettingName, string][]) {
     const value = values.get(field);
     if (value === undefined) continue;
     const isShare = name === 'warmup' || name === 'dropout';
@@ -94,14 +113,14 @@ export function follow(
 const EMPTY = Object.fromEntries(Object.keys(FIELD).map((name) => [name, '']));
 
 export function startValues(options: Options, today: string): LaunchValues {
-  const free = options.datasets.filter(
-    (it) => it.blocked_reason === null && it.kinds.includes('chat'),
-  );
+  const first = (kind: 'chat' | 'preference') =>
+    options.datasets.find((it) => it.blocked_reason === null && it.kinds.includes(kind))
+      ?.version_id ?? '';
   return {
-    name: `${options.line_name}, ${today}`,
+    name: `${options.line_name}${options.begin ? ', preferences' : ''}, ${today}`,
     models: options.suggested,
-    dataset: free[0]?.version_id ?? '',
-    preferences: '',
+    dataset: options.begin ? '' : first('chat'),
+    preferences: options.begin ? first('preference') : '',
     target: options.targets[0]?.id ?? 'local',
     early_stopping: options.recommendation.validation.early_stopping,
     // Those of the second part come when preferences are chosen.
@@ -116,17 +135,20 @@ type NumberName = {
 
 /** The lowest and the highest number that makes sense, and whether it must be a whole one. */
 const NUMBERS: Partial<Record<NumberName, [min: number, max: number, whole: boolean]>> = {
-  epochs: [0.01, 1000, false],
-  learning_rate: [1e-9, 1, false],
   batch_size: [1, 4096, true],
   gradient_accumulation: [1, 4096, true],
   max_length: [8, 1_048_576, true],
+  patience: [1, 1000, true],
+  seed: [0, 4_294_967_295, true],
+};
+
+const SFT_NUMBERS: typeof NUMBERS = {
+  epochs: [0.01, 1000, false],
+  learning_rate: [1e-9, 1, false],
   warmup: [0, 99, false],
   rank: [1, 1024, true],
   alpha: [1, 4096, true],
   dropout: [0, 99, false],
-  patience: [1, 1000, true],
-  seed: [0, 4_294_967_295, true],
 };
 
 const DPO_NUMBERS: typeof NUMBERS = {
@@ -143,7 +165,7 @@ export function toNumber(value: string): number | null {
 
 export function problemsOf(
   values: LaunchValues,
-  options: Pick<Options, 'models' | 'targets'>,
+  options: Pick<Options, 'models' | 'targets' | 'begin'>,
 ): FormErrors<LaunchValues> {
   const errors: FormErrors<LaunchValues> = {};
   const target = options.targets.find((it) => it.id === values.target);
@@ -156,9 +178,17 @@ export function problemsOf(
     if (unknown) errors.models = `${unknown.name}: ${unknown.mlx_reason}`;
   }
   if (values.preferences && target?.limits.some((it) => it.choice === 'dpo'))
-    errors.preferences = `Choose “Leave it out”, or train on a GPU server instead of ${target.name}.`;
-  if (!values.dataset) errors.dataset = 'Choose a dataset version.';
-  const numbers = values.preferences ? { ...NUMBERS, ...DPO_NUMBERS } : NUMBERS;
+    errors.preferences = options.begin
+      ? `Train on a GPU server instead of ${target.name}.`
+      : `Choose “Leave it out”, or train on a GPU server instead of ${target.name}.`;
+  if (options.begin) {
+    if (!values.preferences) errors.preferences = 'Choose a dataset version with preference pairs.';
+  } else if (!values.dataset) errors.dataset = 'Choose a dataset version.';
+  const numbers = {
+    ...NUMBERS,
+    ...(!options.begin && SFT_NUMBERS),
+    ...(values.preferences && DPO_NUMBERS),
+  };
   for (const [name, [min, max, whole]] of Object.entries(numbers)) {
     const key = name as NumberName;
     const value = toNumber(values[key]);
@@ -174,28 +204,38 @@ export function toChoices(
   own: Readonly<Record<string, OwnChoices>>,
   advice: Recommendation,
   place: { projectId: string; lineId: string },
+  begin: Options['begin'] = null,
 ): Choices {
   const number = (name: NumberName) => toNumber(values[name]) ?? 0;
   const share = (name: NumberName) => times(number(name), 0.01);
-  const sft: Settings = {
-    ...(advice.stages[0] as Settings),
-    epochs: number('epochs'),
-    learning_rate: number('learning_rate'),
+  const both = {
     batch_size: number('batch_size'),
     gradient_accumulation: number('gradient_accumulation'),
     max_length: number('max_length'),
-    warmup_ratio: share('warmup'),
-    scheduler: values.scheduler,
   };
-  const dpo: Settings = {
-    ...(advice.stages[1] as Settings),
-    epochs: number('dpo_epochs'),
-    learning_rate: number('dpo_learning_rate'),
-    beta: number('dpo_beta'),
-    batch_size: sft.batch_size,
-    gradient_accumulation: sft.gradient_accumulation,
-    max_length: sft.max_length,
-  };
+  const answers = () => ({
+    method: 'sft' as const,
+    dataset_version_id: values.dataset,
+    settings: {
+      ...(advice.stages[0] as Settings),
+      ...both,
+      epochs: number('epochs'),
+      learning_rate: number('learning_rate'),
+      warmup_ratio: share('warmup'),
+      scheduler: values.scheduler,
+    },
+  });
+  const pairs = () => ({
+    method: 'dpo' as const,
+    dataset_version_id: values.preferences,
+    settings: {
+      ...(advice.stages[begin ? 0 : 1] as Settings),
+      ...both,
+      epochs: number('dpo_epochs'),
+      learning_rate: number('dpo_learning_rate'),
+      beta: number('dpo_beta'),
+    },
+  });
   const precision = (bits: Bits) => ({
     ...advice.precision,
     weights_bits: Number(bits) as 16 | 8 | 4,
@@ -212,18 +252,16 @@ export function toChoices(
         ...(reason && { override_reason: reason }),
       };
     }),
-    stages: [
-      { method: 'sft', dataset_version_id: values.dataset, settings: sft },
-      ...(values.preferences
-        ? [{ method: 'dpo' as const, dataset_version_id: values.preferences, settings: dpo }]
-        : []),
-    ],
-    adapter: {
-      ...advice.adapter,
-      rank: number('rank'),
-      alpha: number('alpha'),
-      dropout: share('dropout'),
-    },
+    stages: begin ? [pairs()] : [answers(), ...(values.preferences ? [pairs()] : [])],
+    ...(begin && { start_from: { run_id: begin.run_id, adapter_digest: begin.adapter_digest } }),
+    adapter: begin
+      ? begin.adapter
+      : {
+          ...advice.adapter,
+          rank: number('rank'),
+          alpha: number('alpha'),
+          dropout: share('dropout'),
+        },
     precision: precision(values.bits),
     validation: {
       ...advice.validation,

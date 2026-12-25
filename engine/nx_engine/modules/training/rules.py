@@ -115,6 +115,14 @@ def tokens_of(row: DatasetRow) -> int:
     return most + math.ceil(len(row.tools or "") / 3)
 
 
+@dataclass(frozen=True, slots=True)
+class Begin:
+    """The adapter of an earlier run that the new one goes on from."""
+
+    run_name: str
+    adapter: Adapter
+
+
 # --- The answer -----------------------------------------------------------------------
 
 
@@ -187,11 +195,15 @@ def recommend(
     *,
     gpu_bytes: int | None,
     changed: Mapping[str, Any] | None = None,
+    begin: Begin | None = None,
 ) -> Recommendation:
     """`changed` holds what the user has set already, as run file fields. Settings that depend on
-    one of these follow it."""
+    one of these follow it. With an adapter to begin with, preferences alone are enough."""
     changed = changed or {}
-    missing = _missing(chat)
+    alone = begin is not None and chat is None and preferences is not None
+    missing = None if alone else _missing(chat)
+    if missing is None and preferences is not None:
+        missing = _missing_pairs(preferences)
     notes: list[str] = []
     first = chat or preferences
     rows = first.train_rows if first else 0
@@ -210,12 +222,18 @@ def recommend(
     advice = [
         _bits(models, unknown, gpu_bytes),
         *_supervised(rows, models, unknown, chat, preferences, changed),
-        *_adapter(rows, changed),
+        *([] if begin else _adapter(rows, changed)),
     ]
-    methods = [_sft(chat)] if chat and missing is None else []
+    methods = [_sft(chat)] if chat and _missing(chat) is None else []
+    if begin is not None:
+        notes.append(
+            "Rank, alpha and layers stay as they are, because they belong to the adapter that this "
+            "run goes on from."
+        )
     if preferences is not None:
         advice += _preferences()
-        methods.append(_dpo(preferences))
+        if _missing_pairs(preferences) is None:
+            methods.append(_dpo(preferences, begin.run_name if alone and begin else None))
     advice += [
         SettingAdvice(
             field="validation.patience",
@@ -235,12 +253,15 @@ def recommend(
         ),
     ]
     values = {one.field: one.value for one in advice}
+    stages = _stages(values, preferences is not None)
+    if alone:
+        advice, stages = _only_second(advice), stages[1:]
     return Recommendation(
         methods=methods,
         missing=missing,
         settings=advice,
-        stages=_stages(values, preferences is not None),
-        adapter=Adapter(**_part(values, "adapter.")),
+        stages=stages,
+        adapter=begin.adapter if begin else Adapter(**_part(values, "adapter.")),
         precision=Precision(**_part(values, "precision.")),
         validation=Validation(**_part(values, "validation.")),
         checkpoints=Checkpoints(),
@@ -289,6 +310,36 @@ def _missing(chat: DataShape | None) -> MissingData | None:
     return None
 
 
+def _missing_pairs(pairs: DataShape) -> MissingData | None:
+    if RowKind.PREFERENCE not in pairs.kinds:
+        return MissingData(
+            code="training.no_pairs",
+            detail=f"“{pairs.name}” has no pairs of a better and a worse answer.",
+            next_step="Choose a dataset version with preference pairs.",
+        )
+    if pairs.train_rows < FEWEST_ROWS:
+        return MissingData(
+            code="training.too_few_pairs",
+            detail=f"“{pairs.name}” has {pairs.train_rows} pairs to train on. That is too few to "
+            f"learn from. It needs at least {FEWEST_ROWS}.",
+            next_step="Add more pairs of a better and a worse answer, and freeze a new version.",
+        )
+    return None
+
+
+def _only_second(advice: Sequence[SettingAdvice]) -> list[SettingAdvice]:
+    """Preferences without a first part: they are the first part of the run file."""
+    kept = [
+        one
+        for one in advice
+        if not one.field.startswith("stages[0]") or one.field.rpartition(".")[2] in SHARED
+    ]
+    return [
+        one.model_copy(update={"field": one.field.replace("stages[1]", "stages[0]")})
+        for one in kept
+    ]
+
+
 def _sft(chat: DataShape) -> MethodAdvice:
     return MethodAdvice(
         method=Method.SFT,
@@ -300,14 +351,20 @@ def _sft(chat: DataShape) -> MethodAdvice:
     )
 
 
-def _dpo(pairs: DataShape) -> MethodAdvice:
+def _dpo(pairs: DataShape, run_name: str | None) -> MethodAdvice:
+    """`run_name` is the run whose adapter it goes on from, when there is no first part."""
+    begins = (
+        f"the adapter of “{run_name}”, and learns only what is still wrong."
+        if run_name
+        else "the adapter of the first part, because both together usually work better than "
+        "preferences alone."
+    )
     return MethodAdvice(
         method=Method.DPO,
         dataset_version_id=pairs.version_id,
-        name="Then learn from preferences (DPO)",
+        name="Learn from preferences (DPO)" if run_name else "Then learn from preferences (DPO)",
         why=f"“{pairs.name}” has {pairs.train_rows:,} pairs of a better and a worse answer. This "
-        "method learns the difference. It goes on from the adapter of the first part, because "
-        "both together usually work better than preferences alone.",
+        f"method learns the difference. It goes on from {begins}",
         source=TOGETHER,
     )
 
@@ -692,6 +749,8 @@ def _whole(value: Any) -> int | None:
 
 
 def _gb(size: int) -> str:
+    if size < 100_000_000:
+        return f"{max(1, round(size / 1e6))} MB"
     return f"{size / 1e9:.0f} GB" if size >= 10_000_000_000 else f"{size / 1e9:.1f} GB"
 
 

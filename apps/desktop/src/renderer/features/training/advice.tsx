@@ -13,6 +13,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { engine } from '../../app/engine';
 import {
   FIELD,
+  fieldsOf,
   follow,
   type LaunchValues,
   MOST_CANDIDATES,
@@ -57,6 +58,10 @@ export function useAdvice(
     preference_version_id: values.preferences || null,
     model_ids: values.models.slice(0, MOST_CANDIDATES),
     target_id: values.target,
+    start_from: options.begin && {
+      run_id: options.begin.run_id,
+      adapter_digest: options.begin.adapter_digest,
+    },
   });
   const base = suggestedValues(advice.now);
   const changed = JSON.stringify(
@@ -96,7 +101,7 @@ export function useAdvice(
         for (const { name, to } of steps) open.set(name, to);
         const followed = steps
           .filter(({ from }) => from !== '')
-          .map(({ name, from, to }) => `${fieldName(FIELD[name])} from ${from} to ${to}`);
+          .map(({ name, from, to }) => `${settingName(name, now)} from ${from} to ${to}`);
         setAdvice({ now, followed: newData ? followed : before.followed, problem: null });
       } catch (error) {
         if (!controller.signal.aborted) setAdvice((old) => ({ ...old, problem: toProblem(error) }));
@@ -156,8 +161,12 @@ export function MethodCard({ advice }: { advice: Advice }) {
   );
 }
 
+/** A setting of the second part has a name of its own only when there are two parts. */
+const settingName = (name: SettingName, advice: Recommendation) =>
+  fieldName(fieldsOf(advice)[name] ?? FIELD[name]);
+
 const adviceFor = (advice: Advice, name: SettingName) =>
-  advice.now.settings.find((it) => it.field === FIELD[name]);
+  advice.now.settings.find((it) => it.field === fieldsOf(advice.now)[name]);
 
 /** One setting with its reason. Offers the recommended value when another one is in the field. */
 export function Setting(props: {

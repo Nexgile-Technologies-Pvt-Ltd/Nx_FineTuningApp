@@ -9,6 +9,7 @@ import {
   Form,
   formatDateTime,
   formatNumber,
+  KeyValueList,
   Load,
   Notice,
   NumberField,
@@ -102,8 +103,9 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
   const { values } = form;
   const advice = useAdvice(options, form, { projectId, lineId });
   const choicesOf = (now: LaunchValues, mine = own) =>
-    toChoices(now, mine, advice.now, { projectId, lineId });
+    toChoices(now, mine, advice.now, { projectId, lineId }, options.begin);
   const about = { advice, form };
+  const { begin } = options;
 
   /** A change for one candidate gives a new plan at once. */
   const changeOwn = (modelId: string, change: OwnChoices) => {
@@ -144,23 +146,54 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
       <Card title="What to train">
         <Form form={form} submitLabel={planned ? 'Show the new plan' : 'Show the plan'}>
           <TextField label="Name" maxLength={100} {...form.field('name')} />
-          <ModelChoice
-            models={options.models}
-            chosen={values.models}
-            usesMlx={target?.uses_mlx ?? false}
-            onChange={(models) => form.set('models', models)}
-            error={form.errors.models ?? null}
-          />
-          <SelectField
-            label="Dataset version"
-            hint="All candidates learn from the same rows."
-            placeholder="Choose a dataset version"
-            options={chats}
-            {...form.field('dataset')}
-          />
+          {begin ? (
+            <>
+              <KeyValueList
+                items={[
+                  {
+                    label: 'Goes on from the adapter of',
+                    value: <Link to={`/training/runs/${begin.run_id}`}>{begin.run_name}</Link>,
+                  },
+                  {
+                    label: 'Base model',
+                    value:
+                      options.models.find((it) => it.id === begin.model_id)?.name ?? begin.model_id,
+                  },
+                  {
+                    label: 'Rank and alpha',
+                    value: `${begin.adapter.rank} and ${begin.adapter.alpha}`,
+                  },
+                ]}
+              />
+              <SelectField
+                label="Preference pairs"
+                hint="Each pair has a better and a worse answer. The model learns the difference (DPO)."
+                placeholder="Choose a dataset version"
+                options={pairs}
+                {...form.field('preferences')}
+              />
+            </>
+          ) : (
+            <>
+              <ModelChoice
+                models={options.models}
+                chosen={values.models}
+                usesMlx={target?.uses_mlx ?? false}
+                onChange={(models) => form.set('models', models)}
+                error={form.errors.models ?? null}
+              />
+              <SelectField
+                label="Dataset version"
+                hint="All candidates learn from the same rows."
+                placeholder="Choose a dataset version"
+                options={chats}
+                {...form.field('dataset')}
+              />
+            </>
+          )}
           <SelectField label="Train on" options={targets} {...form.field('target')} />
           {target && <Limits target={target} />}
-          {pairs.length > 0 && (
+          {!begin && pairs.length > 0 && (
             <SelectField
               label="Then learn from preferences"
               optional
@@ -191,29 +224,37 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
             <summary>Settings</summary>
             <UseAll {...about} />
             <div className="tr-settings">
-              <Setting name="epochs" {...about}>
-                {(what) => <NumberField label="Epochs" hint={what} {...form.field('epochs')} />}
-              </Setting>
-              <Setting name="learning_rate" {...about}>
-                {(what) => (
-                  <NumberField label="Learning rate" hint={what} {...form.field('learning_rate')} />
-                )}
-              </Setting>
-              <Setting name="scheduler" {...about}>
-                {(what) => (
-                  <SelectField<SchedulerName>
-                    label="Course of the learning rate"
-                    hint={what}
-                    options={SCHEDULERS}
-                    {...form.field('scheduler')}
-                  />
-                )}
-              </Setting>
-              <Setting name="warmup" {...about}>
-                {(what) => (
-                  <NumberField label="Warm-up" unit="%" hint={what} {...form.field('warmup')} />
-                )}
-              </Setting>
+              {!begin && (
+                <>
+                  <Setting name="epochs" {...about}>
+                    {(what) => <NumberField label="Epochs" hint={what} {...form.field('epochs')} />}
+                  </Setting>
+                  <Setting name="learning_rate" {...about}>
+                    {(what) => (
+                      <NumberField
+                        label="Learning rate"
+                        hint={what}
+                        {...form.field('learning_rate')}
+                      />
+                    )}
+                  </Setting>
+                  <Setting name="scheduler" {...about}>
+                    {(what) => (
+                      <SelectField<SchedulerName>
+                        label="Course of the learning rate"
+                        hint={what}
+                        options={SCHEDULERS}
+                        {...form.field('scheduler')}
+                      />
+                    )}
+                  </Setting>
+                  <Setting name="warmup" {...about}>
+                    {(what) => (
+                      <NumberField label="Warm-up" unit="%" hint={what} {...form.field('warmup')} />
+                    )}
+                  </Setting>
+                </>
+              )}
               <Setting name="batch_size" {...about}>
                 {(what) => (
                   <NumberField label="Batch size" hint={what} {...form.field('batch_size')} />
@@ -238,17 +279,26 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
                   />
                 )}
               </Setting>
-              <Setting name="rank" {...about}>
-                {(what) => <NumberField label="Rank" hint={what} {...form.field('rank')} />}
-              </Setting>
-              <Setting name="alpha" {...about}>
-                {(what) => <NumberField label="Alpha" hint={what} {...form.field('alpha')} />}
-              </Setting>
-              <Setting name="dropout" {...about}>
-                {(what) => (
-                  <NumberField label="Dropout" unit="%" hint={what} {...form.field('dropout')} />
-                )}
-              </Setting>
+              {!begin && (
+                <>
+                  <Setting name="rank" {...about}>
+                    {(what) => <NumberField label="Rank" hint={what} {...form.field('rank')} />}
+                  </Setting>
+                  <Setting name="alpha" {...about}>
+                    {(what) => <NumberField label="Alpha" hint={what} {...form.field('alpha')} />}
+                  </Setting>
+                  <Setting name="dropout" {...about}>
+                    {(what) => (
+                      <NumberField
+                        label="Dropout"
+                        unit="%"
+                        hint={what}
+                        {...form.field('dropout')}
+                      />
+                    )}
+                  </Setting>
+                </>
+              )}
               <Setting name="seed" {...about}>
                 {(what) => <NumberField label="Seed" hint={what} {...form.field('seed')} />}
               </Setting>
@@ -257,7 +307,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
                   <Setting name="dpo_epochs" {...about}>
                     {(what) => (
                       <NumberField
-                        label="Epochs for preferences"
+                        label={begin ? 'Epochs' : 'Epochs for preferences'}
                         hint={what}
                         {...form.field('dpo_epochs')}
                       />
@@ -266,7 +316,7 @@ function Launch(props: { options: Options; projectId: string; lineId: string }) 
                   <Setting name="dpo_learning_rate" {...about}>
                     {(what) => (
                       <NumberField
-                        label="Learning rate for preferences"
+                        label={begin ? 'Learning rate' : 'Learning rate for preferences'}
                         hint={what}
                         {...form.field('dpo_learning_rate')}
                       />
@@ -392,33 +442,49 @@ function StartButton(props: {
 export function LaunchScreen(props: ScreenProps) {
   return (
     <WithLine path="/training/new" screen={props}>
-      {(projectId, lineId) => (
+      {(projectId, lineId) => {
+        const startRun = props.query.get('start_run');
         // A form that was filled in for one line must not stay for another.
-        <LaunchOfLine key={lineId} projectId={projectId} lineId={lineId} />
-      )}
+        const key = `${lineId} ${startRun}`;
+        return <LaunchOfLine key={key} {...{ projectId, lineId, startRun }} />;
+      }}
     </WithLine>
   );
 }
 
-function LaunchOfLine({ projectId, lineId }: { projectId: string; lineId: string }) {
+function LaunchOfLine(props: {
+  projectId: string;
+  lineId: string;
+  /** The run whose adapter the new one goes on from. */
+  startRun: string | null;
+}) {
+  const { projectId, lineId, startRun } = props;
   const options = useRequest(
     (signal) =>
       unwrap(
         engine.GET('/api/v1/training/options', {
-          params: { query: { project_id: projectId, line_id: lineId } },
+          params: {
+            query: {
+              project_id: projectId,
+              line_id: lineId,
+              ...(startRun && { start_run_id: startRun }),
+            },
+          },
           signal,
         }),
       ),
-    [projectId, lineId],
+    [projectId, lineId, startRun],
   );
   return (
     <div className="nx-stack">
       <PageHeader
-        title="New training"
+        title={startRun ? 'Learn from preferences' : 'New training'}
         trail={<Link to={`/training?${placeOf(projectId, lineId)}`}>Training</Link>}
       >
-        Train several base models on the same data, and compare them. Nothing starts before you have
-        seen the plan and confirmed it.
+        {startRun
+          ? 'Teach a trained model which of two answers is better.'
+          : 'Train several base models on the same data, and compare them.'}{' '}
+        Nothing starts before you have seen the plan and confirmed it.
       </PageHeader>
       <Load
         state={options}

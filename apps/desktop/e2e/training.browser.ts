@@ -94,6 +94,7 @@ test('three candidates: plan, one confirmation, live values and the comparison',
   await expect(page.getByText(/number 1 in the queue/)).toBeVisible();
   await page.getByRole('link', { name: 'Open Sample Tiny Student' }).press('Enter');
   await expect(page.getByRole('heading', { name: /Sample launch: Sample Tiny/ })).toBeVisible();
+  const tiny = page.url();
   await expect(page.getByText(/The validation loss was lowest at step 42/)).toBeVisible({
     timeout: 30_000,
   });
@@ -123,4 +124,14 @@ test('three candidates: plan, one confirmation, live values and the comparison',
   await expect(
     table.getByText('Sample: The GPU ran out of memory in the first step.'),
   ).toBeVisible();
+
+  // The adapter of a finished run learns from preferences next.
+  await page.goto(tiny);
+  await page.getByRole('button', { name: 'Learn from preferences' }).press('Enter');
+  await expect(page.getByRole('link', { name: /Sample launch: Sample Tiny/ })).toBeVisible();
+  await expect(page.getByLabel('Preference pairs')).toContainText('Sample: Claims preferences');
+  await page.getByRole('button', { name: 'Show the plan' }).press('Enter');
+  await page.getByRole('button', { name: 'Start 1 run' }).press('Enter');
+  await page.getByRole('link', { name: 'Open Sample Tiny Student' }).press('Enter');
+  await expect(page.getByText('Goes on from the adapter of an earlier run')).toBeVisible();
 });

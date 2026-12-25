@@ -24,6 +24,7 @@ The fake worker writes `/tmp/run-1/events.jsonl` as the real one does. Scenarios
 
 ```
 GET  /api/v1/training/options?project_id=…&line_id=…   what can be chosen, and the recommendation for it
+GET  /api/v1/training/options?…&start_run_id=…          the same, to go on from the adapter of that run with preferences
 POST /api/v1/training/recommendation                   method and settings for other data, models or changes, each with its reason
 POST /api/v1/training/plan                             estimate, order, time, budget and run file. Starts nothing
 POST /api/v1/training/launches                         {"choices": …, "confirmed": [digests from the plan]}
@@ -40,6 +41,16 @@ A program can leave out every setting that it does not change. What it leaves ou
 
 A value outside its safe range stops a start with the code `training.unusual_value` (409). The answer names each field. Send the same request again with `"confirmed_unusual": ["adapter.rank"]` to start in spite of it. This holds for `launches`, `runs/from-file` and `fork`. [E14.6](../../../../docs/decisions/E14.6.md) has the ranges, and the source of each value.
 
+## Answers and preferences
+
+A run can have two parts: `sft`, and then `dpo` from the adapter of the first. Or the second part is a run of its own. Then `start_from` names the earlier run and the digest of its adapter:
+
+```json
+{"start_from": {"run_id": "…", "adapter_digest": "sha256:…"}, "stages": [{"method": "dpo", "dataset_version_id": "…"}]}
+```
+
+The adapter keeps its rank, alpha and layers, and fits only its own base model. `runs/{id}` says with `has_adapter` whether a part of a run has ended, so that another run can go on from it. This also holds for a run that failed in its second part. `record.start_from` names the earlier run, and `record.adapter.started_from` the adapter that the last part began with. [E14.3](../../../../docs/decisions/E14.3.md) has the reasons.
+
 ## Tests with real workers
 
 `tests/test_real_worker.py` trains three tiny models from the launch to the comparison. It needs PyTorch, so it is skipped unless `NX_TRAINER_PYTHON` names the Python of the worker's environment. The top of the file has the commands.
@@ -55,6 +66,7 @@ A value outside its safe range stops a start with the code `training.unusual_val
 | `events.jsonl` | worker | One event a line |
 | `record.json` | worker | What happened: seed, versions, datasets, GPU hours, estimated compute (TRN-9) |
 | `checkpoints/` | worker | To resume from |
+| `start/` | engine | The adapter to start from, when the run file names one |
 | `adapter/stage-0/` | worker | The result of each stage, as safetensors. The record names the one to use |
 
 The base model is not in the folder. The worker gets it with `--model-dir`.

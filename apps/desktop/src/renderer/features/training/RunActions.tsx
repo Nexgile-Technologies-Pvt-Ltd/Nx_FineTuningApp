@@ -13,7 +13,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { engine } from '../../app/engine';
 import { useFirstOpenPath } from '../../app/open-paths';
-import { ENDED, type Run, useAction } from './data';
+import { ENDED, placeOf, type Run, useAction } from './data';
 
 export function RunActions(props: { run: Run; onChanged: () => void }) {
   const { run, onChanged } = props;
@@ -54,6 +54,18 @@ export function RunActions(props: { run: Run; onChanged: () => void }) {
       {(ENDED.has(run.state) || run.state === 'paused') && (
         <Button icon="copy" onClick={() => void navigate(`/training/runs/${run.id}/fork`)}>
           Fork run
+        </Button>
+      )}
+      {ENDED.has(run.state) && run.has_adapter && (
+        <Button
+          icon="arrowRight"
+          onClick={() =>
+            void navigate(
+              `/training/new?${placeOf(run.project_id, run.line_id)}&start_run=${run.id}`,
+            )
+          }
+        >
+          Learn from preferences
         </Button>
       )}
       {ENDED.has(run.state) && (

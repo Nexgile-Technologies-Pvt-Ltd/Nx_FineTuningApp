@@ -279,17 +279,6 @@ def test_a_line_knows_its_training(lab: Lab, choices: Make) -> None:
     assert lab.get("/runs", line_id=CLAIMS_LINE_ID) == []
 
 
-@pytest.fixture
-def adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stand-in for the worker writes no adapter, so here is a made-up one."""
-    place = tmp_path / "adapter"
-    place.mkdir()
-    (place / "adapter_model.safetensors").write_bytes(b"made-up weights")
-    (place / "adapter_config.json").write_text("{}")
-    monkeypatch.setattr("nx_engine.modules.training.service._result_folder", lambda folder: place)
-
-
-@pytest.mark.usefixtures("adapter")
 def test_the_result_is_kept_where_the_registry_finds_it(lab: Lab, choices: Make) -> None:
     run = lab.wait(start(lab, choices(TINY_ID))["runs"][0]["id"])
     files = lab.get(f"/runs/{run['id']}/files")
@@ -306,7 +295,6 @@ def test_the_result_is_kept_where_the_registry_finds_it(lab: Lab, choices: Make)
     assert not artifacts.users(files[0]["digest"].removeprefix("sha256:"))
 
 
-@pytest.mark.usefixtures("adapter")
 def test_a_result_that_the_disk_has_no_room_for_is_stored_later(
     lab: Lab, choices: Make, monkeypatch: pytest.MonkeyPatch
 ) -> None:

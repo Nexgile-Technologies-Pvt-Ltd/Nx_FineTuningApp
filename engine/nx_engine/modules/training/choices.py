@@ -72,6 +72,8 @@ class Wish(Choices):
     """Pairs of answers, for the second part."""
     model_ids: Annotated[list[str], Field(max_length=MAX_CANDIDATES)] = []
     target_id: str = "local"
+    start_from: StartFrom | None = None
+    """The adapter of an earlier run, to continue from it. Then the pairs alone are enough."""
     changed: dict[str, float | str] = {}
     """What the user has set already, as fields of the run file such as `adapter.rank`. The
     settings that depend on them follow."""
@@ -96,7 +98,7 @@ class LaunchChoices(Choices):
     target_id: str = "local"
     """A target of `compute`. `local` is this computer."""
     start_from: StartFrom | None = None
-    """The adapter of an earlier run, to continue from it."""
+    """The adapter of an earlier run, to continue from it. Its rank, alpha and layers stay."""
 
     @model_validator(mode="after")
     def _candidates_fit(self) -> Self:

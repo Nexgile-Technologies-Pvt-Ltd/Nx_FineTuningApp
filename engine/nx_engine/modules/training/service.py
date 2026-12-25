@@ -57,6 +57,7 @@ from nx_engine.contracts.training import (
     RunState,
     RunStateError,
     StartEvent,
+    StartFrom,
     Training,
     TrainingError,
     compare_environments,
@@ -88,6 +89,7 @@ from .models import LaunchRow, RunRow
 from .plan import Planner, check_target, problem_of, upper_amount
 from .prepare import check_dataset, prepare_run_folder
 from .rules import require_confirmed, unusual
+from .starts import StartAdapter, bring, check_start, find, finished_adapters
 
 log = logging.getLogger(__name__)
 
@@ -175,7 +177,33 @@ class TrainingService:
             cost=self._cost,
             datasets=self._datasets,
             fit=registry.get(Fit),
+            find_start=self.start_adapter,
         )
+
+    def start_adapter(self, start_from: StartFrom) -> StartAdapter:
+        """The adapter of an earlier run, by its digest."""
+        row = self.row(start_from.run_id)
+        return find(
+            start_from,
+            name=row.name,
+            project_id=row.project_id,
+            line_id=row.line_id,
+            spec=load_run_file(row.run_file),
+            folder=self.folder(row.id),
+        )
+
+    def newest_adapter(self, run_id: str) -> StartAdapter:
+        """Of the last part of this run that ended. Another run can go on from it."""
+        row = self.row(run_id)
+        found = finished_adapters(self.folder(run_id))
+        if not found:
+            raise TrainingError(
+                f"No part of “{row.name}” has ended, so it has no adapter to start from.",
+                code="training.adapter_not_found",
+                status=404,
+                next_step="Choose a run that is finished, or fork this one from a checkpoint.",
+            )
+        return self.start_adapter(StartFrom(run_id=run_id, adapter_digest=found[0][0].digest))
 
     def folder(self, run_id: str) -> RunFolder:
         return RunFolder(self._folder() / run_id)
@@ -433,6 +461,7 @@ class TrainingService:
                     "dataset_version": spec.stages[0].dataset.version_id,
                 }
                 | ({"parent_run_id": begin.run_id} if begin else {})
+                | ({"start_from_run_id": spec.start_from.run_id} if spec.start_from else {})
                 | ({"unusual_values": ", ".join(strange)} if strange else {}),
                 category=AuditCategory.JOB,
                 result=AuditResult.STARTED,
@@ -442,6 +471,8 @@ class TrainingService:
         summary = f"Training of {model_name} started"
         if begin:
             summary += f" from step {begin.parent.checkpoint_step} of an earlier run"
+        elif spec.start_from:
+            summary += " from the adapter of an earlier run"
         self._log_line(line_id, run_id, Outcome.STARTED, f"{summary}.", None)
         return run_id
 
@@ -453,7 +484,11 @@ class TrainingService:
         spec = load_run_file(row.run_file)
         try:
             self._check_licence(row, spec)
-            check_target(spec, self._catalogue.get_model(spec.base_model.id), None)
+            entry = self._catalogue.get_model(spec.base_model.id)
+            check_target(spec, entry, None)
+            if spec.start_from:
+                start = self.start_adapter(spec.start_from)
+                check_start(spec, start, entry.name, row.project_id)
             # Before a download, so that nobody waits for hours to hear that the budget is empty.
             self._hold_first(row, spec)
             try:
@@ -513,6 +548,9 @@ class TrainingService:
             self._datasets,
             code_version=__version__,
             parent=begin.parent if begin else None,
+            start_adapter=(
+                bring(self.start_adapter(spec.start_from), folder) if spec.start_from else None
+            ),
             start_checkpoint=start,
             base_weights_digest=model.weights_digest,
         )

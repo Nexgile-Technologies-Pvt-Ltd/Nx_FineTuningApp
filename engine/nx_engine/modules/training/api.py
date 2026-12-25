@@ -40,6 +40,7 @@ from .models import LaunchRow, RunRow
 from .plan import LaunchPlan, PlanProblem, WeightsChoice
 from .rules import Recommendation
 from .service import changes_of, service
+from .starts import finished_adapters
 
 router = APIRouter()
 
@@ -72,6 +73,10 @@ class RunView(ContractModel):
     """For a fork: field of the run file to its old and its new value."""
     repeats_run_id: Id | None
     has_result: bool
+    has_adapter: bool
+    """A part of it has ended, so another run can go on from its adapter."""
+    start_from_run_id: str | None
+    """The run whose adapter this one went on from."""
     loading: ModelLoading | None
     """Set while the base model is being downloaded, before the run starts."""
     created_at: UtcDatetime
@@ -219,6 +224,17 @@ class DatasetOption(ContractModel):
     blocked_reason: str | None
 
 
+class AdapterToBegin(ContractModel):
+    """The adapter of an earlier run that the new run goes on from."""
+
+    run_id: Id
+    run_name: str
+    model_id: str
+    """The only base model that it fits."""
+    adapter_digest: str
+    adapter: Adapter
+
+
 class LaunchOptions(ContractModel):
     """What the launch screen starts with."""
 
@@ -228,6 +244,8 @@ class LaunchOptions(ContractModel):
     """The candidates to begin with. Three, when there are that many."""
     datasets: list[DatasetOption]
     targets: list[TargetView]
+    begin: AdapterToBegin | None = None
+    """Set when the launch goes on from the adapter of an earlier run."""
     recommendation: Recommendation
     """For the first dataset that can be used, the suggested models and the first target."""
 
@@ -242,10 +260,14 @@ def list_lines(project_id: Id) -> list[LineOption]:
 
 
 @router.get("/options")
-def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
-    """Return what can be chosen for a launch, and the settings to begin with."""
+def get_options(project_id: Id, line_id: Id, start_run_id: Id | None = None) -> LaunchOptions:
+    """Return what can be chosen for a launch, and the settings to begin with. With
+    `start_run_id`, the launch goes on from the adapter of that run and learns from
+    preferences."""
     training = service()
     found = training.planner.options(project_id, line_id)
+    start = training.newest_adapter(start_run_id) if start_run_id else None
+    suggested = [start.result.base_model.id] if start else found.suggested
     return LaunchOptions(
         line_name=registry.get(Projects).get_line(line_id).name,
         models=[
@@ -260,7 +282,7 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
             )
             for option in found.models
         ],
-        suggested=found.suggested,
+        suggested=suggested,
         datasets=[
             DatasetOption(
                 version_id=version.id,
@@ -282,12 +304,23 @@ def get_options(project_id: Id, line_id: Id) -> LaunchOptions:
             )
             for target in registry.get(Compute).targets()
         ],
+        begin=AdapterToBegin(
+            run_id=start.run_id,
+            run_name=start.run_name,
+            model_id=start.result.base_model.id,
+            adapter_digest=start.result.digest,
+            adapter=start.adapter,
+        )
+        if start
+        else None,
         recommendation=training.planner.recommend(
             Wish(
                 project_id=project_id,
                 line_id=line_id,
-                dataset_version_id=found.dataset_version_id,
-                model_ids=found.suggested,
+                dataset_version_id=None if start else found.dataset_version_id,
+                preference_version_id=found.first_with(RowKind.PREFERENCE) if start else None,
+                model_ids=suggested,
+                start_from=start.start_from if start else None,
             )
         ),
     )
@@ -543,6 +576,8 @@ def _run_view(row: RunRow) -> RunView:
         changes=changes_of(row),
         repeats_run_id=row.repeats_run_id,
         has_result=bool(row.result_files),
+        has_adapter=bool(finished_adapters(service().folder(row.id))),
+        start_from_run_id=spec.start_from.run_id if spec.start_from else None,
         loading=service().loading(row.id),
         created_at=row.created_at,
         started_at=row.started_at,

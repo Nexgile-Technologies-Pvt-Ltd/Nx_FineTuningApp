@@ -110,6 +110,12 @@ function Details(props: { run: Run; live: LiveEvents; onChanged: () => void }) {
         </SampleDataNotice>
       )}
       {run.parent_run_id && <Origin run={run} />}
+      {run.start_from_run_id && (
+        <p>
+          Goes on from the adapter of{' '}
+          <Link to={`/training/runs/${run.start_from_run_id}`}>an earlier run</Link>.
+        </p>
+      )}
       <Reason run={run} />
       {live.problem && (
         <Notice

@@ -60,8 +60,10 @@ from nx_engine.core.types import BigInt
 from .apple import DPO, MLX_ADAPTER, check_mac, is_apple, mlx_problem
 from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, given
 from .downloads import with_downloads
+from .pairs import report_of, warnings_of
 from .prepare import check_dataset
 from .rules import (
+    Begin,
     DataShape,
     ModelShape,
     Recommendation,
@@ -70,6 +72,7 @@ from .rules import (
     tokens_of,
     unusual,
 )
+from .starts import FindStart, StartAdapter, check_start
 
 _SMALL = 200_000_000
 """Parameters. Above this, training without a GPU would take days (proposed)."""
@@ -213,9 +216,13 @@ class Options:
 
     @property
     def dataset_version_id(self) -> str | None:
-        """The one to begin with: the newest that has conversations and can be used."""
+        """The one to begin with."""
+        return self.first_with(RowKind.CHAT)
+
+    def first_with(self, kind: RowKind) -> str | None:
+        """The newest that has such rows and can be used."""
         for version, reason in self.datasets:
-            if reason is None and RowKind.CHAT in version.kinds:
+            if reason is None and kind in version.kinds:
                 return version.id
         return None
 
@@ -265,13 +272,21 @@ class Shapes:
 
 class Planner:
     def __init__(
-        self, *, catalogue: Catalogue, compute: Compute, cost: Cost, datasets: Datasets, fit: Fit
+        self,
+        *,
+        catalogue: Catalogue,
+        compute: Compute,
+        cost: Cost,
+        datasets: Datasets,
+        fit: Fit,
+        find_start: FindStart,
     ) -> None:
         self._catalogue = catalogue
         self._compute = compute
         self._cost = cost
         self._datasets = datasets
         self._fit = fit
+        self._find_start = find_start
         self._shapes = Shapes(datasets)
 
     def plan(self, choices: LaunchChoices) -> LaunchPlan:
@@ -280,9 +295,10 @@ class Planner:
             self._datasets.require_trainable(stage.dataset_version_id) for stage in choices.stages
         ]
         target = self.target(choices.target_id)
-        choices = fill(choices, self._advice(choices, versions, target))
+        start = self._find_start(choices.start_from) if choices.start_from else None
+        choices = fill(choices, self._advice(choices, versions, target, start))
         plans = [
-            self._candidate(choices, candidate, versions, target)
+            self._candidate(choices, candidate, versions, target, start)
             for candidate in choices.candidates
         ]
         # Those that are here do not wait for a download.
@@ -308,6 +324,10 @@ class Planner:
             )
         if is_apple(target):
             warnings.append(MLX_ADAPTER)
+        for stage, version in zip(choices.stages, versions, strict=True):
+            if stage.method is Method.DPO:
+                name = f"{version.dataset_name}, version {version.number}"
+                warnings += warnings_of(name, report_of(version, self._datasets))
         unknown = [p.model_name for p in started if p.must_download and p.download_seconds is None]
         if unknown:
             warnings.append(
@@ -341,13 +361,22 @@ class Planner:
         )
 
     def _advice(
-        self, choices: LaunchChoices, versions: Sequence[DatasetVersion], target: ComputeTarget
+        self,
+        choices: LaunchChoices,
+        versions: Sequence[DatasetVersion],
+        target: ComputeTarget,
+        start: StartAdapter | None,
     ) -> Recommendation:
         stages = list(zip(choices.stages, versions, strict=True))
         chat = next((version for stage, version in stages if stage.method is Method.SFT), None)
         pairs = next((version for stage, version in stages if stage.method is Method.DPO), None)
         return self._recommend(
-            chat, pairs, [one.model_id for one in choices.candidates], target, given(choices)
+            chat,
+            pairs,
+            [one.model_id for one in choices.candidates],
+            target,
+            given(choices),
+            start,
         )
 
     def recommend(self, wish: Wish) -> Recommendation:
@@ -357,7 +386,8 @@ class Planner:
             for version_id in (wish.dataset_version_id, wish.preference_version_id)
         )
         target = self.target(wish.target_id)
-        advice = self._recommend(chat, pairs, wish.model_ids, target, wish.changed)
+        start = self._find_start(wish.start_from) if wish.start_from else None
+        advice = self._recommend(chat, pairs, wish.model_ids, target, wish.changed, start)
         if pairs is not None or is_apple(target):
             return advice
         pairs = next(
@@ -385,6 +415,7 @@ class Planner:
         model_ids: Sequence[str],
         target: ComputeTarget,
         changed: Mapping[str, Any],
+        start: StartAdapter | None,
     ) -> Recommendation:
         models = []
         for model_id in model_ids:
@@ -408,6 +439,7 @@ class Planner:
             # Not the free memory, because that is another one every minute.
             gpu_bytes=(gpu.memory_total_bytes or 0) if gpu else None,
             changed=changed,
+            begin=Begin(start.run_name, start.adapter) if start else None,
         )
 
     def options(self, project_id: str, line_id: str) -> Options:
@@ -468,9 +500,12 @@ class Planner:
         candidate: CandidateChoice,
         versions: Sequence[DatasetVersion],
         target: ComputeTarget,
+        start: StartAdapter | None = None,
     ) -> tuple[RunSpec, ModelEntry]:
         model = self._catalogue.get_model(candidate.model_id)
         spec = build_spec(choices, candidate, model, versions, self._target_of(target, model))
+        if start is not None:
+            check_start(spec, start, model.name, choices.project_id)
         for number, stage in enumerate(spec.stages):
             check_dataset(stage, number, self._datasets)
         return spec, model
@@ -503,6 +538,7 @@ class Planner:
         candidate: CandidateChoice,
         versions: Sequence[DatasetVersion],
         target: ComputeTarget,
+        start: StartAdapter | None,
     ) -> CandidatePlan:
         bits = (candidate.precision or choices.precision).weights_bits
         problems: list[PlanProblem] = []
@@ -526,7 +562,7 @@ class Planner:
                         next_step=decision.next_step,
                     )
                 )
-            spec, _ = self.spec(choices, candidate, versions, target)
+            spec, _ = self.spec(choices, candidate, versions, target, start)
             check_target(spec, model, folder)
             check_length(spec, model)
             estimate = self._compute.estimate(
@@ -541,7 +577,12 @@ class Planner:
         can_override = blocked and not problems
         if blocked and estimate is not None:
             step = estimate.suggestion.text if estimate.suggestion else "Choose a smaller model."
-            smaller = model and self._smaller(model, choices, candidate, versions, target)
+            # Another model cannot go on from this adapter.
+            smaller = (
+                self._smaller(model, choices, candidate, versions, target)
+                if model and start is None
+                else None
+            )
             if smaller:
                 step += f" {smaller.name} is smaller, and fits with these settings."
             problems.append(

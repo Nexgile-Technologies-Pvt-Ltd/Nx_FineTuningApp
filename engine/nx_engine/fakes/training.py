@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 import random
 import sys
@@ -34,6 +35,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from nx_engine.contracts.training import (
+    AdapterFormat,
+    AdapterResult,
     BaseModelRef,
     CheckpointEvent,
     CheckpointReason,
@@ -73,6 +76,7 @@ from nx_engine.contracts.training import (
     TargetKind,
     ValidationEvent,
     WarningEvent,
+    file_digest,
     load_run_file,
     read_checkpoint,
     read_control,
@@ -572,7 +576,11 @@ def replay(
             if isinstance(event, CheckpointEvent):
                 writes.add(event.stage, event.step)
             if isinstance(event, StepEvent):
+                if event.stage > stage:
+                    writes.add_adapter(stage, step)
                 stage, step = event.stage, event.step
+            if isinstance(event, EndEvent) and event.state is EndState.SUCCEEDED:
+                writes.add_adapter(stage, event.best_step or step)
             new = writer.write(type(event), **values)
             written.append(new)  # type: ignore[arg-type]
     if folder.run_file.exists():
@@ -593,7 +601,8 @@ def _last_checkpoint(events: Sequence[Event]) -> tuple[int, int]:
 
 
 class _CheckpointFiles:
-    """Folders that look like checkpoints, so that a run can be forked. They hold no weights."""
+    """Folders that look like checkpoints and adapters, so that a run can be forked and another
+    one can start from it. They hold no weights."""
 
     def __init__(self, folder: RunFolder) -> None:
         self._folder = folder
@@ -632,6 +641,36 @@ class _CheckpointFiles:
             tracker={},
             environment=SAMPLE_ENVIRONMENT,
         )
+
+    def add_adapter(self, stage: int, step: int) -> None:
+        if self._spec is None or self._inputs is None:
+            return
+        spec, run_id = self._spec, self._inputs.run_id
+        is_mlx = spec.target.kind is TargetKind.LOCAL_APPLE
+        folder = self._folder.adapter / f"stage-{stage}"
+        weights = folder / ("adapters.safetensors" if is_mlx else "adapter_model.safetensors")
+        note = {"sample": "Made up. It holds no weights.", "run": run_id, "stage": str(stage)}
+        head = json.dumps({"__metadata__": note}).encode()
+        folder.mkdir(parents=True, exist_ok=True)
+        weights.write_bytes(len(head).to_bytes(8, "little") + head)
+        config = {
+            "peft_type": "LORA",
+            "r": spec.adapter.rank,
+            "lora_alpha": spec.adapter.alpha,
+            "base_model_name_or_path": spec.base_model.id,
+            "revision": spec.base_model.commit,
+        }
+        write_atomic(folder / "adapter_config.json", json.dumps(config, indent=2) + "\n")
+        result = AdapterResult(
+            path=f"adapter/stage-{stage}",
+            digest=file_digest(weights),
+            format=AdapterFormat.MLX if is_mlx else AdapterFormat.PEFT,
+            base_model=spec.base_model,
+            weights_bits=spec.precision.weights_bits,
+            stage=stage,
+            step=step,
+        )
+        write_atomic(folder / "nx_adapter.json", result.model_dump_json(indent=2) + "\n")
 
 
 def _after_checkpoint(

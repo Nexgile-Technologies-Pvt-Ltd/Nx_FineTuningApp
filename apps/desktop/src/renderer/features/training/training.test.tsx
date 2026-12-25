@@ -10,6 +10,7 @@ import { problemsOf, startValues, toChoices } from './choices';
 import {
   type CandidatePlan,
   type CandidateResult,
+  type Choices,
   type Event,
   type ForkOptions,
   type LaunchDetail,
@@ -192,6 +193,8 @@ function run(values: Partial<Run> = {}): Run {
     parent_step: null,
     changes: {},
     repeats_run_id: null,
+    has_adapter: false,
+    start_from_run_id: null,
     has_result: false,
     loading: null,
     created_at: '2026-12-25T09:00:00Z',
@@ -474,6 +477,92 @@ it('follows other data with the settings that nobody touched, and says which', a
   expect(field('Epochs').value).toBe('1');
   expect(field('Learning rate').value).toBe('3e-4');
   expect(screen.getByRole('button', { name: 'Use 1e-4 for Learning rate' })).toBeTruthy();
+});
+
+/** The options of a launch that goes on from an earlier run. The engine names the values of the
+ * only part without a second one before it. */
+function afterRun(id: string): Options {
+  const values: [string, number][] = [
+    ['stages[0].settings.epochs', 1],
+    ['stages[0].settings.learning_rate', 5e-6],
+    ['stages[0].settings.beta', 0.1],
+  ];
+  const kept = options.recommendation.settings.filter((it) =>
+    /weights_bits|batch_size|accumulation|max_length|patience|seed/.test(it.field),
+  );
+  const [example] = kept;
+  if (!example) throw new Error('no settings');
+  const model = options.models.find((it) => it.blocked_reason === null)?.id ?? '';
+  return {
+    ...options,
+    suggested: [model],
+    begin: {
+      run_id: id,
+      run_name: 'Sample first run',
+      model_id: model,
+      adapter_digest: 'sha256:first',
+      adapter: { ...options.recommendation.adapter, rank: 8, alpha: 16 },
+    },
+    recommendation: {
+      ...options.recommendation,
+      methods: [],
+      settings: [
+        ...kept,
+        ...values.map(([name, value]) => ({ ...example, field: name, value, why: 'A reason.' })),
+      ],
+      stages: [{ ...sft, beta: 0.1, epochs: 1, learning_rate: 5e-6, scheduler: 'cosine' }],
+    },
+  };
+}
+
+it('goes on from the adapter of a finished run with preference pairs only', async () => {
+  const first = run({ state: 'succeeded', has_adapter: true });
+  const begin = afterRun(first.id);
+  const asked = vi.fn(
+    (_body: unknown, query: URLSearchParams): Answer => [
+      200,
+      query.get('start_run_id') === first.id ? begin : options,
+    ],
+  );
+  const planned = vi.fn((_body: unknown): Answer => [200, plan({ candidates: [candidate()] })]);
+  playEngine({
+    [`GET /runs/${first.id}`]: () => [200, first],
+    [`GET /runs/${first.id}/events`]: () => [200, { state: 'succeeded', events: [], more: false }],
+    'GET /options': asked,
+    'POST /plan': planned,
+  });
+  const router = open(`/training/runs/${first.id}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Learn from preferences' }));
+  await waitFor(() => expect(router.state.location.search).toContain(`start_run=${first.id}`));
+  expect(await screen.findByRole('link', { name: 'Sample first run' })).toBeTruthy();
+  expect(screen.getByText('8 and 16')).toBeTruthy();
+  openSettings();
+  for (const absent of ['Rank', 'Alpha', 'Warm-up', 'Dataset version'])
+    expect(screen.queryByLabelText(absent)).toBeNull();
+  expect(field('Epochs').value).toBe('1');
+  type('Beta', '0.2');
+  fireEvent.click(screen.getByRole('button', { name: 'Show the plan' }));
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  const sent = planned.mock.calls[0]?.[0] as Choices;
+  expect(sent.start_from).toEqual({ run_id: first.id, adapter_digest: 'sha256:first' });
+  expect(sent.adapter).toMatchObject({ rank: 8, alpha: 16 });
+  expect(sent.candidates).toEqual([{ model_id: begin.begin?.model_id }]);
+  expect(sent.stages).toHaveLength(1);
+  expect(sent.stages[0]).toMatchObject({
+    method: 'dpo',
+    settings: { beta: 0.2, epochs: 1, learning_rate: 5e-6, scheduler: 'cosine' },
+  });
+});
+
+it('offers no second training after a run that has no adapter', async () => {
+  const failed = run({ state: 'failed', has_adapter: false });
+  playEngine({
+    [`GET /runs/${failed.id}`]: () => [200, failed],
+    [`GET /runs/${failed.id}/events`]: () => [200, { state: 'failed', events: [], more: false }],
+  });
+  open(`/training/runs/${failed.id}`);
+  expect(await screen.findByRole('button', { name: 'Repeat run' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Learn from preferences' })).toBeNull();
 });
 
 it('says what is missing when the data fits no method', async () => {

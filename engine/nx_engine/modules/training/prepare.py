@@ -27,6 +27,8 @@ from nx_engine.contracts.training import (
     write_atomic,
 )
 
+from .pairs import report_of, require_different
+
 ROW_KINDS: Mapping[Method, RowKind] = {
     Method.SFT: RowKind.CHAT,
     Method.DPO: RowKind.PREFERENCE,
@@ -89,6 +91,8 @@ def check_dataset(stage: Stage, number: int, datasets: Datasets) -> None:
             code="training.dataset_wrong_kind",
             next_step="Choose another dataset version, or another method.",
         )
+    if stage.method is Method.DPO:
+        require_different(name, report_of(version, datasets))
 
 
 def _write_rows(folder: RunFolder, name: str, rows: Iterable[DatasetRow]) -> RowsFile | None:

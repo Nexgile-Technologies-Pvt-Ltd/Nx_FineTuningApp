@@ -24,7 +24,8 @@ from nx_engine.contracts.training import RunFolder
 from nx_engine.core import db
 from nx_engine.fakes.catalogue import make_model
 from nx_engine.fakes.compute import laptop
-from nx_engine.fakes.datasets import CHAT_VERSION_ID
+from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
+from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
 from .conftest import Lab
 
@@ -122,3 +123,31 @@ def test_three_tiny_models(
     record = lab.get(f"/runs/{fork['id']}/record")
     assert record["parent"]["run_id"] == parent["id"]
     assert record["parent"]["changes"] == {"stages[0].settings.learning_rate": [0.01, 0.002]}
+
+    # And its adapter learns from preferences next, in a run of its own.
+    begin = lab.get(
+        "/options",
+        project_id=CLAIMS_PROJECT_ID,
+        line_id=CLAIMS_LINE_ID,
+        start_run_id=parent["id"],
+    )["begin"]
+    body = choices(parent["model_id"])
+    body["start_from"] = {key: begin[key] for key in ("run_id", "adapter_digest")}
+    short = {"batch_size": 4, "gradient_accumulation": 1, "max_length": 128}
+    body["stages"] = [
+        {"method": "dpo", "dataset_version_id": PREFERENCE_VERSION_ID, "settings": short}
+    ]
+    [candidate] = lab.post("/plan", body)["candidates"]
+    assert candidate["can_start"], candidate["problems"]
+    launch = lab.post(
+        "/launches", {"choices": body, "confirmed": [candidate["digest"]]}, status=201
+    )
+    tuned = lab.wait(launch["runs"][0]["id"])
+    assert tuned["state"] == "succeeded", tuned
+    record = lab.get(f"/runs/{tuned['id']}/record")
+    assert record["start_from"] == body["start_from"]
+    assert record["adapter"]["started_from"] == begin["adapter_digest"]
+    events = lab.get(f"/runs/{tuned['id']}/events")["events"]
+    margins = [event["margin"] for event in events if event["type"] == "step"]
+    assert len(margins) == 5, "20 pairs, 4 at a time"
+    assert abs(margins[0]) < 0.01, "the adapter is its own reference"
