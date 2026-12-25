@@ -12,6 +12,8 @@ export type Task = Policy['tasks'][number];
 export type Limit = Policy['limits'][number];
 export type Sign = Policy['task_rules'][number];
 export type Rule = Policy['rules'][number];
+export type HardCase = Policy['hard_cases'][number];
+export type AnswerCheck = HardCase['checks'][number];
 export type Match = Rule['when'];
 
 /** An empty list means every value. */
@@ -33,6 +35,8 @@ export const EMPTY_POLICY: Policy = {
   task_rules: [],
   rules: [],
   fallback: { repeats: 1, start_seconds: 300, total_seconds: 1800 },
+  conversation_minutes: 60,
+  hard_cases: [],
 };
 
 export const newId = (part: string) => `${part}-${crypto.randomUUID()}`;

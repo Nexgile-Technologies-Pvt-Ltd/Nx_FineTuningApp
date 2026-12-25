@@ -21,6 +21,7 @@ from nx_gateway.settings import DEFAULT_PORT, Listen
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import ModelLine, Projects
@@ -93,6 +94,7 @@ FIRST_TIDY_SECONDS = 60.0
 TIDY_SECONDS = 3600.0
 LOOK_SECONDS = 2.0
 LEDGER_RETRY_SECONDS = 10.0
+PROFILE_SECONDS = 10.0
 
 _service: RouterService | None = None
 
@@ -111,6 +113,7 @@ def create() -> Router:
             catalogue=later(lambda: modules.get(Catalogue)),
             pricing=later(lambda: modules.get(Pricing)),
             evaluation=later(lambda: modules.get(Evaluation)),
+            datasets=later(lambda: modules.get(Datasets)),
             cost=later(lambda: modules.get(Cost)),
             security=security,
             publish=_publish,
@@ -195,6 +198,9 @@ class RouterService:
                 threading.Thread(
                     target=self._keep_ledger, name="router_ledger", daemon=True
                 ).start()
+                threading.Thread(
+                    target=self._keep_profiles, name="router_profiles", daemon=True
+                ).start()
             self._link.start()
 
     def stop(self) -> None:
@@ -242,6 +248,19 @@ class RouterService:
                 self.ledger_problem = getattr(error, "detail", None) or "Look at the log file."
                 stopping.wait(LEDGER_RETRY_SECONDS)
             self._new_entries.wait(LOOK_SECONDS)
+
+    def _keep_profiles(self) -> None:
+        """A rule can ask for questions that are unlike the training data. Reading this data
+        takes some seconds, so no request and no screen waits for it."""
+        while not self._stopping.wait(PROFILE_SECONDS):
+            try:
+                self.learn_profiles()
+            except Exception:
+                log.exception("The training data could not be looked at")
+
+    def learn_profiles(self) -> None:
+        if self.routing.asks_for_profiles() and self.targets.learn_profiles():
+            self.changed()
 
     def _link_options(self) -> LinkOptions:
         egress = self._parts.security.egress

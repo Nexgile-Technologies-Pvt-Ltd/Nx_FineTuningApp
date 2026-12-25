@@ -49,6 +49,7 @@ def problems(policy: RoutingPolicy, facts: Facts) -> list[PolicyFinding]:
         *_unknown_values(policy),
         *_missing_things(policy, facts),
         *_wrong_fallbacks(policy, facts),
+        *_wrong_hard_cases(policy, facts),
     ]
 
 
@@ -60,6 +61,7 @@ def warnings(
         *_archived_agents(facts),
         *_tasks_without_tests(policy),
         *_rules_without_effect(policy, models),
+        *_hard_cases_without_effect(policy, models),
     ]
 
 
@@ -79,6 +81,7 @@ def _doubles(policy: RoutingPolicy) -> Iterable[PolicyFinding]:
         ("user group", policy.user_groups),
         ("rule", [r.name for r in policy.rules]),
         ("hard limit", [limit.name for limit in policy.limits]),
+        ("rule for hard cases", [hard.name for hard in policy.hard_cases]),
     )
     for what, values in lists:
         for value, count in Counter(values).items():
@@ -88,6 +91,7 @@ def _doubles(policy: RoutingPolicy) -> Iterable[PolicyFinding]:
         *(rule.id for rule in policy.rules),
         *(limit.id for limit in policy.limits),
         *(rule.id for rule in policy.task_rules),
+        *(hard.id for hard in policy.hard_cases),
     ]
     for part_id, count in Counter(ids).items():
         if count > 1:
@@ -157,6 +161,50 @@ def _wrong_fallbacks(policy: RoutingPolicy, facts: Facts) -> Iterable[PolicyFind
     if policy.fallback.start_seconds > policy.fallback.total_seconds:
         text = "A model has more time to start its answer than the whole request may take."
         yield _problem("router.policy_time_limits", text)
+
+
+def _wrong_hard_cases(policy: RoutingPolicy, facts: Facts) -> Iterable[PolicyFinding]:
+    tasks = {task.name for task in policy.tasks}
+    for hard in policy.hard_cases:
+        where = f"The rule for hard cases “{hard.name}”"
+        if hard.model in facts.removed_models:
+            text = f"{where} names “{facts.names.model(hard.model)}”, which was removed."
+            yield _problem(MODEL_GONE, text, hard.id)
+        if not hard.has_sign:
+            text = f"{where} has no sign, so it would never do anything. Choose at least one."
+            yield _problem("router.policy_no_sign", text, hard.id)
+        for task in hard.tasks:
+            if task not in tasks:
+                text = f"{where} asks for the task “{task}”, which is not in the list."
+                yield _problem("router.policy_unknown_value", text, hard.id)
+
+
+def _hard_cases_without_effect(
+    policy: RoutingPolicy, models: Mapping[str, Target]
+) -> Iterable[PolicyFinding]:
+    with_tests = [task.name for task in policy.tasks if task.line_id is not None]
+    seen: dict[str, str] = {}
+    for hard in policy.hard_cases:
+        tasks = hard.tasks or tuple(task.name for task in policy.tasks)
+        earlier = [seen[task] for task in tasks if task in seen]
+        if tasks and len(earlier) == len(tasks):
+            text = (
+                f"The rule for hard cases “{hard.name}” never decides, because “{earlier[0]}” "
+                "comes first for its tasks."
+            )
+            yield _warning("router.rule_never_decides", text, hard.id)
+            continue
+        seen |= {task: seen.get(task, hard.name) for task in tasks}
+        if (target := models.get(hard.model)) is None:
+            continue
+        passed = {proof.task for proof in target.proofs}
+        for task in tasks:
+            if task in with_tests and task not in passed:
+                text = (
+                    f"“{target.name}” has not passed the tests for “{task}”, so it only gets "
+                    "hard cases of agents that have it as their usual model."
+                )
+                yield _warning("router.not_passed", text, hard.id)
 
 
 def _archived_agents(facts: Facts) -> Iterable[PolicyFinding]:

@@ -4,4 +4,4 @@ owner = "dev149"
 # `uv run nx dev --enable router` starts it on your computer only.
 enabled = false
 # Modules whose contract this one calls.
-depends_on = ["projects", "security", "pricing", "cost", "serving", "registry"]
+depends_on = ["projects", "security", "catalogue", "pricing", "cost", "serving", "registry", "evaluation", "datasets"]

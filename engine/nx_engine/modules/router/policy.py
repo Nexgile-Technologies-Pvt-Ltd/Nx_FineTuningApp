@@ -119,6 +119,41 @@ class RoutingFallback(_Part):
         return gateway.Fallback(repeats=self.repeats)
 
 
+class AnswerCheck(StrEnum):
+    """What anybody can see in an answer without knowing the right one."""
+
+    EMPTY = "empty"
+    CUT_OFF = "cut_off"
+    NOT_JSON = "not_json"
+    TOOL_CALL = "tool_call"
+
+
+class RoutingHardCase(_Part):
+    """Signs that a request is too hard for its model, and the stronger model that gets it
+    then. The hard limits, the tests and the budgets count for that model, too."""
+
+    id: PartId
+    name: Name
+    tasks: tuple[Word, ...] = Field(default=(), description="An empty list means every task.")
+    model: ModelName
+    least_confidence: Annotated[float, Field(gt=0, lt=1)] | None = Field(
+        default=None,
+        description="The mean probability of the tokens of an answer. Below it, the stronger "
+        "model gets the request. None: the confidence does not count.",
+    )
+    checks: tuple[AnswerCheck, ...] = ()
+    unfamiliar: bool = Field(
+        default=False, description="Also questions that are unlike the training data."
+    )
+    warn_above_percent: Annotated[int, Field(ge=1, le=100)] = Field(
+        default=20, description="A larger share of passed up requests gives a warning (proposed)."
+    )
+
+    @property
+    def has_sign(self) -> bool:
+        return self.least_confidence is not None or bool(self.checks) or self.unfamiliar
+
+
 class RoutingPolicy(_Part):
     schema_name: Annotated[Literal["nx.policy/v1"], Field(alias="schema")] = "nx.policy/v1"
     tasks: tuple[RoutingTask, ...] = ()
@@ -132,9 +167,20 @@ class RoutingPolicy(_Part):
     rules: tuple[RoutingRule, ...] = ()
     """In the written order. The first one that fits decides."""
     fallback: RoutingFallback = RoutingFallback()
+    conversation_minutes: Annotated[int, Field(ge=0, le=1440)] = Field(
+        default=60,
+        description="How long after its last request a conversation stays with its model "
+        "(proposed). 0 means not at all.",
+    )
+    hard_cases: tuple[RoutingHardCase, ...] = ()
+    """The first one for a task decides."""
 
     def model_names(self) -> set[str]:
-        return {model for rule in self.rules for model in rule.models}
+        in_rules = {model for rule in self.rules for model in rule.models}
+        return in_rules | {hard.model for hard in self.hard_cases}
+
+    def hard_case_of(self, task: str | None) -> RoutingHardCase | None:
+        return next((h for h in self.hard_cases if not h.tasks or task in h.tasks), None)
 
     def agent_ids(self) -> set[str]:
         parts: Iterable[Iterable[str]] = (
@@ -232,5 +278,18 @@ def for_gateway(
                 last=target_ids[rule.last] if rule.last is not None else None,
             )
             for rule in policy.rules
+        ),
+        conversation_minutes=policy.conversation_minutes,
+        hard_cases=tuple(
+            gateway.HardCase(
+                id=hard.id,
+                name=hard.name,
+                tasks=hard.tasks,
+                to=target_ids[hard.model],
+                least_confidence=hard.least_confidence,
+                checks=tuple(gateway.Check(check) for check in hard.checks),
+                unfamiliar=hard.unfamiliar,
+            )
+            for hard in policy.hard_cases
         ),
     )

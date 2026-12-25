@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.cost import Cost
+from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
@@ -35,6 +36,7 @@ class Parts:
     catalogue: Catalogue
     pricing: Pricing
     evaluation: Evaluation
+    datasets: Datasets
     cost: Cost
     security: Security
     publish: Publish

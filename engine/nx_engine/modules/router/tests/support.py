@@ -18,6 +18,7 @@ from nx_engine.core.modules import all_modules
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, FakeCatalogue
 from nx_engine.fakes.cost import FakeCost
+from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import FakeProjects
@@ -55,6 +56,7 @@ class World:
         self.catalogue = FakeCatalogue()
         self.pricing = FakePricing()
         self.evaluation = FakeEvaluation()
+        self.datasets = FakeDatasets()
         self.cost = FakeCost(self.pricing, now=lambda: self.now or utc_now())
         self.security = FakeSecurity()
         # The stand-in never connects. The gateway is our own process on this computer.
@@ -76,6 +78,7 @@ class World:
                 catalogue=self.catalogue,
                 pricing=self.pricing,
                 evaluation=self.evaluation,
+                datasets=self.datasets,
                 cost=self.cost,
                 security=self.security,
                 publish=lambda topic, data: self.published.append(topic),

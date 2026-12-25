@@ -14,9 +14,11 @@ import {
   useRequest,
 } from '@nexgile/ui';
 import { engine } from '../../app/engine';
+import { ConversationForm, HardCaseForm } from './HardCaseForms';
 import { ManyField } from './ManyField';
 import {
   EVERY_REQUEST,
+  type HardCase,
   type Limit,
   type Match,
   moved,
@@ -27,6 +29,14 @@ import {
   type Task,
   withPart,
 } from './policy';
+import {
+  asOption,
+  type Choices,
+  type FormProps,
+  nameProblem,
+  type PolicyFormProps,
+  wholeNumberProblem,
+} from './policyFields';
 import { KINDS, type ModelKind } from './words';
 
 export type Editing =
@@ -35,7 +45,9 @@ export type Editing =
   | { part: 'limit'; old: Limit | null }
   | { part: 'sign'; old: Sign | null }
   | { part: 'rule'; old: Rule | null }
-  | { part: 'fallback' };
+  | { part: 'hard_case'; old: HardCase | null }
+  | { part: 'fallback' }
+  | { part: 'conversation' };
 
 export function titleOf(editing: Editing): string {
   switch (editing.part) {
@@ -51,25 +63,11 @@ export function titleOf(editing: Editing): string {
       return editing.old ? `Rule “${editing.old.name}”` : 'Add a rule';
     case 'fallback':
       return 'When a model fails';
+    case 'hard_case':
+      return editing.old ? `Hard cases “${editing.old.name}”` : 'Add a rule for hard cases';
+    case 'conversation':
+      return 'Conversations';
   }
-}
-
-interface PolicyFormProps {
-  policy: Policy;
-  onSave: (policy: Policy) => Promise<void>;
-  onCancel: () => void;
-}
-
-interface FormProps<Part> extends PolicyFormProps {
-  old: Part;
-  choices: Choices;
-}
-
-interface Choices {
-  /** The IDs of model lines, without `line:`. */
-  lines: Array<{ value: string; label: string }>;
-  models: Array<{ value: string; label: string }>;
-  agents: Array<{ value: string; label: string }>;
 }
 
 const LINE = 'line:';
@@ -84,13 +82,16 @@ interface PartFormProps {
 
 export function PartForm(props: PartFormProps) {
   const { editing, policy, onSave, onCancel } = props;
-  // These two need nothing from the project, so nothing about it can stop them.
+  // These need nothing from the project, so nothing about it can stop them.
   if (editing.part === 'values') return <ValuesForm {...{ policy, onSave, onCancel }} />;
   if (editing.part === 'fallback') return <FallbackForm {...{ policy, onSave, onCancel }} />;
+  if (editing.part === 'conversation') {
+    return <ConversationForm {...{ policy, onSave, onCancel }} />;
+  }
   return <ChoosingForm {...props} editing={editing} />;
 }
 
-type Choosing = Exclude<Editing, { part: 'values' | 'fallback' }>;
+type Choosing = Exclude<Editing, { part: 'values' | 'fallback' | 'conversation' }>;
 
 function ChoosingForm(props: PartFormProps & { editing: Choosing }) {
   const { editing, policy, projectId, onSave, onCancel } = props;
@@ -127,6 +128,8 @@ function ChoosingForm(props: PartFormProps & { editing: Choosing }) {
             return <SignForm {...shared} old={editing.old} />;
           case 'rule':
             return <RuleForm {...shared} old={editing.old} />;
+          case 'hard_case':
+            return <HardCaseForm {...shared} old={editing.old} />;
         }
       }}
     </Load>
@@ -194,6 +197,10 @@ function renamed(policy: Policy, from: string, to: string): Policy {
     task_rules: policy.task_rules.map((sign) =>
       sign.task === from ? { ...sign, task: to } : sign,
     ),
+    hard_cases: policy.hard_cases.map((hard) => ({
+      ...hard,
+      tasks: hard.tasks.map((name) => (name === from ? to : name)),
+    })),
   };
 }
 
@@ -546,12 +553,6 @@ function FallbackForm({ policy, onSave, onCancel }: PolicyFormProps) {
   );
 }
 
-function wholeNumberProblem(text: string, from: number, to: number): string | null {
-  const value = parseNumber(text);
-  const right = value !== null && Number.isInteger(value) && value >= from && value <= to;
-  return right ? null : `Enter a whole number from ${from} to ${to}.`;
-}
-
 export function MoveButtons(props: {
   name: string;
   index: number;
@@ -602,15 +603,7 @@ function MatchFields(props: {
   );
 }
 
-const asOption = (value: string) => ({ value, label: value });
-
 function wordsOf(text: string): string[] {
   const words = text.split('\n').map((word) => word.trim());
   return [...new Set(words.filter(Boolean))];
-}
-
-function nameProblem(name: string, taken: readonly string[], old: string | undefined) {
-  const word = name.trim();
-  if (!word) return 'Enter a name.';
-  return word !== old && taken.includes(word) ? 'This name is taken.' : null;
 }

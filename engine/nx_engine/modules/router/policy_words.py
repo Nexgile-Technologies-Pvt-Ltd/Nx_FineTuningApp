@@ -18,8 +18,10 @@ from nx_gateway.settings import Match
 
 from nx_engine.contracts.router import ModelKind
 from nx_engine.modules.router.policy import (
+    AnswerCheck,
     RoutingChoice,
     RoutingFallback,
+    RoutingHardCase,
     RoutingLimit,
     RoutingMatch,
     RoutingPolicy,
@@ -39,6 +41,8 @@ class ChangeOf(StrEnum):
     RECOGNITION = "recognition"
     RULE = "rule"
     FALLBACK = "fallback"
+    HARD_CASE = "hard_case"
+    CONVERSATION = "conversation"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -162,6 +166,8 @@ class PolicyWords:
     task_rules: Mapping[str, str]
     rules: Mapping[str, str]
     fallback: str
+    hard_cases: Mapping[str, str]
+    conversation: str
 
 
 def words_of(policy: RoutingPolicy, names: Names) -> PolicyWords:
@@ -171,6 +177,46 @@ def words_of(policy: RoutingPolicy, names: Names) -> PolicyWords:
         task_rules={rule.id: recognition_words(rule, names) for rule in policy.task_rules},
         rules={rule.id: rule_words(rule, names) for rule in policy.rules},
         fallback=fallback_words(policy.fallback),
+        hard_cases={hard.id: hard_case_words(hard, names) for hard in policy.hard_cases},
+        conversation=conversation_words(policy.conversation_minutes),
+    )
+
+
+_CHECKS = {
+    AnswerCheck.EMPTY: "it is empty",
+    AnswerCheck.CUT_OFF: "it is cut off",
+    AnswerCheck.NOT_JSON: "it is not the JSON that was asked for",
+    AnswerCheck.TOOL_CALL: "it calls a tool in a wrong way",
+}
+
+
+def hard_case_words(hard: RoutingHardCase, names: Names) -> str:
+    signs = []
+    if hard.least_confidence is not None:
+        signs.append(f"the model is less than {hard.least_confidence:.0%} sure of it")
+    signs += [_CHECKS[check] for check in hard.checks]
+    about = f"an answer is not good enough when {_or(signs)}" if signs else ""
+    if hard.unfamiliar:
+        new = "a question goes up at once when it is unlike the training data"
+        about = f"{about}, and {new}" if about else new
+    tasks = f"For the task{'s' if len(hard.tasks) > 1 else ''} {quoted(hard.tasks, 'or')}"
+    which = (
+        f"{tasks if hard.tasks else 'For every task'}, hard cases go to “{names.model(hard.model)}”"
+    )
+    warning = f"A share above {hard.warn_above_percent}% gives a warning."
+    return f"{which}: {about or 'no sign is chosen'}. {warning}"
+
+
+def _or(words: Sequence[str]) -> str:
+    return " or ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
+def conversation_words(minutes: int) -> str:
+    if minutes == 0:
+        return "Each question gets its model on its own, also in the middle of a conversation."
+    return (
+        f"A conversation stays with its model until {_time(minutes * 60)} after its last "
+        "question, unless there is a reason to change it."
     )
 
 
@@ -195,6 +241,8 @@ def changes(before: RoutingPolicy, after: RoutingPolicy, names: Names) -> list[P
         *_recognition_changes(before, after, names),
         *_rule_changes(before, after, names),
         *_fallback_changes(before, after),
+        *_hard_case_changes(before, after, names),
+        *_conversation_changes(before, after),
     ]
 
 
@@ -228,7 +276,7 @@ def _value_changes(before: RoutingPolicy, after: RoutingPolicy) -> Iterable[Poli
                 yield _change(ChangeOf.VALUE, f"The {what} “{value}” is gone.")
 
 
-def _part_changes[P: (RoutingLimit, RoutingRule)](
+def _part_changes[P: (RoutingLimit, RoutingRule, RoutingHardCase)](
     part: ChangeOf,
     what: str,
     before: Sequence[P],
@@ -270,11 +318,24 @@ def _rule_changes(
     before: RoutingPolicy, after: RoutingPolicy, names: Names
 ) -> Iterable[PolicyChange]:
     yield from _part_changes(ChangeOf.RULE, "rule", before.rules, after.rules, rule_words, names)
-    old = [r.id for r in before.rules if r.id in {n.id for n in after.rules}]
-    new = [r.id for r in after.rules if r.id in set(old)]
+    yield from _order_change(ChangeOf.RULE, "rules", before.rules, after.rules)
+
+
+def _hard_case_changes(
+    before: RoutingPolicy, after: RoutingPolicy, names: Names
+) -> Iterable[PolicyChange]:
+    old, new, part = before.hard_cases, after.hard_cases, ChangeOf.HARD_CASE
+    yield from _part_changes(part, "rule for hard cases", old, new, hard_case_words, names)
+    yield from _order_change(part, "rules for hard cases", old, new)
+
+
+def _order_change[P: (RoutingRule, RoutingHardCase)](
+    part: ChangeOf, what: str, before: Sequence[P], after: Sequence[P]
+) -> Iterable[PolicyChange]:
+    old = [r.id for r in before if r.id in {n.id for n in after}]
+    new = [r.id for r in after if r.id in set(old)]
     if old != new:
-        order = quoted([r.name for r in after.rules])
-        yield _change(ChangeOf.RULE, f"The order of the rules is now {order}.")
+        yield _change(part, f"The order of the {what} is now {quoted([r.name for r in after])}.")
 
 
 def _fallback_changes(before: RoutingPolicy, after: RoutingPolicy) -> Iterable[PolicyChange]:
@@ -282,6 +343,12 @@ def _fallback_changes(before: RoutingPolicy, after: RoutingPolicy) -> Iterable[P
     if old != new:
         text = f"What happens when a model fails changes. Before: {old} Now: {new}"
         yield _change(ChangeOf.FALLBACK, text)
+
+
+def _conversation_changes(before: RoutingPolicy, after: RoutingPolicy) -> Iterable[PolicyChange]:
+    old, new = (conversation_words(p.conversation_minutes) for p in (before, after))
+    if old != new:
+        yield _change(ChangeOf.CONVERSATION, f"Before: {old} Now: {new}")
 
 
 def _change(part: ChangeOf, text: str) -> PolicyChange:

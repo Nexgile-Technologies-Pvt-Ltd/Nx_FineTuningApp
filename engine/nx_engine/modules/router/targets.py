@@ -43,6 +43,7 @@ from nx_engine.modules.router.own_gpus import (
     is_own_gpu,
 )
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.profiles import Profiles
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class Targets:
         self._parts = parts
         self._checked: dict[tuple[str, str], tuple[float, Any]] = {}
         self.gpus = OwnGpus(parts)
+        self.profiles = Profiles(parts)
 
     def forget_checks(self) -> None:
         self._checked.clear()
@@ -269,6 +271,8 @@ class Targets:
             prices=own or (),
             refusal=self._no_release(version_id) or _not_ready(endpoint),
             secret=secret,
+            context_tokens=endpoint.context_tokens,
+            familiar=self.profiles.of(version_id),
         )
         return Resolved(target, SecretStr(endpoint.api_key))
 
@@ -346,6 +350,7 @@ class Targets:
             is_free=is_free,
             paid_by_the_hour=is_own_gpu(row.price_path) and not is_free,
             secret=row.secret_name,
+            context_tokens=self.ask("context", row.model_id, lambda: self._context(row.model_id)),
         )
         return Resolved(target, secret)
 
@@ -379,6 +384,19 @@ class Targets:
         if decision.allowed:
             return None
         return gateway.Refusal(code="router.licence_refused", reason=decision.reason)
+
+    def _context(self, model_id: str) -> int | None:
+        """What the catalogue says. A service may allow less, and then it refuses."""
+        try:
+            return self._parts.catalogue.get_model(model_id).context_length.value
+        except Exception as error:
+            log.warning("The context length is not known: %s", type(error).__name__)
+            return None
+
+    def learn_profiles(self) -> bool:
+        """What the training data of each version looks like that answers real users."""
+        versions = [e.model.version_id for e in self._production_endpoints()]
+        return self.profiles.learn_missing(v for v in versions if v is not None)
 
     def _address(self, row: TargetRow) -> gateway.Refusal | None:
         try:

@@ -329,6 +329,20 @@ class RolloutStepRow(Base):
     without_conversation: Mapped[int] = mapped_column(server_default="0")
 
 
+class TrainingProfileRow(Base):
+    """What the training data of a version looked like: a filter that knows its words, and no
+    text."""
+
+    __tablename__ = "router_training_profiles"
+
+    version_id: Mapped[str] = mapped_column(primary_key=True)
+    made_at: Mapped[datetime]
+    questions: Mapped[int]
+    content: Mapped[str | None]
+    """The JSON of ``nx_gateway.settings.Familiar``."""
+    problem: Mapped[str | None]
+
+
 class LogGapRow(Base):
     """A place in the log where entries are missing, or can be missing."""
 

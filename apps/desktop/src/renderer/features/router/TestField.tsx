@@ -168,11 +168,19 @@ function Trial(props: { agents: Agent[]; policy: Policy; useDraft?: boolean }) {
   );
 }
 
+function hardCaseFact({ hard_case: hard }: Result) {
+  if (!hard) return [];
+  const value = hard.may_answer
+    ? `“${hard.target_name}” would get it, by the rule “${hard.rule_name}”`
+    : `“${hard.target_name}” may not answer it. ${hard.reason}`;
+  return [{ label: 'If it is a hard case', value }];
+}
+
 function DecisionView({ result }: { result: Result }) {
   return (
     <section aria-label="The decision" className="nx-stack">
       <Notice tone={result.target_id ? 'good' : 'bad'} title={result.reason} />
-      <KeyValueList items={decisionFacts(result)} />
+      <KeyValueList items={[...decisionFacts(result), ...hardCaseFact(result)]} />
       <CandidatesTable candidates={result.candidates} />
     </section>
   );

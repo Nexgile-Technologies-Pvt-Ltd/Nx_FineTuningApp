@@ -28,6 +28,7 @@ from nx_engine.modules.router.routing import (
     DraftReview,
     PolicyComparison,
     TaskTraffic,
+    TriedHardCase,
 )
 from nx_engine.modules.router.service import RouterService
 from nx_engine.modules.router.targets import LINE
@@ -300,6 +301,9 @@ class RouteTrialResult(ContractModel):
     rule_names: list[str] = Field(description="All rules that fit. The first one decided.")
     limit_names: list[str] = Field(description="The hard limits that counted.")
     candidates: list[CandidateView]
+    hard_case: TriedHardCase | None = Field(
+        description="Where a hard case would go. None when no rule for hard cases fits."
+    )
 
 
 @router.get("/policy")
@@ -391,6 +395,7 @@ def try_request(body: RouteTrial, service: Service) -> RouteTrialResult:
         rule_names=list(tried.rule_names),
         limit_names=list(tried.limit_names),
         candidates=[candidate_view(candidate) for candidate in decision.candidates],
+        hard_case=tried.hard_case,
     )
 
 

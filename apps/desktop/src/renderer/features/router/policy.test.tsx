@@ -107,6 +107,8 @@ const words = {
     'rule-2': 'Every request goes to “Sample: Open model”.',
   },
   fallback: 'A model that fails is asked again once.',
+  hard_cases: { 'hard-1': 'For every task, hard cases go to “Sample: Frontier”.' },
+  conversation: 'A conversation stays with its model for 60 minutes.',
 };
 function versionOf(number: number, more: Partial<VersionView['version']> = {}): VersionView {
   return {
@@ -187,7 +189,9 @@ it('shows the policy in the order in which it decides, and the requests without 
     '2. Then the passed tests of the task',
     '3. Then the first rule that fits',
     '4. When a model fails',
+    '5. Conversations and hard cases',
   ]);
+  screen.getByText('A conversation stays with its model for 60 minutes.');
   screen.getByText('A model that fails is asked again once.');
   screen.getByText('For the data class “personal”: only on this computer.');
   screen.getByText('Some agents name a task that is not in the policy.');
@@ -326,6 +330,70 @@ it('changes what happens when a model fails', async () => {
     const [body] = sent(request, 'PUT', '/policy/draft');
     expect(body.policy.fallback).toEqual({ repeats: 2, start_seconds: 90, total_seconds: 600 });
   });
+});
+
+it('adds a rule for hard cases, and wants at least one sign', async () => {
+  const request = playEngine({
+    'GET /policy': () => [200, { ...overview, draft }],
+    'GET /policy/draft/review': () => [200, review],
+    'GET /agents': () => [200, agents],
+    'GET /choices': () => [200, [{ model: 't1', name: 'Sample: Frontier' }]],
+    'PUT /policy/draft': () => [200, { ...overview, draft }],
+  });
+  open(DraftScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a rule for hard cases' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  const save = () => fireEvent.click(dialog.getByRole('button', { name: 'Save in the draft' }));
+  await dialog.findByLabelText('Name');
+  save();
+  await dialog.findByText('Enter a name.');
+  dialog.getByText('Choose the stronger model.');
+  dialog.getByText(/^Give at least one sign/);
+  const enter = (label: string | RegExp, value: string) =>
+    fireEvent.change(dialog.getByLabelText(label), { target: { value } });
+  enter('Name', 'Unsure');
+  enter('Stronger model', 't1');
+  enter(/less sure/, '100');
+  save();
+  await dialog.findByText(/^Enter a number above 0 and below 100/);
+  enter(/less sure/, '62.5');
+  fireEvent.click(dialog.getByLabelText('It is empty'));
+  fireEvent.click(dialog.getByLabelText(/unlike the training data/));
+  save();
+  await waitFor(() => {
+    const [body] = sent(request, 'PUT', '/policy/draft');
+    expect(body.policy.hard_cases).toEqual([
+      {
+        id: expect.any(String),
+        name: 'Unsure',
+        tasks: [],
+        model: 't1',
+        least_confidence: 0.625,
+        checks: ['empty'],
+        unfamiliar: true,
+        warn_above_percent: 20,
+      },
+    ]);
+  });
+});
+
+it('changes how long a conversation keeps its model', async () => {
+  const request = playEngine({
+    'GET /policy': () => [200, { ...overview, draft }],
+    'GET /policy/draft/review': () => [200, review],
+    'GET /agents': () => [200, agents],
+    'PUT /policy/draft': () => [200, { ...overview, draft }],
+  });
+  open(DraftScreen);
+  fireEvent.click(await screen.findByRole('button', { name: 'Change the time' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(await dialog.findByLabelText(/^A conversation keeps/), {
+    target: { value: '0' },
+  });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save in the draft' }));
+  await waitFor(() =>
+    expect(sent(request, 'PUT', '/policy/draft')[0].policy.conversation_minutes).toBe(0),
+  );
 });
 
 it('needs a reason, and activates all of the draft', async () => {

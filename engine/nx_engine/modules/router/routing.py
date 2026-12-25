@@ -92,6 +92,18 @@ class DraftReview:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TriedHardCase:
+    """What a sign of a hard case would do with this request."""
+
+    rule_name: str
+    target_id: str
+    target_name: str
+    may_answer: bool
+    reason: str
+    """Why the stronger model may, or may not, answer this request."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TriedRequest:
     """What the test field shows."""
 
@@ -101,6 +113,8 @@ class TriedRequest:
     limit_names: tuple[str, ...]
     """The hard limits that counted."""
     unknown_task: bool
+    hard_case: TriedHardCase | None
+    """None when no rule for hard cases fits, or when its model answers anyway."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -210,6 +224,12 @@ class Routing:
         found = self._targets.resolve(name)
         proofs = self._proofs.of(found.target, tasks)
         return replace(found, target=found.target.model_copy(update={"proofs": proofs}))
+
+    def asks_for_profiles(self) -> bool:
+        """The draft counts, too, so that the profiles are there when it becomes active."""
+        draft = self.policies.draft()
+        policies = (self.policies.active().policy, draft.policy if draft is not None else None)
+        return any(h.unfamiliar for p in policies if p is not None for h in p.hard_cases)
 
     # Moving a task in steps
 
@@ -452,6 +472,7 @@ class Routing:
                 limit.name for limit in used.limits if limit.id in decision.limit_ids
             ),
             unknown_task=decision.unknown_task,
+            hard_case=_tried_hard_case(book, decision.stronger),
         )
 
     def names_in(
@@ -473,6 +494,19 @@ class Routing:
         with self._parts.read_session() as session:
             requests, unknown, without = log_queries.task_counts(session, where)
         return TaskTraffic(requests=requests, unknown_task=unknown, no_task=without)
+
+
+def _tried_hard_case(book: rules.Book, stronger: rules.Stronger | None) -> TriedHardCase | None:
+    policy = book.settings.policy
+    if stronger is None or policy is None:
+        return None
+    return TriedHardCase(
+        rule_name=next(h.name for h in policy.hard_cases if h.id == stronger.rule_id),
+        target_id=stronger.candidate.target_id,
+        target_name=book.targets[stronger.candidate.target_id].name,
+        may_answer=stronger.may_answer,
+        reason=stronger.candidate.reason,
+    )
 
 
 def _key(snapshot: Snapshot, key_id: str | None, agent_id: str) -> Key | None:

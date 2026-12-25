@@ -126,6 +126,52 @@ export function PolicyParts(props: { policy: Policy; words: Words; edit?: EditPa
         </p>
       </Card>
       <Card
+        title="5. Conversations and hard cases"
+        actions={
+          <>
+            {edit && (
+              <Button size="small" onClick={() => edit.open({ part: 'conversation' })}>
+                Change the time
+              </Button>
+            )}
+            {add('Add a rule for hard cases', { part: 'hard_case', old: null })}
+          </>
+        }
+      >
+        <p>{words.conversation}</p>
+        <Parts
+          ordered
+          nothing="No rule for hard cases. Each answer counts, however unsure its model is."
+        >
+          {policy.hard_cases.map((hard, index) => (
+            <li key={hard.id}>
+              <strong>{hard.name}.</strong> {words.hard_cases[hard.id]}{' '}
+              {tools(hard.name, { part: 'hard_case', old: hard }, () => ({
+                ...policy,
+                hard_cases: policy.hard_cases.filter((one) => one.id !== hard.id),
+              }))}
+              {edit && (
+                <MoveButtons
+                  name={hard.name}
+                  index={index}
+                  count={policy.hard_cases.length}
+                  onMove={(by) =>
+                    edit.change({ ...policy, hard_cases: moved(policy.hard_cases, index, by) })
+                  }
+                />
+              )}
+            </li>
+          ))}
+        </Parts>
+        {policy.hard_cases.length > 0 && (
+          <p className="nx-hint">
+            The first rule for a task decides. A hard case costs both answers. When the stronger
+            model may not answer, or fails, the agent gets the first answer with a mark in the
+            header x-nx-not-passed-up.
+          </p>
+        )}
+      </Card>
+      <Card
         title="Values that a request can have"
         actions={
           edit && (
