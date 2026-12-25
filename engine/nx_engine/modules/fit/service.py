@@ -121,6 +121,7 @@ class FitService:
             registry.get(Pricing),
             registry.get(Projects),
             registry.get(Security).audit,
+            registry.get(Security).files,
             self._now,
             self._new_id,
             copies=lambda: host.workspace().folder / "fit-usage-copies",

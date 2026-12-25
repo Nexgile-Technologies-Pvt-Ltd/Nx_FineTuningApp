@@ -12,12 +12,11 @@ import hashlib
 import io
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
-from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from nx_engine.contracts.fit import FitError
 
@@ -74,8 +73,8 @@ def not_readable(name: str) -> FitError:
 class _Counted(io.RawIOBase):
     """Passes bytes on, and keeps their number and digest."""
 
-    def __init__(self, path: Path) -> None:
-        self._file = path.open("rb", buffering=0)
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
         self.digest = hashlib.sha256()
         self.count = 0
 
@@ -83,10 +82,11 @@ class _Counted(io.RawIOBase):
         return True
 
     def readinto(self, buffer: Any) -> int:
-        size = self._file.readinto(buffer) or 0
-        self.digest.update(memoryview(buffer)[:size])
-        self.count += size
-        return size
+        block = self._file.read(len(buffer))
+        buffer[: len(block)] = block
+        self.digest.update(block)
+        self.count += len(block)
+        return len(block)
 
     def close(self) -> None:
         self._file.close()
@@ -96,10 +96,12 @@ class _Counted(io.RawIOBase):
 class UsageReader:
     """The lines of one file, from the first to the last. Use it once, as a context manager."""
 
-    def __init__(self, path: Path, layout: Layout, *, only_columns: frozenset[str] | None = None):
+    def __init__(
+        self, file: BinaryIO, layout: Layout, *, only_columns: frozenset[str] | None = None
+    ) -> None:
         self._layout = layout
         self._only = only_columns
-        self._raw = _Counted(path)
+        self._raw = _Counted(file)
         # A bad byte becomes a visible mark. One line in a wrong encoding must not stop the rest.
         self._text = io.TextIOWrapper(
             io.BufferedReader(self._raw, 1024 * 1024),
@@ -218,10 +220,10 @@ class TextOnly:
 # --------------------------------------------------------------------------- finding out the layout
 
 
-def find_layout(path: Path, name: str) -> Layout:
+def find_layout(open_file: Callable[[], BinaryIO], name: str) -> Layout:
     """Look at the first part of the file, and decide how to read all of it."""
     try:
-        with path.open("rb") as file:
+        with open_file() as file:
             start = file.read(_LOOK_AT)
             whole = len(start) < _LOOK_AT or not file.read(1)
     except OSError:

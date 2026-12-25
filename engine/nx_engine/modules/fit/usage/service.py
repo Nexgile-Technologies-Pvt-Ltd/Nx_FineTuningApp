@@ -11,9 +11,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
+from functools import partial
 from itertools import islice
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol, cast
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session, aliased
@@ -21,7 +22,7 @@ from sqlalchemy.orm import Session, aliased
 from nx_engine.contracts.fit import FitError
 from nx_engine.contracts.pricing import Money, Pricing, PurchasePath, TokenPrice
 from nx_engine.contracts.projects import Projects
-from nx_engine.contracts.security import Audit, AuditResult
+from nx_engine.contracts.security import Audit, AuditResult, WorkspaceFiles
 from nx_engine.core import db
 
 from ..models import UsageImportRow, UsageMappingRow, UsageModelRow, UsageRow
@@ -62,8 +63,9 @@ class UsageFile:
     name: str
     path: Path
     size: int
+    open: Callable[[], BinaryIO] = field(repr=False)
     is_copy: bool
-    """True when it came through a browser. The app then deletes its copy afterwards."""
+    """True when it came through a browser. The copy is encrypted, and the app deletes it afterwards."""
     layout: reading.Layout
     sample: tuple[reading.SourceLine, ...] = field(repr=False)
     sha256: str | None
@@ -111,6 +113,7 @@ class UsageService:
         pricing: Pricing,
         projects: Projects,
         audit: Audit,
+        kept: WorkspaceFiles,
         now: Callable[[], datetime],
         new_id: Callable[[], str],
         copies: Callable[[], Path],
@@ -119,6 +122,7 @@ class UsageService:
         self._pricing = pricing
         self._projects = projects
         self._audit = audit
+        self._kept = kept
         self._now = now
         self._new_id = new_id
         self._copies = copies
@@ -138,17 +142,23 @@ class UsageService:
                 raise reading.not_readable(name)
         except (OSError, ValueError):
             raise reading.not_readable(name) from None
-        return self._open(path, name, is_copy=False)
+        return self._open(
+            path, name, lambda: path.open("rb", buffering=0), path.stat().st_size, is_copy=False
+        )
 
     def open_stream(self, stream: ReadStream, name: str) -> UsageFile:
         """Keep a file that a browser sends until it is imported."""
         folder = self._copies()
         folder.mkdir(parents=True, exist_ok=True)
+        size = 0
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as copy:
             path = Path(copy.name)
             try:
+                writer = self._kept.writer(cast(BinaryIO, copy))
                 while block := stream.read(_BLOCK):
-                    copy.write(block)
+                    size += writer.write(block)
+                writer.finish(path.name)
+                copy.flush()
             except BaseException as error:
                 copy.close()
                 path.unlink(missing_ok=True)
@@ -161,15 +171,20 @@ class UsageService:
                     ) from None
                 raise
         try:
-            return self._open(path, name, is_copy=True)
+            read = partial(self._read_copy, path)
+            return self._open(path, name, read, size, is_copy=True)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
 
-    def _open(self, path: Path, name: str, *, is_copy: bool) -> UsageFile:
-        layout = reading.find_layout(path, name)
-        size = path.stat().st_size
-        with reading.UsageReader(path, layout) as reader:
+    def _read_copy(self, path: Path) -> BinaryIO:
+        return self._kept.reader(path.open("rb"), path.name)
+
+    def _open(
+        self, path: Path, name: str, read: Callable[[], BinaryIO], size: int, *, is_copy: bool
+    ) -> UsageFile:
+        layout = reading.find_layout(read, name)
+        with reading.UsageReader(read(), layout) as reader:
             sample = tuple(islice(reader.lines(), SAMPLE_LINES))
             digest = reader.digest() if size <= _CHECK_AT_ONCE else None
         if not sample:
@@ -183,6 +198,7 @@ class UsageService:
             name=name,
             path=path,
             size=size,
+            open=read,
             is_copy=is_copy,
             layout=layout,
             sample=sample,
@@ -413,7 +429,7 @@ class UsageService:
         grouper = Grouper(self._price_finder(project_id), write)
         last_look = time.monotonic()
         with reading.UsageReader(
-            file.path, file.layout, only_columns=frozenset(chosen.columns.values())
+            file.open(), file.layout, only_columns=frozenset(chosen.columns.values())
         ) as reader:
             for count, line in enumerate(reader.lines()):
                 found = interpreter.read(line)

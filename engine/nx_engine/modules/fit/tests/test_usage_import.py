@@ -250,8 +250,10 @@ def test_a_file_is_read_as_a_stream(tmp_path: Path) -> None:
     path = tmp_path / "large.jsonl"
     path.write_text(line * 15_000, encoding="utf-8")
     size = path.stat().st_size
-    layout = reading.find_layout(path, path.name)
-    with reading.UsageReader(path, layout, only_columns=frozenset({"day", "input"})) as reader:
+    layout = reading.find_layout(lambda: path.open("rb"), path.name)
+    with reading.UsageReader(
+        path.open("rb"), layout, only_columns=frozenset({"day", "input"})
+    ) as reader:
         found = reader.lines()
         first = next(found)
         assert first.values == {"day": "2026-11-01", "input": 1}
@@ -622,7 +624,9 @@ def test_a_browser_sends_the_file_itself(usage: Usage) -> None:
         f"{URL}/files/content", params={"name": "days.csv"}, content=DAYS.read_bytes()
     )
     assert answer.status_code == 201, answer.text
-    assert len(list(copies.iterdir())) == 1
+    [copy] = copies.iterdir()
+    assert copy.read_bytes() != DAYS.read_bytes()  # it is encrypted while it waits (DSK-12)
+    assert int(answer.json()["size"]) == DAYS.stat().st_size
     assert usage.run(answer.json())["state"] == "done"
     until = time.monotonic() + 5
     while list(copies.iterdir()) and time.monotonic() < until:
