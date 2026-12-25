@@ -1,7 +1,9 @@
 /** The form of one grader. The engine says which settings each kind has. */
 import {
+  Button,
   CheckboxField,
   Icon,
+  Notice,
   parseNumber,
   SelectField,
   TextAreaField,
@@ -50,6 +52,13 @@ export interface GraderFieldsProps {
 
 export function GraderFields({ kinds, value, onChange }: GraderFieldsProps) {
   const kind = kinds.find((entry) => entry.kind === value.kind);
+  const newer = kinds.find((entry) => entry.kind === kind?.newer_kind);
+  const kept = (next: GraderKind) =>
+    Object.fromEntries(
+      Object.entries(value.settings).filter(([name]) =>
+        next.settings?.some((setting) => setting.name === name),
+      ),
+    );
   return (
     <div className="nx-form-fields">
       <SelectField
@@ -62,6 +71,19 @@ export function GraderFields({ kinds, value, onChange }: GraderFieldsProps) {
         <p className="nx-hint">
           <Icon name="stateInfo" /> {kind.use_for}
         </p>
+      )}
+      {newer && (
+        <Notice
+          tone="info"
+          title={`${newer.label} is there.`}
+          action={
+            <Button onClick={() => onChange({ ...value, kind: newer.kind, settings: kept(newer) })}>
+              Use the newer version
+            </Button>
+          }
+        >
+          Settings with the same name stay as they are.
+        </Notice>
       )}
       {(kind?.settings ?? []).map((setting) => (
         <SettingField

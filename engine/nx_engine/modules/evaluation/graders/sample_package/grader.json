@@ -1,0 +1,16 @@
+{
+  "format": "nx-grader/1",
+  "name": "right-department",
+  "version": "1.0.0",
+  "title": "Right department",
+  "description": "Sample: the answer has to name the department of the right answer, in any of its names, and no other one.",
+  "settings": [
+    {
+      "name": "only_first_sentence",
+      "label": "Look only at the first sentence",
+      "kind": "switch",
+      "default": false,
+      "help": "For answers that go on to explain what other departments do."
+    }
+  ]
+}

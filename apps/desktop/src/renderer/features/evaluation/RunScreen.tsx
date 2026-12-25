@@ -26,6 +26,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
+import { saveFile } from '../../app/save-file';
 import './evaluation.css';
 import { HarmfulTexts } from './HarmfulTexts';
 import {
@@ -83,7 +84,13 @@ function RunView({ report, onChanged }: { report: RunReport; onChanged: () => vo
             )}
           </>
         }
-        actions={isUnfinished(run) ? <RunControls run={run} onChanged={onChanged} /> : null}
+        actions={
+          isUnfinished(run) ? (
+            <RunControls run={run} onChanged={onChanged} />
+          ) : run.score ? (
+            <SaveResults run={run} />
+          ) : null
+        }
       >
         {isLeakTest ? (
           'A search for training data that the model gives away, and for hidden triggers.'
@@ -110,6 +117,39 @@ function RunView({ report, onChanged }: { report: RunReport; onChanged: () => vo
       {run.score && <Results report={report} score={run.score} />}
       {report.leaks && <LeakResults run={run} report={report.leaks} onChanged={onChanged} />}
     </div>
+  );
+}
+
+/** A report, tables and a file for other programs, all in one ZIP file (EVL-14). */
+function SaveResults({ run }: { run: Run }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+
+  async function save() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const file = await unwrap(
+        engine.GET('/api/v1/evaluation/runs/{run_id}/export', {
+          params: { path: { run_id: run.id } },
+          parseAs: 'blob',
+        }),
+      );
+      await saveFile(`test-results-${run.id}.zip`, file as Blob);
+    } catch (error) {
+      setProblem(toProblem(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      {problem && <ErrorState problem={problem} compact />}
+      <Button icon="download" busy={busy} onClick={() => void save()}>
+        Save all results
+      </Button>
+    </>
   );
 }
 

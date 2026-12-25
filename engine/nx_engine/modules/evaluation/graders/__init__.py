@@ -3,7 +3,7 @@ combines several."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from nx_engine.contracts.catalogue import Purpose
@@ -23,6 +23,7 @@ from nx_engine.modules.evaluation.graders.general import GeneralGrader
 from nx_engine.modules.evaluation.graders.human import FindLabel, HumanGrader
 from nx_engine.modules.evaluation.graders.judge import JudgeGrader
 from nx_engine.modules.evaluation.graders.numbers import NumericGrader
+from nx_engine.modules.evaluation.graders.package import PREFIX, GraderPackage, PackageGrader
 from nx_engine.modules.evaluation.graders.safety import SafetyGrader
 from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.graders.schema import SchemaGrader
@@ -59,12 +60,17 @@ KINDS: Mapping[str, GraderKind] = {
 }
 
 
+def _no_package(package_id: str) -> GraderPackage:
+    raise GraderSettingsError(f"There is no grader package with the ID {package_id}.")
+
+
 @dataclass(slots=True, kw_only=True)
 class Tools:
     """What some graders need from outside."""
 
     sandbox: Sandbox
     llm: Llm
+    find_package: Callable[[str], GraderPackage] = _no_package
     find_label: FindLabel = field(default=lambda _answer, _rule: None)
     context: CallContext = field(default_factory=CallContext)
     cancel: CancelToken | None = None
@@ -98,6 +104,9 @@ def make_grader(config: GraderConfig, tools: Tools) -> Grader:
                 use_cache=tools.use_cache,
                 purpose=tools.purpose,
             )
+        case kind if kind.startswith(PREFIX):
+            package = tools.find_package(kind.removeprefix(PREFIX))
+            return PackageGrader(package, settings, tools.sandbox)
         case "safety":
             return SafetyGrader(settings)
         case "general":

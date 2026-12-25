@@ -364,6 +364,26 @@ class LeakExceptionRow(Base):
     created_at: Mapped[datetime]
 
 
+class GraderPackageRow(Base):
+    """One version of an own grader (EVL-14). It is never changed."""
+
+    __tablename__ = "evaluation_grader_packages"
+    __table_args__ = (UniqueConstraint("project_id", "name", "version"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(index=True)
+    name: Mapped[str]
+    version: Mapped[str]
+    title: Mapped[str]
+    description: Mapped[str]
+    digest: Mapped[str]
+    code: Mapped[str]
+    settings: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+    examples: Mapped[int]
+    created_at: Mapped[datetime]
+
+
 class PolicyRow(Base):
     """One version of the rules for a release. Version 1 has no row, because nobody made it."""
 

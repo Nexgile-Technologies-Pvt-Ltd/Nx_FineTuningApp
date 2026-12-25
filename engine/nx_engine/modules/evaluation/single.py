@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 
 from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.evaluation import AnswerGrade, AnswersNotGradedError, AnswerToGrade
@@ -21,7 +22,6 @@ from nx_engine.modules.evaluation.graders import (
     grade_all,
     make_grader,
 )
-from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.judges import JudgeReport, Judges, JudgeStatus, version_of
 from nx_engine.modules.evaluation.runner import GRADING_AT_ONCE
 from nx_engine.modules.evaluation.servers import PauseError, Servers
@@ -42,13 +42,13 @@ class SingleAnswers:
         test_sets: TestSets,
         judges: Judges,
         servers: Servers,
-        sandbox: Sandbox,
+        tools: Tools,
         llm: Llm,
     ) -> None:
         self._test_sets = test_sets
         self._judges = judges
         self._servers = servers
-        self._sandbox = sandbox
+        self._tools = tools
         self._llm = llm
 
     def judge_models(self, test_set_id: str, version: int | None) -> Sequence[str]:
@@ -69,9 +69,7 @@ class SingleAnswers:
         judges = {report.grader_id: report for report in self._usable_judges(info)}
         if not answers:
             return ()
-        tools = Tools(
-            sandbox=self._sandbox, llm=self._llm, context=context, cancel=cancel, purpose=purpose
-        )
+        tools = replace(self._tools, context=context, cancel=cancel, purpose=purpose)
         graders = [(config, make_grader(config, tools)) for config in info.graders]
         good = {(report.grader_id, report.model_version or "") for report in judges.values()}
 

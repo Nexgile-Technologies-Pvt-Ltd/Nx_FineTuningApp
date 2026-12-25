@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 import time
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -31,6 +33,7 @@ from nx_engine.fakes.registry import PASSED_VERSION_ID, sample_base, sample_new_
 from nx_engine.modules.evaluation.tests.helpers import MARKER
 
 BASE = "/api/v1/evaluation"
+UNKNOWN = "01900000-0000-7000-8000-0000000fffff"
 OPEN = [
     {"question": f"Sample question {n}?", "reference": f"Sample answer {n}", "slice": "Motor"}
     for n in range(3)
@@ -92,6 +95,14 @@ def as_file(name: str, text: str) -> dict[str, str]:
     return {"file_name": name, "content_base64": base64.b64encode(text.encode()).decode()}
 
 
+def readable(answer: Any) -> str:
+    """The text of an answer, and of every file in it."""
+    if answer.headers.get("content-type") != "application/zip":
+        return str(answer.text)
+    with zipfile.ZipFile(io.BytesIO(answer.content)) as archive:
+        return "\n".join(archive.read(name).decode() for name in archive.namelist())
+
+
 def entries() -> str:
     return repr(registry.get(Audit).search(limit=200))
 
@@ -118,6 +129,7 @@ def test_blind_text_is_in_no_answer_of_any_route(
         "grader_id": "person",
         "label_id": drawn.json()["next"]["id"],
         "version_id": PASSED_VERSION_ID,
+        "project_id": CLAIMS_PROJECT_ID,
     }
     called = 0
     shown = drawn.text
@@ -127,7 +139,7 @@ def test_blind_text_is_in_no_answer_of_any_route(
             continue
         for query in ({}, {"text": MARKER}, {"text": "hidden", "slice": "Motor"}):
             answer = client.get(path.format(**ids), params={"line_id": CLAIMS_LINE_ID, **query})
-            shown += answer.text
+            shown += readable(answer)
             called += 1
     assert called >= 15
     change = {
@@ -729,3 +741,90 @@ def test_a_run_of_another_kind_has_no_leak_texts(client: TestClient) -> None:
     assert (report["leaks"], report["test_set_kind"]) == (None, "quality")
     answer = client.get(f"{BASE}/runs/{report['run']['id']}/leak-texts")
     assert answer.status_code == 404
+
+
+# --- Pipelines, own graders and the export --------------------------------
+
+
+def test_a_pipeline_starts_a_check_and_asks_for_its_result(client: TestClient) -> None:
+    path = f"{BASE}/versions/{planted_version()}/check"
+    refused = client.post(path, json={})
+    assert (refused.status_code, refused.json()["code"]) == (
+        409,
+        "evaluation.no_deciding_test_set",
+    )
+    make(client)
+    before = client.get(path).json()
+    assert (before["state"], before["finished"], before["passed"]) == ("not_started", False, False)
+    begun = client.post(path, json={"trigger": "Pipeline 7 of a sample"})
+    assert begun.status_code == 202, begun.text
+    [run] = begun.json()["runs"]
+    again = client.post(path, json={"trigger": "Pipeline 8 of a sample"}).json()
+    assert [one["run_id"] for one in again["runs"]] == [run["run_id"]]
+    wait_for(client, run["run_id"])
+    after = client.get(path).json()
+    # Three cases prove nothing, so this version does not pass.
+    assert (after["state"], after["finished"], after["passed"]) == ("not_passed", True, False)
+    assert after["gate"]["rules"] and after["summary"]
+    assert "Pipeline 7 of a sample" in entries()
+    assert client.get(f"{BASE}/versions/{UNKNOWN}/check").status_code == 404
+
+
+def test_an_own_grader_is_added_used_and_kept(client: TestClient) -> None:
+    packages = f"{BASE}/projects/{CLAIMS_PROJECT_ID}/grader-packages"
+    sample = client.get(f"{BASE}/grader-packages/sample")
+    assert sample.headers["content-type"] == "application/zip"
+    file = {"content_base64": base64.b64encode(sample.content).decode()}
+    added = client.post(packages, json=file)
+    assert added.status_code == 201, added.text
+    [listed] = client.get(packages).json()["items"]
+    assert listed["id"] == added.json()["id"] and listed["newest"]
+
+    kind = f"package:{listed['id']}"
+    kinds = client.get(f"{BASE}/graders", params={"line_id": CLAIMS_LINE_ID}).json()["items"]
+    [own] = [one for one in kinds if one["kind"] == kind]
+    assert own["label"] == "Right department 1.0.0"
+    assert kind not in client.get(f"{BASE}/graders").text
+
+    grader = {"id": "own", "kind": kind, "settings": {"only_first_sentence": True}}
+    answer = {"answer": "Motor does. Travel helps abroad.", "reference": "Motor"}
+    tried = {"graders": [grader], "answers": [answer], "line_id": CLAIMS_LINE_ID}
+    [grade] = client.post(f"{BASE}/graders/try", json=tried).json()["items"]
+    assert (grade["status"], grade["grades"]["own"]["reason"]) == ("passed", "It names Motor.")
+
+    made = make(client, graders=[grader])
+    graders = client.get(f"{BASE}/test-sets/{made['id']}").json()["graders"]
+    assert [one["name"] for one in graders] == ["Right department 1.0.0"]
+    kept = client.delete(f"{BASE}/grader-packages/{listed['id']}")
+    assert (kept.status_code, kept.json()["code"]) == (409, "evaluation.grader_package_in_use")
+
+
+@pytest.mark.parametrize(
+    ("content", "says"), [("no base64!", "one piece"), ("bm8gemlw", "A package is a ZIP file")]
+)
+def test_a_file_that_is_no_package_is_refused(client: TestClient, content: str, says: str) -> None:
+    path = f"{BASE}/projects/{CLAIMS_PROJECT_ID}/grader-packages"
+    refused = client.post(path, json={"content_base64": content})
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "evaluation.grader_package_not_valid"
+    assert says in refused.json()["detail"]
+
+
+def test_an_own_grader_that_no_test_set_uses_can_be_removed(client: TestClient) -> None:
+    packages = f"{BASE}/projects/{CLAIMS_PROJECT_ID}/grader-packages"
+    content = client.get(f"{BASE}/grader-packages/sample").content
+    file = {"content_base64": base64.b64encode(content).decode()}
+    added = client.post(packages, json=file).json()
+    assert client.delete(f"{BASE}/grader-packages/{added['id']}").status_code == 204
+    assert client.get(packages).json()["items"] == []
+
+
+def test_a_finished_run_is_exported(client: TestClient) -> None:
+    run = finished_run(client, make(client)["id"], include_blind=True)["run"]
+    answer = client.get(f"{BASE}/runs/{run['id']}/export")
+    assert answer.status_code == 200, answer.text
+    assert f"test-results-{run['id']}.zip" in answer.headers["content-disposition"]
+    text = readable(answer)
+    assert "Sample question 1?" in text and MARKER not in text
+    assert "evaluation.run_exported" in entries()
+    assert client.get(f"{BASE}/runs/{UNKNOWN}/export").status_code == 404

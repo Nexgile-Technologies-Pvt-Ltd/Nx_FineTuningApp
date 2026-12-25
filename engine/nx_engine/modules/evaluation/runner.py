@@ -15,7 +15,7 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -51,7 +51,6 @@ from nx_engine.modules.evaluation.graders import (
 )
 from nx_engine.modules.evaluation.graders.human import FindLabel, HumanGrader
 from nx_engine.modules.evaluation.graders.judge import PROMPT_VERSION
-from nx_engine.modules.evaluation.graders.sandbox import Sandbox
 from nx_engine.modules.evaluation.models import RunCaseRow, RunRow
 from nx_engine.modules.evaluation.plan import PLAN, Plan, Side, SideName
 from nx_engine.modules.evaluation.servers import (
@@ -127,7 +126,7 @@ class Runner:
         answers: Answers,
         llm: Llm,
         servers: Servers,
-        sandbox: Sandbox,
+        tools: Tools,
         providers: Mapping[str, PassageProvider],
         find_label: FindLabel = lambda _answer, _rule: None,
         clock: Callable[[], datetime] = utc_now,
@@ -139,7 +138,7 @@ class Runner:
         self._answers = answers
         self._llm = llm
         self._servers = servers
-        self._sandbox = sandbox
+        self._tools = tools
         self._providers = providers
         self._find_label = find_label
         self._clock = clock
@@ -429,10 +428,7 @@ class Runner:
             finished_at = db.get_one(RunRow, run_id).finished_at
         wanted = {case_id for ids in case_ids.values() for case_id in ids}
         cases = {case.id: case for case in job.cases if case.id in wanted and not case.blind}
-        graders = [
-            (config, make_grader(config, Tools(sandbox=self._sandbox, llm=self._llm)))
-            for config in job.graders
-        ]
+        graders = [(config, make_grader(config, self._tools)) for config in job.graders]
         people = [
             (config, HumanGrader(config.settings, self._find_label))
             for config in job.graders
@@ -510,9 +506,8 @@ class Runner:
                 except PauseError:
                     job.check()
                     raise
-            tools = Tools(
-                sandbox=self._sandbox,
-                llm=self._llm,
+            tools = replace(
+                self._tools,
                 find_label=self._find_label,
                 context=job.context,
                 cancel=job.cancel,

@@ -106,6 +106,8 @@ class GraderKind:
     label: str
     use_for: str
     settings: Sequence[Setting] = ()
+    newer_kind: str | None = None
+    """For an own grader of a project: the kind of its newest version, when this is an older one."""
 
     def read(self, given: Mapping[str, object]) -> dict[str, SettingValue]:
         """Check settings and fill in the defaults. Raises GraderSettingsError."""

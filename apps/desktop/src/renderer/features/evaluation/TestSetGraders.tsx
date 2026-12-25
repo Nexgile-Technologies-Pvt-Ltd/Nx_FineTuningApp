@@ -7,12 +7,14 @@ import {
   ErrorState,
   KeyValueList,
   Load,
+  Notice,
   type Problem,
   RadioField,
   TextField,
   toProblem,
 } from '@nexgile/ui';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import { type GraderKind, type GraderRule, RULE_WORDS, type VersionInfo } from './data';
 import { type DraftGrader, finishGrader, GraderFields, newGrader } from './GraderFields';
@@ -25,7 +27,7 @@ interface Props {
 }
 
 export function TestSetGraders(props: Props) {
-  const kinds = useGraderKinds();
+  const kinds = useGraderKinds(props.info.test_set.line_id);
   return (
     <Load state={kinds} loadingLabel="Loading the graders">
       {(data) => <Graders {...props} kinds={data.items} />}
@@ -102,6 +104,11 @@ function Graders({ info, onChanged, kinds }: Props & { kinds: readonly GraderKin
                 ),
               ]}
             />
+            {kinds.find((kind) => kind.kind === grader.kind)?.newer_kind && (
+              <Notice tone="info" title="A newer version of this grader is there.">
+                Change the graders to use it. Results from before stay with this version.
+              </Notice>
+            )}
           </Card>
         ))}
         <div>
@@ -113,10 +120,17 @@ function Graders({ info, onChanged, kinds }: Props & { kinds: readonly GraderKin
             Change the graders
           </Button>
         </div>
+        <p className="nx-hint">
+          Is your rule not among them?{' '}
+          <Link to={`/evaluation/lines/${info.test_set.line_id}/graders`}>
+            Add a grader of your own
+          </Link>
+        </p>
         <h2>Try them</h2>
         <GraderTrial
           graders={graders.map((grader) => finishGrader(grader, kinds))}
           rule={info.grader_rule}
+          lineId={info.test_set.line_id}
           nameOf={nameOf}
         />
       </div>
