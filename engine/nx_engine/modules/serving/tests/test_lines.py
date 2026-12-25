@@ -35,6 +35,7 @@ from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving import health
+from nx_engine.modules.serving.figures import Figures
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.models import LineRow, SwitchRow
 from nx_engine.modules.serving.service import ServingService
@@ -91,8 +92,15 @@ class Town(World):
                 look_every=0.02,
             )
 
+        figures = Figures(
+            self.database.session,
+            self.database.read_session,
+            busy=self.controller.gpus_at_work,
+            gpu_use=self.compute.gpu_use,
+            clock=self.now,
+        )
         return ServingService(
-            self.controller, lambda: None, self.processes, lambda: self.security, lines
+            self.controller, lambda: None, self.processes, lambda: self.security, lines, figures
         )
 
     def now(self) -> datetime:

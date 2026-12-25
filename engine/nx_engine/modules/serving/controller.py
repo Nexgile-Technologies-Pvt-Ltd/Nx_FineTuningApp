@@ -95,6 +95,8 @@ class _Group:
 
     engine: ServerEngine
     plan: sizes.Plan
+    gpu_id: str | None = None
+    """The GPU that it runs on, or None for the processor."""
     members: list[_Member] = field(default_factory=list)
     server: RunningServer | None = None
     retiring: list[tuple[RunningServer, float]] = field(default_factory=list)
@@ -176,7 +178,9 @@ class Controller:
                 self._door.open(member.entrance)
                 self._remember(member)
                 if group is None:
-                    group = self._groups[source.weights_digest] = _Group(engine, plan)
+                    gpu = report.chosen_gpu if plan.on_gpu else None
+                    group = _Group(engine, plan, gpu.id if gpu else None)
+                    self._groups[source.weights_digest] = group
                     group.members.append(member)
                     threading.Thread(
                         target=self._look_after,
@@ -226,6 +230,18 @@ class Controller:
         with self._changed:
             group = self._groups.get(self._find(endpoint_id).source.weights_digest)
             return group.bytes if group else 0
+
+    def gpus_at_work(self) -> list[tuple[str, str | None]]:
+        """Each version that answers real users now, with its GPU."""
+        with self._changed:
+            return [
+                (member.source.ref.version_id, group.gpu_id)
+                for group in self._groups.values()
+                for member in group.members
+                if member.source.ref.version_id is not None
+                and member.purpose is Purpose.PRODUCTION
+                and member.state is EndpointState.READY
+            ]
 
     def stop(
         self,
@@ -390,7 +406,8 @@ class Controller:
                 if self._groups.get(key) is group:
                     del self._groups[key]
                 if late and not self._closing:
-                    self._groups[key] = again = _Group(group.engine, group.plan, members=late)
+                    again = _Group(group.engine, group.plan, group.gpu_id, late)
+                    self._groups[key] = again
                     threading.Thread(
                         target=self._look_after, args=(key, again), name="model-server", daemon=True
                     ).start()

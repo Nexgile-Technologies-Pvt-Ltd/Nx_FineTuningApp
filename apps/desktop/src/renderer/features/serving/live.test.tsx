@@ -60,6 +60,14 @@ const line: LiveLineDetail = {
   switches: [change],
 };
 
+const NONE = {
+  line_id: LINE,
+  since: '2026-12-24T10:00:00Z',
+  until: '2026-12-25T10:00:00Z',
+  kept_days: 90,
+  versions: [],
+};
+
 type Call = { method: string; path: string; body?: unknown };
 let calls: Call[];
 let shown: LiveLineDetail;
@@ -72,7 +80,8 @@ beforeEach(() => {
   window.nx = {
     request: async ({ method, path, body }: { method: string; path: string; body?: string }) => {
       calls.push({ method, path, body: body ? JSON.parse(body) : undefined });
-      const is = path === '/api/v1/serving/lines' ? { items: [shown] } : shown;
+      const isFigures = path.includes('/figures');
+      const is = path === '/api/v1/serving/lines' ? { items: [shown] } : isFigures ? NONE : shown;
       const reply = method === 'GET' ? { status: 200, body: is } : answer;
       return {
         status: reply.status,

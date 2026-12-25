@@ -96,6 +96,9 @@ def main() -> int:
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             words = said.split() * (1000 if text == "on and on" else 1)
+            # "delay 0.2 0.3": so many seconds before the first word, and before the end.
+            first, last = map(float, text.split()[1:]) if text.startswith("delay") else (0, 0)
+            time.sleep(first)
             is_cut = longest is not None and longest < len(words)
             end = json.dumps(
                 {"choices": [{"delta": {}, "finish_reason": "length" if is_cut else "stop"}]}
@@ -106,6 +109,8 @@ def main() -> int:
             ]
             try:
                 for piece in [*pieces, end, "[DONE]"]:
+                    if piece == end:
+                        time.sleep(last)
                     line = f"data: {piece}\n\n".encode()
                     self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
                     if text == "on and on":

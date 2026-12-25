@@ -278,8 +278,9 @@ class RequestRecord:
     at: datetime
     """When the request arrived."""
     agent: str | None
-    """The name of the agent's key, never the key."""
+    """The ID of the agent in `router`, never its key."""
     first_token_ms: float | None
+    """None when the caller got the answer in one piece."""
     total_ms: float
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -288,15 +289,21 @@ class RequestRecord:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Percentiles:
+    """By nearest rank: p95 is the smallest measured value that covers 95 % of them."""
+
     p50_ms: float
     p95_ms: float
+    requests: int
+    """How many were measured. With fewer than 20, p95 is just the slowest one."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AgentUse:
     agent: str | None
+    """The ID of the agent in `router`."""
     requests: int
     errors: int
+    cancelled: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -307,16 +314,22 @@ class ServingStats:
     since: datetime
     until: datetime
     requests: int
+    """All of them, also errors and cancelled ones."""
     errors: int
     cancelled: int
     first_token: Percentiles | None
-    """None means that there was no request to measure."""
+    """Only complete answers count here and in `total`. None means that there was none to
+    measure, and never zero."""
     total: Percentiles | None
     output_tokens_per_second: float | None
+    """All tokens that were written, over the whole period. None when none were counted."""
     requests_per_minute: float
+    """Over the whole period."""
     gpu_use_percent: float | None
-    """None means "not available"."""
+    """How busy its GPU was on average while it answered real users, with all programs on
+    that GPU. None means "not available"."""
     agents: Sequence[AgentUse] = ()
+    """The one with the most requests first."""
 
 
 @runtime_checkable
@@ -385,9 +398,12 @@ class Serving(Protocol):
         ...
 
     def record_request(self, record: RequestRecord) -> None:
-        """Called by the engine for each request that the gateway reports."""
+        """Called by the engine for each request that the gateway reports. It returns at
+        once. A record of a model server that nobody knows is left out."""
         ...
 
     def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
-        """Speed, errors and use of one version, for screens, alerts and costs."""
+        """Speed, errors and use of one version, for screens, alerts and costs. `since` is
+        included and `until` is not, so two periods side by side never count a request twice.
+        The figures are kept for 90 days."""
         ...

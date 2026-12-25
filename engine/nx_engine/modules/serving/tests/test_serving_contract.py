@@ -168,4 +168,9 @@ def test_the_figures_come_from_the_raw_values() -> None:
     assert stats.first_token is not None
     assert stats.total is not None
     assert (stats.first_token.p50_ms, stats.first_token.p95_ms) == (50.0, 95.0)
+    assert (stats.first_token.requests, stats.total.requests) == (100, 100)
+    assert [(use.agent, use.requests, use.cancelled) for use in stats.agents] == [
+        ("Sample agent", 100, 0),
+        (None, 2, 1),
+    ]
     assert (stats.total.p50_ms, stats.total.p95_ms) == (500.0, 950.0)

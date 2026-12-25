@@ -25,6 +25,7 @@ import { Link } from 'react-router';
 import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import './chat.css';
+import { LineFigures } from './LineFigures';
 import {
   isSwitching,
   type LiveLineDetail,
@@ -134,6 +135,7 @@ function Line({ line, onChanged }: PartProps) {
         </Notice>
       )}
       <Now line={line} onChanged={onChanged} />
+      <LineFigures lineId={line.line_id} />
       <Another line={line} onChanged={onChanged} />
       <Card title="Last changes">
         <DataTable

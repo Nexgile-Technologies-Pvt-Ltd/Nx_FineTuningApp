@@ -36,6 +36,7 @@ from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.core import db, host, registry
 from nx_engine.core.types import utc_now
+from nx_engine.modules.compute.detect import nvidia_use
 from nx_engine.modules.compute.estimates.calculate import Calculator, Computer, unknown
 from nx_engine.modules.compute.estimates.measured import PROCESSOR, Comparison, Measurements
 from nx_engine.modules.compute.estimates.questions import Question, Reader
@@ -49,6 +50,7 @@ from nx_engine.modules.compute.runs.places import ThisComputer
 from nx_engine.modules.compute.servers.place import OnServer
 from nx_engine.modules.compute.servers.saved import Servers
 from nx_engine.modules.compute.settings import SavedSettings
+from nx_engine.modules.compute.system import System
 
 
 def is_development() -> bool:
@@ -318,6 +320,9 @@ class ComputeService:
 
     def events(self, run_id: str, *, after: int = 0, limit: int = 1000) -> Sequence[RunEvent]:
         return self._runs.events(run_id, after=after, limit=limit)
+
+    def gpu_use(self, gpu_id: str) -> float | None:
+        return nvidia_use(System(), gpu_id)
 
     def run_at_work(self, target_id: str = LOCAL_TARGET_ID) -> ComputeRun | None:
         found = self._runs.at_work(target_id)

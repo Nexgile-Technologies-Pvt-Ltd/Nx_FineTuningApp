@@ -221,6 +221,8 @@ class FakeServing:
         good = [r for r in found if r.outcome is RequestOutcome.OK]
         errors = [r for r in found if r.outcome is RequestOutcome.ERROR]
         by_agent = Counter(r.agent for r in found)
+        tokens = [r.output_tokens for r in found if r.output_tokens is not None]
+        seconds = max((until - since).total_seconds(), 1e-9)
         return ServingStats(
             version_id=version_id,
             since=since,
@@ -232,11 +234,18 @@ class FakeServing:
                 [r.first_token_ms for r in good if r.first_token_ms is not None]
             ),
             total=_percentiles([r.total_ms for r in good]),
-            output_tokens_per_second=None,
-            requests_per_minute=len(found) / max((until - since).total_seconds() / 60, 1e-9),
+            output_tokens_per_second=sum(tokens) / seconds if tokens else None,
+            requests_per_minute=len(found) * 60 / seconds,
             gpu_use_percent=None,
             agents=tuple(
-                AgentUse(agent=agent, requests=count, errors=sum(r.agent == agent for r in errors))
+                AgentUse(
+                    agent=agent,
+                    requests=count,
+                    errors=sum(r.agent == agent for r in errors),
+                    cancelled=sum(
+                        r.agent == agent and r.outcome is RequestOutcome.CANCELLED for r in found
+                    ),
+                )
                 for agent, count in by_agent.most_common()
             ),
         )
@@ -251,4 +260,4 @@ def _percentiles(values: list[float]) -> Percentiles | None:
     def rank(share: float) -> float:
         return ordered[max(math.ceil(share * len(ordered)) - 1, 0)]
 
-    return Percentiles(p50_ms=rank(0.50), p95_ms=rank(0.95))
+    return Percentiles(p50_ms=rank(0.50), p95_ms=rank(0.95), requests=len(ordered))

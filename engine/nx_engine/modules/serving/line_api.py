@@ -130,7 +130,7 @@ def list_live_lines(project_id: Id | None = None) -> LiveLineList:
     """List the model lines with the version that answers their real users."""
     projects = registry.get(Projects)
     wanted = [projects.get(project_id)] if project_id else projects.list_projects()
-    name_of = _names()
+    name_of = version_names()
     return LiveLineList(
         items=[
             _line(line, project, name_of)
@@ -143,7 +143,7 @@ def list_live_lines(project_id: Id | None = None) -> LiveLineList:
 @router.get("/lines/{line_id}", openapi_extra={"x-right": "look"})
 def get_live_line(line_id: Id) -> LiveLineDetail:
     """Return one model line with the versions that it can switch to, and its last switches."""
-    name_of = _names()
+    name_of = version_names()
     versions, projects = registry.get(Registry), registry.get(Projects)
     line = projects.get_line(line_id)
     live = service().lines.live_version(line_id)
@@ -168,7 +168,7 @@ def switch_version(line_id: Id, body: NewSwitch) -> VersionSwitch:
     asked = service().switch(
         line_id, body.version_id, allow_break=body.allow_break, reason=body.reason
     )
-    return VersionSwitch.of(asked, _names())
+    return VersionSwitch.of(asked, version_names())
 
 
 @router.post(
@@ -178,7 +178,7 @@ def switch_version(line_id: Id, body: NewSwitch) -> VersionSwitch:
 )
 def roll_back(line_id: Id, body: LineChange) -> VersionSwitch:
     """Go back to the version before this one."""
-    return VersionSwitch.of(service().rollback(line_id, reason=body.reason), _names())
+    return VersionSwitch.of(service().rollback(line_id, reason=body.reason), version_names())
 
 
 @router.post(
@@ -194,10 +194,10 @@ def take_down(line_id: Id, body: LineChange) -> None:
 @router.get("/switches/{switch_id}", openapi_extra={"x-right": "look"})
 def get_switch(switch_id: Id) -> VersionSwitch:
     """Return one switch. Ask again until it has ended."""
-    return VersionSwitch.of(service().get_switch(switch_id), _names())
+    return VersionSwitch.of(service().get_switch(switch_id), version_names())
 
 
-def _names() -> NameOf:
+def version_names() -> NameOf:
     versions = registry.get(Registry)
 
     @cache

@@ -136,18 +136,42 @@ class _Nvidia:
 _FIELDS = ("uuid", "name", "memory.total", "memory.free", "driver_version")
 
 
-def _nvidia(system: System) -> _Nvidia:
-    program = system.find("nvidia-smi")
+def _nvidia_smi(system: System) -> str | None:
+    if found := system.find("nvidia-smi"):
+        return found
+    known = _WINDOWS_SMI if system.os is OperatingSystem.WINDOWS else _LINUX_SMI
+    return next((path for path in known if system.exists(path)), None)
+
+
+def _ask_nvidia(system: System, program: str, *fields: str) -> Answer:
+    return system.run(
+        program, f"--query-gpu={','.join(fields)}", "--format=csv,noheader,nounits", timeout=8
+    )
+
+
+def nvidia_use(system: System, gpu_id: str) -> float | None:
+    """How much of the last moment the GPU was busy, in percent. That is what the driver calls
+    `utilization.gpu`: the share of the time in which at least one program ran on it."""
+    program = _nvidia_smi(system)
     if program is None:
-        known = _WINDOWS_SMI if system.os is OperatingSystem.WINDOWS else _LINUX_SMI
-        program = next((path for path in known if system.exists(path)), None)
+        return None
+    answer = _ask_nvidia(system, program, "uuid", "utilization.gpu")
+    if not answer.ok:
+        return None
+    for row in csv.reader(answer.output.splitlines(), skipinitialspace=True):
+        if len(row) == 2 and row[0].strip() == gpu_id:
+            value = _value(row[1])
+            return float(value) if value and value.isdigit() else None
+    return None
+
+
+def _nvidia(system: System) -> _Nvidia:
+    program = _nvidia_smi(system)
     if program is None:
         return _Nvidia()
 
     def ask(*fields: str) -> Answer:
-        return system.run(
-            program, f"--query-gpu={','.join(fields)}", "--format=csv,noheader,nounits", timeout=8
-        )
+        return _ask_nvidia(system, program, *fields)
 
     fields: tuple[str, ...] = (*_FIELDS, "compute_cap")
     answer = ask(*fields)

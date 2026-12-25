@@ -8,6 +8,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
 
+OF_VERSION = {"projects": "version_id in registry_versions.id"}
+"""To which project a row belongs (NFR-4)."""
+
 
 class Base(DeclarativeBase):
     """The tables of this module. Every table name starts with `serving_`."""
@@ -79,3 +82,46 @@ class SwitchRow(Base):
     next_step: Mapped[str | None]
     started_at: Mapped[datetime]
     ended_at: Mapped[datetime | None]
+
+
+class ServedRow(Base):
+    """Which version was behind a model server. A server gets a new ID at each start."""
+
+    __tablename__ = "serving_served"
+
+    endpoint_id: Mapped[str] = mapped_column(primary_key=True)
+    version_id: Mapped[str]
+    line_id: Mapped[str | None] = mapped_column(index=True)
+    started_at: Mapped[datetime]
+
+
+class RequestRow(Base):
+    """One request of an agent, as the gateway measured it. Never its text."""
+
+    __tablename__ = "serving_requests"
+    # The rows lie on the disk in the order of the key, so that a period is read in one go.
+    __table_args__ = ({"sqlite_with_rowid": False, "info": OF_VERSION},)
+
+    version_id: Mapped[str] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(primary_key=True)
+    """When it arrived."""
+    id: Mapped[str] = mapped_column(primary_key=True)
+    agent: Mapped[str | None]
+    first_token_ms: Mapped[float | None]
+    total_ms: Mapped[float]
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    outcome: Mapped[str]
+
+
+class GpuUseRow(Base):
+    """How busy the GPU of a live version was in one minute, as sums, so that the average of
+    any period is right."""
+
+    __tablename__ = "serving_gpu_use"
+    __table_args__ = ({"info": OF_VERSION},)
+
+    version_id: Mapped[str] = mapped_column(primary_key=True)
+    minute: Mapped[datetime] = mapped_column(primary_key=True)
+    looks: Mapped[int]
+    percent_sum: Mapped[float]

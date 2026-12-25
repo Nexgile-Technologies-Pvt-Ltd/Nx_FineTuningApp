@@ -16,6 +16,7 @@ from nx_engine.contracts.compute import (
     ProbeReport,
     Verdict,
 )
+from nx_engine.modules.compute.detect import nvidia_use
 from nx_engine.modules.compute.probe import GpuNotFoundError, Probe, for_support
 from nx_engine.modules.compute.settings import MemorySettings, Settings
 from nx_engine.modules.compute.system import Answer, Failure, System
@@ -277,3 +278,19 @@ def test_the_copy_for_support_holds_no_personal_data() -> None:
     assert "GPU-aaaa" not in copy
     assert "/sample" not in copy
     assert len(data["verdicts"]) == len(report.verdicts)
+
+
+@pytest.mark.parametrize(
+    ("system", "percent"),
+    [
+        (samples.linux_nvidia("GPU-other, 90\nGPU-aaaa, 37"), 37),
+        (samples.linux_nvidia("GPU-aaaa, 0"), 0),
+        # In a virtual machine, or with a GPU that is split into parts.
+        (samples.linux_nvidia("GPU-aaaa, [N/A]"), None),
+        (samples.linux_nvidia("GPU-other, 90"), None),
+        (samples.driver_not_running("NVIDIA-SMI has failed"), None),
+        (samples.driver_missing(), None),
+    ],
+)
+def test_how_busy_a_gpu_is(system: samples.SampleSystem, percent: float | None) -> None:
+    assert nvidia_use(system, "GPU-aaaa") == percent

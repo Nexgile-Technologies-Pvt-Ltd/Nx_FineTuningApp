@@ -143,6 +143,8 @@ class FakeCompute:
         self.commands = dict(commands or {})
         self.programs: dict[str, FakeProgram] = {}
         self.machine = workstation() if machine is None else machine
+        self.busy: float | None = None
+        """What `gpu_use` says of every GPU, in percent."""
         self.finish_runs = finish_runs
         self.forced_fit = fit
         self.runs: dict[str, ComputeRun] = {}
@@ -346,6 +348,9 @@ class FakeCompute:
         return self.runs[run_id]
 
     # targets and packs
+
+    def gpu_use(self, gpu_id: str) -> float | None:
+        return self.busy
 
     def run_at_work(self, target_id: str = LOCAL_TARGET_ID) -> ComputeRun | None:
         for run in self.runs.values():

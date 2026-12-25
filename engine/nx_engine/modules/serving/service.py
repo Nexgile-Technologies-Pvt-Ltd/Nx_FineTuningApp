@@ -37,6 +37,7 @@ from nx_engine.modules.serving.controller import STOP_SECONDS, Controller
 from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher
+from nx_engine.modules.serving.figures import Figures
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.models import ProcessRow
@@ -97,7 +98,14 @@ def create() -> ServingService:
             clock=utc_now,
         )
 
-    return ServingService(controller, tidy, processes, security, lines)
+    figures = Figures(
+        database.session,
+        database.read_session,
+        busy=controller.gpus_at_work,
+        gpu_use=lambda gpu_id: compute().gpu_use(gpu_id),
+        clock=utc_now,
+    )
+    return ServingService(controller, tidy, processes, security, lines, figures)
 
 
 def fits_vllm(compute: Compute, plan: Plan, gpu: Gpu | None) -> bool:
@@ -167,11 +175,13 @@ class ServingService:
         processes: SavedProcesses,
         security: Callable[[], Security],
         lines: Callable[[ServingService], Lines],
+        figures: Figures,
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
         self._processes = processes
         self._security = security
+        self.figures = figures
         self.lines = lines(self)
         self.chats = Chats(
             self,
@@ -188,6 +198,7 @@ class ServingService:
 
         self._clean_up()
         self.lines.forget_unfinished()
+        self.figures.open()
 
         def begin() -> None:
             try:
@@ -205,6 +216,7 @@ class ServingService:
         self.lines.close()
         self.chats.end()
         self._controller.close()
+        self.figures.close()
 
     # --- model servers ---
 
@@ -215,6 +227,8 @@ class ServingService:
         endpoint = self._controller.start(model_ref, purpose)
         if endpoint.id not in before:
             self._note("serving.model_started", endpoint)
+            if purpose is Purpose.PRODUCTION:
+                self.figures.served(endpoint)
         return endpoint
 
     def wait_until_ready(self, endpoint_id: str, timeout: timedelta | None = None) -> Endpoint:
@@ -290,25 +304,13 @@ class ServingService:
     def routes(self) -> Sequence[Route]:
         return self.lines.routes()
 
-    # --- figures: E15.8 (#140) ---
+    # --- figures ---
 
     def record_request(self, record: RequestRecord) -> None:
-        raise ServingError("Figures are not kept yet.")
+        self.figures.record(record)
 
     def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
-        return ServingStats(
-            version_id=version_id,
-            since=since,
-            until=until,
-            requests=0,
-            errors=0,
-            cancelled=0,
-            first_token=None,
-            total=None,
-            output_tokens_per_second=None,
-            requests_per_minute=0,
-            gpu_use_percent=None,
-        )
+        return self.figures.stats(version_id, since, until)
 
 
 def service() -> ServingService:

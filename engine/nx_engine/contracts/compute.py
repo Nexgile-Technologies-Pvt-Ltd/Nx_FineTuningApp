@@ -531,6 +531,11 @@ class Compute(Protocol):
         network and ends within 10 seconds."""
         ...
 
+    def gpu_use(self, gpu_id: str) -> float | None:
+        """How busy a GPU of this computer is now, from 0 to 100, with all programs on it. None
+        when its driver does not say it. It can take a second."""
+        ...
+
     def estimate(self, run_spec: RunSpec | Workload, target_id: str = LOCAL_TARGET_ID) -> Estimate:
         """Memory, disk, time and cost. Raises RunSpecError and TargetNotFoundError."""
         ...
