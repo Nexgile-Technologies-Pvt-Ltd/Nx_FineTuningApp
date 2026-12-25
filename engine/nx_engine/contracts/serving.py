@@ -28,6 +28,10 @@ from typing import Protocol, runtime_checkable
 
 ROUTE_CHANGED_TOPIC = "serving.route_changed"
 ENDPOINT_CHANGED_TOPIC = "serving.endpoint_changed"
+SCALING_TOPIC = "serving.scaling"
+"""Data: `line_id`, `project_id`, `state`, `blocked_by`, `servers`. The `state` is `added`,
+`removed`, `lost`, `blocked` or `enough`. With `blocked`, the live model needs one more server and
+cannot get it, because of `no_gpu`, `at_most`, `budget` or `failed`. A person should know that."""
 
 
 class Purpose(StrEnum):
@@ -52,6 +56,9 @@ class EndpointState(StrEnum):
     READY = "ready"
     DRAINING = "draining"
     """Takes no new requests and finishes the ones that are running."""
+    SLEEPING = "sleeping"
+    """Nobody used it for a while, so its memory is free again. `start` or the next request to
+    its address starts it. A model that answers real users never sleeps."""
     STOPPED = "stopped"
     FAILED = "failed"
 
@@ -235,6 +242,8 @@ class Endpoint:
     step: str | None = None
     """What it is doing while it starts, for example "Preparing the model"."""
     restarts: int = 0
+    servers: int = 1
+    """So many answer at this address now, each on a GPU of its own (SRV-6)."""
     reason: str | None = None
     """Why it failed or stopped, in words a user can act on."""
     next_step: str | None = None

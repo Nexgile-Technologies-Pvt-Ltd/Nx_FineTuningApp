@@ -114,6 +114,19 @@ class RequestRow(Base):
     outcome: Mapped[str]
 
 
+class ScalingRow(Base):
+    """Between how many servers the app may choose for a model line, and why it would."""
+
+    __tablename__ = "serving_scaling"
+
+    line_id: Mapped[str] = mapped_column(primary_key=True)
+    least: Mapped[int]
+    most: Mapped[int]
+    limit_ms: Mapped[int | None]
+    changed_at: Mapped[datetime]
+    changed_by: Mapped[str]
+
+
 class GuardrailsRow(Base):
     """What a user has set for one model line."""
 

@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from nx_engine.contracts.compute import Compute, ComputeError, PackKind
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, PackKind
 from nx_engine.contracts.serving import (
     Engine,
     NotSupportedError,
@@ -80,7 +80,13 @@ class LlamaCpp:
         """Nothing to do. Making a GGUF file takes minutes, so it stays for the next time."""
 
     def start(self, load: Load, is_cancelled: IsCancelled) -> RunningServer:
-        device = self._device() if load.on_gpu else "none"
+        device = self._device(load.only_on) if load.on_gpu else "none"
+        if load.only_on and device is None:
+            raise NotSupportedError(
+                f"The model server cannot tell “{load.only_on.name}” apart from another GPU of "
+                "this computer, so it cannot start a copy there.",
+                next_step="Install the add-on pack for GPU servers. It can use GPUs of one type.",
+            )
         names = tuple(adapter.digest for adapter in load.adapters)
         return self._launcher.start(
             PackKind.MODEL_SERVER,
@@ -95,10 +101,10 @@ class LlamaCpp:
             is_cancelled=is_cancelled,
         )
 
-    def _device(self) -> str | None:
+    def _device(self, only_on: Gpu | None) -> str | None:
         """Only for computers with several GPUs, where the user has chosen one."""
         report = self._compute().probe()
-        chosen = report.chosen_gpu
+        chosen = only_on or report.chosen_gpu
         if chosen is None or len(report.machine.gpus) < 2:
             return None
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:

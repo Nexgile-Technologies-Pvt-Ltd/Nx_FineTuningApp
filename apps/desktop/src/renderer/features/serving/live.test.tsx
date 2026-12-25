@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { Bridge } from '../../../shared/bridge';
 import { LiveLineScreen } from './LiveLineScreen';
 import { LiveLinesScreen } from './LiveLinesScreen';
-import type { LiveLineDetail, VersionSwitch } from './words';
+import type { Copies, LiveLineDetail, VersionSwitch } from './words';
 
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) {
@@ -77,14 +77,30 @@ const GUARDRAILS = {
   small_models: [],
 };
 
+const COPIES: Copies = {
+  line_id: LINE,
+  line_name: 'Expenses',
+  limits: { least: 1, most: 1, limit_ms: null },
+  is_live: true,
+  servers: [{ gpu: 'Sample GPU 24 GB', is_ready: true }],
+  places: 8,
+  running: 3,
+  waiting: 0,
+  p95_ms: null,
+  answers: 0,
+  gpus: 3,
+};
+
 type Call = { method: string; path: string; body?: unknown };
 let calls: Call[];
 let shown: LiveLineDetail;
+let copies: Copies;
 let answer: { status: number; body: unknown };
 
 beforeEach(() => {
   calls = [];
   shown = line;
+  copies = COPIES;
   answer = { status: 202, body: change };
   window.nx = {
     request: async ({ method, path, body }: { method: string; path: string; body?: string }) => {
@@ -95,9 +111,11 @@ beforeEach(() => {
           ? { items: [shown] }
           : path.includes('/guardrails')
             ? GUARDRAILS
-            : isFigures
-              ? NONE
-              : shown;
+            : path.includes('/scaling')
+              ? copies
+              : isFigures
+                ? NONE
+                : shown;
       const reply = method === 'GET' ? { status: 200, body: is } : answer;
       return {
         status: reply.status,
@@ -232,4 +250,72 @@ it('can start a live version again that does not run', async () => {
   await waitFor(() =>
     expect(posts()[0]?.body).toEqual({ version_id: 'version-2', allow_break: false }),
   );
+});
+
+it('shows how many servers answer, and how fast', async () => {
+  copies = {
+    ...COPIES,
+    limits: { least: 1, most: 3, limit_ms: 1500 },
+    servers: [
+      { gpu: 'Sample GPU 24 GB', is_ready: true },
+      { gpu: 'Sample GPU 24 GB', is_ready: false },
+    ],
+    waiting: 2,
+    p95_ms: 1720,
+    answers: 41,
+  };
+  open();
+  expect(
+    await screen.findByText(
+      'The app keeps between 1 and 3 servers, each on a GPU of its own, so that the first word comes within 1.5 s.',
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText('Sample GPU 24 GB (answers), Sample GPU 24 GB (is loading)'),
+  ).toBeTruthy();
+  expect(screen.getByText('3 of 8 places in use, 2 waiting')).toBeTruthy();
+  expect(
+    screen.getByText('95 of 100 questions within 1.7 s, over the limit of 1.5 s (41 questions)'),
+  ).toBeTruthy();
+});
+
+it('says why there is no further server', async () => {
+  copies = {
+    ...COPIES,
+    limits: { least: 1, most: 2, limit_ms: null },
+    blocked: { by: 'no_gpu', reason: 'No GPU is free.', next_step: 'Stop another model.' },
+  };
+  open();
+  expect(await screen.findByText('This model needs one more server. No GPU is free.')).toBeTruthy();
+  expect(
+    screen.getByText(/Stop another model\. Until then, questions wait for a free place\./),
+  ).toBeTruthy();
+});
+
+it('changes the number of servers, and checks what was typed', async () => {
+  answer = { status: 200, body: COPIES };
+  open();
+  fireEvent.click(await button('Change the number of servers'));
+  const type = (label: RegExp, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  type(/Fewest servers/, '3');
+  type(/Most servers/, '2');
+  type(/Longest time to the first word/, '0');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('This is less than the smallest number of servers.')).toBeTruthy();
+  expect(screen.getByText(/from 0\.1 to 600/)).toBeTruthy();
+  type(/Fewest servers/, '0');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Enter a whole number from 1 to 16.')).toBeTruthy();
+  expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+
+  type(/Fewest servers/, '1');
+  type(/Longest time to the first word/, '1.5');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(calls.filter((call) => call.method === 'PUT')).toEqual([
+      { method: 'PUT', path: `${API}/scaling`, body: { least: 1, most: 2, limit_ms: 1500 } },
+    ]),
+  );
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });

@@ -13,11 +13,13 @@ from sqlalchemy import delete, select
 
 from nx_engine.contracts.catalogue import Catalogue
 from nx_engine.contracts.compute import Compute, ComputeError, Gpu, GpuVendor, PackKind
+from nx_engine.contracts.cost import Cost
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.llm import Llm
+from nx_engine.contracts.pricing import Pricing
 from nx_engine.contracts.projects import Projects
 from nx_engine.contracts.registry import Registry
-from nx_engine.contracts.security import EgressPurpose, Security
+from nx_engine.contracts.security import THE_APP, Actor, EgressPurpose, Security
 from nx_engine.contracts.serving import (
     Endpoint,
     EndpointState,
@@ -36,15 +38,18 @@ from nx_engine.modules.serving import health
 from nx_engine.modules.serving.chats import Chats
 from nx_engine.modules.serving.controller import STOP_SECONDS, Controller
 from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
+from nx_engine.modules.serving.copies import CopiesView
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher
 from nx_engine.modules.serving.figures import Figures, percentiles
+from nx_engine.modules.serving.gpu_time import Meter
 from nx_engine.modules.serving.guard.asking import SmallModels
 from nx_engine.modules.serving.guard.keeper import Keeper, Watch
 from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.llama_cpp import LlamaCpp, free_port
 from nx_engine.modules.serving.models import ProcessRow
+from nx_engine.modules.serving.scale_rules import ScaleRules
 from nx_engine.modules.serving.sizes import Plan
 from nx_engine.modules.serving.sources import Sources
 from nx_engine.modules.serving.vllm import Vllm
@@ -77,6 +82,26 @@ def create() -> ServingService:
     def watch(line_id: str, version_id: str, request_id: str | None) -> Watch | None:
         return made[0].guardrails.watch(line_id, version_id, request_id)
 
+    def lines_of(endpoint: Endpoint) -> Sequence[str]:
+        return made[0].lines_of(endpoint)
+
+    def note(action: str, endpoint: Endpoint) -> None:
+        made[0].note(action, endpoint, THE_APP)
+
+    scale_rules = ScaleRules(
+        database.session,
+        database.read_session,
+        projects=lambda: registry.get(Projects),
+        security=security,
+        cost=lambda: registry.get(Cost),
+        pricing=lambda: registry.get(Pricing),
+        publish=events.publish,
+        clock=utc_now,
+    )
+    meter = Meter(
+        lambda time: registry.get(Cost).record_gpu_time(time), scale_rules.gpu_name, utc_now
+    )
+
     controller = Controller(
         lambda plan, gpu: vllm if fits_vllm(compute(), plan, gpu) else llama_cpp,
         Sources(
@@ -88,6 +113,10 @@ def create() -> ServingService:
         Door(lambda: security().egress.async_client(EgressPurpose.LOCAL_PROCESS), watch=watch),
         compute,
         utc_now,
+        rules=scale_rules,
+        meter=meter,
+        lines_of=lines_of,
+        note=note,
     )
 
     def tidy() -> None:
@@ -128,7 +157,17 @@ def create() -> ServingService:
         )
         return Keeper(saved, asks, servers, utc_now)
 
-    service = ServingService(controller, tidy, processes, security, lines, figures, guardrails)
+    service = ServingService(
+        controller,
+        tidy,
+        processes,
+        security,
+        lines,
+        figures,
+        guardrails,
+        scale_rules=scale_rules,
+        meter=meter,
+    )
     made.append(service)
     return service
 
@@ -202,12 +241,17 @@ class ServingService:
         lines: Callable[[ServingService], Lines],
         figures: Figures,
         guardrails: Callable[[ServingService], Keeper],
+        *,
+        scale_rules: ScaleRules,
+        meter: Meter,
     ) -> None:
         self._controller = controller
         self._clean_up = clean_up
         self._processes = processes
         self._security = security
         self.figures = figures
+        self.scale_rules = scale_rules
+        self._meter = meter
         self.guardrails = guardrails(self)
         self.lines = lines(self)
         self.chats = Chats(
@@ -226,6 +270,7 @@ class ServingService:
         self._clean_up()
         self.lines.forget_unfinished()
         self.figures.open()
+        self.scale_rules.open()
         self.guardrails.open()
 
         def begin() -> None:
@@ -250,10 +295,14 @@ class ServingService:
     # --- model servers ---
 
     def start(self, model_ref: ModelRef, purpose: Purpose) -> Endpoint:
-        before = {endpoint.id for endpoint in self._controller.endpoints()}
+        awake = {
+            endpoint.id
+            for endpoint in self._controller.endpoints()
+            if endpoint.state is not EndpointState.SLEEPING
+        }
         endpoint = self._controller.start(model_ref, purpose)
-        if endpoint.id not in before:
-            self._note("serving.model_started", endpoint)
+        if endpoint.id not in awake:
+            self.note("serving.model_started", endpoint)
             if purpose is Purpose.PRODUCTION:
                 self.figures.served(endpoint)
                 self.guardrails.look_soon()
@@ -275,7 +324,7 @@ class ServingService:
         before = self._controller.get(endpoint_id)
         stopped = self._controller.stop(endpoint_id, reason, patience=patience)
         if before.state is not EndpointState.STOPPED:
-            self._note("serving.model_stopped", stopped)
+            self.note("serving.model_stopped", stopped)
             if stopped.purpose is Purpose.PRODUCTION:
                 self.guardrails.look_soon()
         return stopped
@@ -296,7 +345,17 @@ class ServingService:
     def wait_for_guardrails(self, line_id: str) -> None:
         self.guardrails.wait_until_ready(line_id)
 
-    def _note(self, action: str, endpoint: Endpoint) -> None:
+    def copies_of(self, endpoint_id: str) -> tuple[Gpu | None, CopiesView] | None:
+        """The GPU of the first server and the others. None when no server runs for it."""
+        return self._controller.copies_of(endpoint_id)
+
+    def lines_of(self, endpoint: Endpoint) -> Sequence[str]:
+        """Those that pay for this model. A small model works for the lines that ask it."""
+        if endpoint.purpose is Purpose.GUARDRAIL and endpoint.model.base_model_id:
+            return self.guardrails.lines_of(endpoint.model.base_model_id)
+        return [endpoint.line_id] if endpoint.line_id else []
+
+    def note(self, action: str, endpoint: Endpoint, actor: Actor | None = None) -> None:
         self._security().audit.record(
             action,
             "model_server",
@@ -308,6 +367,7 @@ class ServingService:
                 "engine": endpoint.engine.value,
                 "precision": endpoint.precision,
             },
+            actor=actor,
         )
 
     # --- the live version of each line ---
@@ -341,6 +401,8 @@ class ServingService:
 
     def record_request(self, record: RequestRecord) -> None:
         self.figures.record(record)
+        tokens = (record.input_tokens or 0) + (record.output_tokens or 0)
+        self._meter.used(record.endpoint_id, tokens)
 
     def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
         first, total = self.guardrails.saved.times(version_id, since, until)

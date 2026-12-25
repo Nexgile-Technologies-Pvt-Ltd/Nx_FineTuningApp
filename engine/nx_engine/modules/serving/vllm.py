@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from nx_engine.contracts.catalogue import LocalModel
-from nx_engine.contracts.compute import Compute, ComputeError, PackKind
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, PackKind
 from nx_engine.contracts.serving import (
     Engine,
     NotSupportedError,
@@ -143,7 +143,7 @@ class Vllm:
             lambda port: arguments(load, port, largest if load.adapters else None),
             key_name=tool.KEY,
             folder=self._folder,
-            environment=self._environment(cache),
+            environment=self._environment(cache, load.only_on),
             make_upstream=lambda url, key: Upstream(url, key, AT_ONCE, prepare, mixes=True),
             adapters=frozenset(adapter.digest for adapter in load.adapters),
             explain=explain,
@@ -156,9 +156,9 @@ class Vllm:
             )
         return server
 
-    def _environment(self, cache: Path) -> dict[str, str]:
+    def _environment(self, cache: Path, only_on: Gpu | None) -> dict[str, str]:
         try:
-            gpu = self._compute().probe().chosen_gpu
+            gpu = only_on or self._compute().probe().chosen_gpu
         except ComputeError as error:
             raise ServingError(error.detail, next_step=error.next_step) from None
         return {

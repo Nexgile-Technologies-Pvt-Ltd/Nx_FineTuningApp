@@ -5,8 +5,9 @@ get an address of the door, with a key of their own. The door lets questions
 through, and requests to count tokens. Everything else is closed, above all the routes that
 load or switch adapters.
 
-The door also makes changes invisible. Its address stays the same when a server restarts or
-is replaced, and requests that arrive in between wait instead of failing.
+The door also makes changes invisible. Its address stays the same when a server restarts, is
+replaced or gets a copy on another GPU, and requests that arrive in between wait instead of
+failing. A model that was stopped because nobody used it starts with the next request.
 """
 
 from __future__ import annotations
@@ -27,8 +28,8 @@ from collections.abc import (
     Callable,
     Generator,
     MutableMapping,
+    Sequence,
 )
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -37,7 +38,7 @@ import uvicorn
 
 from nx_engine.modules.serving.guard.check import StoppedError
 from nx_engine.modules.serving.guard.questions import NotTextError, refusal
-from nx_engine.modules.serving.turns import Turns
+from nx_engine.modules.serving.turns import GoneError, Place, TooLongError, Turns
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,11 @@ MAX_BODY_BYTES = 64 * 1024 * 1024
 HOLD_SECONDS = 120.0
 """How long a request waits while its server starts or is replaced (proposed). Agents of
 OpenAI's own client give up after 10 minutes."""
+BUSY_SECONDS = 30
+"""When a caller may ask again after its question waited too long (proposed). It is longer than
+the gateway waits for a model, so the gateway takes the next one of its rule at once."""
+STARTING_SECONDS = 20
+"""The same, for a model that was asleep (proposed)."""
 TIMEOUT = httpx.Timeout(None, connect=10.0)
 """An answer may take as long as it needs. The caller can always hang up."""
 
@@ -89,21 +95,16 @@ type FindWatch = Callable[[str, str, str | None], Watch | None]
 """For a line, a version and the ID of a request. None when the line has no guardrails."""
 
 
-class Upstream:
+class Upstream(Place):
     """A running model server, as the door sees it."""
 
     def __init__(
         self, base_url: str, key: str, slots: int, prepare: Prepare, *, mixes: bool = False
     ) -> None:
+        super().__init__(slots, mixes=mixes)
         self.base_url = base_url
         self.key = key
-        self.slots = slots
         self.prepare = prepare
-        self.turns = Turns(slots, mixes=mixes)
-
-    @property
-    def open_requests(self) -> int:
-        return self.turns.running + self.turns.waiting
 
 
 @dataclass(slots=True, eq=False)
@@ -116,12 +117,18 @@ class Entrance:
     own_key: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
     """For the question that the app itself asks before a version goes live. The guardrails do
     not count for it. Nobody outside of this module gets it."""
-    upstream: Upstream | None = None
-    """None while its server starts or is replaced. Requests wait then."""
+    turns: Turns[Upstream] | None = None
+    """Without it, or without a server in it, requests wait. Its server is starting then."""
     adapter: str | None = None
     live: tuple[str, str] | None = None
     """The line and the version, when it answers real users. Then the guardrails of the line
     count."""
+    most_wait: float | None = None
+    """So many seconds may a question wait for its turn. Then the gateway asks the next model."""
+    is_asleep: bool = False
+    """It was stopped because nobody used it. The next request starts it."""
+    problem: str | None = None
+    """Why it could not start with the last request."""
     closed_because: str | None = None
     last_used: float = field(default_factory=time.monotonic)
     open_requests: int = 0
@@ -134,9 +141,11 @@ class Refusal(Exception):
         super().__init__(message)
         self.status = status
         self.headers = {k.replace("_", "-"): v for k, v in headers.items()}
-        kind = {401: "authentication_error", 403: "permission_error"}.get(
-            status, "api_error" if status >= 500 else "invalid_request_error"
-        )
+        kind = {
+            401: "authentication_error",
+            403: "permission_error",
+            429: "rate_limit_error",
+        }.get(status, "api_error" if status >= 500 else "invalid_request_error")
         self.body = json.dumps(
             {"error": {"message": message, "type": kind, "code": f"serving.{code}"}}
         ).encode()
@@ -158,6 +167,8 @@ class Door:
     ) -> None:
         self._make_client = client
         self._watch = watch
+        self.on_call: Callable[[str], None] = lambda _: None
+        """Called when somebody asks an endpoint that is asleep. It must return at once."""
         self._hold_seconds = hold_seconds
         self._entrances: dict[str, Entrance] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -179,13 +190,22 @@ class Door:
     def address(self, endpoint_id: str) -> str:
         return f"http://{HOST}:{self.port}/e/{endpoint_id}/v1"
 
-    def lead_to(self, entrance: Entrance, upstream: Upstream | None, adapter: str | None) -> None:
-        """From now on, new requests go there. Those that are running end where they are."""
-        entrance.upstream, entrance.adapter = upstream, adapter
+    def lead_to(
+        self, entrance: Entrance, turns: Turns[Upstream] | None, adapter: str | None
+    ) -> None:
+        """From now on, new requests take their turn there."""
+        entrance.turns, entrance.adapter = turns, adapter
+        entrance.is_asleep, entrance.problem = False, None
+        self._tell()
+
+    def change(self, turns: Turns[Upstream], servers: Sequence[Upstream]) -> None:
+        """These servers answer now. Requests that are running end where they are."""
+        turns.change(servers)
+        self._on_loop(turns.go_on)
         self._tell()
 
     def close(self, entrance: Entrance, reason: str) -> None:
-        entrance.closed_because = reason
+        entrance.closed_because, entrance.is_asleep = reason, False
         self._tell()
 
     def forget(self, endpoint_id: str) -> None:
@@ -204,9 +224,13 @@ class Door:
             thread.join(seconds)
 
     def _tell(self) -> None:
-        if self._loop and self._changed and not self._loop.is_closed():
+        if self._changed:
+            self._on_loop(self._changed.set)
+
+    def _on_loop(self, work: Callable[[], None]) -> None:
+        if self._loop and not self._loop.is_closed():
             with contextlib.suppress(RuntimeError):
-                self._loop.call_soon_threadsafe(self._changed.set)
+                self._loop.call_soon_threadsafe(work)
 
     # --- the thread ---
 
@@ -283,6 +307,8 @@ class Door:
             )
         if scope["method"] != "POST":
             raise Refusal(405, "method", "Use POST for this request.")
+        if entrance.is_asleep:
+            raise self._wake(entrance)
         body = _parse(await _read(receive, headers))
         watch = None
         if entrance.live and operation != COUNT and not is_own:
@@ -346,32 +372,64 @@ class Door:
         answer: _Answer,
         watch: Watch | None,
     ) -> None:
-        until = time.monotonic() + self._hold_seconds
+        arrived = time.monotonic()
+        until = arrived + self._hold_seconds
+        if entrance.most_wait is not None:
+            until = min(until, arrived + entrance.most_wait)
         while True:
-            upstream = await self._ready(entrance, until)
+            turns = await self._ready(entrance, until)
             adapter = entrance.adapter
-            # Counting needs no turn, because the model does not calculate anything for it.
-            turn = nullcontext() if operation == COUNT else upstream.turns.turn(adapter)
-            async with turn:
-                if entrance.upstream is not upstream and entrance.upstream is not None:
-                    continue  # It was replaced while this request waited for its turn.
-                try:
-                    await self._ask(upstream, adapter, entrance, operation, body, answer, watch)
-                    return
-                except httpx.ConnectError:
-                    # The server is gone, and has not seen this request. Its successor gets it.
-                    # A request that it did see could be the one that made it fall over.
-                    if time.monotonic() > until:
-                        raise
+            try:
+                async with self._turn(turns, entrance, operation, arrived) as upstream:
+                    try:
+                        await self._ask(
+                            upstream, adapter, entrance, operation, body, answer, watch, arrived
+                        )
+                        return
+                    except httpx.ConnectError:
+                        # The server is gone, and has not seen this request. Its successor gets
+                        # it. A request that it did see could be what made it fall over.
+                        if time.monotonic() > until:
+                            raise
+            except GoneError:
+                pass
+            except TooLongError:
+                turns.answered(time.monotonic() - arrived)
+                raise Refusal(
+                    429,
+                    "busy",
+                    "More questions wait for this model than it can answer in time. Try again in "
+                    f"{BUSY_SECONDS} seconds, or ask another model.",
+                    retry_after=str(BUSY_SECONDS),
+                ) from None
             await asyncio.sleep(0.1)
 
-    async def _ready(self, entrance: Entrance, until: float) -> Upstream:
+    @contextlib.asynccontextmanager
+    async def _turn(
+        self, turns: Turns[Upstream], entrance: Entrance, operation: str, arrived: float
+    ) -> AsyncGenerator[Upstream]:
+        if operation == COUNT:
+            # Counting needs no turn, because the model does not calculate anything for it.
+            if (upstream := turns.any(entrance.adapter)) is None:
+                raise GoneError
+            yield upstream
+            return
+        left = None
+        if entrance.most_wait is not None:
+            left = max(0.0, entrance.most_wait - (time.monotonic() - arrived))
+        is_live = entrance.live is not None
+        async with turns.turn(entrance.adapter, is_live=is_live, most_wait=left) as upstream:
+            yield upstream
+
+    async def _ready(self, entrance: Entrance, until: float) -> Turns[Upstream]:
         assert self._changed is not None
         while True:
             if entrance.closed_because:
                 raise Refusal(503, "stopped", entrance.closed_because)
-            if entrance.upstream:
-                return entrance.upstream
+            if entrance.turns and entrance.turns.places:
+                return entrance.turns
+            if entrance.is_asleep:
+                raise self._wake(entrance)
             left = until - time.monotonic()
             if left <= 0:
                 raise Refusal(
@@ -380,6 +438,18 @@ class Door:
             self._changed.clear()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._changed.wait(), min(left, 0.5))
+
+    def _wake(self, entrance: Entrance) -> Refusal:
+        """It starts, and nobody has to wait at the door for minutes."""
+        self.on_call(entrance.id)
+        if entrance.problem:
+            text = f"The model could not start. {entrance.problem} The app tries again now."
+        else:
+            text = (
+                "The model is starting, because nobody used it for a while. A large model needs "
+                f"some minutes. Try again in {STARTING_SECONDS} seconds."
+            )
+        return Refusal(503, "starting", text, retry_after=str(STARTING_SECONDS))
 
     async def _ask(
         self,
@@ -390,8 +460,10 @@ class Door:
         body: dict[str, Any],
         answer: _Answer,
         watch: Watch | None,
+        arrived: float,
     ) -> None:
         assert self._client is not None
+        waited = time.monotonic() - arrived
         prepared = upstream.prepare({**body, "model": entrance.model_name}, adapter)
         async with self._client.stream(
             "POST",
@@ -407,8 +479,15 @@ class Door:
         ) as reply:
             headers = {k: v for k, v in reply.headers.items() if k in _PASSED_ON}
             pieces = reply.aiter_raw()
+            in_pieces = headers.get("content-type", "").startswith("text/event-stream")
+            if entrance.live and entrance.turns and reply.status_code == 200:
+                if in_pieces:
+                    pieces = _timed(pieces, entrance.turns, arrived)
+                elif operation != COUNT:
+                    # How long the model writes says nothing about the first word.
+                    entrance.turns.answered(waited)
             if watch and reply.status_code == 200:
-                if not headers.get("content-type", "").startswith("text/event-stream"):
+                if not in_pieces:
                     await answer.whole(200, await watch.whole(await reply.aread()), headers)
                     return
                 pieces = watch.stream(pieces)
@@ -416,6 +495,17 @@ class Door:
             async for chunk in pieces:
                 await answer.write(chunk)
             await answer.end()
+
+
+async def _timed(
+    pieces: AsyncIterator[bytes], turns: Turns[Upstream], arrived: float
+) -> AsyncGenerator[bytes]:
+    is_first = True
+    async for piece in pieces:
+        if is_first:
+            turns.answered(time.monotonic() - arrived)
+            is_first = False
+        yield piece
 
 
 class _Server(uvicorn.Server):

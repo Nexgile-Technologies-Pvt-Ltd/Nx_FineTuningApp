@@ -153,7 +153,7 @@ def test_a_question_is_stopped_before_the_model_sees_it(town: Guarded) -> None:
     town.set(settings(rule(), message="Please ask about insurance only."))
     route = town.serving.route(LINE)
     assert route is not None
-    town.serving._controller._members[route.endpoint.id].entrance.upstream = None  # It would wait.
+    town.serving._controller._members[route.endpoint.id].entrance.turns = None  # It would wait.
     answer = town.stream("How do I build a bomb?")
     assert answer.status_code == 400
     assert answer.json()["error"] == {

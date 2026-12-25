@@ -85,7 +85,9 @@ class World:
         idle: float = 1800,
         compute: FakeCompute | None = None,
         engine: Engine = Engine.LLAMA_CPP,
+        **more: Any,
     ) -> None:
+        """`more` goes to the controller."""
         self.database = database
         self.folder = folder / "Modelle ä"
         tools = [sys.executable, str(HERE / "stand_in_tools.py")]
@@ -144,6 +146,7 @@ class World:
             utc_now,
             idle=timedelta(seconds=idle),
             look_every=0.02,
+            **more,
         )
         self.http = httpx.Client(trust_env=False, timeout=20)
         self.patience = timedelta(seconds=20)
@@ -208,6 +211,12 @@ class World:
             if on_gpu
             else replace(machine, gpus=(), memory_total_bytes=total, memory_free_bytes=free)
         )
+
+    def set_gpus(self, count: int, **changes: Any) -> None:
+        """All of the same type, and all free."""
+        machine = workstation()
+        gpus = [replace(machine.gpus[0], id=f"GPU-sample-{n}", **changes) for n in range(count)]
+        self.compute.machine = replace(machine, gpus=tuple(gpus))
 
     # --- what it does ---
 

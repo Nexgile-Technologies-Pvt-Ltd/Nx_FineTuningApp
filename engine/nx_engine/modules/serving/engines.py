@@ -7,14 +7,14 @@ import secrets
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 import httpx
 
 from nx_engine.contracts.catalogue import LocalModel
-from nx_engine.contracts.compute import Compute, ComputeError, PackKind, PackProgram
+from nx_engine.contracts.compute import Compute, ComputeError, Gpu, PackKind, PackProgram
 from nx_engine.contracts.serving import Engine, ServingError, StartFailedError
 from nx_engine.modules.serving.conversion import (
     AdapterSource,
@@ -30,6 +30,9 @@ LOADING_SECONDS = 30 * 60.0
 """A large model from a slow disk needs minutes. After this the server hangs (proposed)."""
 LOGS_KEPT = 10
 PORTS_TRIED = 5
+HEALTH_EVERY = 5.0
+DEAF_SECONDS = 60.0
+"""A server that did not answer for so long is ended and started again (proposed)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,8 @@ class Load:
     cache_bytes: int
     """For the context of all these requests together."""
     on_gpu: bool
+    only_on: Gpu | None = None
+    """For a copy: this GPU and no other. Without it, the one that the user has chosen."""
 
 
 class Processes(Protocol):
@@ -89,7 +94,7 @@ class RunningServer:
         forget: Callable[[], None],
     ) -> None:
         self.upstream = upstream
-        self.adapters = adapters
+        self.upstream.adapters = adapters
         self.why = why
         """Why it ended, from its exit code and its log."""
         self.load_adapter: Callable[[LoadedAdapter], bool] | None = None
@@ -98,12 +103,16 @@ class RunningServer:
         self._client = client
         self._forget = forget
 
+    @property
+    def adapters(self) -> frozenset[str]:
+        return self.upstream.adapters or frozenset()
+
     def add(self, adapter: LoadedAdapter) -> bool:
         """Load one more adapter while the server runs. False when that needs a new server.
         Raises ServingError when the adapter does not fit its model."""
         if self.load_adapter is None or not self.load_adapter(adapter):
             return False
-        self.adapters |= {adapter.digest}
+        self.upstream.adapters = self.adapters | {adapter.digest}
         return True
 
     def is_running(self) -> bool:
@@ -122,6 +131,24 @@ class RunningServer:
             self._forget()
         else:
             log.warning("A model server did not end. The next start of the app tries again.")
+
+
+@dataclass(slots=True)
+class Health:
+    """Looks at a server every few seconds."""
+
+    last_good: float = field(default_factory=time.monotonic)
+    last_look: float = field(default_factory=time.monotonic)
+
+    def is_good(self, server: RunningServer) -> bool:
+        if not server.is_running():
+            return False
+        now = time.monotonic()
+        if now - self.last_look >= HEALTH_EVERY:
+            self.last_look = now
+            if server.is_healthy():
+                self.last_good = time.monotonic()
+        return now - self.last_good < DEAF_SECONDS
 
 
 class ServerEngine(Protocol):

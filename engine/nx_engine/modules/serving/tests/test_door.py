@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import httpx
 import pytest
 from nx_engine.modules.serving.door import Door, Entrance, Upstream
 from nx_engine.modules.serving.llama_cpp import free_port, prepare
+from nx_engine.modules.serving.turns import Turns
 
 STAND_IN = Path(__file__).with_name("stand_in_server.py")
 SERVER_KEY = "made-up-key-of-the-server"
@@ -79,8 +81,16 @@ class Caller:
         return content
 
 
-def entrance(upstream: Upstream | None, adapter: str | None = None, id: str = "one") -> Entrance:
-    return Entrance(id=id, model_name="v3", upstream=upstream, adapter=adapter)
+@cache
+def turns(server: Upstream) -> Turns[Upstream]:
+    """One queue for each server, however many addresses lead there."""
+    return Turns(server)
+
+
+def entrance(server: Upstream | None, adapter: str | None = None, id: str = "one") -> Entrance:
+    return Entrance(
+        id=id, model_name="v3", turns=turns(server) if server else None, adapter=adapter
+    )
 
 
 def test_each_address_leads_to_its_own_adapter(door: Door, start_server: StartServer) -> None:
@@ -206,9 +216,9 @@ def test_the_model_stops_when_the_caller_hangs_up(
     assert caller.said("Hello") == "one two three"
     assert (tmp_path / "hung-up.txt").exists()
     until = time.monotonic() + 5
-    while one.open_requests + server.open_requests and time.monotonic() < until:
+    while one.open_requests + server.running and time.monotonic() < until:
         time.sleep(0.01)  # The caller has the last word before the door has counted it.
-    assert one.open_requests == server.open_requests == 0
+    assert one.open_requests == server.running == 0
 
 
 def test_requests_wait_while_a_server_is_replaced(door: Door, start_server: StartServer) -> None:
@@ -222,7 +232,7 @@ def test_requests_wait_while_a_server_is_replaced(door: Door, start_server: Star
         thread.start()
     time.sleep(0.3)
     assert answers == []
-    door.lead_to(one, new, "first")
+    door.lead_to(one, turns(new), "first")
     for thread in threads:
         thread.join(10)
     assert answers == ["I am new"] * 5
@@ -246,7 +256,9 @@ def test_a_request_that_ends_the_server_is_not_asked_again(
     answer = caller.ask("fall over")
     assert answer.status_code == 502
     assert answer.json()["error"]["code"] == "serving.server_failed"
-    threading.Timer(0.3, lambda: door.lead_to(one, start_server(new="I am new"), "new")).start()
+    threading.Timer(
+        0.3, lambda: door.lead_to(one, turns(start_server(new="I am new")), "new")
+    ).start()
     assert caller.said() == "I am new"
 
 

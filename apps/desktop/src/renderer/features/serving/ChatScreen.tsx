@@ -271,7 +271,7 @@ function Model({ side, model, later }: { side: Side; model: ChatModel; later: bo
           {model.next_step}
         </Notice>
       )}
-      {model.state === 'stopped' && !waits && (
+      {(model.state === 'stopped' || model.state === 'sleeping') && !waits && (
         <span className="nx-hint">{model.reason} It starts again with your next question.</span>
       )}
     </article>

@@ -16,6 +16,7 @@ import httpx
 import pytest
 from nx_engine.contracts.projects import LineAction, Outcome, Stage, StageState
 from nx_engine.contracts.registry import Version, VersionStatus
+from nx_engine.contracts.security import THE_APP
 from nx_engine.contracts.serving import (
     EndpointState,
     ModelRef,
@@ -30,17 +31,21 @@ from nx_engine.contracts.serving import (
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.compute import FakeCompute
+from nx_engine.fakes.cost import FakeCost
+from nx_engine.fakes.pricing import FakePricing
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
 from nx_engine.fakes.registry import FakeRegistry
 from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.serving import health
 from nx_engine.modules.serving.figures import Figures
+from nx_engine.modules.serving.gpu_time import Meter
 from nx_engine.modules.serving.guard.keeper import Keeper, Watch
 from nx_engine.modules.serving.guard.rules import GuardRule
 from nx_engine.modules.serving.guard.saved import SavedGuardrails
 from nx_engine.modules.serving.lines import Lines
 from nx_engine.modules.serving.models import LineRow, SwitchRow
+from nx_engine.modules.serving.scale_rules import ScaleRules
 from nx_engine.modules.serving.service import ServingService
 from sqlalchemy import select
 
@@ -67,16 +72,38 @@ class Town(World):
     """A world whose model line has users."""
 
     def __init__(
-        self, database: Database, folder: Path, compute: FakeCompute | None = None
+        self, database: Database, folder: Path, compute: FakeCompute | None = None, **more: Any
     ) -> None:
-        super().__init__(database, folder, compute=compute or SmallComputer())
         self.projects = FakeProjects()
         self.security = FakeSecurity()
         self.told: list[str] = []
         self.later = timedelta(0)
+        self.prices = FakePricing()
+        self.cost = FakeCost(self.prices, now=self.now)
+        self.scale_rules = ScaleRules(
+            database.session,
+            database.read_session,
+            projects=lambda: self.projects,
+            security=lambda: self.security,
+            cost=lambda: self.cost,
+            pricing=lambda: self.prices,
+            publish=self.publish,
+            clock=self.now,
+        )
+        self.meter = Meter(self.cost.record_gpu_time, self.scale_rules.gpu_name, self.now)
+        super().__init__(
+            database,
+            folder,
+            compute=compute or SmallComputer(),
+            rules=self.scale_rules,
+            meter=self.meter,
+            lines_of=lambda endpoint: self.serving.lines_of(endpoint),
+            note=lambda action, endpoint: self.serving.note(action, endpoint, THE_APP),
+            **more,
+        )
         self.check: Callable[..., None] = health.check
         self.registry = _ReadsTheWorkspace(self.registry, database)  # type: ignore[assignment]
-        self.serving = self.open()
+        self.serving: ServingService = self.open()
 
     def open(self) -> ServingService:
         """The app starts. The table rows stay from one start to the next."""
@@ -89,7 +116,7 @@ class Town(World):
                 versions=lambda: self.registry,
                 projects=lambda: self.projects,
                 security=lambda: self.security,
-                publish=lambda topic, data: self.told.append(f"{topic} {data['line_id']}"),
+                publish=self.publish,
                 check=lambda e: self.check(
                     lambda: httpx.Client(trust_env=False), self.controller.for_own_question(e)
                 ),
@@ -132,7 +159,12 @@ class Town(World):
             lines,
             figures,
             guardrails,
+            scale_rules=self.scale_rules,
+            meter=self.meter,
         )
+
+    def publish(self, topic: str, data: dict[str, object]) -> None:
+        self.told.append(f"{topic} {data['line_id']}")
 
     def watch(self, line_id: str, version_id: str, request_id: str | None) -> Watch | None:
         return self.serving.guardrails.watch(line_id, version_id, request_id)
