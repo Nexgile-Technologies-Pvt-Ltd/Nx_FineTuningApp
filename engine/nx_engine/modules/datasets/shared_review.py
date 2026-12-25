@@ -21,11 +21,12 @@ import logging
 import threading
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from itertools import batched
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, func, select, true, update
+from sqlalchemy import case, exists, func, select, true, update
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.datasets import (
@@ -44,6 +45,7 @@ from nx_engine.modules.datasets.experts import Giving
 from nx_engine.modules.datasets.models import (
     DatasetRecord,
     MemberRecord,
+    ReviewRecord,
     RowRecord,
     RubricRecord,
     SharedCategoryRecord,
@@ -81,6 +83,9 @@ from nx_engine.modules.datasets.shared_plan import (
 
 if TYPE_CHECKING:
     from nx_engine.modules.datasets.service import DatasetsService
+
+# The states in which all answers about a row are there.
+_JUDGED = (ItemState.AGREED.value, ItemState.DISPUTED.value, ItemState.DECIDED.value)
 
 log = logging.getLogger(__name__)
 
@@ -178,7 +183,7 @@ class SharedReviews:
         """Take a new sample of these categories, or of all in the plan, and give out the tasks.
 
         Answers that are still missing in an earlier round of the same category are not needed
-        any more.
+        any more. Those that are there count on, as long as the rubric is the same.
         """
         hidden = self._datasets.hidden_rows()
         started = Counter[str]()
@@ -214,7 +219,7 @@ class SharedReviews:
             session.flush()
             giving = Giving(self._datasets, session, plan, people)
             for it in wanted:
-                keys = self._sample(session, version.key, it.category, round_.id, hidden)
+                keys = self._sample(session, version.key, it.category, round_, hidden)
                 chosen: list[tuple[int, int, list[str]]] = []
                 for part in batched(keys, 100):
                     if len(chosen) >= plan.rows:
@@ -229,7 +234,7 @@ class SharedReviews:
                         if len(chosen) >= plan.rows:
                             break
                 if chosen:
-                    self._close(session, version.key, it.category)
+                    self._close(session, round_, it.category, [key for key, _, _ in chosen])
                     self._give_out(session, round_, it.category, rows[it.category], chosen, giving)
                     started["rows"] += len(chosen)
             if not started["rows"]:
@@ -238,10 +243,11 @@ class SharedReviews:
                     "them. Nobody judges a row that they wrote, or that comes from a document of "
                     "theirs."
                     if started["passed_over"]
-                    else "These categories have no row that nobody has reviewed yet.",
+                    else "Several experts have judged every row of these categories with this "
+                    "rubric.",
                     next_step="Add experts to the plan."
                     if started["passed_over"]
-                    else "Add rows first.",
+                    else "Write the unclear points of the rubric more clearly, or add rows.",
                 )
             self._datasets.audit.record(
                 "datasets.shared_review_started",
@@ -258,51 +264,76 @@ class SharedReviews:
         session: Session,
         version_key: int,
         category: str | None,
-        seed: str,
+        round_: SharedRoundRecord,
         hidden: Collection[str],
     ) -> list[tuple[int, int]]:
-        """Rows that nobody has judged, in a random order that the round always gives again."""
-        m, r, i = MemberRecord, RowRecord, SharedItemRecord
+        """Rows to judge, in a random order that the round always gives again.
+
+        First come rows that nobody has judged. A small category has none left after its first
+        round. Then come those of a round that ended before all answers were there, and those that
+        have a decision, except by several experts with this rubric. Their new decision replaces it.
+        """
+        m, r, d, i = MemberRecord, RowRecord, ReviewRecord, SharedItemRecord
         c, o = SharedCategoryRecord, SharedRoundRecord
-        seen = (
-            select(i.row_key)
-            .join(c, c.key == i.category_key)
-            .join(o, o.key == c.round_key)
-            .where(o.version_key == version_key)
+        rounds = select(i.row_key).join(c, c.key == i.category_key).join(o, o.key == c.round_key)
+        judged = rounds.with_only_columns(i.rev).where(
+            o.rubric_key == round_.rubric_key, i.state.in_(_JUDGED)
         )
         found = session.execute(
-            select(m.row_key, m.rev, r.row_id)
+            select(
+                m.row_key,
+                m.rev,
+                r.row_id,
+                case(
+                    (m.review != ReviewState.UNREVIEWED.value, 2),
+                    (m.row_key.in_(rounds.where(o.version_key == version_key)), 1),
+                    else_=0,
+                ),
+            )
             .join(r, r.rev == m.rev)
+            .outerjoin(d, d.key == m.review_key)
             .where(
                 m.version_key == version_key,
                 m.left_out.is_(None),
-                m.review == ReviewState.UNREVIEWED.value,
                 r.category.is_not_distinct_from(category),
-                m.row_key.not_in(seen),
+                # A row that was edited has another text now than the one that they judged.
+                func.coalesce(d.rev, m.rev).not_in(judged),
             )
         )
         ordered = sorted(
-            (hashlib.sha256(f"{seed} {row_id}".encode()).digest(), row_key, rev)
-            for row_key, rev, row_id in found
+            (turn, hashlib.sha256(f"{round_.id} {row_id}".encode()).digest(), row_key, rev)
+            for row_key, rev, row_id, turn in found
             if row_id not in hidden
         )
-        return [(row_key, rev) for _, row_key, rev in ordered]
+        return [(row_key, rev) for _, _, row_key, rev in ordered]
 
     @staticmethod
-    def _close(session: Session, version_key: int, category: str | None) -> None:
+    def _close(
+        session: Session,
+        round_: SharedRoundRecord,
+        category: str | None,
+        again: Sequence[int],
+    ) -> None:
+        """End what is open in this category. Of the rows in `again`, only the new round counts.
+
+        A disagreement about the same rubric still waits for a decision, because it counts.
+        """
         i, c, o = SharedItemRecord, SharedCategoryRecord, SharedRoundRecord
         items = (
             select(i.key)
             .join(c, c.key == i.category_key)
             .join(o, o.key == c.round_key)
-            .where(
-                o.version_key == version_key,
-                c.category.is_not_distinct_from(category),
-                i.state.in_([ItemState.OPEN.value, ItemState.DISPUTED.value]),
-            )
+            .where(o.version_key == round_.version_key)
         )
-        keys = session.scalars(items).all()
-        _set_items(session, keys, ItemState.CLOSED)
+        disputed = i.state == ItemState.DISPUTED.value
+        open_ones = items.where(
+            c.category.is_not_distinct_from(category),
+            (i.state == ItemState.OPEN.value) | (disputed & (o.rubric_key != round_.rubric_key)),
+        )
+        _set_items(session, session.scalars(open_ones).all(), ItemState.CLOSED)
+        for part in batched(again, store.BATCH):
+            agreed = items.where(i.row_key.in_(part), i.state == ItemState.AGREED.value)
+            _set_items(session, session.scalars(agreed).all(), ItemState.DECIDED)
 
     def _give_out(
         self,
@@ -437,9 +468,15 @@ class SharedReviews:
             item, round_ = self._item(session, version.key, row_id)
             rubric = session.get_one(RubricRecord, round_.rubric_key)
             answers = self._answers(session, [item.key])[item.key] if task.decides else ()
+            details = self._datasets.trails.details(version_id, row_id)
             return MyRow(
                 task=task,
-                details=self._datasets.trails.details(version_id, row_id),
+                # What somebody decided before stays out, so that it leads nobody.
+                details=replace(
+                    details,
+                    row=replace(details.row, review=ReviewState.UNREVIEWED),
+                    review=None,
+                ),
                 rubric=self._datasets.reviews.view(rubric),
                 answers=tuple(_given(it, rubric) for it in answers),
             )
@@ -710,15 +747,22 @@ class SharedReviews:
     def _tidy(self, session: Session, version_key: int, hidden: Collection[str]) -> list[str]:
         """Close rows that were changed or taken out. Returns the rows whose decision is missing,
         because the app stopped after the last answer."""
-        i, m, r = SharedItemRecord, MemberRecord, RowRecord
-        c, o = SharedCategoryRecord, SharedRoundRecord
+        i, t, m = SharedItemRecord, SharedTaskRecord, MemberRecord
+        c, o, r, d = SharedCategoryRecord, SharedRoundRecord, RowRecord, ReviewRecord
+        last_answer = (
+            select(func.max(t.answered_at))
+            .where(t.item_key == i.key)
+            .correlate(i)
+            .scalar_subquery()
+        )
         found = session.execute(
-            select(i.key, i.state, i.rev, m.rev, m.left_out, m.review_key, r.row_id)
+            select(i.key, i.state, i.rev, m.rev, m.left_out, d.decided_at, last_answer, r.row_id)
             .select_from(i)
             .join(c, c.key == i.category_key)
             .join(o, o.key == c.round_key)
             .outerjoin(m, (m.version_key == o.version_key) & (m.row_key == i.row_key))
             .outerjoin(r, r.rev == m.rev)
+            .outerjoin(d, d.key == m.review_key)
             .where(
                 o.version_key == version_key,
                 i.state.in_(
@@ -727,14 +771,16 @@ class SharedReviews:
             )
         ).all()
         gone, to_apply = [], []
-        for key, state, rev, now_rev, left_out, review_key, row_id in found:
-            if state == ItemState.DISPUTED.value and review_key is not None:
+        for key, state, rev, now_rev, left_out, decided_at, answered_at, row_id in found:
+            # An older decision is the one that this round replaces.
+            decided = decided_at and answered_at and decided_at >= answered_at
+            if state == ItemState.DISPUTED.value and decided:
                 # The app stopped before it could note that the third person had decided.
                 self._set_decided(session, key, "")
             elif state != ItemState.AGREED.value:
                 if now_rev != rev or left_out is not None or row_id in hidden:
                     gone.append(key)
-            elif review_key is None and (now_rev, left_out) == (rev, None) and row_id not in hidden:
+            elif not decided and (now_rev, left_out) == (rev, None) and row_id not in hidden:
                 to_apply.append(row_id)
         _set_items(session, gone, ItemState.GONE)
         return to_apply

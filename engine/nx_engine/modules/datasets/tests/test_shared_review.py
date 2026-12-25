@@ -535,14 +535,12 @@ def test_only_the_category_below_the_minimum_blocks_and_a_clearer_rubric_helps(
     assert office.results.status(version).old_rubric
     office.fill(version, 1, "Visa")
     office.shared.start(version, ["Visa"])
-    [row_id] = office.tasks(version, "Ada")
+    row_id = office.tasks(version, "Ada")[0]
     with office.named("Ada"):
         assert office.shared.row(version, row_id).rubric.version == 2
-    office.answer(version, "Ada", row_id)
-    office.answer(version, "Ben", row_id)
+    office.all_answer(version, lambda name, row: GOOD.model_copy(update={"points": []}))
     view = office.category(version)
     assert view.state is AgreementState.MET
-    assert view.few
     # The earlier round stays to be seen.
     [earlier] = view.earlier
     assert earlier.rows == 20 and earlier.alpha is not None and earlier.alpha < 0.667
@@ -737,6 +735,128 @@ def test_a_new_round_ends_what_is_open(office: Office) -> None:
     second = set(office.judges(version))
     assert len(second) == 5 and not first & second
     assert office.category(version).waiting == 10
+
+
+def alone(office: Office, version: str, row_id: str, decision: ReviewDecision) -> None:
+    points = [1] if decision is ReviewDecision.REJECT else []
+    said = NewDecision(decision=decision, points=points, seconds=3)
+    office.world.service.reviews.decide(version, row_id, said)
+
+
+def test_a_small_category_is_judged_again_after_its_rubric_is_clearer(office: Office) -> None:
+    office.plan("Ada Ben")
+    version = office.draft(6)
+    office.shared.start(version)
+    odd = set(sorted(office.judges(version))[:3])
+    office.all_answer(version, lambda name, row: BAD if name == "Ada" and row in odd else GOOD)
+    decide_all(office, version)
+    assert office.category(version).state is AgreementState.BELOW
+    with pytest.raises(SharedReviewNotPossibleError, match="with this rubric") as refused:
+        office.shared.start(version)
+    assert "unclear points" in (refused.value.next_step or "")
+
+    office.at += timedelta(days=1)
+    office.world.service.reviews.set_rubric(PROJECT, None, ["It names every step."])
+    assert office.shared.start(version).rows == 6
+    row_id = office.tasks(version, "Ada")[0]
+    with office.named("Ada"):
+        details = office.shared.row(version, row_id).details
+    assert (details.review, details.row.review) == (None, ReviewState.UNREVIEWED)
+    assert office.review_of(version, row_id) is ReviewState.ACCEPTED, "until there is a new one"
+    [blocker] = office.world.service.blockers_of(version)
+    assert blocker.code == "datasets.shared_review_waiting"
+
+    office.at += timedelta(days=1)
+    office.shared.look_after_all()
+    assert office.category(version).waiting == 12, "an old decision is no answer"
+    worse = NewSharedAnswer(decision=ReviewDecision.REJECT, points=[1], seconds=5)
+    office.all_answer(version, lambda name, row: worse if row == row_id else GOOD)
+    view = office.category(version)
+    assert (view.state, view.sample, view.agreement.same) == (AgreementState.MET, 6, 6)
+    assert [it.same for it in view.earlier] == [3]
+    assert office.review_of(version, row_id) is ReviewState.REJECTED
+    assert not office.world.service.blockers_of(version)
+
+
+def test_rounds_with_the_same_rubric_count_together(office: Office) -> None:
+    office.plan("Ada Ben")
+    version = office.draft(12)
+    office.shared.start(version)
+    odd = set(sorted(office.judges(version))[:4])
+    office.all_answer(version, lambda name, row: BAD if name == "Ada" and row in odd else GOOD)
+    office.fill(version, 1)
+    # A round of one row cannot hide what they said about the twelve before.
+    assert office.shared.start(version).rows == 1
+    assert len(office.to_decide(version, "Dea")) == 4, "their decisions are still needed"
+    office.all_answer(version, lambda name, row: GOOD)
+    decide_all(office, version)
+    view = office.category(version)
+    assert (view.state, view.sample) == (AgreementState.BELOW, 13)
+    assert (view.agreement.rows, view.agreement.same, view.earlier) == (13, 9, ())
+
+
+def test_the_rounds_of_the_version_before_count_on(office: Office) -> None:
+    office.plan("Ada Ben")
+    first = office.draft(10)
+    office.shared.start(first)
+    office.all_answer(first, lambda name, row: GOOD)
+    office.world.service.freeze(first)
+    second = office.world.service.create_draft(project_id=PROJECT, parent_version_id=first).id
+    office.fill(second, 2)
+    assert office.category(second).state is AgreementState.GREW
+    assert office.shared.start(second).rows == 2
+    office.all_answer(second, lambda name, row: GOOD)
+    view = office.category(second)
+    assert (view.state, view.sample, view.agreement.rows) == (AgreementState.MET, 12, 12)
+    assert view.from_version is None
+
+
+def test_rows_of_a_round_that_ended_early_come_back_when_no_others_are_left(
+    office: Office,
+) -> None:
+    office.plan("Ada Ben", rows=5)
+    version = office.draft(8)
+    office.shared.start(version)
+    first = set(office.judges(version))
+    assert office.shared.start(version).rows == 5
+    second = set(office.judges(version))
+    assert len(second - first) == 3 and len(second & first) == 2
+
+
+def test_experts_can_judge_what_one_person_has_reviewed_before(office: Office) -> None:
+    office.plan("Ada Ben", rows=5)
+    version = office.draft(6)
+    rows = [it.row_id for it in office.world.service.iter_rows(version)]
+    for row_id in rows[:4]:
+        alone(office, version, row_id, ReviewDecision.ACCEPT)
+    office.at += timedelta(hours=1)
+    office.shared.start(version)
+    chosen = set(office.judges(version))
+    assert set(rows[4:]) < chosen, "first the rows that nobody has reviewed"
+    office.at += timedelta(hours=1)
+    office.all_answer(version, lambda name, row: BAD)
+    assert {office.review_of(version, it) for it in chosen} == {ReviewState.REJECTED}
+
+
+def test_an_old_decision_does_not_hide_that_the_new_one_is_missing(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    office.plan("Ada Ben")
+    version = office.draft(1)
+    [row] = office.world.service.iter_rows(version)
+    alone(office, version, row.row_id, ReviewDecision.ACCEPT)
+    office.at += timedelta(hours=1)
+    office.shared.start(version)
+    with monkeypatch.context() as patch:
+        patch.setattr(office.shared, "_apply", lambda *_: None)
+        office.all_answer(version, lambda name, row: BAD)
+    office.shared.look_after_all()
+    assert office.review_of(version, row.row_id) is ReviewState.REJECTED
+    # Later, somebody takes the row back alone. That stays, whatever the experts said before.
+    office.at += timedelta(hours=1)
+    alone(office, version, row.row_id, ReviewDecision.ACCEPT)
+    office.shared.look_after_all()
+    assert office.review_of(version, row.row_id) is ReviewState.ACCEPTED
 
 
 def test_nothing_is_left_after_a_version_is_deleted(office: Office) -> None:

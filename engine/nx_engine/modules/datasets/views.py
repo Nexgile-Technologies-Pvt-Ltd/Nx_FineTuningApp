@@ -1593,7 +1593,9 @@ class DatasetSharedCategory(ContractModel):
     few: bool = Field(description="So few rows that one answer changes alpha a lot")
     started_at: UtcDatetime | None
     from_version: int | None = Field(description="The earlier version whose review counts here")
-    earlier: list[DatasetAgreement] = Field(description="Earlier rounds, the oldest first")
+    earlier: list[DatasetAgreement] = Field(
+        description="The agreement with earlier rubrics, the oldest first"
+    )
     allowed_reason: str | None
     allowed_by: str | None
     allowed_at: UtcDatetime | None

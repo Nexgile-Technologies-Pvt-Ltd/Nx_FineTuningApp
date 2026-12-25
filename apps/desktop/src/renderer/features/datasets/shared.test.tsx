@@ -174,7 +174,7 @@ it('names the measure, explains it and shows how many rows it comes from', async
   expect(await shown.findByRole('columnheader', { name: "Krippendorff's alpha" })).toBeDefined();
   const row = within(shown.getByRole('row', { name: /Hail/ }));
   expect(row.getByText('0.84')).toBeDefined();
-  expect(row.getByText(/Before: 0.41/)).toBeDefined();
+  expect(row.getByText(/With earlier rubrics: 0.41/)).toBeDefined();
   expect(row.getByText(/30 rows of 30/)).toBeDefined();
   expect(row.getByText('28 of 30')).toBeDefined();
   expect(row.getByText('Enough agreement')).toBeDefined();
