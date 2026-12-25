@@ -223,6 +223,8 @@ class Document:
     """A person corrected the text of this version."""
     also_at: tuple[DocumentLocation, ...] = ()
     """Other places with exactly the same content, which is stored only once."""
+    state_next_step: str | None = None
+    """What the user can do about ``state_reason``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +240,8 @@ class DocumentText:
     parser: str = ""
     """Name and version of the parser that read the file."""
     corrected: bool = False
+    notes: tuple[str, ...] = ()
+    """Limits that were reached and parts that were left out, in sentences for a person."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +258,10 @@ class DocumentPage:
     """Every passage with at least one position on this page."""
     method: PageMethod
     confidence: float | None = None
+    note: str | None = None
+    """Why the page was read this way, for a person who checks it."""
+    document_notes: tuple[str, ...] = ()
+    """The ``notes`` of the whole document."""
 
 
 @dataclass(frozen=True, slots=True)

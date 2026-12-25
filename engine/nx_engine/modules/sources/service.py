@@ -46,6 +46,7 @@ from nx_engine.modules.sources.connect import (
 )
 from nx_engine.modules.sources.connectors.base import Connector, ReadStream, match_key, search_key
 from nx_engine.modules.sources.connectors.uploads import Upload, UploadsConnector
+from nx_engine.modules.sources.languages import ReadingChoice
 from nx_engine.modules.sources.models import (
     DocumentRow,
     SourceRow,
@@ -197,6 +198,7 @@ class SourcesService:
         settings: Mapping[str, Any],
         *,
         rules: Rules | None = None,
+        reading: ReadingChoice | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
         actor: Actor = LOCAL_USER,
@@ -210,6 +212,7 @@ class SourcesService:
             kind=kind,
             settings=checked,
             rules=(rules or Rules()).as_dict(),
+            reading={"settings": (reading or ReadingChoice()).as_dict()},
             created_at=now,
             updated_at=now,
         )
@@ -226,6 +229,7 @@ class SourcesService:
         name: str | None = None,
         settings: Mapping[str, Any] | None = None,
         rules: Rules | None = None,
+        reading: ReadingChoice | None = None,
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
         actor: Actor = LOCAL_USER,
@@ -248,6 +252,8 @@ class SourcesService:
             if rules is not None and rules.as_dict() != row.rules:
                 row.rules = rules.as_dict()
                 row.marker = None
+            if reading is not None:
+                row.reading = {**row.reading, "settings": reading.as_dict()}
             row.updated_at = self._ports.now()
             self._audit(
                 session,
@@ -257,6 +263,7 @@ class SourcesService:
                 name_changed=name is not None,
                 settings_changed=settings is not None,
                 rules_changed=rules is not None,
+                reading_changed=reading is not None,
                 access_changed=bool(secrets),
             )
         return row
@@ -606,11 +613,12 @@ def _document(
 ) -> Document:
     path = older.path if older else row.path
     folder, _, name = path.rpartition("/")
-    state, reason = DocumentState(row.state), row.state_reason
+    state, reason, next_step = DocumentState(row.state), row.state_reason, row.state_next_step
     if older is not None:
         ready = older.ready_at is not None
         state = DocumentState.READY if ready else DocumentState.NEEDS_REVIEW
         reason = None if ready else "This version was replaced before anyone checked it."
+        next_step = None if ready else "Open the newest version of the document."
     return Document(
         id=row.id,
         project_id=row.project_id,
@@ -635,6 +643,7 @@ def _document(
         confidence=older.confidence if older else row.confidence,
         corrected=older.corrected if older else row.corrected,
         also_at=also_at,
+        state_next_step=next_step,
     )
 
 
@@ -755,6 +764,7 @@ __all__ = [
     "SourcesService",
     "SyncNotFoundError",
     "create",
+    "stop",
 ]
 
 
@@ -763,3 +773,10 @@ def create() -> Sources:
     from nx_engine.modules.sources.wiring import connect
 
     return connect()
+
+
+def stop() -> None:
+    """The engine calls this before the workspace closes. The program that reads files ends."""
+    from nx_engine.modules.sources.wiring import disconnect
+
+    disconnect()

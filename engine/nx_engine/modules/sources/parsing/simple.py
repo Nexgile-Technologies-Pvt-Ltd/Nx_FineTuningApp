@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import BinaryIO
 
 from nx_engine.contracts.sources import PageMethod, PassageKind
@@ -21,7 +22,12 @@ class SimpleParser:
         return "nx-text 1"
 
     def parse(
-        self, file: BinaryIO, media_type: str, digest: str, settings: ReadSettings
+        self,
+        file: BinaryIO,
+        media_type: str,
+        digest: str,
+        settings: ReadSettings,
+        should_stop: Callable[[], bool] = lambda: False,
     ) -> Reading:
         if media_type != filetypes.TEXT:
             raise ParserMissingError(media_type)

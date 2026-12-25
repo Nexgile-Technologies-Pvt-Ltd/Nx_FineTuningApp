@@ -30,6 +30,8 @@ class ProblemCode(StrEnum):
     CHECKED_OUT = "checked_out"
     ARCHIVED = "archived"
     CONNECTION = "connection"
+    TOO_SLOW = "too_slow"
+    NOT_PARSED = "not_parsed"
 
 
 #: Problems that can go away by themselves, so the next sync tries again even
@@ -184,6 +186,39 @@ def gone() -> Problem:
         ProblemCode.GONE,
         "The file was deleted between listing and reading.",
         "Nothing to do. The next sync checks again.",
+    )
+
+
+def took_too_long() -> Problem:
+    return Problem(
+        ProblemCode.TOO_SLOW,
+        "Reading this file took longer than the time limit, so it was stopped.",
+        "Split the file, or read it again with more time.",
+    )
+
+
+def reader_stopped() -> Problem:
+    return Problem(
+        ProblemCode.NOT_PARSED,
+        "The document reader stopped while it read this file. The file may be damaged, or "
+        "too large for the memory of this computer.",
+        "Read it again when the computer is less busy. If that fails, save the file as a new PDF.",
+    )
+
+
+def not_parsed() -> Problem:
+    return Problem(
+        ProblemCode.NOT_PARSED,
+        "The document reader could not make sense of this file.",
+        "Open the file to check it, and save it again, for example as PDF.",
+    )
+
+
+def too_much_inside() -> Problem:
+    return Problem(
+        ProblemCode.TOO_LARGE,
+        "The file becomes far too large when it is unpacked.",
+        "Check where the file comes from. Save a smaller copy if you trust it.",
     )
 
 

@@ -1,62 +1,32 @@
 """Connects this module to the real core.
 
-``core.artifacts`` (#27), ``core.jobs`` (#28) and ``core.events`` do not exist yet.
-Until they land, the small classes below do the same work inside this module. They
-are not encrypted and do not survive a restart, so the module stays hidden
-(``enabled = false``) as long as they are here.
+``core.jobs`` (#28) and ``core.events`` do not exist yet. Until they land, the small
+classes below do the same work inside this module. Their jobs do not survive a restart,
+so the module stays hidden (``enabled = false``) as long as they are here.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import os
-import tempfile
 import threading
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
-from pathlib import Path
 from queue import SimpleQueue
-from typing import Any, BinaryIO, cast
+from typing import Any
 
+from nx_engine.contracts.compute import Compute
 from nx_engine.contracts.security import Security
-from nx_engine.core import db, registry
+from nx_engine.core import artifacts, db, registry
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.sources.extraction import Extractor
 from nx_engine.modules.sources.parsers import Parser
-from nx_engine.modules.sources.parsing import default_parser
-from nx_engine.modules.sources.ports import JOB_READ, JOB_SYNC, Ports
+from nx_engine.modules.sources.parsing import ParserByType
+from nx_engine.modules.sources.parsing.docling import DoclingParser
+from nx_engine.modules.sources.parsing.packs import find_reader
+from nx_engine.modules.sources.ports import ARTIFACT_PAGE_IMAGE, JOB_READ, JOB_SYNC, Ports
 from nx_engine.modules.sources.service import SourcesService
 
 log = logging.getLogger(__name__)
-_BLOCK = 1024 * 1024
-
-
-class FolderArtifacts:
-    """Files named by their digest, until ``core.artifacts`` is here."""
-
-    def __init__(self, folder: Callable[[], Path]) -> None:
-        self._folder = folder
-
-    def put(self, stream: BinaryIO, kind: str) -> str:
-        folder = self._folder()
-        folder.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256()
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as file:
-            try:
-                while block := stream.read(_BLOCK):
-                    digest.update(block)
-                    file.write(block)
-            except BaseException:
-                file.close()
-                Path(file.name).unlink()
-                raise
-        os.replace(file.name, folder / digest.hexdigest())
-        return digest.hexdigest()
-
-    def open(self, digest: str) -> AbstractContextManager[BinaryIO]:
-        return cast(AbstractContextManager[BinaryIO], (self._folder() / digest).open("rb"))
 
 
 class OneThreadJobs:
@@ -92,22 +62,38 @@ class LoggedEvents:
         log.debug("%s for %s", topic, data.get("document_id") or data.get("source_id"))
 
 
+_readers: list[DoclingParser] = []
+
+
 def connect(parser: Parser | None = None) -> SourcesService:
     jobs = OneThreadJobs()
     ports = Ports(
         session=db.session,
         read_session=db.read_session,
-        artifacts=FolderArtifacts(lambda: db.current().path.parent / "artifacts"),
+        artifacts=artifacts,
         events=LoggedEvents(),
         security=registry.get(Security),
         jobs=jobs,
         now=utc_now,
     )
     service = SourcesService(ports)
-    chosen = parser or default_parser()
+    if parser is None:
+        docling = DoclingParser(
+            find_reader(lambda: registry.get(Compute)),
+            lambda picture: artifacts.put(picture, ARTIFACT_PAGE_IMAGE),
+        )
+        _readers.append(docling)
+        parser = ParserByType(docling)
+    chosen = parser
 
     def read(payload: Mapping[str, Any]) -> None:
         Extractor(ports, chosen).run(payload["project_id"], payload.get("source_id"))
 
     jobs.handlers = {JOB_SYNC: service.run_sync, JOB_READ: read}
     return service
+
+
+def disconnect() -> None:
+    """Ends the programs that were started, and removes their folders."""
+    while _readers:
+        _readers.pop().close()

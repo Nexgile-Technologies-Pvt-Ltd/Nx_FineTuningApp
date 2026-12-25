@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from pathlib import PurePosixPath
 from typing import Any, cast
 
 from sqlalchemy import select, update
@@ -53,7 +54,7 @@ from nx_engine.modules.sources.models import (
     SyncRow,
     VersionRow,
 )
-from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, Ports
+from nx_engine.modules.sources.ports import ARTIFACT_DOCUMENT, USE_VERSION, Ports
 from nx_engine.modules.sources.problems import Problem, ProblemCode
 from nx_engine.modules.sources.rules import Rules
 
@@ -327,7 +328,9 @@ class Syncer:
             row.page_count = row.confidence = None
             row.corrected = False
             if not row.is_archive:
-                session.add(_version_row(row, now))
+                version = _version_row(row, now)
+                session.add(version)
+                keep_file(self._ports, version)
         self._set_state(row, DocumentState.STORED, None, now)
         if not row.is_archive:
             self._report(session, kind, row)
@@ -655,6 +658,18 @@ _CHANGE_OF = {
     EntryKind.CHANGED: ChangeKind.CHANGED,
     EntryKind.RESTORED: ChangeKind.RESTORED,
 }
+
+
+def keep_file(ports: Ports, version: VersionRow) -> None:
+    """Keeps the file in the store for as long as this version of the document exists."""
+    name = PurePosixPath(version.path).name
+    ports.artifacts.use(
+        version.digest,
+        USE_VERSION,
+        f"{version.document_id}/{version.version}",
+        label=f"{name}, version {version.version}",
+        file_name=name,
+    )
 
 
 def _version_row(row: DocumentRow, now: datetime) -> VersionRow:

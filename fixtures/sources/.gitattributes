@@ -1,0 +1,2 @@
+# Test files are compared byte by byte, so git must not change their line ends.
+documents/** -text

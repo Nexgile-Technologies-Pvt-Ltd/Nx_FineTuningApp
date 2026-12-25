@@ -28,6 +28,20 @@ class Artifacts(Protocol):
 
     def open(self, digest: str) -> AbstractContextManager[BinaryIO]: ...
 
+    def use(
+        self,
+        digest: str,
+        object_type: str,
+        object_id: str,
+        *,
+        label: str,
+        file_name: str | None = None,
+    ) -> None:
+        """Keeps the file for as long as the object needs it. Files without a use go away."""
+        ...
+
+    def release(self, object_type: str, object_id: str) -> None: ...
+
 
 class Events(Protocol):
     def publish(self, topic: str, data: Mapping[str, object]) -> None: ...
@@ -50,9 +64,14 @@ class Ports:
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
 
 
-ARTIFACT_DOCUMENT = "document"
+ARTIFACT_DOCUMENT = "documents"
 ARTIFACT_TEXT = "document_text"
 ARTIFACT_PAGE_IMAGE = "document_page_image"
+
+USE_VERSION = "sources.version"
+"""A version of a document uses its file, and its text when a person corrected it."""
+USE_READING = "sources.reading"
+"""What a parser made of a file uses the text and the pictures in it."""
 
 JOB_SYNC = "sources.sync"
 JOB_READ = "sources.read"

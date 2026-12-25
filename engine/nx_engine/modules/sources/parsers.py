@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import BinaryIO, Protocol
 
@@ -20,11 +21,14 @@ class ReadSettings:
     force_ocr: bool = False
     """Reads every page as a picture, also when the PDF has its own text."""
     seconds: int = 600
-    """After this time the file goes to the review queue (proposed)."""
+    """After this time the file goes to the review queue. Each finished page adds a little, so a
+    book has more time than a letter (proposed)."""
     max_pages: int = 2000
     """(proposed)"""
-    max_rows: int = 100_000
-    """Rows that are read from one spreadsheet (proposed)."""
+    max_rows: int = 20_000
+    """Rows that are read from one sheet (proposed)."""
+    max_cells: int = 200_000
+    """Cells that are read from one sheet (proposed)."""
 
     def key(self, parser: str) -> str:
         # The time limit does not change the text, only whether there is one.
@@ -40,8 +44,22 @@ class ParseFailedError(Exception):
         self.problem = problem
 
 
+class ParseStoppedError(Exception):
+    """The user stopped the work. The file stays as it was."""
+
+
 class ParserMissingError(Exception):
     """This type needs the parser pack, and the pack is not installed."""
+
+    message = "The add-on that reads this type of file is not installed."
+    next_step = "Install the document reader under Compute, Add-on packs, then read again."
+
+
+class ParserBrokenError(ParserMissingError):
+    """The pack is installed and does not start."""
+
+    message = "The add-on that reads this type of file does not start."
+    next_step = "Open Compute, choose Add-on packs, then Repair. After that, read again."
 
 
 class Parser(Protocol):
@@ -50,7 +68,12 @@ class Parser(Protocol):
         ...
 
     def parse(
-        self, file: BinaryIO, media_type: str, digest: str, settings: ReadSettings
+        self,
+        file: BinaryIO,
+        media_type: str,
+        digest: str,
+        settings: ReadSettings,
+        should_stop: Callable[[], bool] = ...,
     ) -> Reading:
-        """Raises ``ParseFailedError`` or ``ParserMissingError``."""
+        """Raises ``ParseFailedError``, ``ParserMissingError`` or ``ParseStoppedError``."""
         ...

@@ -17,6 +17,7 @@ _PNG_START = b"\x89PNG\r\n\x1a\n"
 def render_pdf_page(file: BinaryIO, number: int, width: int) -> PageImage:
     """Page ``number``, counted from 1, as a reader sees it with its rotation."""
     with open_pdf(file) as document:
+        document.init_forms()  # Without this, the fields of a form stay empty.
         page = document[number - 1]
         page_width, page_height = page.get_size()
         scale = min(width, MAX_WIDTH) / page_width

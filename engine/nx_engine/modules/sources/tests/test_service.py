@@ -8,6 +8,8 @@ import pytest
 from nx_engine.contracts.security import SecretNotFoundError
 from nx_engine.contracts.sources import DocumentFilter, DocumentState, SourcesError
 from nx_engine.modules.sources.connect import SettingsError
+from nx_engine.modules.sources.extraction import settings_of
+from nx_engine.modules.sources.languages import LanguagesError, ReadingChoice
 from nx_engine.modules.sources.rules import Rules, RulesError
 from nx_engine.modules.sources.service import (
     InvalidInputError,
@@ -135,6 +137,37 @@ def test_changes_are_logged_and_only_change_what_is_given(world: World, tmp_path
         "sources.source_changed",
         "sources.source_changed",
     ]
+
+
+def test_languages_of_scanned_pages_belong_to_a_source(world: World, tmp_path: Path) -> None:
+    settings = {"folder": str(tmp_path)}
+    source = world.service.create_source("project-1", "Contracts", "local_folder", settings)
+    assert settings_of(source).languages == ("en",)
+    changed = world.service.update_source(source.id, reading=ReadingChoice.of(["ar", "en", "ar"]))
+    assert settings_of(changed).languages == ("ar", "en")
+    assert world.service.update_source(source.id, name="Other").reading == changed.reading
+
+
+@pytest.mark.parametrize("languages", [["he"], [], ["en", "de", "fr", "it"]])
+def test_languages_that_cannot_be_read_are_refused(languages: list[str]) -> None:
+    with pytest.raises(LanguagesError):
+        ReadingChoice.of(languages)
+
+
+def test_every_stored_file_is_in_use(world: World) -> None:
+    """A file that nothing uses is deleted by the core after some days."""
+    upload(world, {"a.txt": b"one", "b.zip": samples.zip_file({"in/c.txt": b"three"})})
+    first = set(world.artifacts.files)
+    upload(world, {"a.txt": b"two"})
+    assert set(world.artifacts.files) > first
+    [archive] = world.artifacts.unused()
+    assert world.artifacts.files[archive].startswith(b"PK")  # Its members are stored on their own.
+    assert ("sources.version", f"{document_id(world, 'a.txt')}/1") in world.artifacts.uses
+
+
+def document_id(world: World, path: str) -> str:
+    [found] = [doc for doc in world.service.list_documents(EVERYTHING).items if doc.path == path]
+    return found.id
 
 
 def test_removing_a_source_keeps_files_and_versions(world: World, tmp_path: Path) -> None:

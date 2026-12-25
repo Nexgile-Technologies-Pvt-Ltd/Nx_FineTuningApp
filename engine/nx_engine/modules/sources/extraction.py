@@ -28,11 +28,12 @@ from nx_engine.modules.sources.parsers import (
     ParseFailedError,
     Parser,
     ParserMissingError,
+    ParseStoppedError,
     ReadSettings,
 )
-from nx_engine.modules.sources.ports import ARTIFACT_TEXT, Ports
+from nx_engine.modules.sources.ports import ARTIFACT_TEXT, USE_READING, Ports
 from nx_engine.modules.sources.reading import to_json
-from nx_engine.modules.sources.sync import Progress
+from nx_engine.modules.sources.sync import Progress, keep_file
 
 DEFAULT_CONFIDENCE_LIMIT = 0.8
 """(proposed)"""
@@ -88,10 +89,14 @@ class Extractor:
             row = session.get_one(DocumentRow, document_id)
             source = session.get_one(SourceRow, row.source_id)
             digest, media_type, version = row.digest, row.media_type, row.version
+            name = row.name
             chosen = settings or settings_of(source)
         if digest is None:
             return
-        result = self._read_content(digest, media_type, chosen)
+        try:
+            result = self._read_content(digest, media_type, chosen, name)
+        except ParseStoppedError:
+            return
         with self._ports.session() as session:
             row = session.get_one(DocumentRow, document_id)
             if row.version != version or row.digest != digest:
@@ -102,7 +107,9 @@ class Extractor:
         if change is not None:
             self._changes.append(change)
 
-    def _read_content(self, digest: str, media_type: str, settings: ReadSettings) -> ReadingRow:
+    def _read_content(
+        self, digest: str, media_type: str, settings: ReadSettings, name: str
+    ) -> ReadingRow:
         key = settings.key(self._parser.name(media_type))
         with self._ports.read_session() as session:
             earlier = session.get(ReadingRow, (digest, key))
@@ -114,15 +121,16 @@ class Extractor:
             parser=self._parser.name(media_type),
             made_at=self._ports.now(),
         )
+        files: list[str] = []
         started = time.monotonic()
         try:
             with self._ports.artifacts.open(digest) as file:
-                reading = self._parser.parse(file, media_type, digest, settings)
-        except ParserMissingError:
+                reading = self._parser.parse(file, media_type, digest, settings, self._should_stop)
+        except ParserMissingError as error:
             row.problem = {
                 "code": NO_PARSER,
-                "message": "The add-on that reads this type of file is not installed.",
-                "next_step": "Install the document parser under Add-ons, then read again.",
+                "message": error.message,
+                "next_step": error.next_step,
             }
             row.seconds = 0.0
             return row  # Not kept, because installing the add-on changes the answer.
@@ -131,6 +139,7 @@ class Extractor:
         else:
             data = to_json(reading)
             row.text_digest = self._ports.artifacts.put(BytesIO(data), ARTIFACT_TEXT)
+            files = [row.text_digest, *(p.image_digest for p in reading.pages if p.image_digest)]
             row.page_count = len(reading.pages)
             row.confidence = reading.confidence
             if not reading.text.strip():
@@ -142,6 +151,10 @@ class Extractor:
         row.seconds = time.monotonic() - started
         with self._ports.session() as session:
             session.merge(row)
+            for stored in files:
+                self._ports.artifacts.use(
+                    stored, USE_READING, f"{digest}/{key}", label=f"Text of {name}"
+                )
         return row
 
     def _finish(self, project_id: str, source_id: str | None) -> None:
@@ -216,6 +229,7 @@ def new_text_version(
         corrected=False,
     )
     session.add(version)
+    keep_file(ports, version)
     return version
 
 

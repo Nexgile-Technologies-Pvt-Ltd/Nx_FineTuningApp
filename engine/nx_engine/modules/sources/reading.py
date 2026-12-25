@@ -162,6 +162,7 @@ def as_text(
         confidence=reading.confidence,
         parser=reading.parser,
         corrected=corrected,
+        notes=reading.notes,
     )
 
 
@@ -185,6 +186,8 @@ def as_page(reading: Reading, number: int, *, document_id: str, version: int) ->
         passages=tuple(passages),
         method=page.method,
         confidence=page.confidence,
+        note=page.note,
+        document_notes=reading.notes,
     )
 
 

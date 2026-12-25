@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -35,6 +35,7 @@ from nx_engine.modules.sources.service import SourcesService
 class MemoryArtifacts:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
+        self.uses: dict[tuple[str, str], set[str]] = {}
         self.puts = 0
 
     def put(self, stream: BinaryIO, kind: str) -> str:
@@ -47,6 +48,24 @@ class MemoryArtifacts:
     @contextmanager
     def open(self, digest: str) -> Iterator[BinaryIO]:
         yield io.BytesIO(self.files[digest])
+
+    def use(
+        self,
+        digest: str,
+        object_type: str,
+        object_id: str,
+        *,
+        label: str,
+        file_name: str | None = None,
+    ) -> None:
+        assert digest in self.files
+        self.uses.setdefault((object_type, object_id), set()).add(digest)
+
+    def release(self, object_type: str, object_id: str) -> None:
+        self.uses.pop((object_type, object_id), None)
+
+    def unused(self) -> set[str]:
+        return set(self.files) - set().union(*self.uses.values())
 
 
 @dataclass
@@ -156,7 +175,12 @@ class LineParser:
         return "line parser 1"
 
     def parse(
-        self, file: BinaryIO, media_type: str, digest: str, settings: ReadSettings
+        self,
+        file: BinaryIO,
+        media_type: str,
+        digest: str,
+        settings: ReadSettings,
+        should_stop: Callable[[], bool] = lambda: False,
     ) -> Reading:
         self.calls += 1
         file.seek(0)

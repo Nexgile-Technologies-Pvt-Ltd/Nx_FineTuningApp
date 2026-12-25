@@ -22,6 +22,7 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.connect import KINDS
+from nx_engine.modules.sources.languages import LANGUAGES, ReadingChoice
 from nx_engine.modules.sources.models import SourceRow, SyncEntryRow, SyncRow
 from nx_engine.modules.sources.multipart import read_files
 from nx_engine.modules.sources.rules import Rules
@@ -69,24 +70,38 @@ class SyncReport(ContractModel):
 
 class SourceInfo(ContractModel):
     id: Id
-    project_id: str
+    project_id: Id
     name: str
     kind: str
     kind_label: str
     settings: dict[str, Any]
     rules: RulesModel
+    reading: ReadingModel
     created_at: UtcDatetime
     updated_at: UtcDatetime
     documents_by_state: dict[str, int]
     last_sync: SyncReport | None
 
 
+class ReadingModel(ContractModel):
+    """How the files of a source are read. A change counts for files that are read later."""
+
+    languages: list[str] = Field(default_factory=lambda: ["en"], max_length=20)
+    """The languages of scanned pages, the most likely one first."""
+
+
+class LanguageInfo(ContractModel):
+    code: str
+    name: str
+
+
 class NewSource(ContractModel):
-    project_id: str
+    project_id: Id
     name: str = Field(max_length=200)
     kind: str
     settings: dict[str, Any] = Field(default_factory=dict)
     rules: RulesModel = RulesModel()
+    reading: ReadingModel = ReadingModel()
     secrets: dict[str, SecretStr] = Field(default_factory=dict)
     """Saved in the secret store of the operating system, and never sent back."""
     session_only: bool = False
@@ -99,6 +114,7 @@ class SourceChange(ContractModel):
     name: str | None = Field(default=None, max_length=200)
     settings: dict[str, Any] | None = None
     rules: RulesModel | None = None
+    reading: ReadingModel | None = None
     secrets: dict[str, SecretStr] = Field(default_factory=dict)
     session_only: bool = False
 
@@ -125,7 +141,7 @@ class ConnectionWorks(ContractModel):
 
 
 class NewUpload(ContractModel):
-    project_id: str
+    project_id: Id
 
 
 class UploadBatch(ContractModel):
@@ -155,8 +171,14 @@ def list_kinds() -> list[SourceKindInfo]:
     ]
 
 
+@router.get("/languages")
+def list_languages() -> list[LanguageInfo]:
+    """The languages in which scanned pages can be read."""
+    return [LanguageInfo(code=code, name=name) for code, name in LANGUAGES.items()]
+
+
 @router.get("/connections")
-def list_connections(project_id: str, page: PageQuery) -> Page[SourceInfo]:
+def list_connections(project_id: Id, page: PageQuery) -> Page[SourceInfo]:
     """The sources of a project, in the order they were added."""
     service = _service()
     found = service.list_sources(project_id, cursor=page.cursor, limit=page.limit)
@@ -173,6 +195,7 @@ def add_connection(body: NewSource) -> SourceInfo:
         body.kind,
         body.settings,
         rules=_rules(body.rules),
+        reading=ReadingChoice.of(body.reading.languages),
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
     )
@@ -195,6 +218,7 @@ def change_connection(source_id: Id, body: SourceChange) -> SourceInfo:
         name=body.name,
         settings=body.settings,
         rules=_rules(body.rules) if body.rules is not None else None,
+        reading=ReadingChoice.of(body.reading.languages) if body.reading is not None else None,
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
     )
@@ -423,6 +447,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         kind_label=KINDS[row.kind].label if row.kind in KINDS else row.kind,
         settings=row.settings,
         rules=RulesModel(**row.rules),
+        reading=ReadingModel(**ReadingChoice.from_dict(row.reading.get("settings", {})).as_dict()),
         created_at=row.created_at,
         updated_at=row.updated_at,
         documents_by_state=service.count_by_state(row.project_id, row.id),
