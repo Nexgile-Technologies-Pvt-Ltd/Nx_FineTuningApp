@@ -25,6 +25,7 @@ from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.api_holding import SyncActivity, activity_info
 from nx_engine.modules.sources.api_holding import router as holding_router
 from nx_engine.modules.sources.api_review import router as review_router
+from nx_engine.modules.sources.api_sharing import NewSharing
 from nx_engine.modules.sources.api_sharing import router as sharing_router
 from nx_engine.modules.sources.connect import KINDS, InvalidInputError, find_kind
 from nx_engine.modules.sources.connectors.base import PlaceKind
@@ -37,6 +38,7 @@ from nx_engine.modules.sources.previews import PreviewState
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Every, Schedule
 from nx_engine.modules.sources.service import KnownFiles, SourcesService
+from nx_engine.modules.sources.sharing import TELLING_KINDS
 from nx_engine.modules.sources.signin import SignIn, SignInState
 
 router = APIRouter()
@@ -68,6 +70,8 @@ class SourceKindInfo(ContractModel):
     can_sync: bool
     is_local: bool
     """Reading it needs no connection."""
+    tells_access: bool
+    """It says who may see each document. For other sources, a person has to enter it."""
 
 
 class Guide(ContractModel):
@@ -170,6 +174,8 @@ class SourceInfo(ContractModel):
     documents_by_state: dict[str, int]
     held: int
     """Documents and new versions that wait because they are unusual."""
+    needs_audience: bool
+    """It does not say who may see its documents, and nobody has entered it yet."""
     last_sync: SyncReport | None
     sync_now: JobNow | None
     """A sync that has not ended. Null when none was asked for or the last one is over."""
@@ -200,6 +206,8 @@ class NewSource(ContractModel):
     """Keep the secrets only until the app closes, because the user said so."""
     allow_addresses: list[str] = Field(default_factory=list, max_length=20)
     """The names of the addresses that the user saw, and said yes to."""
+    sharing: NewSharing | None = None
+    """Who may see its documents, for a source that does not say it."""
 
 
 class SourceChange(ContractModel):
@@ -322,6 +330,7 @@ def list_kinds() -> list[SourceKindInfo]:
             secrets=list(kind.secrets),
             can_sync=kind.open is not None,
             is_local=kind.is_local,
+            tells_access=name in TELLING_KINDS,
         )
         for name, kind in KINDS.items()
     ]
@@ -365,6 +374,7 @@ def add_connection(body: NewSource) -> SourceInfo:
         secrets={name: value.get_secret_value() for name, value in body.secrets.items()},
         session_only=body.session_only,
         allow_addresses=body.allow_addresses,
+        entered=body.sharing.checked() if body.sharing is not None else None,
     )
     return _source(service, row)
 
@@ -587,6 +597,7 @@ def list_documents(
     folder: str | None = None,
     media_type: Annotated[list[str], Query()] = [],  # noqa: B006
     name_contains: str | None = None,
+    is_access_known: bool | None = None,
 ) -> Page[Document]:
     """The documents of a project. Without `state` it lists them in every state."""
     wanted = DocumentFilter(
@@ -596,6 +607,7 @@ def list_documents(
         folder=folder,
         media_types=tuple(media_type),
         name_contains=name_contains,
+        is_access_known=is_access_known,
     )
     found = _service().list_documents(wanted, cursor=page.cursor, limit=page.limit)
     return Page(items=list(found.items), next_cursor=found.next_cursor)
@@ -711,6 +723,7 @@ def _source(service: SourcesService, row: SourceRow) -> SourceInfo:
         updated_at=row.updated_at,
         documents_by_state=service.count_by_state(row.project_id, row.id),
         held=service.holding.count(row.project_id, row.id),
+        needs_audience=service.sharing.needs_audience(row),
         last_sync=_sync(syncs[0]) if syncs else None,
         sync_now=service.sync_now(row),
     )

@@ -170,7 +170,9 @@ it('finds the page of a chunk that another screen links to', async () => {
   await screen.findByText('Text of page 2');
   expect(chosen()).toHaveLength(1);
   expect(chosen()[0]?.title).toBe('Passage 4');
-  expect(calls.every(({ query }) => query.get('version') === '2')).toBe(true);
+  // Who may see a document is the same for all of its versions.
+  const others = calls.filter(({ call }) => !call.endsWith('/access'));
+  expect(others.every(({ query }) => query.get('version') === '2')).toBe(true);
 });
 
 it('moves between pages, and refuses one that does not exist', async () => {

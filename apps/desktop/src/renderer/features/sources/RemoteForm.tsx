@@ -1,10 +1,12 @@
 import { type Schemas, unwrap } from '@nexgile/api-client';
 import { CheckboxField, Form, RadioField, TextField, useForm } from '@nexgile/ui';
 import { engine } from '../../app/engine';
+import { AudienceFields } from './AudienceFields';
 import { Guide } from './Guide';
 import { chosenLanguages, LanguageFields, languageValues } from './Languages';
 import { firstValues, type RemoteKind, shownFields, toSave } from './remote';
 import { changeSource } from './requests';
+import { audienceProblems, audienceValues, toSharing } from './sharing';
 
 type Source = Schemas['SourceInfo'];
 
@@ -20,12 +22,15 @@ export function RemoteForm(props: {
 }) {
   const { kind, source } = props;
   const first = firstValues(kind, source);
+  // SharePoint and some others say it for each document. For the rest, a person has to.
+  const asksForAudience = !source && !kind.tellsAccess;
   const form = useForm<Record<string, string | boolean>>({
     initial: {
       name: source?.name ?? '',
       allow: source ? source.addresses.every((address) => address.is_allowed) : false,
       session_only: false,
       ...languageValues(source),
+      ...audienceValues(),
       ...Object.fromEntries(Object.entries(first).map(([name, value]) => [TYPED + name, value])),
     },
     validate: (values) => {
@@ -40,6 +45,7 @@ export function RemoteForm(props: {
       return {
         name: String(values['name']).trim() ? null : 'Enter a name, for example “Claims 2026”.',
         allow: values['allow'] ? null : 'Without this, the app cannot reach the source.',
+        ...(asksForAudience ? audienceProblems(audience(values)) : {}),
         ...Object.fromEntries(wrong),
       };
     },
@@ -62,6 +68,7 @@ export function RemoteForm(props: {
                 project_id: props.projectId,
                 kind: kind.kind,
                 rules: { include: [], exclude: [], media_types: [] },
+                ...(asksForAudience ? { sharing: toSharing(audience(values)) } : {}),
               },
             }),
           );
@@ -115,6 +122,16 @@ export function RemoteForm(props: {
         onChange={(value) => form.set('name', value)}
         maxLength={200}
       />
+      {asksForAudience && (
+        <AudienceFields
+          values={audience(form.values)}
+          set={(name, value) => form.set(name, value)}
+          errors={form.errors}
+        />
+      )}
+      {kind.tellsAccess && !source && (
+        <p>At each sync, the app also asks this source who may see each document.</p>
+      )}
       <LanguageFields
         values={languages(form.values)}
         set={(name, value) => form.set(name, value)}
@@ -151,5 +168,13 @@ function languages(values: Record<string, string | boolean>) {
     first: String(values['first'] ?? ''),
     second: String(values['second'] ?? ''),
     third: String(values['third'] ?? ''),
+  };
+}
+
+function audience(values: Record<string, string | boolean>) {
+  return {
+    audience: String(values['audience'] ?? ''),
+    people: String(values['people'] ?? ''),
+    groups: String(values['groups'] ?? ''),
   };
 }

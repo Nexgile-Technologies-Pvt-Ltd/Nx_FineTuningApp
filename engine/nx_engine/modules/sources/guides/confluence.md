@@ -27,6 +27,15 @@ Choose these scopes and no others:
 | `read:attachment:confluence` | List the attachments |
 | `readonly:content.attachment:confluence` | Download the attachments |
 
+These four are optional. With them, the app also shows the names of the people and groups who may see a page. Without them it only knows their IDs, and the user has to say who they are:
+
+| Scope | What for |
+| --- | --- |
+| `read:space.permission:confluence` | Who may see the space, when it works with roles |
+| `read:group:confluence` | The names and the members of groups |
+| `read:user:confluence` | The email addresses of the members, if they show them |
+| `read:content-details:confluence` | The names of people |
+
 A token is good for 1 to 365 days. Note when it ends. The sync then stops with a message, and the user enters a new token.
 
 A token **without** scopes works too, if the user says so in the app. It can do everything that its user may do, so we do not recommend it.
@@ -55,6 +64,8 @@ It needs Confluence Data Center or Server **7.18 or newer**.
 
 A personal access token can do everything that its user may do. It cannot be limited to reading. So the user behind it has to be one that may only view.
 
+The app keeps who may see each page. Your server tells the restrictions of a page to everybody who may see it. It tells who may see the **space** only to an administrator of this space. If the user behind the token is none, the app says that it does not know the access, treats the pages as restricted, and asks the user of the app to enter it by hand. Then nobody has to make this user an administrator.
+
 The app connects only to this one address. An address without encryption (`http://`) works only inside your own network.
 
 ## Good to know
@@ -76,3 +87,4 @@ Written on 25 December 2026 from the documentation of Atlassian. **It has not be
 - https://support.atlassian.com/confluence/kb/scoped-api-tokens-in-confluence-cloud/
 - https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html
 - https://developer.atlassian.com/cloud/confluence/rest/v2/
+- https://developer.atlassian.com/server/confluence/rest/

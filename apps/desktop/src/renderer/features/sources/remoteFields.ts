@@ -19,6 +19,8 @@ export interface RemoteKind {
   label: string;
   /** Whose account a person signs in with, when the kind has `sign_in`: `user`. */
   account?: 'Microsoft' | 'Google';
+  /** It says who may see each document, so nobody has to enter it. */
+  tellsAccess?: true;
   intro: string;
   fields: readonly RemoteField[];
   /** The computers that the app has to reach, as far as the form can know them. The engine opens

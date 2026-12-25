@@ -93,7 +93,7 @@ from nx_engine.modules.sources.render import render_pdf_page
 from nx_engine.modules.sources.review import Review
 from nx_engine.modules.sources.rules import Rules
 from nx_engine.modules.sources.schedule import Schedule
-from nx_engine.modules.sources.sharing import Sharing
+from nx_engine.modules.sources.sharing import Entered, Sharing
 from nx_engine.modules.sources.signin import SignIn
 from nx_engine.modules.sources.sync import Limits, Progress, Syncer, has_content, leave_out
 
@@ -341,9 +341,11 @@ class SourcesService:
         secrets: Mapping[str, str] | None = None,
         session_only: bool = False,
         allow_addresses: Collection[str] = (),
+        entered: Entered | None = None,
         actor: Actor | None = None,
     ) -> SourceRow:
-        """``allow_addresses`` names the addresses that the user saw, and said yes to."""
+        """``allow_addresses`` names the addresses that the user saw, and said yes to.
+        ``entered`` says who may see documents whose source does not say it."""
         checked = check_settings(kind, settings).model_dump(mode="json")
         now = self._ports.now()
         row = SourceRow(
@@ -363,6 +365,9 @@ class SourcesService:
             self._audit(session, "sources.source_added", row, actor, kind=kind)
         if allow_addresses:
             self.connections.allow(row, allow_addresses)
+        if entered is not None:
+            self.sharing.enter(row.id, entered, actor=actor)
+            return self.get_source(row.id)
         return row
 
     def update_source(
@@ -1020,6 +1025,7 @@ def _document(
         also_at=also_at,
         state_next_step=next_step,
         held_version=row.held_version if older is None and row.is_behind else None,
+        is_access_known=row.access_id is not None,
     )
 
 
@@ -1050,6 +1056,8 @@ def _conditions(wanted: DocumentFilter) -> list[ColumnElement[bool]]:
         found.append(DocumentRow.name_key.contains(part, autoescape=True))
     if wanted.changed_since is not None:
         found.append(DocumentRow.changed_at >= wanted.changed_since)
+    if wanted.is_access_known is not None:
+        found.append(DocumentRow.access_id.is_not(None) == wanted.is_access_known)
     return found
 
 

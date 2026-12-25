@@ -6,7 +6,7 @@ import { PlaceScreen } from './PlaceScreen';
 import { SourceScreen } from './SourceScreen';
 import { SourcesScreen } from './SourcesScreen';
 import { azureBlob, s3 } from './remote';
-import { list, play } from './testing';
+import { list, play, onlyTheProject } from './testing';
 
 const PROJECT = '01900000-0000-7000-8000-0000000000aa';
 const SOURCE = '01900000-0000-7000-8000-000000000001';
@@ -274,6 +274,7 @@ it('connects a bucket, and goes on to the files when its name is known', async (
   type(/^Bucket/, 'claims-documents/contracts');
   type(/^Start of the names/, 'contracts/');
   type('Name', 'Claims');
+  onlyTheProject();
   fireEvent.click(screen.getByLabelText('Let the app connect to s3.eu-central-1.amazonaws.com'));
   fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
   await screen.findByText('Enter only the name of the bucket, without a path.');

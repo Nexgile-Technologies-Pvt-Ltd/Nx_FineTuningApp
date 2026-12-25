@@ -135,19 +135,47 @@ class Narrowed:
 
 
 @dataclass(frozen=True, slots=True)
-class _Entered:
+class Entered:
+    """What a person says about a source. Make it with ``Entered.checked``."""
+
     audience: Audience = Audience.NOT_SAID
     people: tuple[str, ...] = ()
     groups: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, source: SourceRow) -> _Entered:
+    def of(cls, source: SourceRow) -> Entered:
         kept = source.sharing
         return cls(
             Audience(kept.get("audience", Audience.NOT_SAID)),
             tuple(kept.get("people", ())),
             tuple(kept.get("groups", ())),
         )
+
+    @classmethod
+    def checked(
+        cls, audience: Audience, people: Sequence[str] = (), groups: Sequence[str] = ()
+    ) -> Entered:
+        if audience is not Audience.CHOSEN:
+            return cls(audience)
+        addresses = tuple(sorted({it.strip().casefold() for it in people} - {""}))
+        names = tuple(sorted({it.strip() for it in groups} - {""}))
+        if not addresses and not names:
+            raise SharingError(
+                "No person and no group is named.",
+                "Name at least one, or choose “Only the people of this project”.",
+            )
+        strange = next((it for it in addresses if not _is_address(it)), None)
+        if strange is not None:
+            raise SharingError(
+                f"“{strange[:80]}” is not an email address.",
+                "Enter the address that this person signs in with, such as ana@company.example.",
+            )
+        if len(addresses) + len(names) > MOST_ENTRIES:
+            raise SharingError(
+                f"These are more than {MOST_ENTRIES} people and groups.",
+                "Name groups in place of single people.",
+            )
+        return cls(audience, addresses, names)
 
     def gates(self) -> tuple[Gate, ...] | None:
         match self.audience:
@@ -183,6 +211,12 @@ class Sharing:
 
     # One source
 
+    @staticmethod
+    def needs_audience(source: SourceRow) -> bool:
+        """Nobody can say who may see its documents before a person has entered it."""
+        not_said = Entered.of(source).audience is Audience.NOT_SAID
+        return not_said and source.kind not in TELLING_KINDS
+
     def overview(self, source_id: str) -> SharingOverview:
         here = (DocumentRow.source_id == source_id, *_IN_USE)
         with self._ports.read_session() as session:
@@ -216,7 +250,7 @@ class Sharing:
                 .where(*here, DocumentRow.access_narrowed_at.is_not(None))
             )
             open_matches = len(self._open(session, source_id))
-        entered = _Entered.of(source)
+        entered = Entered.of(source)
         entered_count = sum(count for id_, count in by_list.items() if id_ in by_hand)
         checked_at = source.sharing.get("checked_at")
         return SharingOverview(
@@ -236,21 +270,12 @@ class Sharing:
             problem=source.sharing.get("problem"),
         )
 
-    def enter(
-        self,
-        source_id: str,
-        audience: Audience,
-        *,
-        people: Sequence[str] = (),
-        groups: Sequence[str] = (),
-        actor: Actor | None = None,
-    ) -> None:
+    def enter(self, source_id: str, entered: Entered, *, actor: Actor | None = None) -> None:
         """Counts for every document whose source does not say who may see it, from now on."""
-        entered = _checked(audience, people, groups)
         now = self._ports.now()
         with self._ports.session() as session:
             source = session.get_one(SourceRow, source_id)
-            before = _Entered.of(source)
+            before = Entered.of(source)
             if entered == before:
                 return
             gates = entered.gates()
@@ -476,6 +501,40 @@ class Sharing:
                 items.append(Narrowed(row.id, row.name, row.path, row.source_id, name, at, lost))
         return items, items[-1].document_id if len(rows) > limit else None
 
+    def settle(
+        self,
+        project_id: str,
+        document_ids: Collection[str],
+        reason: str,
+        as_of: datetime,
+        *,
+        actor: Actor | None = None,
+    ) -> int:
+        """A person has looked at what was made from these documents. They are marked again when
+        somebody else loses the access. ``as_of`` keeps what happened after they had looked."""
+        reason = reason.strip()
+        if not reason:
+            raise SharingError("There is no reason.", "Write in a few words what you did.")
+        found = select(DocumentRow).where(
+            DocumentRow.project_id == project_id,
+            DocumentRow.id.in_(document_ids),
+            DocumentRow.access_narrowed_at <= as_of,
+        )
+        with self._ports.session() as session:
+            rows = list(session.scalars(found))
+            for row in rows:
+                row.access_narrowed_at = row.access_before_id = None
+                self._ports.security.audit.record(
+                    "sources.narrowing_settled",
+                    "document",
+                    row.id,
+                    {"path": row.path[:_NAMES_IN_THE_LOG], "reason": reason[:_NAMES_IN_THE_LOG]},
+                    project_id=project_id,
+                    actor=actor,
+                    session=session,
+                )
+        return len(rows)
+
 
 def give_by_hand(session: Session, source_id: str, now: datetime) -> list[AccessChange]:
     """Brings every document whose source says nothing to what a person entered."""
@@ -528,30 +587,6 @@ def who_lost(before: Sequence[Sequence[Grant]], now: Sequence[Sequence[Grant]]) 
                 lost.append(grantee.name)
                 break
     return tuple(sorted(lost))
-
-
-def _checked(audience: Audience, people: Sequence[str], groups: Sequence[str]) -> _Entered:
-    if audience is not Audience.CHOSEN:
-        return _Entered(audience)
-    addresses = tuple(sorted({it.strip().casefold() for it in people} - {""}))
-    names = tuple(sorted({it.strip() for it in groups} - {""}))
-    if not addresses and not names:
-        raise SharingError(
-            "No person and no group is named.",
-            "Name at least one, or choose “Only the people of this project”.",
-        )
-    strange = next((it for it in addresses if not _is_address(it)), None)
-    if strange is not None:
-        raise SharingError(
-            f"“{strange[:80]}” is not an email address.",
-            "Enter the address that this person signs in with, such as ana@company.example.",
-        )
-    if len(addresses) + len(names) > MOST_ENTRIES:
-        raise SharingError(
-            f"These are more than {MOST_ENTRIES} people and groups.",
-            "Name groups in place of single people.",
-        )
-    return _Entered(audience, addresses, names)
 
 
 def _is_address(text: str) -> bool:

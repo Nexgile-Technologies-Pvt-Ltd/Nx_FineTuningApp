@@ -66,6 +66,7 @@ const signIn: readonly RemoteField[] = [
 export const googleDrive: RemoteKind = {
   kind: 'google_drive',
   label: 'Google Drive',
+  tellsAccess: true,
   account: 'Google',
   intro:
     'Your administrator makes an account for the app, and somebody shares a folder with it. The guide below says how. You choose the folder on the next screen.',

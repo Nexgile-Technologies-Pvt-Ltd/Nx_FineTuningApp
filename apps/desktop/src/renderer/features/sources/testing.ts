@@ -1,4 +1,5 @@
 /** What the tests of this folder share. It is not part of the app. */
+import { fireEvent, screen } from '@testing-library/react';
 import type { NxBridge } from '../../../preload/contract';
 
 export type Answer = (path: URL, body: unknown) => [status: number, body: unknown] | undefined;
@@ -24,3 +25,8 @@ export function play(answers: Record<string, Answer>) {
 }
 
 export const list = (...items: unknown[]) => ({ items, next_cursor: null });
+
+/** Answers the question that a source without its own permissions comes with. */
+export function onlyTheProject() {
+  fireEvent.click(screen.getByLabelText(/^Only the people of this project/));
+}

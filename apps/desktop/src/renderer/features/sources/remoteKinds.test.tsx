@@ -6,7 +6,7 @@ import { RemoteForm } from './RemoteForm';
 import { SourceScreen } from './SourceScreen';
 import { SourcesScreen } from './SourcesScreen';
 import { placeOf, REMOTE_KINDS, type RemoteKind, remoteKind } from './remote';
-import { list, play } from './testing';
+import { list, play, onlyTheProject } from './testing';
 
 const PROJECT = '01900000-0000-7000-8000-0000000000aa';
 const SOURCE = '01900000-0000-7000-8000-000000000001';
@@ -127,6 +127,7 @@ describe('Google', () => {
     type('Name', 'Claims');
     type('Key file', KEY);
     type(/^Bucket/, 'gs://claims-documents');
+    onlyTheProject();
     fireEvent.click(screen.getByLabelText(/^Let the app connect to storage\.googleapis\.com/));
     press('Connect');
     await screen.findByText(/without “gs:\/\/” and without a path/);
@@ -226,6 +227,7 @@ describe('a file share', () => {
     type('Password', 'made-up');
     type(/^Folder in the share/, '..\\other');
     type('Name', 'Claims');
+    onlyTheProject();
     fireEvent.click(screen.getByLabelText('Let the app connect to your file server'));
     press('Connect');
     await screen.findByText(/Enter the server and the share/);

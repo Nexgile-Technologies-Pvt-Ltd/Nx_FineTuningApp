@@ -20,7 +20,13 @@ from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, Page, UtcDatetime
 from nx_engine.core.web import PageQuery
 from nx_engine.modules.sources.service import SourcesService
-from nx_engine.modules.sources.sharing import MOST_ENTRIES, Audience, Identity, SharingOverview
+from nx_engine.modules.sources.sharing import (
+    MOST_ENTRIES,
+    Audience,
+    Entered,
+    Identity,
+    SharingOverview,
+)
 
 router = APIRouter()
 
@@ -127,6 +133,9 @@ class NewSharing(ContractModel):
     """Email addresses. Only with the audience `chosen`."""
     groups: list[str] = Field(default_factory=list, max_length=MOST_ENTRIES)
 
+    def checked(self) -> Entered:
+        return Entered.checked(self.audience, self.people, self.groups)
+
 
 class IdentityInfo(ContractModel):
     grantee: GranteeInfo
@@ -160,6 +169,21 @@ class NarrowedDocument(ContractModel):
     lost_count: int
 
 
+class Settled(ContractModel):
+    """A person has looked at what was made from these documents."""
+
+    project_id: Id
+    document_ids: list[Id] = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=280)
+    as_of: UtcDatetime
+    """When you loaded the list. Documents that fewer people may see since then stay on it."""
+
+
+class SettledResult(ContractModel):
+    done: int
+    not_done: int
+
+
 @router.get("/connections/{source_id}/access", openapi_extra=_LOOK)
 def get_source_sharing(source_id: Id) -> SourceSharing:
     """Who may see the documents of a source, as far as the app knows."""
@@ -175,7 +199,7 @@ def enter_source_sharing(source_id: Id, body: NewSharing) -> SourceSharing:
     """Enter who may see the documents of a source that does not say it."""
     service = _service()
     source = service.get_source(source_id)
-    service.sharing.enter(source.id, body.audience, people=body.people, groups=body.groups)
+    service.sharing.enter(source.id, body.checked())
     return _sharing(service.sharing.overview(source.id))
 
 
@@ -220,6 +244,16 @@ def list_narrowed_documents(
         for one in found
     ]
     return Page(items=items, next_cursor=cursor)
+
+
+@router.post(
+    "/access/narrowed/settle",
+    openapi_extra={"x-right": "build", "x-audit": ["sources.narrowing_settled"]},
+)
+def settle_narrowed_documents(body: Settled) -> SettledResult:
+    """Take documents off the list, because somebody has dealt with what was made from them."""
+    done = _service().sharing.settle(body.project_id, body.document_ids, body.reason, body.as_of)
+    return SettledResult(done=done, not_done=len(set(body.document_ids)) - done)
 
 
 @router.get("/documents/{document_id}/access", openapi_extra=_LOOK)

@@ -23,6 +23,7 @@ const CLIENT_ID = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const sharepoint: RemoteKind = {
   kind: 'sharepoint',
   label: 'SharePoint',
+  tellsAccess: true,
   account: 'Microsoft',
   intro:
     'Your administrator registers the app once in Microsoft Entra and gives you two IDs. The guide below says how.',

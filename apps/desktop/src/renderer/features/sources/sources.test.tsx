@@ -6,7 +6,7 @@ import type { ScreenProps } from '../../app/feature';
 import { DocumentsScreen } from './DocumentsScreen';
 import { SourceScreen } from './SourceScreen';
 import { SourcesScreen } from './SourcesScreen';
-import { list, play } from './testing';
+import { list, play, onlyTheProject } from './testing';
 
 const PROJECT = '01900000-0000-7000-8000-0000000000aa';
 const SOURCE = '01900000-0000-7000-8000-000000000001';
@@ -105,6 +105,7 @@ it('connects a folder, then shows what is in it before anything is stored', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await screen.findByText('Enter the path of the folder.');
 
+  onlyTheProject();
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sample share' } });
   fireEvent.change(screen.getByLabelText('Folder'), { target: { value: ' /made up/share ' } });
   await screen.findAllByRole('option', { name: 'Arabic' });
@@ -139,6 +140,7 @@ it('chooses a folder in the desktop app without learning where it is', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Choose a folder' }));
   await screen.findByText(/The folder that you chose/);
   expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Claims');
+  onlyTheProject();
   fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await waitFor(() =>
     expect(calls.find(({ call }) => call === 'POST /connections')?.body).toMatchObject({
@@ -167,6 +169,7 @@ it('shows the reason when the folder is refused, and keeps what was typed', asyn
   const [connect] = await screen.findAllByRole('button', { name: 'Connect a source' });
   fireEvent.click(connect as HTMLElement);
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Share' } });
+  onlyTheProject();
   fireEvent.change(screen.getByLabelText('Folder'), { target: { value: 'x' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect and look' }));
   await screen.findByText(/missing or not valid/);

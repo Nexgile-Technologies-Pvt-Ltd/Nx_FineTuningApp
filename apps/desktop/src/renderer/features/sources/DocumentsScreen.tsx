@@ -12,6 +12,7 @@ import {
   SearchField,
   SelectField,
   SidePanel,
+  StatusLabel,
   Toolbar,
   useCursorRows,
   useRequest,
@@ -22,10 +23,11 @@ import { engine } from '../../app/engine';
 import type { ScreenProps } from '../../app/feature';
 import { NoProject, projectOf } from './project';
 import { asPage, loadSources } from './requests';
+import { WhoMaySee } from './WhoMaySee';
 import { DOCUMENT_STATES, DocumentStateLabel, MEDIA_TYPES, mediaTypeWords } from './words';
 
 type Document = Schemas['Document'];
-type StateFilter = 'present' | Schemas['DocumentState'];
+type StateFilter = 'present' | 'unknown_access' | Schemas['DocumentState'];
 
 /** Without this choice, documents that are gone from their source would fill the list. */
 const PRESENT = (Object.keys(DOCUMENT_STATES) as Array<Schemas['DocumentState']>).filter(
@@ -47,6 +49,17 @@ const columns: Array<Column<Document>> = [
     header: 'State',
     cell: (row) => <DocumentStateLabel state={row.state} />,
     minWidth: 11,
+  },
+  {
+    id: 'access',
+    header: 'Who may see it',
+    cell: (row) =>
+      row.digest === null ? null : row.is_access_known ? (
+        'Known'
+      ) : (
+        <StatusLabel tone="warn">Not known</StatusLabel>
+      ),
+    minWidth: 8,
   },
   { id: 'type', header: 'Type', cell: (row) => mediaTypeWords(row.media_type) },
   {
@@ -81,7 +94,8 @@ function Documents({ projectId, firstSource }: { projectId: string; firstSource:
               query: {
                 project_id: projectId,
                 limit,
-                state: state === 'present' ? PRESENT : [state],
+                state: state === 'present' || state === 'unknown_access' ? PRESENT : [state],
+                ...(state === 'unknown_access' ? { is_access_known: false } : {}),
                 ...(cursor ? { cursor } : {}),
                 ...(wanted ? { name_contains: wanted } : {}),
                 ...(sourceId === 'all' ? {} : { source_id: [sourceId] }),
@@ -116,6 +130,7 @@ function Documents({ projectId, firstSource }: { projectId: string; firstSource:
           onChange={setState}
           options={[
             { value: 'present', label: 'All that are at the source' },
+            { value: 'unknown_access', label: 'Not known who may see them' },
             ...Object.entries(DOCUMENT_STATES).map(([value, { words }]) => ({
               value: value as StateFilter,
               label: words,
@@ -191,8 +206,11 @@ function Documents({ projectId, firstSource }: { projectId: string; firstSource:
 function Details({ document }: { document: Document }) {
   return (
     <div className="nx-stack">
-      <div>
+      <div className="nx-row">
         <DocumentStateLabel state={document.state} />
+        {document.digest !== null && (
+          <WhoMaySee documentId={document.id} projectId={document.project_id} />
+        )}
       </div>
       {document.state_reason && (
         <Notice tone="warn" title={document.state_reason}>

@@ -41,6 +41,7 @@ import {
   reviewAddress,
   withEarlier,
 } from './review';
+import { WhoMaySee } from './WhoMaySee';
 import { DocumentStateLabel, methodWords } from './words';
 import './sources.css';
 
@@ -241,6 +242,7 @@ function Reader(props: {
         <DocumentStateLabel state={document.state} />
         {wanted.version !== null && <span>Version {wanted.version}</span>}
         {document.corrected && <span>A person corrected this text.</span>}
+        <WhoMaySee documentId={document.id} projectId={document.project_id} />
       </div>
       {problem && <ErrorState problem={problem} compact />}
       {(document.state === 'held' || document.held_version !== null) && (

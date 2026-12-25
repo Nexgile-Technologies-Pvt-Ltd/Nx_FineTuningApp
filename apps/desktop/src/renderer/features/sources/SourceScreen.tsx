@@ -36,6 +36,7 @@ import { asPage, changeSource, startSync } from './requests';
 import { ScheduleCard } from './Schedule';
 import { RemoteForm } from './RemoteForm';
 import { accountOf, placeOf, remoteKind } from './remote';
+import { SharingCard } from './SharingCard';
 import { SyncProblem } from './SyncProblem';
 import { FolderForm } from './SourceForm';
 import { isSyncing, useSyncWatch } from './useSyncWatch';
@@ -195,6 +196,7 @@ function SourceDetails({ source, reload }: { source: Source; reload: () => void 
           ]}
         />
       </Card>
+      <SharingCard source={source} onSaved={reload} />
       {canSync && <ScheduleCard source={source} onSaved={reload} />}
       {canSync && <HoldingCard source={source} />}
       <Reports source={source} running={running} onOpen={setOpen} />

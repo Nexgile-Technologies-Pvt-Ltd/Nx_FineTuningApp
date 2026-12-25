@@ -193,3 +193,17 @@
 .sources-known li {
   padding: var(--nx-1) 0;
 }
+
+/* Who may see a document: a name, and below it where the access comes from. */
+.sources-who {
+  display: grid;
+  gap: var(--nx-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sources-who li {
+  display: grid;
+  overflow-wrap: anywhere;
+}

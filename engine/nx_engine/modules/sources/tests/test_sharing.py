@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
 from nx_engine.contracts.sources import (
     AccessState,
+    DocumentFilter,
     DocumentNotFoundError,
     DocumentState,
     GranteeKind,
@@ -21,6 +23,7 @@ from nx_engine.modules.sources.models import AccessRow, IdentityRow
 from nx_engine.modules.sources.sharing import (
     MOST_ENTRIES,
     Audience,
+    Entered,
     IdentityNotFoundError,
     SharingError,
 )
@@ -116,9 +119,7 @@ def test_what_a_person_enters_counts_for_all_documents_also_later_ones(shelf: Sh
     sharing = shelf.service.sharing
     sharing.enter(
         shelf.source_id,
-        Audience.CHOSEN,
-        people=[" Ana.Novak@Company.example "],
-        groups=["Claims handlers"],
+        Entered.checked(Audience.CHOSEN, [" Ana.Novak@Company.example "], ["Claims handlers"]),
     )
     assert told(shelf) == [(shelf.document("a.txt").id, False)]
     shelf.put("b.txt", "Made up as well.")
@@ -147,7 +148,7 @@ def test_what_a_person_enters_counts_for_all_documents_also_later_ones(shelf: Sh
 def test_only_the_people_of_the_project(shelf: Shelf) -> None:
     shelf.put("a.txt", "Made up.")
     shelf.sync()
-    shelf.service.sharing.enter(shelf.source_id, Audience.PROJECT)
+    shelf.service.sharing.enter(shelf.source_id, Entered.checked(Audience.PROJECT))
     id_ = shelf.document("a.txt").id
     found = shelf.service.get_access([id_])[id_]
     assert (found.state, found.gates) == (AccessState.BY_HAND, ((),))
@@ -159,19 +160,63 @@ def test_fewer_people_by_hand_mark_the_documents_until_all_have_access_again(
     shelf.put("a.txt", "Made up.")
     shelf.sync()
     sharing = shelf.service.sharing
-    sharing.enter(shelf.source_id, Audience.COMPANY)
+    sharing.enter(shelf.source_id, Entered.checked(Audience.COMPANY))
     told(shelf)
-    sharing.enter(shelf.source_id, Audience.CHOSEN, groups=["Claims"])
+    sharing.enter(shelf.source_id, Entered.checked(Audience.CHOSEN, groups=["Claims"]))
     assert [narrowed for _, narrowed in told(shelf)] == [True]
     [marked], _ = sharing.narrowed("project-1")
     assert marked.lost == ("Everybody in the company",)
-    sharing.enter(shelf.source_id, Audience.CHOSEN, groups=["Claims", "HR"])
+    sharing.enter(shelf.source_id, Entered.checked(Audience.CHOSEN, groups=["Claims", "HR"]))
     assert sharing.narrowed("project-1")[0], "the company still has no access"
-    sharing.enter(shelf.source_id, Audience.NOT_SAID)
+    sharing.enter(shelf.source_id, Entered.checked(Audience.NOT_SAID))
     assert state_of(shelf, "a.txt") is AccessState.UNKNOWN
     assert sharing.narrowed("project-1")[0]
-    sharing.enter(shelf.source_id, Audience.COMPANY)
+    sharing.enter(shelf.source_id, Entered.checked(Audience.COMPANY))
     assert sharing.narrowed("project-1") == ([], None)
+
+
+def test_a_person_takes_a_document_off_the_list(shelf: Shelf) -> None:
+    for name in ("a.txt", "b.txt"):
+        shelf.put(name, f"Made up, {name}.")
+    shelf.sync()
+    sharing = shelf.service.sharing
+    sharing.enter(shelf.source_id, Entered.checked(Audience.COMPANY))
+    looked_too_early = shelf.world.clock()
+    shelf.world.clock.time += timedelta(hours=1)
+    sharing.enter(shelf.source_id, Entered.checked(Audience.CHOSEN, groups=["Claims", "HR"]))
+    ids = [shelf.document("a.txt").id]
+    now = shelf.world.clock()
+    assert sharing.settle("project-1", ids, "Looked at it", looked_too_early) == 0
+    assert sharing.settle("another-project", ids, "Looked at it", now) == 0
+    with pytest.raises(SharingError):
+        sharing.settle("project-1", ids, " ", now)
+    assert sharing.settle("project-1", ids, " Trained again without it ", now) == 1
+    assert [it.name for it in sharing.narrowed("project-1")[0]] == ["b.txt"]
+    entry = shelf.world.security.audit.entries[-1]
+    assert (entry.action, entry.details["reason"]) == (
+        "sources.narrowing_settled",
+        "Trained again without it",
+    )
+    # Somebody else loses the access, so it is there again.
+    sharing.enter(shelf.source_id, Entered.checked(Audience.CHOSEN, groups=["Claims"]))
+    assert {it.name: it.lost for it in sharing.narrowed("project-1")[0]} == {
+        "a.txt": ("HR",),
+        "b.txt": ("Everybody in the company",),
+    }
+
+
+def test_the_documents_that_nobody_knows_about_can_be_listed(shelf: Shelf) -> None:
+    shelf.put("a.txt", "Made up.")
+    shelf.sync()
+
+    def listed(is_known: bool) -> list[tuple[str, bool]]:
+        wanted = DocumentFilter(is_access_known=is_known)
+        found = shelf.service.list_documents(wanted).items
+        return [(doc.name, doc.is_access_known) for doc in found]
+
+    assert (listed(False), listed(True)) == ([("a.txt", False)], [])
+    shelf.service.sharing.enter(shelf.source_id, Entered.checked(Audience.PROJECT))
+    assert (listed(False), listed(True)) == ([], [("a.txt", True)])
 
 
 def test_a_file_in_an_archive_is_seen_by_whoever_sees_the_archive(office: Office) -> None:
@@ -190,11 +235,9 @@ def test_a_file_in_an_archive_is_seen_by_whoever_sees_the_archive(office: Office
         ([], [f"group {number}" for number in range(MOST_ENTRIES + 1)], "more than"),
     ],
 )
-def test_what_cannot_be_entered(
-    shelf: Shelf, people: list[str], groups: list[str], said: str
-) -> None:
+def test_what_cannot_be_entered(people: list[str], groups: list[str], said: str) -> None:
     with pytest.raises(SharingError) as refused:
-        shelf.service.sharing.enter(shelf.source_id, Audience.CHOSEN, people=people, groups=groups)
+        Entered.checked(Audience.CHOSEN, people, groups)
     assert said in refused.value.detail
 
 
@@ -206,7 +249,7 @@ def test_what_a_person_entered_fills_the_gaps_of_a_source_that_says_it(office: O
     remote.share(remote.add(None, "a.txt", b"1"), CLAIMS)
     source = office.connect()
     office.sync(source)
-    office.world.service.sharing.enter(source.id, Audience.COMPANY)
+    office.world.service.sharing.enter(source.id, Entered.checked(Audience.COMPANY))
     assert office.access("a.txt").state is AccessState.KNOWN, "what the source says counts first"
 
     for entries in (it.permissions for it in remote.items.values() if it.permissions):

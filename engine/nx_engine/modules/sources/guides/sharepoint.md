@@ -65,7 +65,27 @@ GET    https://graph.microsoft.com/v1.0/sites/{site ID}/permissions
 DELETE https://graph.microsoft.com/v1.0/sites/{site ID}/permissions/{permission ID}
 ```
 
-## 4. Open the way in your network
+## 4. Let the app know who may see each document
+
+A model can tell what it learned to everybody who may use it. So the app keeps who may see each document, and asks SharePoint again at each sync. This step is optional. Without it, the user enters by hand who may see the documents.
+
+Microsoft shows the whole list only to an owner. With the role `read` from step 3, the app sees only a part of it. It then says that it does not know the access, and treats the documents as restricted. You can choose:
+
+| What you give | What the app then knows |
+| --- | --- |
+| The role `read` in step 3 | Not who may see the documents. The user enters it by hand |
+| The role `owner` in place of `read` in step 3 | Who may see each document. This role also allows changes. The app never makes one: it can send only `GET` |
+
+For groups, the app can also find out who is in them, and whether an account was deleted. These permissions are optional too. Give them like in step 2, with admin consent:
+
+| Permission | What for |
+| --- | --- |
+| `GroupMember.Read.All` | The members of a group that has access, also of the groups inside it |
+| `User.Read.All` (application) or `User.ReadBasic.All` (delegated) | Whether an account still exists |
+
+A group of the site itself, such as "Claims Owners", has no list of members that Microsoft Graph shows. The user can say in the app which group of your company it stands for.
+
+## 5. Open the way in your network
 
 The app connects from the user's computer, with HTTPS on port 443, to these three names only. The user sees them and has to agree first.
 
@@ -77,7 +97,7 @@ The app connects from the user's computer, with HTTPS on port 443, to these thre
 
 If a Conditional Access policy covers this app, the user's computer has to meet it.
 
-## 5. What to give the user
+## 6. What to give the user
 
 - the address of the site
 - the tenant ID and the client ID
@@ -101,4 +121,6 @@ Written on 25 December 2026 from the documentation of Microsoft. **It has not be
 - https://learn.microsoft.com/graph/api/site-post-permissions
 - https://learn.microsoft.com/graph/api/driveitem-delta
 - https://learn.microsoft.com/graph/api/driveitem-get-content
+- https://learn.microsoft.com/graph/api/driveitem-list-permissions
+- https://learn.microsoft.com/graph/api/group-list-transitivemembers
 - https://learn.microsoft.com/entra/identity-platform/scenario-desktop-app-configuration

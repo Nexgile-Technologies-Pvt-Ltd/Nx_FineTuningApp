@@ -228,6 +228,9 @@ class Document:
     held_version: int | None = None
     """A newer version of the file that was held back or rejected (SRC-10). This one stays in use
     as long as nobody has released it."""
+    is_access_known: bool = False
+    """The source, or a person, said who may see it (SRC-6). Without this it counts as restricted.
+    See ``Sources.get_access``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +352,7 @@ class DocumentAccess:
     state: AccessState
     gates: tuple[tuple[Grant, ...], ...] = ()
     """A person needs to pass every gate, and passes a gate when one of its grants is for them.
+    Nobody passes an empty gate. That is so for "only the people of this project".
     Most sources have one. Documents with the same access share the same object."""
     checked_at: datetime | None = None
     """When the source said this for the last time."""
@@ -375,6 +379,8 @@ class DocumentFilter:
     name_contains: str | None = None
     changed_since: datetime | None = None
     """Content, place or state changed at or after this time."""
+    is_access_known: bool | None = None
+    """Only documents with, or only without, a known list of who may see them."""
 
 
 @dataclass(frozen=True, slots=True)

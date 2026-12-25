@@ -21,6 +21,7 @@ import type { ScreenProps } from '../../app/feature';
 import { AddFiles } from './AddFiles';
 import { NoProject, projectOf } from './project';
 import { loadSources, startSync } from './requests';
+import { MissingAudience, NarrowedNotice } from './SharingCard';
 import { SyncProblem } from './SyncProblem';
 import { ConnectForm } from './ConnectForm';
 import { isSyncing, unread, useSyncWatch } from './useSyncWatch';
@@ -107,6 +108,8 @@ function Sources({ projectId }: { projectId: string }) {
       </PageHeader>
       {problem && <SyncProblem problem={problem} />}
       <AddFiles projectId={projectId} onSent={reload} />
+      <MissingAudience sources={sources} />
+      <NarrowedNotice projectId={projectId} />
       <Load
         state={state}
         loadingLabel="Loading sources"

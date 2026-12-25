@@ -212,6 +212,10 @@ class FakeSources:
     ) -> None:
         """Says who may see a document. Without this, nobody knows it."""
         self._entry(document_id, None)
+        self._versions[document_id] = [
+            (replace(document, is_access_known=True), text, method)
+            for document, text, method in self._versions[document_id]
+        ]
         self._access[document_id] = DocumentAccess(
             document_id,
             AccessState.KNOWN,
@@ -407,6 +411,7 @@ def _matches(document: Document, wanted: DocumentFilter) -> bool:
         and wanted.digest in (None, document.digest)
         and (wanted.name_contains or "").casefold() in document.name.casefold()
         and (wanted.changed_since is None or changed >= wanted.changed_since)
+        and wanted.is_access_known in (None, document.is_access_known)
     )
 
 

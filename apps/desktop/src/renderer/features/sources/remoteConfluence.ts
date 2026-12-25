@@ -20,6 +20,7 @@ const onOwnServer = is('at', 'inside', 'internet');
 export const confluence: RemoteKind = {
   kind: 'confluence',
   label: 'Confluence',
+  tellsAccess: true,
   intro:
     'The app reads the pages and their attachments with a token. It sees what the user of the token may see. The guide below says how to make one that can only read.',
   fields: [

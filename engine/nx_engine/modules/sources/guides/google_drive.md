@@ -43,6 +43,12 @@ Share the folder with the email address of the service account, for example `nx-
 - The option that viewers may download has to stay on. If it is off, Google gives out no content, and the app lists each file with this reason.
 - Some companies do not allow sharing with addresses outside the company. The address of a service account counts as one of those. Make the exception for the domain `your-project.iam.gserviceaccount.com`.
 
+### Let the app know who may see each file
+
+A model can tell what it learned to everybody who may use it. So the app keeps who may see each file, and asks Google again at each sync. Google shows this only to an account that may **share** the file. With the role Viewer, the app does not know it. It then treats the files as restricted, and the user enters by hand who may see them.
+
+If you want the app to know it by itself, give the address the role **Editor** for a folder, or **Contributor** for a shared drive. These roles also allow changes. The app never makes one: its sign-in is limited to `drive.readonly`, so Google would refuse it.
+
 ## 6. What the user has to know
 
 1. The key file, or the client ID and the client secret.
@@ -75,4 +81,6 @@ Written on 25 December 2026 from the documentation of Google. **It has not been 
 - https://developers.google.com/identity/protocols/oauth2/service-account
 - https://developers.google.com/identity/protocols/oauth2/native-app
 - https://support.google.com/cloud/answer/15549945
+- https://developers.google.com/workspace/drive/api/reference/rest/v3/permissions
+- https://developers.google.com/workspace/drive/api/guides/ref-roles
 - https://docs.cloud.google.com/organization-policy/manage-baseline-constraints

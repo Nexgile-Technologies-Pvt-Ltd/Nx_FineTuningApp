@@ -358,3 +358,44 @@ def test_enter_and_read_who_may_see_the_documents(client: TestClient, folder: Pa
     assert matched.json()["matched_by"]
     nobody = f"{BASE}/identities/01900000-0000-7000-8000-00000000abcd/match"
     assert client.post(nobody, json={}).status_code == 404
+
+
+def test_connect_and_say_at_once_who_may_see_the_documents(
+    client: TestClient, folder: Path
+) -> None:
+    kinds = {it["kind"]: it["tells_access"] for it in client.get(f"{BASE}/kinds").json()}
+    assert (kinds["local_folder"], kinds["sharepoint"]) == (False, True)
+    body = {
+        "project_id": PROJECT,
+        "name": "Shared",
+        "kind": "local_folder",
+        "settings": {"folder": str(folder)},
+        "sharing": {"audience": "chosen"},
+    }
+    assert client.post(f"{BASE}/connections", json=body).status_code == 422
+    assert client.get(f"{BASE}/connections", params={"project_id": PROJECT}).json()["items"] == []
+    body["sharing"] = {"audience": "chosen", "groups": ["Claims"]}
+    source = client.post(f"{BASE}/connections", json=body).json()
+    assert source["needs_audience"] is False
+    way = f"{BASE}/connections/{source['id']}"
+    assert client.get(f"{way}/access").json()["groups"] == ["Claims"]
+    assert client.put(f"{way}/access", json={"audience": "not_said"}).status_code == 200
+    assert client.get(way).json()["needs_audience"] is True
+
+
+def test_deal_with_documents_that_fewer_people_may_see(client: TestClient, folder: Path) -> None:
+    source_id = connect(client, folder)
+    client.put(f"{BASE}/connections/{source_id}/access", json={"audience": "company"})
+    client.post(f"{BASE}/connections/{source_id}/syncs")
+    wait_for(client, source_id, "ready", 1)
+    client.put(f"{BASE}/connections/{source_id}/access", json={"audience": "project"})
+    listed = client.get(f"{BASE}/access/narrowed", params={"project_id": PROJECT}).json()["items"]
+    body = {
+        "project_id": PROJECT,
+        "document_ids": [it["document_id"] for it in listed],
+        "reason": "Trained again",
+        "as_of": max(it["at"] for it in listed),
+    }
+    answer = client.post(f"{BASE}/access/narrowed/settle", json=body)
+    assert answer.json() == {"done": 2, "not_done": 0}
+    assert client.post(f"{BASE}/access/narrowed/settle", json=body).json()["not_done"] == 2

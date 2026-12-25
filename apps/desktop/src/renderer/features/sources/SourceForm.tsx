@@ -3,8 +3,10 @@ import { Button, CheckboxField, Form, TextField, useForm } from '@nexgile/ui';
 import { useState } from 'react';
 import type { FileHandle } from '../../../preload/contract';
 import { engine } from '../../app/engine';
+import { AudienceFields } from './AudienceFields';
 import { chosenLanguages, LanguageFields, languageValues } from './Languages';
 import { changeSource } from './requests';
+import { audienceProblems, audienceValues, toSharing } from './sharing';
 import { folderChooser, releaseChosen } from './upload';
 
 type Source = Schemas['SourceInfo'];
@@ -26,8 +28,10 @@ export function FolderForm(props: {
       folder: String(source?.settings['folder'] ?? ''),
       download: source?.settings['download_online_files'] === true,
       ...languageValues(source),
+      ...audienceValues(),
     },
     validate: (values) => ({
+      ...(source ? {} : audienceProblems(values)),
       name: values.name.trim() ? null : 'Enter a name, for example “Claims 2026”.',
       folder: values.folder.trim() ? null : 'Enter the path of the folder.',
     }),
@@ -52,6 +56,7 @@ export function FolderForm(props: {
                 reading,
                 session_only: false,
                 allow_addresses: [],
+                sharing: toSharing(values),
               },
             }),
           );
@@ -101,6 +106,7 @@ export function FolderForm(props: {
         hint="Without this, the app leaves them out and tells you how many there are. Downloads use disk space and your connection."
         {...form.check('download')}
       />
+      {!source && <AudienceFields values={form.values} set={form.set} errors={form.errors} />}
       <LanguageFields values={form.values} set={form.set} />
     </Form>
   );

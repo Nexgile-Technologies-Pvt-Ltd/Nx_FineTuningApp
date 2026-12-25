@@ -40,6 +40,7 @@ const ENTRY_KINDS: Record<string, State> = {
   deleted: { tone: 'quiet', words: 'Gone', icon: 'stateOff' },
   skipped: { tone: 'warn', words: 'Skipped' },
   held: { tone: 'warn', words: 'Held back', icon: 'statePaused' },
+  access: { tone: 'info', words: 'Other people may see it', icon: 'edit' },
 };
 
 export const REPORT_KINDS = Object.entries(ENTRY_KINDS).map(([kind, { words }]) => ({
@@ -100,7 +101,16 @@ export function summary(sync: Schemas['SyncReport']): string {
     return count > 0 ? [`${formatNumber(count)} ${words}`] : [];
   });
   const start = `${plural(found, 'file', 'files')} found`;
-  return parts.length > 0 ? `${start}: ${parts.join(', ')}.` : `${start}.`;
+  const access = countOf(sync, 'access');
+  const narrowed = countOf(sync, 'narrowed');
+  return [
+    parts.length > 0 ? `${start}: ${parts.join(', ')}.` : `${start}.`,
+    ...(access > 0
+      ? [
+          `Who may see it changed for ${formatNumber(access)}, for ${formatNumber(narrowed)} to fewer people.`,
+        ]
+      : []),
+  ].join(' ');
 }
 
 export function mediaTypeWords(mediaType: string | null | undefined): string {
