@@ -11,10 +11,11 @@ from pathlib import Path
 
 def main() -> int:
     arguments = sys.argv[1:]
-    behaviour = Path(os.environ.get("NX_STAND_IN", "missing"))
-    wish = behaviour.read_text() if behaviour.is_file() else ""
-    with Path(sys.argv[0]).with_name("calls.txt").open("a") as calls:
-        calls.write(" ".join(arguments) + "\n")
+    wish = ""
+    if behaviour := os.environ.get("NX_STAND_IN"):
+        wish = Path(behaviour).read_text() if Path(behaviour).is_file() else ""
+        with Path(behaviour).with_name("calls.txt").open("a") as calls:
+            calls.write(" ".join(arguments) + "\n")
     if wish == "hang":
         time.sleep(60)
     if wish:
