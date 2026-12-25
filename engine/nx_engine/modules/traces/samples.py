@@ -91,7 +91,7 @@ class Samples:
                 f"A sample can have from 1 to {MOST_CASES:,} cases.",
                 next_step="Choose another size.",
             )
-        self._cases.compare_new(project_id)
+        self._cases.compare_soon(project_id)
         seed = wish.seed if wish.seed is not None else secrets.randbelow(1_000_000)
         where = replace(wish.where, project_id=project_id, sides=frozenset({CaseSide.FREE}))
         found, copies = self._free(where, wish.balance_by, seed)

@@ -87,12 +87,26 @@ def mark(project_id: str, text: str) -> Mark:
 
 
 def are_copies(first: Mark, second: Mark) -> bool:
-    if first.key == second.key:
-        return True
-    if first.numbers != second.numbers:
-        return False
-    a, b = (np.frombuffer(it.sketch, dtype="<u2") for it in (first, second))
-    return float((a == b).mean()) >= NEAR_COPY and _same_words(first.words, second.words)
+    return bool(copies_among(first, [second]))
+
+
+def copies_among(it: Mark, others: Sequence[Mark]) -> list[str]:
+    """The keys of those that say the same or nearly the same."""
+    if not others:
+        return []
+    data = b"".join(other.sketch for other in others)
+    sketches = np.frombuffer(data, dtype="<u2").reshape(len(others), NUMBERS)
+    shares = (sketches == np.frombuffer(it.sketch, dtype="<u2")).mean(axis=1).tolist()
+    return [
+        other.key
+        for other, share in zip(others, shares, strict=True)
+        if other.key == it.key
+        or (
+            share >= NEAR_COPY
+            and other.numbers == it.numbers
+            and _same_words(it.words, other.words)
+        )
+    ]
 
 
 def _numbers(text: str) -> bytes:
@@ -132,6 +146,8 @@ def _words(plain: str) -> bytes:
 
 def _same_words(first: bytes, second: bytes) -> bool:
     """Words may be added on one side. A word that was replaced makes another question."""
+    if first == second:
+        return True
     a, b = Counter(first), Counter(second)
     return not ((a - b) and (b - a))
 
@@ -174,6 +190,7 @@ __all__ = [
     "BANDS",
     "Mark",
     "are_copies",
+    "copies_among",
     "is_long_enough",
     "key_of",
     "mark",

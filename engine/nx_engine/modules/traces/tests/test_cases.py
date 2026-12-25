@@ -25,7 +25,7 @@ from nx_engine.modules.traces.alike import (
     prompts_of_requests,
     texts_to_compare,
 )
-from nx_engine.modules.traces.cases import CaseNotFoundError, CaseUsedError
+from nx_engine.modules.traces.cases import CaseNotFoundError, CaseUsedError, NotComparedError
 from nx_engine.modules.traces.models import (
     Base,
     ConversationRow,
@@ -367,6 +367,15 @@ def test_nothing_stays_of_a_free_case(world: World) -> None:
     world.traces.delete_trace(kept)
     for table in (ConversationRow, SaidRow, TextRow, TextBandRow):
         assert rows(world, table) == 0
+
+
+def test_nobody_waits_for_a_large_import(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    roof = ask(world, "r1", ROOF)
+    monkeypatch.setattr("nx_engine.modules.traces.cases.MOST_TO_WAIT_FOR", 0)
+    with pytest.raises(NotComparedError, match="1 new case"):
+        world.traces.cases.assign(PROJECT, [case_of(world, roof)], TESTING)
+    assert world.traces.cases.compare_new() == 1
+    assert world.traces.cases.assign(PROJECT, [case_of(world, roof)], TESTING).assigned == 1
 
 
 def test_a_deleted_project_leaves_nothing(world: World) -> None:

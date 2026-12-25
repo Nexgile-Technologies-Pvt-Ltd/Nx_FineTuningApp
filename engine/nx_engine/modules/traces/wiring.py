@@ -73,6 +73,7 @@ class _Jobs:
 
 
 _ticker: Ticker | None = None
+_comparing: Ticker | None = None
 
 
 def _router() -> Router:
@@ -104,7 +105,7 @@ def service() -> TracesService:
 
 def begin() -> None:
     """The workspace is open: the regular work begins, and the others learn what is kept here."""
-    global _ticker
+    global _ticker, _comparing
     if not isinstance(registry.get(Traces), TracesService):
         return  # its stand-in plays this module
     here = service()
@@ -116,14 +117,17 @@ def begin() -> None:
             here.forgetting.clean_up,
             here.imports.end_lost,
             here.imports.drop_old,
-            here.cases.compare_new,
         ]
     )
+    # A large import takes minutes to compare, and nothing else may wait for it.
+    _comparing = Ticker([here.cases.compare_new])
     _ticker.start()
+    _comparing.start()
 
 
 def disconnect() -> None:
-    global _ticker
-    if _ticker is not None:
-        _ticker.close()
-        _ticker = None
+    global _ticker, _comparing
+    for ticker in (_ticker, _comparing):
+        if ticker is not None:
+            ticker.close()
+    _ticker = _comparing = None

@@ -37,8 +37,8 @@ from nx_engine.modules.traces.alike import (
     texts_to_compare,
 )
 from nx_engine.modules.traces.forgetting import is_shown
-from nx_engine.modules.traces.marks import SIDES, copies_of, remember
-from nx_engine.modules.traces.models import ConversationRow, SaidRow, TraceRow
+from nx_engine.modules.traces.marks import SIDES, groups_like, remember
+from nx_engine.modules.traces.models import ConversationRow, TraceRow
 from nx_engine.modules.traces.ports import Ports
 from nx_engine.modules.traces.shape import from_row, said_by_user
 
@@ -46,12 +46,20 @@ _NAMES = {CaseSide.TRAINING: "training", CaseSide.TESTING: "testing"}
 _AT_ONCE = 500
 _COMPARED_AT_ONCE = 50
 """Conversations that are compared in one step, so that nobody waits long for the database."""
+MOST_TO_WAIT_FOR = 2_000
+"""New conversations that a person waits for (proposed). It takes about ten seconds."""
 
 
 class CaseUsedError(TracesError):
     code = "traces.case_used"
     status = 409
     next_step = "Choose another case. This one stays where it is."
+
+
+class NotComparedError(TracesError):
+    code = "traces.not_compared"
+    status = 409
+    next_step = "Try again in a few minutes."
 
 
 class CaseNotFoundError(TracesError):
@@ -116,6 +124,16 @@ class Cases:
             if len(rows) < _COMPARED_AT_ONCE:
                 return done
 
+    def compare_soon(self, project_id: str) -> None:
+        """Compares the rest now, for somebody who waits for it at a screen."""
+        waiting = self.numbers(project_id).not_compared
+        if waiting > MOST_TO_WAIT_FOR:
+            raise NotComparedError(
+                f"The app still compares {waiting:,} new cases with the others, to find near "
+                "copies."
+            )
+        self.compare_new(project_id)
+
     def _waiting(self, project_id: str | None) -> list[ConversationRow]:
         found = (
             select(ConversationRow)
@@ -172,12 +190,12 @@ class Cases:
         self, session: Session, row: ConversationRow, marks: Sequence[Mark], followed: _Followed
     ) -> None:
         """Puts one conversation into its group."""
-        if row.side == CaseSide.FREE:
-            # It may ask something else by now, so it begins anew.
-            row.group_id = new_id()
         if row.side == CaseSide.KEPT_OUT:
             return
-        groups = self._groups_like(session, row.project_id, marks)
+        if row.side == CaseSide.FREE and row.compared:
+            # It may ask something else by now, so it begins anew.
+            row.group_id = new_id()
+        groups = groups_like(session, row.project_id, marks, but_not=row.id)
         sides = {side for side in groups.values() if side in SIDES}
         mine = {CaseSide(row.side)} if row.side in SIDES else set()
         if len(sides | mine) > 1:
@@ -191,6 +209,8 @@ class Cases:
         side = next(iter(sides | mine), CaseSide.FREE)
         # The first group keeps its name: IDs begin with the time.
         together = [row.group_id, *(it for it, its in groups.items() if its in {side, "free"})]
+        if len(together) == 1:
+            return
         target = min(together)
         if side in SIDES:
             following = _in_groups(together), ConversationRow.side == CaseSide.FREE
@@ -200,33 +220,8 @@ class Cases:
                 .values(side=side, side_at=self._ports.now(), side_by=None)
             )
             followed.note(side, changed.rowcount)  # type: ignore[attr-defined]
-        if len(together) > 1:
-            session.execute(
-                update(ConversationRow).where(_in_groups(together)).values(group_id=target)
-            )
+        session.execute(update(ConversationRow).where(_in_groups(together)).values(group_id=target))
         session.expire_all()
-
-    def _groups_like(
-        self, session: Session, project_id: str, marks: Iterable[Mark]
-    ) -> dict[str, CaseSide]:
-        """The groups with a conversation that is a copy of one of these, and their sides. A
-        conversation that is kept out counts only for what it was used for before."""
-        keys = {key for it in marks for key in copies_of(session, project_id, it)}
-        found: dict[str, CaseSide] = {}
-        for some in batched(sorted(keys), _AT_ONCE):
-            side = func.coalesce(ConversationRow.used_for, ConversationRow.side)
-            rows = session.execute(
-                select(ConversationRow.group_id, side)
-                .join(SaidRow, SaidRow.conversation_id == ConversationRow.id)
-                .where(
-                    SaidRow.project_id == project_id,
-                    SaidRow.key.in_(some),
-                    side != CaseSide.KEPT_OUT,
-                )
-                .distinct()
-            )
-            found |= {group_id: CaseSide(its_side) for group_id, its_side in rows}
-        return found
 
     # Deciding
 
@@ -237,7 +232,7 @@ class Cases:
         _check_side(side)
         wanted = list(dict.fromkeys(case_ids))
         with self._turn:
-            self.compare_new(project_id)
+            self.compare_soon(project_id)
             with self._ports.session() as session:
                 rows = _load(session, project_id, wanted)
                 free = [row for row in rows if row.side == CaseSide.FREE]
@@ -276,7 +271,7 @@ class Cases:
         if side == CaseSide.KEPT_OUT:
             raise TracesError("Only the app keeps cases out.", next_step="Choose another side.")
         with self._turn:
-            self.compare_new(project_id)
+            self.compare_soon(project_id)
             with self._ports.session() as session:
                 [row] = _load(session, project_id, [case_id])
                 if row.side == CaseSide.KEPT_OUT:
@@ -421,7 +416,7 @@ class Cases:
             for place, said in enumerate(conversations):
                 texts = texts_to_compare(prompts_of(said))
                 marks = [mark(project_id, text) for text in texts]
-                sides = set(self._groups_like(session, project_id, marks).values())
+                sides = set(groups_like(session, project_id, marks).values())
                 if used := sides.intersection(SIDES):
                     found[place] = frozenset(used)
         return found
@@ -512,4 +507,5 @@ __all__ = [
     "CaseNumbers",
     "CaseUsedError",
     "Cases",
+    "NotComparedError",
 ]

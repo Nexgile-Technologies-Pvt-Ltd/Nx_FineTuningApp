@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import asdict
 from itertools import batched
 
-from sqlalchemy import ColumnElement, and_, delete, select
+from sqlalchemy import ColumnElement, and_, delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from nx_engine.contracts.traces import CaseSide
-from nx_engine.modules.traces.alike import Mark, are_copies
+from nx_engine.modules.traces.alike import Mark, copies_among
 from nx_engine.modules.traces.models import ConversationRow, SaidRow, TextBandRow, TextRow
 
 SIDES = (CaseSide.TRAINING, CaseSide.TESTING)
@@ -70,46 +71,88 @@ def remember(session: Session, row: ConversationRow, marks: Sequence[Mark]) -> N
             delete(SaidRow).where(SaidRow.conversation_id == row.id, SaidRow.key.in_(gone))
         )
         _forget_texts(session, [(row.project_id, key) for key in gone])
-    for key in sorted(new.keys() - old):
-        it = new[key]
-        session.add(SaidRow(conversation_id=row.id, key=key, project_id=row.project_id))
-        if session.get(TextRow, (row.project_id, key)) is None:
-            session.add(
-                TextRow(
-                    project_id=row.project_id,
-                    key=key,
-                    numbers=it.numbers,
-                    sketch=it.sketch,
-                    words=it.words,
-                )
-            )
-            session.add_all(
-                TextBandRow(project_id=row.project_id, band=band, key=key)
-                for band in dict.fromkeys(it.bands())
-            )
-    session.flush()
+    added = sorted(new.keys() - old)
+    if not added:
+        return
+    mine = {"project_id": row.project_id}
+    session.execute(
+        insert(SaidRow), [{**mine, "conversation_id": row.id, "key": key} for key in added]
+    )
+    known = select(TextRow.key).where(TextRow.project_id == row.project_id, TextRow.key.in_(added))
+    unknown = sorted(set(added) - set(session.scalars(known)))
+    if unknown:
+        session.execute(insert(TextRow), [{**mine, **asdict(new[key])} for key in unknown])
+        session.execute(
+            insert(TextBandRow),
+            [
+                {**mine, "band": band, "key": key}
+                for key in unknown
+                for band in dict.fromkeys(new[key].bands())
+            ],
+        )
 
 
-def copies_of(session: Session, project_id: str, it: Mark) -> list[str]:
-    """The keys of the texts that say nearly the same, with its own."""
+def groups_like(
+    session: Session, project_id: str, marks: Iterable[Mark], *, but_not: str = ""
+) -> dict[str, CaseSide]:
+    """The groups with a conversation that is a copy of one of these, and their sides.
+
+    A conversation that is kept out counts only for what it was used for before. All others that
+    say the same text are in one group, together with those that say nearly the same, because
+    each one was compared when it came. So one of them is enough. Only a text that is new needs a
+    search for near copies.
+    """
+    found: dict[str, CaseSide] = {}
+    for it in marks:
+        same = _groups_with(session, project_id, [it.key], but_not)
+        found |= same or _groups_with(session, project_id, _near(session, project_id, it), but_not)
+    return found
+
+
+def _groups_with(
+    session: Session, project_id: str, keys: Sequence[str], but_not: str
+) -> dict[str, CaseSide]:
+    """Looks at one conversation for each of these texts."""
+    side = func.coalesce(ConversationRow.used_for, ConversationRow.side)
+    one = (
+        select(SaidRow.conversation_id)
+        .join(ConversationRow, ConversationRow.id == SaidRow.conversation_id)
+        .where(
+            SaidRow.project_id == project_id,
+            SaidRow.key == TextRow.key,
+            SaidRow.conversation_id != but_not,
+            side != CaseSide.KEPT_OUT,
+        )
+        .limit(1)
+        .correlate(TextRow)
+        .scalar_subquery()
+    )
+    found: dict[str, CaseSide] = {}
+    for some in batched(keys, _AT_ONCE):
+        ids = select(one).where(TextRow.project_id == project_id, TextRow.key.in_(some))
+        speakers = sorted({id_ for id_ in session.scalars(ids) if id_ is not None})
+        rows = session.execute(
+            select(ConversationRow.group_id, side).where(ConversationRow.id.in_(speakers))
+        )
+        found |= {group_id: CaseSide(its_side) for group_id, its_side in rows}
+    return found
+
+
+def _near(session: Session, project_id: str, it: Mark) -> list[str]:
+    """The keys of the texts that say nearly the same."""
+    in_common = select(TextBandRow.key).where(
+        TextBandRow.project_id == project_id, TextBandRow.band.in_(it.bands())
+    )
     candidates = (
-        select(TextRow)
+        select(TextRow.key, TextRow.numbers, TextRow.sketch, TextRow.words)
         .where(
             TextRow.project_id == project_id,
-            TextRow.key.in_(
-                select(TextBandRow.key)
-                .where(TextBandRow.project_id == project_id, TextBandRow.band.in_(it.bands()))
-                .distinct()
-            ),
+            TextRow.key.in_(in_common),
+            TextRow.numbers == it.numbers,
         )
         .limit(MOST_CANDIDATES)
     )
-    near = [
-        row.key
-        for row in session.scalars(candidates)
-        if are_copies(it, Mark(row.key, row.numbers, row.sketch, row.words))
-    ]
-    return list({it.key, *near})
+    return copies_among(it, [Mark(*row) for row in session.execute(candidates)])
 
 
-__all__ = ["SIDES", "copies_of", "forget_conversations", "forget_project", "remember"]
+__all__ = ["SIDES", "forget_conversations", "forget_project", "groups_like", "remember"]
