@@ -100,10 +100,11 @@ def connect(path: Path, key: WorkspaceKey | None, *, timeout: float | None = Non
 
 
 def fits(path: Path, key: WorkspaceKey) -> bool:
-    """Whether the key opens this database."""
+    """Whether the key opens this database. Looks only at the first page, so a database that is
+    damaged further on still counts, and the core then says so and offers the latest copy."""
     with closing(connect(path, key)) as connection:
         try:
-            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            connection.execute("PRAGMA schema_version").fetchone()
         except driver().DatabaseError as error:
             if "not a database" in str(error):
                 return False

@@ -197,6 +197,20 @@ def test_a_damaged_start_is_not_a_reason_for_a_new_workspace(
     assert path.read_bytes() == content
 
 
+def test_the_core_reports_damage_behind_the_first_page(folder: Path, store: MemoryStore) -> None:
+    """The names of many tables need more than one page, and a damaged one is no wrong key."""
+    connection = fill(keeper(folder, store).unlock(), close=False)
+    for number in range(200):
+        connection.execute(f"CREATE TABLE another_table_with_a_long_name_{number} (text)")
+    connection.close()
+    path = folder / workspace.DATABASE
+    content = path.read_bytes()
+    path.write_bytes(content[:4096] + b"\xff" * (len(content) - 4096))
+    opened = keeper(folder, store).unlock()
+    with closing(connect(opened)) as again, pytest.raises(database.driver().DatabaseError):
+        again.execute("SELECT count(*) FROM sqlite_master").fetchone()
+
+
 def test_going_back_to_a_copy_needs_only_the_key(folder: Path, store: MemoryStore) -> None:
     opened = keeper(folder, store).unlock()
     fill(opened)
