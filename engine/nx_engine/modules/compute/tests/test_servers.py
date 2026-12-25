@@ -41,6 +41,7 @@ from nx_engine.modules.compute.packs.store import PackStore
 from nx_engine.modules.compute.servers import place as place_module
 from nx_engine.modules.compute.servers.agent import KeyFileError, KeyPasswordError
 from nx_engine.modules.compute.servers.link import Link
+from nx_engine.modules.compute.servers.machine import ServerSystem
 from nx_engine.modules.compute.servers.saved import (
     KeyDiffersError,
     NewServer,
@@ -602,9 +603,16 @@ def _form(server: SampleServer) -> dict[str, Any]:
 
 
 def test_from_the_form_to_the_result(
-    app: ComputeService, client: TestClient, server: SampleServer, tmp_path: Path
+    app: ComputeService,
+    client: TestClient,
+    server: SampleServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Everything that the screens do, with a real SSH server."""
+    # The estimate looks at the disk too, and the one of the computer with the tests can be small.
+    disk = (1000 * 1024**3, 500 * 1024**3)
+    monkeypatch.setattr(ServerSystem, "disk", lambda self, folder: disk)
     added = client.post(API, json=_form(server))
     assert added.status_code == 201, added.text
     one = f"{API}/{added.json()['id']}"

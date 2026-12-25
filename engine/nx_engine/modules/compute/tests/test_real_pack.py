@@ -22,10 +22,10 @@ from nx_engine.contracts.compute import (
     PackState,
     RunState,
 )
-from nx_engine.contracts.security import EgressPurpose
+from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.contracts.training import RunFolder, TargetKind, read_record
+from nx_engine.core import registry
 from nx_engine.core.db import Database
-from nx_engine.fakes.security import FakeSecurity
 from nx_engine.modules.compute.packs.lists import PackLists
 from nx_engine.modules.compute.packs.manager import Packs
 from nx_engine.modules.compute.packs.store import PackStore
@@ -35,28 +35,16 @@ from nx_engine.modules.compute.runs.places import LOG, ThisComputer
 from nx_engine.modules.compute.settings import MemorySettings
 from nx_engine.modules.compute.tests.sample_run import prepare
 
-httpx = pytest.importorskip("httpx")
-
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NX_PACK_TESTS") != "1", reason="set NX_PACK_TESTS=1"),
     pytest.mark.timeout(1800),
 ]
 
 
-class RealNetwork(FakeSecurity):
-    """The rules of the stand-in, and a real connection."""
-
-
 @pytest.fixture
-def security() -> RealNetwork:
-    security = RealNetwork()
-
-    def client(purpose: EgressPurpose, **options: object) -> object:
-        assert purpose is EgressPurpose.PACK_DOWNLOAD
-        return httpx.Client(follow_redirects=True)
-
-    security.egress.client = client  # type: ignore[method-assign, assignment]
-    return security
+def security(workspace: Database) -> Security:
+    """The real one, so that these tests also see that its rules let the packs through."""
+    return registry.get(Security)
 
 
 @pytest.fixture
@@ -72,7 +60,7 @@ def probe(tmp_path: Path) -> Probe:
 
 
 @pytest.fixture
-def packs(folder: Path, tmp_path: Path, security: RealNetwork, probe: Probe) -> Packs:
+def packs(folder: Path, tmp_path: Path, security: Security, probe: Probe) -> Packs:
     kept = os.environ.get("NX_PACK_FOLDER")
     key = Path(kept or tmp_path) / "development.key"
     lists = PackLists(development_key=key)
@@ -116,7 +104,7 @@ def test_the_pack_for_reading_documents(packs: Packs) -> None:
 
 
 def test_install_train_and_remove(
-    packs: Packs, folder: Path, tmp_path: Path, workspace: Database, security: RealNetwork
+    packs: Packs, folder: Path, tmp_path: Path, workspace: Database, security: Security
 ) -> None:
     kind = PackKind.TRAINER
     packs.install(kind)

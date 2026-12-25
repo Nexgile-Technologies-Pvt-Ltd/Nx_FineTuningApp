@@ -14,8 +14,11 @@ from pathlib import Path
 
 def native(path: Path) -> str:
     """A path that also works beyond 260 characters on Windows, whatever its settings."""
-    text = str(path.absolute())
-    if sys.platform != "win32" or text.startswith("\\\\?\\"):
+    if sys.platform != "win32":
+        return str(path.absolute())
+    # Windows takes such a path as it is, also a ".." in it, which no file can have as its name.
+    text = os.path.abspath(path)
+    if text.startswith("\\\\?\\"):
         return text
     if text.startswith("\\\\"):
         return "\\\\?\\UNC\\" + text[2:]

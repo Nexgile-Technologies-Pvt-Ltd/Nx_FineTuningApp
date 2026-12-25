@@ -113,6 +113,11 @@ def laptop() -> Machine:
     )
 
 
+def _trains_all_weights(run_spec: RunSpec) -> bool:
+    adapter = run_spec.get("adapter")
+    return isinstance(adapter, Mapping) and adapter.get("type") == "none"
+
+
 def sample_events() -> list[dict[str, object]]:
     """What a made-up training run writes. The real format belongs to `training`."""
     events: list[dict[str, object]] = [{"type": "start", "sample": True}]
@@ -215,8 +220,28 @@ class FakeCompute:
             if isinstance(run_spec, Workload)
             else 8 * _GB
         )
+        parts = [
+            EstimatePart(
+                name="weights",
+                label="Model weights",
+                bytes=weights,
+                formula="sample: parameters × bits ÷ 8",
+            )
+        ]
+        if not isinstance(run_spec, Workload) and _trains_all_weights(run_spec):
+            # From 16 bits: 32 for each weight and its gradient, and two such values of AdamW.
+            parts = [
+                EstimatePart(
+                    name=name, label=label, bytes=times * weights, formula=f"sample: {bits} bits"
+                )
+                for name, label, times, bits in (
+                    ("weights", "Model weights", 2, 32),
+                    ("gradients", "Gradients", 2, 32),
+                    ("optimiser", "Optimiser", 4, 64),
+                )
+            ]
         rest = max(weights // 10, _GB)
-        total = weights + rest
+        total = sum(part.bytes for part in parts) + rest
         if self.forced_fit is not None:
             fit = self.forced_fit
         elif limit is None:
@@ -232,12 +257,7 @@ class FakeCompute:
             fit=fit,
             headline="Sample estimate. These numbers are made up.",
             memory=(
-                EstimatePart(
-                    name="weights",
-                    label="Model weights",
-                    bytes=weights,
-                    formula="sample: parameters × bits ÷ 8",
-                ),
+                *parts,
                 EstimatePart(
                     name="overhead", label="Everything else", bytes=rest, formula="sample: 10%"
                 ),
