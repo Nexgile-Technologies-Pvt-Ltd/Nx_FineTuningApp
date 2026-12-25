@@ -64,17 +64,10 @@ from .choices import CandidateChoice, LaunchChoices, Wish, build_spec, fill, giv
 from .data import contents_of, name_of
 from .downloads import with_downloads
 from .estimates import estimate
+from .facts import Begin, DataShape, ModelShape, Part, first_method, listed
 from .pairs import report_of, warnings_of
 from .prepare import check_dataset
-from .rules import (
-    Begin,
-    DataShape,
-    ModelShape,
-    Recommendation,
-    UnusualSetting,
-    recommend,
-    unusual,
-)
+from .rules import FACTS, Recommendation, UnusualSetting, recommend, unusual
 from .starts import FindStart, StartAdapter, check_start
 
 _SMALL = 200_000_000
@@ -230,15 +223,13 @@ class Options:
         return None
 
 
-def shape_of(version: DatasetVersion, method: Method, datasets: Datasets) -> DataShape:
-    """What the rules look at in a version, for one method."""
-    contents = contents_of(version, datasets)
+def shape_of(version: DatasetVersion, datasets: Datasets) -> DataShape:
+    """What the rules look at in a version."""
     return DataShape(
         version_id=version.id,
         name=name_of(version),
         kinds=tuple(version.kinds),
-        train_rows=contents.rows_for(method),
-        longest_tokens=contents.longest_for(method),
+        contents=contents_of(version, datasets),
     )
 
 
@@ -292,9 +283,10 @@ class Planner:
         if is_apple(target):
             warnings.append(MLX_ADAPTER)
         for stage, version in zip(choices.stages, versions, strict=True):
-            if stage.method is Method.DPO:
-                name = f"{version.dataset_name}, version {version.number}"
-                warnings += warnings_of(name, report_of(version, self._datasets))
+            if stage.method.compares:
+                warnings += warnings_of(name_of(version), report_of(version, self._datasets))
+        if any(stage.method is Method.CONTINUED_PRETRAINING for stage in choices.stages):
+            warnings.append(FACTS)
         unknown = [p.model_name for p in started if p.must_download and p.download_seconds is None]
         if unknown:
             warnings.append(
@@ -321,7 +313,10 @@ class Planner:
             low_seconds=low,
             high_seconds=high,
             budget=self._budget(choices, started, target),
-            train_rows=sum(v.rows_by_split.get(Split.TRAIN, 0) for v in versions),
+            train_rows=sum(
+                contents_of(version, self._datasets).rows_for(stage.method)
+                for stage, version in zip(choices.stages, versions, strict=True)
+            ),
             validation_rows=sum(v.rows_by_split.get(Split.VALIDATION, 0) for v in versions),
             warnings=warnings,
             sample=any(version.sample_data for version in versions),
@@ -334,27 +329,42 @@ class Planner:
         target: ComputeTarget,
         start: StartAdapter | None,
     ) -> Recommendation:
-        stages = list(zip(choices.stages, versions, strict=True))
-        chat = next((version for stage, version in stages if stage.method is Method.SFT), None)
-        pairs = next((version for stage, version in stages if stage.method is Method.DPO), None)
         return self._recommend(
-            chat,
-            pairs,
+            [
+                (stage.method, version)
+                for stage, version in zip(choices.stages, versions, strict=True)
+            ],
             [one.model_id for one in choices.candidates],
             target,
             given(choices),
             start,
+            choices.adapter.type,
         )
 
     def recommend(self, wish: Wish) -> Recommendation:
         """The method and the settings that fit this data, these models and this computer."""
-        chat, pairs = (
+        first, pairs = (
             self._datasets.get_version(version_id) if version_id else None
             for version_id in (wish.dataset_version_id, wish.preference_version_id)
         )
         target = self.target(wish.target_id)
         start = self._find_start(wish.start_from) if wish.start_from else None
-        advice = self._recommend(chat, pairs, wish.model_ids, target, wish.changed, start)
+        parts: list[tuple[Method, DatasetVersion | None]] = []
+        if first is not None or (pairs is None and start is None):
+            shape = shape_of(first, self._datasets) if first else None
+            parts.append((wish.method or first_method(shape), first))
+        if pairs is not None or start is not None:
+            # Without a first part only a method that needs none fits.
+            method = wish.preference_method or (Method.DPO if parts or start else Method.ORPO)
+            parts.append((method, pairs))
+        advice = self._recommend(
+            parts,
+            wish.model_ids,
+            target,
+            wish.changed,
+            start,
+            wish.adapter_type or AdapterType.LORA,
+        )
         if pairs is not None or is_apple(target):
             return advice
         pairs = next(
@@ -377,12 +387,12 @@ class Planner:
 
     def _recommend(
         self,
-        chat: DatasetVersion | None,
-        pairs: DatasetVersion | None,
+        parts: Sequence[tuple[Method, DatasetVersion | None]],
         model_ids: Sequence[str],
         target: ComputeTarget,
         changed: Mapping[str, Any],
         start: StartAdapter | None,
+        tuning: AdapterType,
     ) -> Recommendation:
         models = []
         for model_id in model_ids:
@@ -400,13 +410,17 @@ class Planner:
             )
         gpu = _best(target.gpus)
         return recommend(
-            shape_of(chat, Method.SFT, self._datasets) if chat else None,
-            shape_of(pairs, Method.DPO, self._datasets) if pairs else None,
+            [
+                Part(method, shape_of(version, self._datasets) if version else None)
+                for method, version in parts
+            ],
             models,
             # Not the free memory, because that is another one every minute.
             gpu_bytes=(gpu.memory_total_bytes or 0) if gpu else None,
             changed=changed,
             begin=Begin(start.run_name, start.adapter) if start else None,
+            tuning=tuning,
+            on_a_mac=is_apple(target),
         )
 
     def options(self, project_id: str, line_id: str) -> Options:
@@ -651,9 +665,10 @@ def check_target(spec: RunSpec, model: ModelEntry, folder: Path | None) -> None:
     """Raises when this kind of computer has no such method, or cannot load the model (DSK-7)."""
     if spec.target.kind is not TargetKind.LOCAL_APPLE:
         return
-    if any(stage.method is Method.DPO for stage in spec.stages):
+    comparing = [stage.method.short_name for stage in spec.stages if stage.method.compares]
+    if comparing:
         raise TrainingError(
-            f"{DPO.name} does not work on a Mac. {DPO.reason}",
+            f"{listed(comparing)} does not work on a Mac. {DPO.reason}",
             code="training.dpo_needs_gpu_server",
             next_step="Choose a GPU server as the target, or train only the supervised part here.",
         )

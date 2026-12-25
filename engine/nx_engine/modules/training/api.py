@@ -273,6 +273,8 @@ def get_options(project_id: Id, line_id: Id, start_run_id: Id | None = None) -> 
     found = training.planner.options(project_id, line_id)
     start = training.newest_adapter(start_run_id) if start_run_id else None
     suggested = [start.result.base_model.id] if start else found.suggested
+    # Without conversations or text, pairs alone can be enough.
+    first = None if start else found.dataset_version_id
     return LaunchOptions(
         line_name=registry.get(Projects).get_line(line_id).name,
         models=[
@@ -322,8 +324,10 @@ def get_options(project_id: Id, line_id: Id, start_run_id: Id | None = None) -> 
             Wish(
                 project_id=project_id,
                 line_id=line_id,
-                dataset_version_id=None if start else found.dataset_version_id,
-                preference_version_id=found.first_with(RowKind.PREFERENCE) if start else None,
+                dataset_version_id=first,
+                preference_version_id=found.first_with(RowKind.PREFERENCE)
+                if start or first is None
+                else None,
                 model_ids=suggested,
                 start_from=start.start_from if start else None,
             )

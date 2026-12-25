@@ -15,6 +15,7 @@ from nx_engine.contracts.catalogue import ModelEntry
 from nx_engine.contracts.datasets import DatasetVersion, Split
 from nx_engine.contracts.training import (
     Adapter,
+    AdapterType,
     BaseModelRef,
     Checkpoints,
     DatasetRef,
@@ -67,9 +68,15 @@ class Wish(Choices):
     project_id: Id
     line_id: Id
     dataset_version_id: str | None = None
-    """Conversations, for the first part."""
+    """Conversations or plain text, for the first part."""
     preference_version_id: str | None = None
-    """Pairs of answers, for the second part."""
+    """Pairs of answers, for the second part. Without a first part they are the only part."""
+    method: Method | None = None
+    """Of the first part. None: answers when the data has any, and else plain text."""
+    preference_method: Method | None = None
+    """Of the pairs. None: DPO after a first part or an adapter, and ORPO alone."""
+    adapter_type: AdapterType | None = None
+    """What is trained. None: a LoRA adapter."""
     model_ids: Annotated[list[str], Field(max_length=MAX_CANDIDATES)] = []
     target_id: str = "local"
     start_from: StartFrom | None = None
@@ -118,10 +125,10 @@ class LaunchChoices(Choices):
 
 def fill(choices: LaunchChoices, advice: Recommendation) -> LaunchChoices:
     """The same choices with a value for every setting. What was given stays as it is."""
-    dpo = next((one for one in advice.stages if one.beta is not None), None)
     stages = []
-    for stage in choices.stages:
-        base = dpo if stage.method is Method.DPO and dpo else advice.stages[0]
+    for number, stage in enumerate(choices.stages):
+        # The recommendation has one for each stage, in the same order.
+        base = advice.stages[min(number, len(advice.stages) - 1)]
         stages.append(stage.model_copy(update={"settings": _over(base, stage.settings)}))
     candidates = [
         one.model_copy(

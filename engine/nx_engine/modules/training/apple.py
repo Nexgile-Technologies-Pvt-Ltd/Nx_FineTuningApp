@@ -32,9 +32,11 @@ class Limit(BaseModel):
 
 DPO = Limit(
     choice="dpo",
-    name="Preference tuning (DPO)",
-    reason="MLX-LM, which trains on a Mac, does not have it. It needs a server with an NVIDIA GPU.",
+    name="Learning from good and bad answers (DPO, KTO and ORPO)",
+    reason="MLX-LM, which trains on a Mac, has none of these methods. They need a server with an "
+    "NVIDIA GPU.",
 )
+"""`dpo` stays the name for programs, so that older screens still find it."""
 
 ON_A_MAC = (
     DPO,

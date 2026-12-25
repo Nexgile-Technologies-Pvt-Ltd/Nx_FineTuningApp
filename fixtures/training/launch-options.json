@@ -326,6 +326,39 @@
         "safe_high": null
       },
       {
+        "field": "stages[0].settings.batch_size",
+        "value": 2,
+        "what": "Rows on the GPU at the same moment. Fewer need less memory.",
+        "why": "2 needs little memory. The next setting makes up for it.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 1.0,
+        "safe_high": 32.0
+      },
+      {
+        "field": "stages[0].settings.gradient_accumulation",
+        "value": 2,
+        "what": "Batches that are added up before the model changes.",
+        "why": "2, so that 4 rows make one step. The guide says 16, and with 100 rows that would be very few steps.",
+        "source": {
+          "name": "Unsloth, LoRA hyperparameters guide",
+          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
+        },
+        "safe_low": 1.0,
+        "safe_high": 16.0
+      },
+      {
+        "field": "stages[0].settings.max_length",
+        "value": 512,
+        "what": "Longer rows are cut at their end. A lower number needs less memory.",
+        "why": "512, because the longest row has about 50 tokens.",
+        "source": null,
+        "safe_low": 128.0,
+        "safe_high": 32768.0
+      },
+      {
         "field": "stages[0].settings.epochs",
         "value": 3.0,
         "what": "How often the model sees each row.",
@@ -372,39 +405,6 @@
         },
         "safe_low": 0.0,
         "safe_high": 0.2
-      },
-      {
-        "field": "stages[0].settings.batch_size",
-        "value": 2,
-        "what": "Rows on the GPU at the same moment. Fewer need less memory.",
-        "why": "2 needs little memory. The next setting makes up for it.",
-        "source": {
-          "name": "Unsloth, LoRA hyperparameters guide",
-          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-        },
-        "safe_low": 1.0,
-        "safe_high": 32.0
-      },
-      {
-        "field": "stages[0].settings.gradient_accumulation",
-        "value": 2,
-        "what": "Batches that are added up before the model changes.",
-        "why": "2, so that 4 rows make one step. The guide says 16, and with 100 rows that would be very few steps.",
-        "source": {
-          "name": "Unsloth, LoRA hyperparameters guide",
-          "url": "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-        },
-        "safe_low": 1.0,
-        "safe_high": 16.0
-      },
-      {
-        "field": "stages[0].settings.max_length",
-        "value": 512,
-        "what": "Longer rows are cut at their end. A lower number needs less memory.",
-        "why": "512, because the longest row has about 50 tokens.",
-        "source": null,
-        "safe_low": 128.0,
-        "safe_high": 32768.0
       },
       {
         "field": "adapter.rank",
@@ -502,6 +502,84 @@
     "seed": 42,
     "notes": [
       "“Sample: Claims preferences, version 1” has pairs of a better and a worse answer. A second part can learn from them, and it often makes the answers better."
-    ]
+    ],
+    "offers": [
+      {
+        "place": "first",
+        "value": "sft",
+        "name": "Learn from answers (SFT)",
+        "when": "You have conversations with the answers that you want. Guides say to begin with it.",
+        "when_not": "You have only documents, or only judgements of answers.",
+        "source": {
+          "name": "Axolotl, Which fine-tuning method should I use",
+          "url": "https://docs.axolotl.ai/docs/choosing_method.html"
+        },
+        "experimental": false,
+        "chosen": true,
+        "fits": true,
+        "reason": null
+      },
+      {
+        "place": "first",
+        "value": "continued_pretraining",
+        "name": "Continue the pretraining",
+        "when": "You have much plain text in a language or a field that the model hardly knows.",
+        "when_not": "You want to teach facts, because retrieval does that better. Or you want better answers, because plain text has none.",
+        "source": {
+          "name": "Unsloth, Continued pretraining",
+          "url": "https://unsloth.ai/docs/basics/continued-pretraining"
+        },
+        "experimental": false,
+        "chosen": false,
+        "fits": false,
+        "reason": "“Sample: Claims questions, version 1” has no plain text without a question in its training part."
+      },
+      {
+        "place": "tuning",
+        "value": "lora",
+        "name": "An adapter (LoRA)",
+        "when": "Nearly always. It needs the least memory, and for most tasks it is very close to full tuning.",
+        "when_not": "An adapter was not enough in an earlier run.",
+        "source": {
+          "name": "Axolotl, Which fine-tuning method should I use",
+          "url": "https://docs.axolotl.ai/docs/choosing_method.html"
+        },
+        "experimental": false,
+        "chosen": true,
+        "fits": true,
+        "reason": null
+      },
+      {
+        "place": "tuning",
+        "value": "dora",
+        "name": "An adapter with separate sizes (DoRA)",
+        "when": "LoRA learned too little, and the rank is low. DoRA often learns more with the same rank.",
+        "when_not": "Time or memory is short. A step can take twice as long.",
+        "source": {
+          "name": "PEFT, DoRA",
+          "url": "https://huggingface.co/docs/peft/en/package_reference/lora_variant_dora"
+        },
+        "experimental": false,
+        "chosen": false,
+        "fits": true,
+        "reason": null
+      },
+      {
+        "place": "tuning",
+        "value": "none",
+        "name": "All weights (full tuning)",
+        "when": "The data is very different from what the model knows, and an adapter was not enough.",
+        "when_not": "Memory or disk is short. It needs about 16 bytes for each parameter, and each result is a whole model.",
+        "source": {
+          "name": "Axolotl, Which fine-tuning method should I use",
+          "url": "https://docs.axolotl.ai/docs/choosing_method.html"
+        },
+        "experimental": false,
+        "chosen": false,
+        "fits": true,
+        "reason": null
+      }
+    ],
+    "cautions": []
   }
 }

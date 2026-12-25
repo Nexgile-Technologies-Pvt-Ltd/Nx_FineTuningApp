@@ -15,8 +15,8 @@ from nx_engine.fakes.catalogue import OPEN_STUDENT_ID, OTHER_STUDENT_ID
 from nx_engine.fakes.datasets import CHAT_VERSION_ID, PREFERENCE_VERSION_ID
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 
-from ..data import tokens_of
-from ..rules import DataShape, ModelShape, Recommendation, recommend
+from ..data import Contents, Form, tokens_of
+from ..rules import DataShape, ModelShape, Part, Recommendation, recommend
 from .conftest import Lab
 from .worker_compute import TINY_ID, mac
 
@@ -26,7 +26,19 @@ GPU = 24_000_000_000
 
 
 def data(rows: int, longest: int = 700, kinds: tuple[RowKind, ...] = CHAT) -> DataShape:
-    return DataShape("v1", "Sample data, version 1", kinds, rows, longest)
+    form = Form.PAIR if kinds == PAIRS else Form.CONVERSATION
+    contents = Contents({form: rows}, {form: longest}) if rows else Contents()
+    return DataShape("v1", "Sample data, version 1", kinds, contents)
+
+
+def advise(chat: DataShape | None, pairs: DataShape | None, models: Any, **options: Any) -> Any:
+    """Answers first and pairs second, as most runs have them."""
+    parts = []
+    if chat is not None or pairs is None or options.get("begin") is None:
+        parts.append(Part(Method.SFT, chat))
+    if pairs is not None:
+        parts.append(Part(Method.DPO, pairs))
+    return recommend(parts, models, **options)
 
 
 def model(billions: float | None = 4, context: int | None = 32_768) -> ModelShape:
@@ -51,7 +63,7 @@ def values(advice: Recommendation) -> dict[str, Any]:
 def test_typical_datasets_and_their_settings(
     what: str, rows: int, longest: int, size: float | None, expected: tuple[float, ...]
 ) -> None:
-    advice = recommend(data(rows, longest), None, [model(size)], gpu_bytes=GPU)
+    advice = advise(data(rows, longest), None, [model(size)], gpu_bytes=GPU)
     names = [
         "epochs",
         "learning_rate",
@@ -65,21 +77,21 @@ def test_typical_datasets_and_their_settings(
     found = values(advice)
     assert tuple(found[name] for name in names) == expected, what
     assert [one.method for one in advice.methods] == [Method.SFT]
-    again = recommend(data(rows, longest), None, [model(size)], gpu_bytes=GPU)
+    again = advise(data(rows, longest), None, [model(size)], gpu_bytes=GPU)
     assert again == advice, "the same data always gives the same recommendation"
 
 
 def test_each_setting_says_what_it_does_why_and_where_it_comes_from() -> None:
     pairs = data(200, kinds=PAIRS)
     for models in ([model()], [model(None)], [model(70)]):
-        advice = recommend(data(500), pairs, models, gpu_bytes=GPU)
+        advice = advise(data(500), pairs, models, gpu_bytes=GPU)
         for one in advice.settings:
             assert one.what.endswith(".") and one.why.endswith("."), one.field
             assert one.source is None or one.source.url.startswith("https://")
         for method in advice.methods:
             assert method.why and method.source
     # Our own choices are marked by having no source. This list is also in E14.6.md.
-    advice = recommend(data(500), pairs, [model()], gpu_bytes=GPU)
+    advice = advise(data(500), pairs, [model()], gpu_bytes=GPU)
     own = {one.field for one in advice.settings if one.source is None}
     assert own == {"stages[0].settings.max_length", "validation.patience", "seed"}
 
@@ -88,7 +100,7 @@ def test_every_recommended_value_is_inside_its_own_safe_range() -> None:
     for rows in (0, 10, 60, 999, 5_000, 1_000_000):
         for size in (None, 0.5, 8, 70):
             for context in (None, 512, 1_000_000):
-                advice = recommend(
+                advice = advise(
                     data(rows), data(rows, kinds=PAIRS), [model(size, context)], gpu_bytes=GPU
                 )
                 for one in advice.settings:
@@ -100,7 +112,7 @@ def test_every_recommended_value_is_inside_its_own_safe_range() -> None:
 
 
 def test_preferences_follow_the_answers() -> None:
-    advice = recommend(data(500), data(200, 1_500, PAIRS), [model()], gpu_bytes=GPU)
+    advice = advise(data(500), data(200, 1_500, PAIRS), [model()], gpu_bytes=GPU)
     assert [one.method for one in advice.methods] == [Method.SFT, Method.DPO]
     first, second = advice.stages
     assert first.beta is None and second.beta == 0.1
@@ -122,7 +134,7 @@ def test_preferences_follow_the_answers() -> None:
 def test_data_that_fits_no_method_says_what_is_missing(
     chat: DataShape | None, code: str, words: str
 ) -> None:
-    advice = recommend(chat, None, [model()], gpu_bytes=GPU)
+    advice = advise(chat, None, [model()], gpu_bytes=GPU)
     assert advice.missing and advice.missing.code == code
     assert words in advice.missing.detail and advice.missing.next_step
     assert not advice.methods
@@ -130,8 +142,8 @@ def test_data_that_fits_no_method_says_what_is_missing(
 
 
 def test_an_unknown_model_gets_careful_settings_and_a_note() -> None:
-    known = values(recommend(data(500), None, [model()], gpu_bytes=GPU))
-    advice = recommend(data(500), None, [model(), model(None)], gpu_bytes=GPU)
+    known = values(advise(data(500), None, [model()], gpu_bytes=GPU))
+    advice = advise(data(500), None, [model(), model(None)], gpu_bytes=GPU)
     careful = values(advice)
     assert careful["learning_rate"] < known["learning_rate"]
     assert careful["batch_size"] < known["batch_size"]
@@ -141,20 +153,20 @@ def test_an_unknown_model_gets_careful_settings_and_a_note() -> None:
 
 def test_settings_that_depend_on_a_change_follow_it() -> None:
     changed = {"adapter.rank": 64, "stages[0].settings.batch_size": 4}
-    found = values(recommend(data(500), None, [model()], gpu_bytes=GPU, changed=changed))
+    found = values(advise(data(500), None, [model()], gpu_bytes=GPU, changed=changed))
     assert found["alpha"] == 128
     assert found["gradient_accumulation"] == 4, "still 16 rows for each step"
     assert found["rank"] == 16 and found["batch_size"] == 2, "the advice itself stays"
 
 
 def test_no_model_reads_more_than_it_can() -> None:
-    advice = recommend(data(500, 5_000), None, [model(context=4_096), model()], gpu_bytes=GPU)
+    advice = advise(data(500, 5_000), None, [model(context=4_096), model()], gpu_bytes=GPU)
     assert values(advice)["max_length"] == 4_096
     assert "cannot read more" in next(o.why for o in advice.settings if "length" in o.field)
 
 
 def test_a_target_without_a_gpu_gets_16_bits() -> None:
-    assert values(recommend(data(500), None, [model()], gpu_bytes=None))["weights_bits"] == 16
+    assert values(advise(data(500), None, [model()], gpu_bytes=None))["weights_bits"] == 16
 
 
 def test_the_guess_of_the_length() -> None:

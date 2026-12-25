@@ -28,10 +28,11 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.training import sample_spec
 
 from ..pairs import look_at, warnings_of
-from ..rules import Begin, DataShape, ModelShape, recommend
+from ..rules import Begin, DataShape, ModelShape
 from ..service import service
 from ..starts import StartAdapter, check_start
 from .conftest import Lab
+from .test_rules import advise, data
 from .worker_compute import TINY_ID
 
 Make = Callable[..., dict[str, Any]]
@@ -133,13 +134,13 @@ def test_longer_answers_and_some_alike_pairs_are_only_a_warning(lab: Lab, choice
 
 
 def shape(rows: int, kind: RowKind = RowKind.PREFERENCE) -> DataShape:
-    return DataShape("v2", "Sample pairs, version 1", (kind,), rows, 300)
+    return data(rows, 300, (kind,))
 
 
 def test_preferences_alone_are_enough_with_an_adapter() -> None:
     model = ModelShape("Sample model", 4_000_000_000, 32_768, 8_000_000_000)
     begin = Begin("Sample run", Adapter(rank=32, alpha=32))
-    advice = recommend(None, shape(100), [model], gpu_bytes=24_000_000_000, begin=begin)
+    advice = advise(None, shape(100), [model], gpu_bytes=24_000_000_000, begin=begin)
     assert advice.missing is None
     assert [method.method for method in advice.methods] == [Method.DPO]
     assert "“Sample run”" in advice.methods[0].why
@@ -153,7 +154,7 @@ def test_preferences_alone_are_enough_with_an_adapter() -> None:
     assert advice.adapter == begin.adapter
     assert any("stay as they are" in note for note in advice.notes)
     # Without an adapter, conversations come first.
-    missing = recommend(None, shape(100), [model], gpu_bytes=None).missing
+    missing = advise(None, shape(100), [model], gpu_bytes=None).missing
     assert missing
     assert missing.code == "training.no_dataset"
 
@@ -167,7 +168,7 @@ def test_preferences_alone_are_enough_with_an_adapter() -> None:
 )
 def test_what_is_missing_for_preferences(pairs: DataShape, code: str) -> None:
     for chat in (None, shape(100, RowKind.CHAT)):
-        advice = recommend(chat, pairs, [], gpu_bytes=None, begin=Begin("Run", Adapter()))
+        advice = advise(chat, pairs, [], gpu_bytes=None, begin=Begin("Run", Adapter()))
         assert advice.missing
         assert advice.missing.code == code
         assert Method.DPO not in [method.method for method in advice.methods]

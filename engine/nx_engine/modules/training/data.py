@@ -144,6 +144,15 @@ class Contents:
     def longest_for(self, method: Method) -> int:
         return max((self.longest_tokens.get(form, 0) for form in _LINES[method]), default=0)
 
+    def pieces(self, longest: int) -> int:
+        """Rows that the plain texts make when a row holds at most `longest` tokens. A longer
+        text becomes several rows."""
+        count = self.of(Form.TEXT)
+        if not count or not self.text_tokens:
+            return count
+        made = sum(math.ceil(tokens / longest) for tokens in self.text_tokens)
+        return round(made * count / len(self.text_tokens))
+
 
 _LINES: dict[Method, dict[Form, int]] = {
     Method.SFT: {Form.CONVERSATION: 1},
