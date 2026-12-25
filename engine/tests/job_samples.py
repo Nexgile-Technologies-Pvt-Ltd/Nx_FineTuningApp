@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import signal
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
+from contextvars import ContextVar
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,29 @@ def numbers(count: int) -> Iterator[int]:
 def refuse() -> None:
     """Runs in the engine."""
     raise RefusedError("The rule says no.", next_step="Ask for something else.", code="test.no")
+
+
+caller: ContextVar[str | None] = ContextVar("caller", default=None)
+"""Who acts now, in the engine. The test plays `security`."""
+
+
+@contextlib.contextmanager
+def acting(name: str | None) -> Iterator[None]:
+    before = caller.set(name)
+    try:
+        yield
+    finally:
+        caller.reset(before)
+
+
+def who_acts() -> str | None:
+    """Runs in the engine."""
+    return caller.get()
+
+
+def names() -> Iterator[str | None]:
+    """Runs in the engine: who acts at the start, and after the first part has gone out."""
+    yield from (caller.get() for _ in range(3_000))
 
 
 def slow_call(seconds: float) -> bool:
@@ -171,3 +196,11 @@ def core(job: jobs.Running, payload: dict[str, Any]) -> dict[str, Any]:
 def calls(job: jobs.Running, payload: dict[str, Any]) -> bool:
     """Wait for a slow function in the engine."""
     return job.in_engine(slow_call, 30.0)
+
+
+@jobs.handler("test.who", title="Say who acts")
+def who(job: jobs.Running, payload: dict[str, Any]) -> list[str | None]:
+    found = [job.in_engine(who_acts), *set(job.in_engine(names))]
+    if payload.get("start_another"):
+        found.append(jobs.submit("test.who"))
+    return found

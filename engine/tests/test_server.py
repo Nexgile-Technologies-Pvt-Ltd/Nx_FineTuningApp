@@ -24,7 +24,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from nx_engine.core import artifacts, db, host, jobs, outside, server, server_settings
-from nx_engine.core.api import create_app
+from nx_engine.core.api import SignInMissingError, create_app
 from nx_engine.core.modules import ModuleInfo, enabled_modules
 from nx_engine.core.object_storage import ObjectStore, StorageUnreachableError
 from nx_engine.core.server_settings import SettingsMissingError
@@ -212,6 +212,39 @@ def test_only_health_answers_without_the_token(settings: Settings) -> None:
         assert only["is_open"]
 
 
+def test_with_sign_in_the_login_decides_who_gets_in(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = "made-up-setup-code-0123456789"
+    monkeypatch.setenv("NX_SETUP_CODE", code)
+    assert settings.server
+    settings = replace(settings, token="", server=replace(settings.server, sign_in=True))
+    server.migrate(settings, modules(settings))
+    greetings = "/api/v1/hello/greetings"
+    with TestClient(create_app(settings), "http://nx.example.com") as client:
+        assert ready(client) == "ready"
+        assert host.current().mode == "server"
+        for given in ("", "Bearer ", f"Bearer {TOKEN}", f"Bearer {code}"):
+            answer = client.get(greetings, headers={"Authorization": given})
+            assert (answer.status_code, code in answer.text) == (
+                403 if code in given else 401,
+                False,
+            )
+        setup = client.get("/api/v1/security/identity", headers={"Authorization": f"Bearer {code}"})
+        assert setup.status_code == 200, setup.text
+
+
+def test_sign_in_without_the_module_that_checks_it_does_not_start(settings: Settings) -> None:
+    assert settings.server
+    without = replace(
+        settings,
+        disable_modules=settings.disable_modules | {"security"},
+        server=replace(settings.server, sign_in=True),
+    )
+    with pytest.raises(SignInMissingError):
+        create_app(without)
+
+
 def test_a_server_waits_for_the_migration_and_then_starts_by_itself(settings: Settings) -> None:
     with running(settings) as client:
         assert ready(client) == "core.database_not_upgraded"
@@ -374,7 +407,7 @@ def test_the_check_names_each_thing_that_is_missing(
     )
     [database, storage, folder] = server.check(replace(settings, server=wrong))
     assert "password authentication failed" in str(database.problem)
-    assert "HTTP 404" in str(storage.problem)
+    assert "it has no bucket" in str(storage.problem)
     assert folder.problem is None
 
 

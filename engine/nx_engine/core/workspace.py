@@ -31,10 +31,12 @@ from . import disks
 from .db import (
     BUSY_TIMEOUT,
     PLAIN,
+    VERSION_TABLE,
     Database,
     SqliteFiles,
     WorkspaceDamagedError,
     WorkspaceTooNewError,
+    refuse_newer,
 )
 from .errors import AppError, ConflictError, InvalidError, NotFoundError, StorageError
 from .ids import new_id
@@ -416,15 +418,39 @@ def _drop_old(workspace: Workspace) -> None:
 
 
 def latest_good_backup(workspace: Workspace, sqlite: SqliteFiles = PLAIN) -> Backup:
-    """Return the newest copy that SQLite finds no mistake in. Raises `NoBackupError`."""
+    """Return the newest copy that this version can use, and that SQLite finds no mistake in. Raises
+    `NoBackupError`.
+
+    After a way back to an older app, the newest copies can come from the newer one."""
     for backup in list_backups(workspace):
         try:
             check(backup.file, sqlite, thorough=True)
+            refuse_newer(_versions(backup.file, sqlite))
+        except WorkspaceTooNewError:
+            log.info("The copy %s is from a newer version.", backup.file.name)
+            continue
         except StorageError:
             log.warning("The copy %s is damaged as well.", backup.file.name)
             continue
         return backup
     raise NoBackupError
+
+
+def _versions(file: Path, sqlite: SqliteFiles) -> dict[str, set[str]]:
+    """Read which tables a copy has, without the write-ahead log that `Database` would add to it."""
+    with closing(sqlite.connect(file, timeout=BUSY_TIMEOUT)) as connection:
+        names = [
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            if row[0].startswith(VERSION_TABLE)
+        ]
+        return {
+            name.removeprefix(VERSION_TABLE): {
+                row[0]
+                for row in connection.execute(f'SELECT version_num FROM "{name}"')  # noqa: S608
+            }
+            for name in names
+        }
 
 
 def restore(workspace: Workspace, sqlite: SqliteFiles = PLAIN) -> Backup:

@@ -7,7 +7,9 @@ How the engine and the program that starts it talk (docs/decisions/E01.1.md, agr
 
 - The first line on standard input is `{"protocol": 1, "token": "..."}`. The token never appears on a command
   line or in a log. With `"first_workspace": "ask"` the engine makes no workspace on a new computer, and the
-  status says `core.no_workspace`, so that the app can ask for a name and a folder. Other fields are ignored.
+  status says `core.no_workspace`, so that the app can ask for a name and a folder. With
+  `"interrupted_jobs": "ask"` a job that a crash or a power cut stopped waits as paused, with the code
+  `core.job_interrupted` and the time that is lost. Other fields are ignored.
 - Standard input stays open. `{"command": "shutdown"}`, or the end of standard input, asks for a clean stop.
   That way no engine is left behind when the app is gone, on any system.
 - Standard output carries only messages, one JSON object a line: `ready` with the port, or `failed` with a code,
@@ -78,14 +80,18 @@ def _fail(error: Exception) -> int:
     return 1
 
 
-def _read_start() -> tuple[str, Literal["make", "ask"]]:
-    """Return the token, and what to do when there is no workspace yet."""
+def _read_start() -> tuple[str, Literal["make", "ask"], Literal["go_on", "ask"]]:
+    """Return the token, what to do when there is no workspace yet, and what to do with interrupted jobs."""
     line = sys.stdin.readline()
     try:
         message = json.loads(line)
         if message["protocol"] != PROTOCOL:
             raise ValueError("unknown protocol")
-        return str(message["token"]), "ask" if message.get("first_workspace") == "ask" else "make"
+        return (
+            str(message["token"]),
+            "ask" if message.get("first_workspace") == "ask" else "make",
+            "ask" if message.get("interrupted_jobs") == "ask" else "go_on",
+        )
     except (ValueError, KeyError, TypeError):
         # Never log the line itself: it may hold a token.
         raise SystemExit(
@@ -123,12 +129,13 @@ def _server(*, migrate: bool, check: bool) -> int:
         if migrate:
             server.migrate(settings, modules)
             return 0
+        app = create_app(settings)
     except AppError as error:
         log.error("%s %s", error.detail, error.next_step)
         return 1
     assert settings.server
     config = uvicorn.Config(
-        create_app(settings),
+        app,
         host="0.0.0.0",  # noqa: S104 - a pod. Who may reach it is decided by the cluster and by the token
         port=settings.server.port,
         log_config=None,
@@ -169,10 +176,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.mode == "server":
         return _server(migrate=args.migrate, check=args.check)
-    token, first_workspace = _read_start()
+    token, first_workspace, interrupted_jobs = _read_start()
     try:
         app = create_app(
-            Settings.from_env(data_dir=args.data_dir, token=token, first_workspace=first_workspace)
+            Settings.from_env(
+                data_dir=args.data_dir,
+                token=token,
+                first_workspace=first_workspace,
+                interrupted_jobs=interrupted_jobs,
+            )
         )
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))

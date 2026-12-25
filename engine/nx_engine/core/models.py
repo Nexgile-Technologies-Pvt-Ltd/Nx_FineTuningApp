@@ -87,6 +87,8 @@ class JobRow(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     key: Mapped[str | None] = mapped_column(unique=True)
     """Given by the caller, so that a second click finds the first job."""
+    caller: Mapped[str | None]
+    """Who started it, in the words of `security`. Empty in the desktop app, where there is only one user."""
     state: Mapped[str]
     attempt: Mapped[int]
     """How often it was started."""
@@ -103,7 +105,9 @@ class JobRow(Base):
     reason: Mapped[str | None]
     next_step: Mapped[str | None]
     seconds: Mapped[float]
-    """How long it has run, without the time it waited or the computer slept."""
+    """How long it has run, without the time it waited or the computer slept. Saved every 15 seconds."""
+    saved_seconds: Mapped[float] = mapped_column(default=0.0, server_default="0")
+    """How long it had run at its last checkpoint. The rest is lost when the computer stops."""
     created_at: Mapped[datetime]
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]

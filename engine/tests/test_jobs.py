@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
@@ -13,11 +14,12 @@ import psutil
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from nx_engine.core import artifacts, clock, db, host, jobs, process_tree
+from nx_engine.core import artifacts, clock, db, host, job_runner, jobs, process_tree
 from nx_engine.core.api import create_app
 from nx_engine.core.disks import DiskFullError
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.jobs import JobState
+from nx_engine.core.models import JobRow
 from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest
 from nx_engine.testing import run_job
@@ -319,6 +321,65 @@ def test_after_a_killed_engine_jobs_go_on_or_say_why_not(
         until(lambda: jobs.get(ids["wait"]).done)
         jobs.cancel(ids["wait"])
         jobs.wait(ids["wait"])
+
+
+def test_after_a_killed_engine_the_app_can_ask_before_jobs_go_on(
+    samples: ModuleType, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NX_TEST_SECRET_STORE", f"file:{tmp_path / 'secrets.json'}")
+    if settings.database_url:
+        pytest.skip("not run on PostgreSQL: the engine of this test makes its own SQLite file")
+    engine = subprocess.Popen(
+        [sys.executable, str(Path(HERE) / "job_engine.py"), str(settings.data_dir)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert engine.stdout
+    ids = json.loads(engine.stdout.readline())
+    engine.kill()
+    engine.wait()
+
+    with TestClient(create_app(replace(settings, interrupted_jobs="ask"))):
+        count = jobs.get(ids["count"])
+        assert (count.state, count.code) == (JobState.PAUSED, "core.job_interrupted")
+        assert count.reason and "Less than 2 minutes of work" in count.reason
+        assert count.done and count.done < 40
+        assert jobs.get(ids["wait"]).state is JobState.FAILED  # it cannot go on, so nobody is asked
+        resumed = jobs.resume(ids["count"])
+        assert (resumed.code, resumed.reason, resumed.next_step) == (None, None, None)
+        done = jobs.wait(ids["count"])
+        assert done.state is JobState.SUCCEEDED
+        assert done.result["began_at"] >= count.done
+
+
+def test_the_time_since_the_last_checkpoint_is_known(running: ModuleType) -> None:
+    job_id = jobs.submit("test.wait", {"seconds": 2})
+    until(lambda: jobs.get(job_id).done)
+    runner = jobs.runner()
+    assert isinstance(runner, job_runner.JobRunner)
+    until(lambda: jobs.get(job_id).seconds > 1)
+    runner._note_time(runner._clock.now())
+    with db.read_session() as session:
+        row = session.get_one(JobRow, job_id)
+        assert row.seconds > 1 and row.saved_seconds == 0
+    jobs.wait(job_id)
+
+
+def test_a_job_acts_in_the_name_of_whoever_started_it(running: ModuleType) -> None:
+    jobs.use_caller(running.who_acts, running.acting)
+    try:
+        with running.acting("dana"):
+            job_id = jobs.submit("test.who", {"start_another": True})
+        first = jobs.wait(job_id)
+        assert first.result[:2] == ["dana", "dana"]
+        # What a job starts belongs to the same person.
+        assert jobs.wait(first.result[2]).result == ["dana", "dana"]
+        with running.acting("sam"):
+            nobody = jobs.submit("test.error")
+        assert jobs.wait(nobody).state is JobState.FAILED
+        assert jobs.wait(jobs.submit("test.who")).result == [None, None]
+    finally:
+        jobs.use_caller(None)
 
 
 def test_after_a_normal_restart_jobs_go_on(running: ModuleType) -> None:

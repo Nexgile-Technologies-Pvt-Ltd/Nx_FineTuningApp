@@ -41,8 +41,10 @@ OWNERS = {
 }
 
 
-def test_every_module_in_the_architecture_exists() -> None:
-    assert {module.name: module.owner for module in all_modules()} == OWNERS
+def test_every_module_is_in_the_architecture() -> None:
+    there = {module.name: module.owner for module in all_modules()}
+    # Its owner adds the module `desktop` or `api` when it is ready, and the line above with it.
+    assert there == OWNERS
 
 
 @pytest.mark.parametrize("module", all_modules(), ids=lambda module: module.name)

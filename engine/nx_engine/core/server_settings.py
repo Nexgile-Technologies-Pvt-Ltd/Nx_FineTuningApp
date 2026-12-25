@@ -9,6 +9,7 @@ A secret is never a variable, because every program that the engine starts would
 | `NX_DATA_DIR` | a folder for unfinished files, logs and training runs |
 | `NX_SECRETS_DIR` | the folder with the files below |
 | `NX_PORT` | where the API listens, 8000 if empty |
+| `NX_SIGN_IN` | `1` when people sign in through the login service of their company (docs/sign-in.md) |
 | `NX_CA_FILE` | more certificates to trust (PEM) |
 | `NX_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the PostgreSQL database |
 | `NX_DATABASE_TLS` | `verify`, or `off` when something else protects the connection |
@@ -17,7 +18,7 @@ A secret is never a variable, because every program that the engine starts would
 
 | File | What it is |
 | --- | --- |
-| `token` | what a caller of the API has to send, at least 32 characters |
+| `token` | what a caller of the API has to send, at least 32 characters. Not needed with `NX_SIGN_IN` |
 | `database-password` | |
 | `storage-access-key`, `storage-secret-key` | both or none. Without them, the pod has its own right to use the
 bucket. In Azure: the name of the storage account and its key |
@@ -77,7 +78,8 @@ def read(environment: Mapping[str, str]) -> Settings:
             problems.append(f"The secret `{name}` is missing.")
         return found or None
 
-    token = secret("token") or ""
+    sign_in = value("NX_SIGN_IN", "0") == "1"
+    token = secret("token", needed=not sign_in) or ""
     if token and len(token) < MIN_TOKEN:
         problems.append(f"The secret `token` needs at least {MIN_TOKEN} characters.")
     tls = value("NX_DATABASE_TLS", "verify")
@@ -122,6 +124,7 @@ def read(environment: Mapping[str, str]) -> Settings:
         database=database,
         bucket=bucket,
         port=number("NX_PORT", 8000),
+        sign_in=sign_in,
         ca_file=ca_file,
     )
     data_dir = Path(value("NX_DATA_DIR", "/data"))

@@ -26,6 +26,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -296,6 +297,37 @@ def runner() -> Runner:
     return _runner
 
 
+def _nobody() -> str | None:
+    return None
+
+
+def _as_nobody(_caller: str | None) -> AbstractContextManager[Any]:
+    return nullcontext()
+
+
+_who_calls: Callable[[], str | None] = _nobody
+_as_caller: Callable[[str | None], AbstractContextManager[Any]] = _as_nobody
+
+
+def use_caller(
+    read: Callable[[], str | None] | None,
+    act_as: Callable[[str | None], AbstractContextManager[Any]] | None = None,
+) -> None:
+    """Let each job remember who started it. `security` calls this when it starts.
+
+    What `read` returns is saved with a new job. Whatever the job later does in the engine then runs inside
+    `act_as(...)` with the same text, so the activity log names that person.
+    """
+    global _who_calls, _as_caller
+    _who_calls = read or _nobody
+    _as_caller = act_as or _as_nobody
+
+
+def as_caller(caller: str | None) -> AbstractContextManager[Any]:
+    """Act in the name of whoever started a job."""
+    return _as_caller(caller)
+
+
 @in_engine
 def submit(
     kind: str,
@@ -327,6 +359,7 @@ def submit(
         screen_path=screen_path,
         payload=plain(dict(payload or {}), "payload"),
         key=key,
+        caller=_who_calls(),
         state=JobState.QUEUED,
         attempt=0,
         interruptions=0,
@@ -440,7 +473,7 @@ def resume(job_id: str) -> Job:
         if job.state in FINAL:
             raise _over(job)
         if job.state is JobState.PAUSED:
-            return _put_back(job, [JobState.PAUSED])
+            return _put_back(job, [JobState.PAUSED], code=None, reason=None, next_step=None)
         return job.state is JobState.QUEUED or runner().carry_on(job_id)
 
     return _until_done(job_id, step)
@@ -484,6 +517,7 @@ def start_again(job_id: str) -> Job:
             "reason": None,
             "next_step": None,
             "finished_at": None,
+            "caller": _who_calls(),
         }
         if not kind.resumable:
             fresh.update(checkpoint=None, done=None, total=None, note=None)

@@ -69,7 +69,7 @@ These R1 tasks block the most other R1 tasks. Push a first version of them early
 
 ## E03 Desktop app
 
-[Epic #3](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/3), owned by dev39. Folders: `apps/desktop/src/main/`, `apps/desktop/src/preload/`, `apps/desktop/build/`, `apps/desktop/src/renderer/features/desktop/`.
+[Epic #3](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/3), owned by dev39. Folders: `apps/desktop/src/main/`, `apps/desktop/src/preload/`, `apps/desktop/build/`, `apps/desktop/src/renderer/features/desktop/`, `engine/nx_engine/modules/desktop/`.
 
 | Issue | Task | Release | Owner | Needs |
 | --- | --- | --- | --- | --- |
@@ -359,7 +359,7 @@ These R1 tasks block the most other R1 tasks. Push a first version of them early
 
 ## E21 API, SDK and integrations
 
-[Epic #21](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/21), owned by dev18. Folders: `sdk/`, `docs/api/`, `tests/api/`.
+[Epic #21](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/21), owned by dev18. Folders: `sdk/`, `docs/api/`, `tests/api/`, `engine/nx_engine/modules/api/`, `apps/desktop/src/renderer/features/api/`.
 
 | Issue | Task | Release | Owner | Needs |
 | --- | --- | --- | --- | --- |

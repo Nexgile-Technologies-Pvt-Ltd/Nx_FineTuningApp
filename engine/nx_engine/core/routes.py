@@ -205,6 +205,17 @@ def open_folder(body: FolderChoice) -> WorkspaceInfo:
 
 
 @router.post(
+    "/workspaces/close",
+    status_code=204,
+    dependencies=DESKTOP_ONLY,
+    openapi_extra={"x-audit": _NOT_LOGGED},
+)
+def close_workspace() -> None:
+    """Close the open workspace without opening another one."""
+    host.current().leave()
+
+
+@router.post(
     "/workspaces/forget-folder",
     status_code=204,
     dependencies=DESKTOP_ONLY,

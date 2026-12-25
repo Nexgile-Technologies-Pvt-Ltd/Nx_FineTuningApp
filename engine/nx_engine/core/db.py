@@ -27,7 +27,7 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -366,12 +366,10 @@ class Database:
                 for name in sa.inspect(connection).get_table_names()
                 if name.startswith(VERSION_TABLE)
             }
+        refuse_newer(versions)
         waiting = []
         wanted = {CORE.name, *(module.name for module in modules)}
         known = {module.name: module for module in (CORE, *all_modules())}
-        for name, revisions in versions.items():
-            if name not in known or not revisions <= _revisions(known[name]):
-                raise WorkspaceTooNewError(name)
         for name, module in known.items():
             if name in wanted and versions.get(name, set()) != _newest(module):
                 waiting.append(module)
@@ -405,6 +403,14 @@ class WorkspaceTooNewError(ConflictError):
             f"This workspace was last used with a newer version of the app (part “{part}”). It was not changed.",
             next_step="Update the app, then open the workspace again.",
         )
+
+
+def refuse_newer(versions: Mapping[str, set[str]]) -> None:
+    """Raise `WorkspaceTooNewError` when a newer app made these tables. `versions` has the revisions by module."""
+    known = {module.name: module for module in (CORE, *all_modules())}
+    for name, revisions in versions.items():
+        if name not in known or not revisions <= _revisions(known[name]):
+            raise WorkspaceTooNewError(name)
 
 
 def _migrate(module: ModuleInfo, connection: sa.Connection) -> None:

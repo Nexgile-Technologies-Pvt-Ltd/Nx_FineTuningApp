@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
@@ -23,6 +23,8 @@ from .settings import Settings
 from .workspace import Backup, OpenWorkspace, Workspace, WorkspaceNotFoundError
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
+
     from .object_storage import RemoteStore
 
 log = logging.getLogger(__name__)
@@ -58,6 +60,8 @@ class Host:
         self._store: RemoteStore | None = None
         self.problem: AppError | None = None
         """Why no workspace is open."""
+        self.app: FastAPI | None = None
+        """The API, so that a module can offer the same routes at a door of its own (#199)."""
 
     @property
     def workspace(self) -> Workspace | None:
@@ -68,6 +72,12 @@ class Host:
     def is_server(self) -> bool:
         """Whether this is a team server, and not the desktop app."""
         return self._settings.server is not None
+
+    @property
+    def mode(self) -> Literal["desktop", "server"]:
+        """`server` when each person signs in. With one token for all, there is one user, as in the desktop app."""
+        there = self._settings.server
+        return "server" if there and there.sign_in else "desktop"
 
     # --- Start and stop ---
 
@@ -101,6 +111,10 @@ class Host:
             if self._opened and self._opened.info.folder == folder:
                 return self._opened.info
             self._refuse_while_working()
+            if self._opened or folder not in self._folders():
+                files.read(
+                    folder
+                )  # A wrong folder changes nothing: not the open workspace, and not the list.
             self.close()
             try:
                 url = self._settings.database_url
@@ -154,6 +168,14 @@ class Host:
         if self._keeper:
             self._keeper.stop()
         self.close()
+
+    def leave(self) -> None:
+        """Close the workspace because the user asked for it. The app then shows the list of workspaces."""
+        with self._lock:
+            self._refuse_while_working()
+            self.close()
+            self.problem = NoWorkspaceYetError()
+            db.use(None, reason=self.problem)
 
     def close(self) -> None:
         """Stop the modules and close the workspace."""

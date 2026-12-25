@@ -182,6 +182,24 @@ def test_a_damaged_database_goes_back_to_the_latest_good_copy(folder: Path) -> N
     assert digest(kept) == damaged
 
 
+def test_after_the_way_back_to_an_older_app_its_own_copy_is_used(folder: Path) -> None:
+    """The newer app made its daily copy after it had changed the tables."""
+    info = workspace.read(folder)
+    own = workspace.back_up(info, reason="upgrade")
+    with closing(sqlite3.connect(folder / "workspace.db")) as connection:
+        connection.execute("UPDATE alembic_version_hello SET version_num = 'hello_9999'")
+        connection.commit()
+    newer = workspace.back_up(info, reason="daily")
+    before = digest(newer.file)
+    with pytest.raises(db.WorkspaceTooNewError):
+        workspace.open_workspace(folder, [HELLO])
+    assert workspace.restore(info).file == own.file
+    workspace.open_workspace(folder, [HELLO]).close()
+    assert names(folder) == ["first"]
+    assert digest(newer.file) == before
+    assert not list((folder / "backups").glob("*-wal"))
+
+
 def test_a_missing_database_is_never_replaced_by_an_empty_one(folder: Path) -> None:
     (folder / "workspace.db").unlink()
     with pytest.raises(db.WorkspaceDamagedError, match="missing"):
@@ -487,6 +505,27 @@ def test_a_folder_moved_by_hand_is_shown_as_missing_and_can_be_found_again(
     assert opened.json()["id"] == first["id"]
     client.post("/api/v1/core/workspaces/forget-folder", json={"folder": first["folder"]})
     assert len(client.get("/api/v1/core/workspaces").json()) == 2
+
+
+def test_a_wrong_folder_leaves_the_open_workspace_alone(client: TestClient, tmp_path: Path) -> None:
+    before = client.get("/api/v1/core/status").json()["workspace"]
+    (tmp_path / "wrong").mkdir()
+    wrong = {"folder": str(tmp_path / "wrong")}
+    assert client.post("/api/v1/core/workspaces/open-folder", json=wrong).status_code >= 400
+    assert client.get("/api/v1/core/status").json()["workspace"] == before
+    assert len(client.get("/api/v1/core/workspaces").json()) == 1
+
+
+def test_a_workspace_can_be_closed_and_opened_again(client: TestClient) -> None:
+    client.post("/api/v1/hello/greetings", json={"name": "Ada"})
+    assert client.post("/api/v1/core/workspaces/close").status_code == 204
+    status = client.get("/api/v1/core/status").json()
+    assert (status["workspace"], status["workspace_problem"]["code"]) == (None, "core.no_workspace")
+    assert client.get("/api/v1/hello/greetings").json()["code"] == "core.no_workspace"
+    [known] = client.get("/api/v1/core/workspaces").json()
+    opened = client.post("/api/v1/core/workspaces/open-folder", json={"folder": known["folder"]})
+    assert opened.status_code == 200
+    assert len(client.get("/api/v1/hello/greetings").json()["items"]) == 1
 
 
 def test_a_folder_is_checked_before_anything_is_created(

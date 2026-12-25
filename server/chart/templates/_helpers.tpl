@@ -101,6 +101,16 @@ env:
     value: {{ .Values.storage.region | quote }}
   - name: NX_STORAGE_ENDPOINT
     value: {{ .Values.storage.endpoint | quote }}
+  {{- if .Values.signIn.enabled }}
+  - name: NX_SIGN_IN
+    value: "1"
+  # The only secret that is a variable. It opens nothing any more once the first admin has signed in.
+  - name: NX_SETUP_CODE
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.secretName }}
+        key: setup-code
+  {{- end }}
   {{- if .Values.ca.configMap }}
   - name: NX_CA_FILE
     value: /run/nx/ca/ca.crt

@@ -59,6 +59,8 @@ class ServerSettings:
     database: DatabaseServer
     bucket: Bucket
     port: int = 8000
+    sign_in: bool = False
+    """People sign in through the login service of their company (#190). Otherwise there is one token for all."""
     ca_file: Path | None = None
     """More certificates to trust, for a database or a storage with a certificate of the company."""
 
@@ -79,6 +81,8 @@ class Settings:
     disable_modules: frozenset[str] = frozenset()
     first_workspace: Literal["make", "ask"] = "make"
     """What to do when there is no workspace yet: make one, or let the app ask the user for its name and folder."""
+    interrupted_jobs: Literal["go_on", "ask"] = "go_on"
+    """What to do with jobs that a crash or a power cut stopped: go on, or pause them so that the app can ask."""
 
     def for_jobs(self) -> Settings:
         """Return what the process of a job may know: nothing that opens the engine or its database."""
@@ -94,6 +98,7 @@ class Settings:
         data_dir: Path | None = None,
         token: str | None = None,
         first_workspace: Literal["make", "ask"] = "make",
+        interrupted_jobs: Literal["go_on", "ask"] = "go_on",
     ) -> Settings:
         """Read the development settings from the environment."""
         env_dir = os.environ.get("NX_DATA_DIR")
@@ -104,4 +109,5 @@ class Settings:
             enable_modules=_names(os.environ.get("NX_ENABLE_MODULES")),
             disable_modules=_names(os.environ.get("NX_DISABLE_MODULES")),
             first_workspace=first_workspace,
+            interrupted_jobs=interrupted_jobs,
         )

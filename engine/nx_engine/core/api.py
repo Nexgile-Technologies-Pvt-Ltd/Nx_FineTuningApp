@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import logging
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException
 
 from .. import __version__
 from . import host, routes
+from .errors import NotAvailableError
 from .host import Host
 from .modules import ModuleInfo, enabled_modules
 from .settings import Settings
@@ -64,6 +65,7 @@ def create_app(settings: Settings) -> FastAPI:
             "default": {"description": "An error", "content": {PROBLEM_JSON: {}}, "model": Problem}
         },
     )
+    engine.app = app
     app.state.settings = settings
     app.state.modules = modules
     app.include_router(routes.router, prefix=f"{API_PREFIX}/core", tags=["core"])
@@ -72,9 +74,13 @@ def create_app(settings: Settings) -> FastAPI:
             _router_of(module), prefix=f"{API_PREFIX}/{module.name}", tags=[module.name]
         )
     _add_error_handlers(app)
-    _require_token(app, settings.token, any_host=settings.server is not None)
+    _explain_errors(app)
     if settings.server:
         _add_health(app, engine)
+    if settings.server and settings.server.sign_in:
+        _require_session(app, modules)
+    else:
+        _require_token(app, settings.token, any_host=settings.server is not None)
     return app
 
 
@@ -90,6 +96,8 @@ def _operation_id(route: APIRoute) -> str:
 
 
 HEALTH = "/health/"
+OPEN = (f"{HEALTH}live", f"{HEALTH}ready", f"{API_PREFIX}/core/health")
+"""What the team server answers to everybody. It says how the server is, and nothing about its content."""
 
 
 def _add_health(app: FastAPI, engine: Host) -> None:
@@ -108,6 +116,39 @@ def _add_health(app: FastAPI, engine: Host) -> None:
                 {"status": "not ready", "code": reason.code, "title": reason.title}, 503
             )
         return JSONResponse({"status": "ready"})
+
+
+def _require_session(app: FastAPI, modules: Sequence[ModuleInfo]) -> None:
+    """Let in only people who have signed in (#190). `security` stands in front of the whole app."""
+    if not any(module.name == "security" for module in modules):
+        raise SignInMissingError
+    gate = importlib.import_module("nx_engine.modules.security.service").Gate
+    app.add_middleware(gate, always_open=OPEN)
+
+
+class SignInMissingError(NotAvailableError):
+    """Nobody would check who calls, so the server does not start."""
+
+    code = "core.sign_in_missing"
+    title = "The server cannot check who calls"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "People have to sign in, and the module `security` is switched off.",
+            next_step="Take `security` out of NX_DISABLE_MODULES, then start the server again.",
+        )
+
+
+def _explain_errors(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def explain(request: Request, call_next: Next) -> Response:
+        try:
+            return await call_next(request)
+        except Exception as error:
+            # An error that a module raised on purpose. Others go on to the handler for unexpected errors.
+            if answer := problem_from(error):
+                return answer
+            raise
 
 
 def _require_token(app: FastAPI, token: str, *, any_host: bool = False) -> None:
@@ -132,13 +173,7 @@ def _require_token(app: FastAPI, token: str, *, any_host: bool = False) -> None:
                 "This request does not carry the engine's one-time token.",
                 "Use the app itself, which adds the token for you.",
             )
-        try:
-            return await call_next(request)
-        except Exception as error:
-            # An error that a module raised on purpose. Others go on to the handler for unexpected errors.
-            if answer := problem_from(error):
-                return answer
-            raise
+        return await call_next(request)
 
 
 def _add_error_handlers(app: FastAPI) -> None:

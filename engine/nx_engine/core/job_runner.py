@@ -42,6 +42,8 @@ CANCEL_GRACE = 5.0
 EXIT_GRACE = 5.0
 """Seconds that a process may take to end after its last message."""
 LOOK_EVERY = 0.25
+NOTE_TIME_EVERY = 15.0
+"""Seconds between two notes of how long a job has worked. After a power cut they tell how much is lost."""
 TRY_AGAIN = 5.0
 """Seconds between two tries to save a final state."""
 MOST_INTERRUPTIONS = 5
@@ -64,6 +66,7 @@ class _Live:
     folder: Path
     before: float
     """Seconds that earlier starts took."""
+    caller: str | None = None
     tree: process_tree.ProcessTree | None = None
     stop: Stop | None = None
     closing: bool = False
@@ -102,6 +105,7 @@ class JobRunner:
         """The waiting jobs in their order: the kind, and the time before which not to start."""
         self._live: dict[str, _Live] = {}
         self._closing = False
+        self._note_time_at = 0.0
         self._watcher = threading.Thread(target=self._watch, name="jobs", daemon=True)
 
     def start(self) -> None:
@@ -188,6 +192,7 @@ class JobRunner:
             row = session.get_one(JobRow, job_id)
             row.interruptions = 0
             row.checkpoint = checkpoint
+            row.seconds = row.saved_seconds = live.before + self._clock.now() - live.since
             for name, value in _shown(live.progress).items():
                 setattr(row, name, value)
 
@@ -208,6 +213,25 @@ class JobRunner:
                     log.exception("The job %s could not be checked", one.job_id)
             if not self._closing:
                 self._start_waiting(now)
+                if now >= self._note_time_at:
+                    self._note_time_at = now + NOTE_TIME_EVERY
+                    self._note_time(now)
+
+    def _note_time(self, now: float) -> None:
+        with self._lock:
+            worked = {
+                live.job_id: live.before + now - live.since
+                for live in self._live.values()
+                if live.tree and live.final is None
+            }
+        if not worked:
+            return
+        try:
+            with db.session() as session:
+                for row in session.scalars(sa.select(JobRow).where(JobRow.id.in_(worked))):
+                    row.seconds = max(row.seconds, worked[row.id])
+        except Exception as error:
+            log.warning("The time of the jobs is not saved: %s", type(error).__name__)
 
     def _look_at(self, live: _Live, now: float) -> None:
         if live.final is not None:
@@ -279,6 +303,7 @@ class JobRunner:
                 row.started_at = row.started_at or utc_now()
                 row.changed_at = utc_now()
                 live.title, live.project_id, live.before = row.title, row.project_id, row.seconds
+                live.caller = row.caller
                 jobs.tell(row)
                 start = self._start_message(live, row)
         except Exception as error:
@@ -402,11 +427,12 @@ class JobRunner:
         jobs.calling.asked_to_stop = lambda: live.stop == "cancel" or live.closing or live.ended
         try:
             function, args, kwargs = unpack(packed)
-            result = function(*args, **kwargs)
-            if isinstance(result, Iterator):
-                self._send_rows(live, number, result)
-            else:
-                live.outgoing.put(("result", number, pack(result)))
+            with jobs.as_caller(live.caller):
+                result = function(*args, **kwargs)
+                if isinstance(result, Iterator):
+                    self._send_rows(live, number, result)
+                else:
+                    live.outgoing.put(("result", number, pack(result)))
         except Exception as error:
             live.outgoing.put(("error", number, pack_error(error)))
         finally:
@@ -550,6 +576,9 @@ class JobRunner:
                 state, values = _failed(_NotInThisVersion(row.title))
             elif not was_running or (kind.resumable and interruptions <= MOST_INTERRUPTIONS):
                 state, values = JobState.QUEUED, dict[str, Any]()
+                if was_running and self._settings.interrupted_jobs == "ask":
+                    state = JobState.PAUSED
+                    values = _why(_CanGoOn(row.title, row.seconds - row.saved_seconds))
             else:
                 state, values = _failed(_Interrupted(row.title))
             if state is JobState.FAILED:
@@ -605,12 +634,15 @@ def _copy_log(live: _Live, stream: BinaryIO) -> None:
 
 
 def _failed(error: Any) -> tuple[JobState, dict[str, Any]]:
-    values = {
+    return JobState.FAILED, _why(error)
+
+
+def _why(error: Any) -> dict[str, Any]:
+    return {
         "code": getattr(error, "code", "core.job_failed"),
         "reason": error.detail,
         "next_step": error.next_step,
     }
-    return JobState.FAILED, values
 
 
 class _Interrupted(jobs.JobFailedError):
@@ -620,6 +652,19 @@ class _Interrupted(jobs.JobFailedError):
         super().__init__(
             f"“{title}” stopped when the app or the computer was shut down, and cannot go on from there.",
             next_step="Start it again.",
+        )
+
+
+class _CanGoOn(jobs.JobFailedError):
+    """Not a failure: the user decides whether the job goes on."""
+
+    code = "core.job_interrupted"
+
+    def __init__(self, title: str, lost: float) -> None:
+        super().__init__(
+            f"The app or the computer stopped while “{title}” worked. "
+            f"{_about(lost)} of work since the last saved point are lost.",
+            next_step="Let it go on from the last saved point, or stop it.",
         )
 
 
@@ -677,6 +722,14 @@ class _NotInThisVersion(jobs.JobFailedError):
             f"The part of the app that does “{title}” is not in this version.",
             next_step="Update the app, then start it again.",
         )
+
+
+def _about(seconds: float) -> str:
+    if seconds >= 5400:
+        return f"About {seconds / 3600:.0f} hours"
+    if seconds >= 90:
+        return f"About {seconds / 60:.0f} minutes"
+    return "Less than 2 minutes"
 
 
 def _hours(seconds: float) -> str:

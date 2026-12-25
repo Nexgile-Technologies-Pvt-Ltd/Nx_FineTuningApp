@@ -21,6 +21,12 @@ image:
 #   storage-secret-key    see `serviceAccount`. In Azure: the name of the storage account and its key
 secretName: ""
 
+# `false`: everybody who has the token of the secret may use the API. `true`: people sign in through the login
+# service of your company, see docs/sign-in.md. The secret then needs the file `setup-code` with at least 24
+# characters instead of the token. The first admin enters it once.
+signIn:
+  enabled: false
+
 # PostgreSQL 14 or newer, with an empty database. The user has to be allowed to make tables in it.
 database:
   # Has to be set.

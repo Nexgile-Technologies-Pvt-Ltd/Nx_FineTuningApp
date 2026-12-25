@@ -46,6 +46,15 @@ why = "Only the name is short. The file LICENSE in the package 0.29.2 is the BSD
 by = "dev200"
 on = 2026-12-25
 
+[[licence]]
+part = "pypi:azure-core"
+says = ""
+licence = "MIT"
+source = "https://github.com/Azure/azure-sdk-for-python/blob/main/sdk/core/azure-core/LICENSE"
+why = "PyPI names none. The METADATA and the file LICENSE in the package 1.41.0 say MIT. For the team server in Azure."
+by = "dev209"
+on = 2026-12-25
+
 [[question]]
 part = "pypi:nvidia-*"
 says = "LicenseRef-NVIDIA-Proprietary"
