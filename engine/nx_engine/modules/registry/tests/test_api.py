@@ -2,29 +2,37 @@
 
 from __future__ import annotations
 
+import csv
 from dataclasses import replace
 from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
 
+from nx_engine.contracts.curation import ChunkFilter, Curation
 from nx_engine.contracts.datasets import Datasets
 from nx_engine.contracts.evaluation import Evaluation, GateStatus
 from nx_engine.contracts.registry import (
+    Direction,
     FileChangedError,
     LoadPurpose,
     NewVersion,
+    NodeKind,
     Registry,
+    Trace,
+    TraceNode,
     Version,
     VersionStatus,
 )
 from nx_engine.core import db
 from nx_engine.core import registry as modules
 from nx_engine.core.ids import new_id
+from nx_engine.fakes.curation import FakeCuration
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.evaluation import FakeEvaluation
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.modules.registry.service import RegistryService, workspace_files
+from nx_engine.modules.registry.views import trace_csv
 
 V = "/api/v1/registry/versions"
 KEYS = "/api/v1/registry/keys"
@@ -226,3 +234,60 @@ def test_a_file_changed_on_the_disk_is_never_loaded(
     with pytest.raises(FileChangedError, match=r"adapter_model\.safetensors is changed"):
         service.check_load(version.id, purpose, base_digest=version.base.digest)
     assert client.get(f"{V}/{version.id}").json()["health"] == "damaged"
+
+
+# Lineage
+
+TRACE = "/api/v1/registry/trace"
+
+
+def test_from_a_version_to_the_text_of_one_passage(client: TestClient, version: Version) -> None:
+    query = {"id": version.id, "direction": "backward", "only": "document", "limit": "5"}
+    trace = client.get(TRACE, params=query).json()
+    assert trace["root"]["label"] == "v1"
+    assert {"kind": "document", "count": 12} in trace["groups"]
+    assert (len(trace["nodes"]), trace["next_cursor"]) == (5, "5")
+    assert trace["nodes"][0]["rows"] == 10
+    curation = modules.get(Curation)
+    assert isinstance(curation, FakeCuration)
+    chunk = curation.list_chunks(ChunkFilter(project_id="sample-project")).items[0]
+    passage = client.get(f"{TRACE}/passages/{chunk.id}").json()
+    assert (passage["text"], passage["document_name"]) == (chunk.text, chunk.document_name)
+
+
+def test_the_name_of_a_folder_can_be_in_the_address(client: TestClient, version: Version) -> None:
+    back = {"id": version.id, "direction": "backward", "only": ["folder"]}
+    [folder] = client.get(TRACE, params=back).json()["nodes"]
+    forward = {"id": folder["id"], "kind": "folder", "direction": "forward", "only": ["version"]}
+    assert [n["id"] for n in client.get(TRACE, params=forward).json()["nodes"]] == [version.id]
+
+
+def test_an_object_without_links_is_a_clear_error(client: TestClient) -> None:
+    answer = client.get(TRACE, params={"id": "nope", "direction": "forward"})
+    assert (answer.status_code, answer.json()["code"]) == (404, "registry.trace_not_found")
+
+
+def test_a_trace_is_exported_as_csv_and_json(client: TestClient, version: Version) -> None:
+    query = {"id": version.id, "direction": "backward"}
+    data = client.get(f"{TRACE}/export", params={**query, "format": "json"}).json()
+    assert (data["format"], data["root"]["id"]) == ("nx.trace/v1", version.id)
+    assert len(data["nodes"]) == sum(data["groups"].values()) > 200
+    text = client.get(f"{TRACE}/export", params={**query, "format": "csv"}).text
+    lines = list(csv.DictReader(text.splitlines()))
+    assert [(n["kind"], n["id"]) for n in lines[1:]] == [
+        (n["kind"], n["id"]) for n in data["nodes"]
+    ]
+
+
+def test_a_document_name_never_becomes_a_formula() -> None:
+    root = TraceNode(kind=NodeKind.DOCUMENT, id="d", label="=HYPERLINK(1).pdf")
+    trace = Trace(root=root, direction=Direction.FORWARD, groups=(), nodes=(), edges=())
+    assert "'=HYPERLINK(1).pdf" in "".join(trace_csv(trace, []))
+
+
+def test_the_check_of_the_links_is_kept(client: TestClient, version: Version) -> None:
+    assert client.get("/api/v1/registry/links").json() is None
+    report = client.post("/api/v1/registry/links/check").json()
+    # The sample version names another digest than the sample dataset has.
+    assert "is not the content that v1 was trained on" in report["gaps"][0]["reason"]
+    assert client.get("/api/v1/registry/links").json() == report

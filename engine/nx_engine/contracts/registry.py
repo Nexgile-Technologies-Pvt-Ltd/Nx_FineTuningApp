@@ -428,12 +428,17 @@ class TraceNode:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TraceEdge:
-    """``source`` went into ``target``. The edge has the same direction in both traces."""
+    """``source`` went into ``target``. The edge has the same direction in both traces.
+
+    A folder, a document, a passage and a row each have one edge to every dataset version
+    that they went into, so that a page never has more edges than a person can follow."""
 
     source_kind: NodeKind
     source_id: str
     target_kind: NodeKind
     target_id: str
+    rows: int | None = None
+    """How many rows of the target were made from the source."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -454,6 +459,21 @@ class TraceGap:
     is_error: bool
     """False when it is known and fine, for example a dataset imported without sources.
     True when a link is missing and should not be."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LinkReport:
+    """What the daily check of all links found."""
+
+    checked_at: datetime
+    versions: int
+    datasets: int
+    documents: int
+    gaps: tuple[TraceGap, ...] = ()
+
+    @property
+    def errors(self) -> tuple[TraceGap, ...]:
+        return tuple(gap for gap in self.gaps if gap.is_error)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -716,6 +736,11 @@ class Registry(Protocol):
         """
         ...
 
+    def check_links(self) -> LinkReport:
+        """Follows every link of every version, and compares both directions. Monitoring
+        calls it once a day. It never raises for a broken link: the report names it."""
+        ...
+
 
 # Helpers that the module, the fake and the callers share
 
@@ -801,6 +826,7 @@ __all__ = [
     "InvalidCursorError",
     "InvalidVersionError",
     "KeyNotTrustedError",
+    "LinkReport",
     "LoadPermit",
     "LoadPurpose",
     "LoadRefusedError",

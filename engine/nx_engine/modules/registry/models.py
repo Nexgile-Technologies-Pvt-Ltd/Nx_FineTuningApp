@@ -193,3 +193,52 @@ class StatementRow(Base):
     key_id: Mapped[str] = mapped_column(ForeignKey("registry_keys.id"), index=True)
     statement: Mapped[str]
     signature: Mapped[str]
+
+
+class DatasetIndexRow(Base):
+    """A dataset version whose links were read. Its content is fixed, so once is enough."""
+
+    __tablename__ = "registry_dataset_index"
+
+    dataset_version_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    name: Mapped[str]
+    number: Mapped[int]
+    digest: Mapped[str]
+    row_count: Mapped[int]
+    rows_without_source: Mapped[int]
+    teachers: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    indexed_at: Mapped[datetime]
+
+
+class DatasetPartRow(Base):
+    """A folder, document or passage that went into a dataset version. The name is kept
+    here, so that the trace can be read after the source was deleted."""
+
+    __tablename__ = "registry_dataset_parts"
+    __table_args__ = (Index("ix_registry_dataset_parts_id", "id", "kind"),)
+
+    dataset_version_id: Mapped[str] = mapped_column(
+        ForeignKey("registry_dataset_index.dataset_version_id"), primary_key=True
+    )
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(primary_key=True)
+    label: Mapped[str]
+    object_version: Mapped[str | None]
+    digest: Mapped[str | None]
+    parent_id: Mapped[str | None]
+    """The document of a passage, or the folder of a document."""
+    row_count: Mapped[int]
+
+
+class LinkCheckRow(Base):
+    """The results of the daily check. The newest one counts."""
+
+    __tablename__ = "registry_link_checks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    checked_at: Mapped[datetime]
+    versions: Mapped[int]
+    datasets: Mapped[int]
+    documents: Mapped[int]
+    gaps: Mapped[list[dict[str, Any]]] = mapped_column(JSON)

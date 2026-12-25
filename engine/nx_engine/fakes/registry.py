@@ -44,6 +44,7 @@ from nx_engine.contracts.registry import (
     Health,
     InvalidCursorError,
     InvalidVersionError,
+    LinkReport,
     LoadPermit,
     LoadPurpose,
     Method,
@@ -405,6 +406,15 @@ class FakeRegistry:
                 if key in self._gaps
             ),
             next_cursor=str(end) if end < len(shown) else None,
+        )
+
+    def check_links(self) -> LinkReport:
+        return LinkReport(
+            checked_at=SAMPLE_START,
+            versions=len(self.versions),
+            datasets=sum(kind is NodeKind.DATASET_VERSION for kind, _ in self._nodes),
+            documents=sum(kind is NodeKind.DOCUMENT for kind, _ in self._nodes),
+            gaps=tuple(self._gaps.values()),
         )
 
     # Inside

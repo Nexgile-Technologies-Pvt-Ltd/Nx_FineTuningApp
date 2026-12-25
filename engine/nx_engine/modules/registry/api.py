@@ -5,9 +5,16 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from nx_engine.contracts.registry import Registry, StatusChangeRefusedError, VersionStatus
+from nx_engine.contracts.registry import (
+    Direction,
+    NodeKind,
+    Registry,
+    StatusChangeRefusedError,
+    VersionStatus,
+)
 from nx_engine.core import registry as modules
 from nx_engine.core.types import ContractModel, Id, Page
 from nx_engine.core.web import PageQuery
@@ -70,7 +77,9 @@ class StatusRequest(ContractModel):
     """The `revision` on the screen. A change in between is then not overwritten."""
 
 
-@router.post("/versions/{version_id}/status")
+@router.post(
+    "/versions/{version_id}/status", openapi_extra={"x-audit": ["registry.status_changed"]}
+)
 def change_status(version_id: Id, body: StatusRequest) -> views.VersionDetail:
     """Retire a version, or make it a candidate again. Traffic is moved by serving and the router."""
     service = _service()
@@ -83,7 +92,10 @@ def change_status(version_id: Id, body: StatusRequest) -> views.VersionDetail:
     return views.detail(service, version_id)
 
 
-@router.post("/versions/{version_id}/check")
+@router.post(
+    "/versions/{version_id}/check",
+    openapi_extra={"x-audit": ["registry.version_damaged", "registry.version_repaired"]},
+)
 def check_files(version_id: Id) -> views.VersionDetail:
     """Read every file of a version again, and mark the version when one is missing or changed."""
     service = _service()
@@ -98,7 +110,7 @@ class ReasonRequest(ContractModel):
     reason: Reason
 
 
-@router.post("/versions/{version_id}/sign")
+@router.post("/versions/{version_id}/sign", openapi_extra={"x-audit": ["registry.version_signed"]})
 def sign_version(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
     """Sign a version that was made here, for example one from before signatures existed."""
     service = _service()
@@ -106,7 +118,9 @@ def sign_version(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
     return views.detail(service, version_id)
 
 
-@router.post("/versions/{version_id}/accept")
+@router.post(
+    "/versions/{version_id}/accept", openapi_extra={"x-audit": ["registry.version_signed"]}
+)
 def accept_import(version_id: Id, body: ReasonRequest) -> views.VersionDetail:
     """Accept a version from outside that has no signature of a known key."""
     service = _service()
@@ -126,7 +140,7 @@ class NewKeyRequest(ContractModel):
     """Keep the key only until the app closes. For a computer without a secret store."""
 
 
-@router.post("/keys", status_code=201)
+@router.post("/keys", status_code=201, openapi_extra={"x-audit": ["registry.key_created"]})
 def create_key(body: NewKeyRequest) -> views.KeyView:
     """Make a new signing key. The old one stays, to check what was signed with it."""
     return views.key_view(
@@ -140,9 +154,67 @@ class KeyDecisionRequest(ContractModel):
     label: Annotated[str, Field(max_length=200)] | None = None
 
 
-@router.post("/keys/{key_id}/decision")
+@router.post(
+    "/keys/{key_id}/decision",
+    openapi_extra={"x-audit": ["registry.key_trusted", "registry.key_refused"]},
+)
 def decide_key(key_id: str, body: KeyDecisionRequest) -> views.KeyView:
     """Confirm the key of another workspace, or stop trusting it."""
     return views.key_view(
         _service().signer.decide_key(key_id, trust=body.trust, label=body.label, reason=body.reason)
     )
+
+
+# Lineage
+
+
+@router.get("/trace")
+def get_trace(
+    page: PageQuery,
+    id: Annotated[str, Query(min_length=1, max_length=2000)],
+    direction: Direction,
+    kind: NodeKind | None = None,
+    only: Annotated[list[NodeKind] | None, Query()] = None,
+) -> views.TraceView:
+    """Follow the links from one object: back to what it was made from, or forward to what it went into."""
+    return views.trace_view(
+        _service().trace(
+            id, direction, kind=kind, only=only or (), cursor=page.cursor, limit=page.limit
+        )
+    )
+
+
+@router.get("/trace/export")
+def export_trace(
+    id: Annotated[str, Query(min_length=1, max_length=2000)],
+    direction: Direction,
+    format: Literal["csv", "json"],
+    kind: NodeKind | None = None,
+) -> StreamingResponse:
+    """Return every object of a trace as one file."""
+    trace, batches = _service().lineage.everything(id, direction, kind=kind)
+    write = views.trace_csv if format == "csv" else views.trace_json
+    media_type = "text/csv; charset=utf-8" if format == "csv" else "application/json"
+    return StreamingResponse(write(trace, batches), media_type=media_type)
+
+
+@router.get("/trace/passages/{chunk_id}")
+def get_passage(chunk_id: str) -> views.PassageView:
+    """Return the text of one source passage. The activity log keeps that it was read."""
+    return views.passage(chunk_id)
+
+
+@router.get("/links")
+def get_link_check() -> views.LinkReportView | None:
+    """Return what the last daily check of all links found, or nothing before the first one."""
+    report = _service().lineage.last_check()
+    return None if report is None else views.link_report_view(report)
+
+
+@router.post(
+    "/links/check",
+    openapi_extra={"x-audit": "Changes nothing: it compares links and keeps its own result."},
+)
+def check_links() -> views.LinkReportView:
+    """Follow every link now, instead of waiting for the daily check."""
+    return views.link_report_view(_service().check_links())

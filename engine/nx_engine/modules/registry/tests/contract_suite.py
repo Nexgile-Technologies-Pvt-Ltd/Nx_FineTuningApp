@@ -376,7 +376,11 @@ class TraceSuite:
             NodeKind.BASE_MODEL,
             NodeKind.DATASET_VERSION,
         }
-        assert sum(g.count for g in trace.groups) == len(trace.nodes)
+        nodes, cursor = len(trace.nodes), trace.next_cursor
+        while cursor is not None:
+            page = harness.registry.trace(version.id, Direction.BACKWARD, cursor=cursor)
+            nodes, cursor = nodes + len(page.nodes), page.next_cursor
+        assert sum(g.count for g in trace.groups) == nodes
 
     def test_a_dataset_leads_forward_to_every_version(self, harness: Harness) -> None:
         versions = {harness.add(f"run-{n}").id for n in range(3)}

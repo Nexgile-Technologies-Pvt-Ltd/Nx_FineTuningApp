@@ -16,6 +16,7 @@ from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.fakes.projects import FakeProjects
 from nx_engine.fakes.registry import SAMPLE_LINE_ID, sample_new_version
 from nx_engine.fakes.security import FakeSecurity
+from nx_engine.fakes.sources import FakeSources
 from nx_engine.modules.registry.models import Base, VersionRow
 from nx_engine.modules.registry.ports import FileState
 from nx_engine.modules.registry.service import RegistryService
@@ -54,14 +55,15 @@ class MemoryFiles:
 class World:
     """Everything around the service, so that a test can look at it or break it."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, datasets: FakeDatasets | None = None) -> None:
         self.database = Database(path)
         self.engine = self.database.engine
         with self.engine.connect().execution_options(nx_write=True) as connection:
             Base.metadata.create_all(connection)
             connection.commit()
         self.projects = FakeProjects()
-        self.datasets = FakeDatasets()
+        self.datasets = datasets or FakeDatasets()
+        self.sources = FakeSources()
         self.files = MemoryFiles()
         self.security = FakeSecurity()
         self.events: list[tuple[str, dict[str, object]]] = []
@@ -71,6 +73,7 @@ class World:
             read_session=self.database.read_session,
             projects=self.projects,
             datasets=self.datasets,
+            sources=self.sources,
             files=self.files,
             audit=self.security.audit,
             publish=self.publish,

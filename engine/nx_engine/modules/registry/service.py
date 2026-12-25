@@ -33,6 +33,7 @@ from nx_engine.contracts.registry import (
     Health,
     InvalidCursorError,
     InvalidVersionError,
+    LinkReport,
     LoadPermit,
     LoadPurpose,
     LoadRefusedError,
@@ -74,12 +75,14 @@ from nx_engine.contracts.security import (
     Security,
     SecurityError,
 )
+from nx_engine.contracts.sources import Sources
 from nx_engine.core import db
 from nx_engine.core import registry as modules
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import Page, PageRequest, utc_now
 from nx_engine.modules.registry.files import FolderFiles
+from nx_engine.modules.registry.lineage import Lineage
 from nx_engine.modules.registry.models import (
     DatasetLinkRow,
     FileRow,
@@ -117,6 +120,7 @@ def create() -> Registry:
         read_session=db.read_session,
         projects=later(lambda: modules.get(Projects)),
         datasets=later(lambda: modules.get(Datasets)),
+        sources=later(lambda: modules.get(Sources)),
         files=workspace_files(),
         audit=later(lambda: modules.get(Security).audit),
         publish=_publish,
@@ -150,6 +154,7 @@ class RegistryService:
         read_session: OpenSession,
         projects: Projects,
         datasets: Datasets,
+        sources: Sources,
         files: FileStore,
         audit: Audit,
         publish: Publish,
@@ -166,6 +171,13 @@ class RegistryService:
         self._publish = publish
         self._release_check = release_check
         self._clock = clock
+        self.lineage = Lineage(
+            session=session,
+            read_session=read_session,
+            datasets=datasets,
+            sources=sources,
+            clock=clock,
+        )
         self.signer = Signer(
             session=session,
             read_session=read_session,
@@ -585,10 +597,10 @@ class RegistryService:
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> Trace:
-        raise NotAvailableError(
-            "The registry cannot follow links yet.",
-            next_step="Open the version to see its datasets.",
-        )
+        return self.lineage.trace(id, direction, kind=kind, only=only, cursor=cursor, limit=limit)
+
+    def check_links(self) -> LinkReport:
+        return self.lineage.check_links()
 
     # Serve
 

@@ -2,26 +2,38 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import csv
+import io
+import itertools
+import json
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Literal
 
+from nx_engine.contracts.curation import Curation
 from nx_engine.contracts.datasets import Datasets, DatasetsError
 from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import (
     TAKES_TRAFFIC,
     DatasetRole,
+    Direction,
     FileRole,
     Health,
+    LinkReport,
     Method,
+    NodeKind,
     Score,
     ScoreAgainst,
     SignedBy,
     StatusChange,
+    Trace,
+    TraceGap,
+    TraceNode,
     Version,
     VersionOrigin,
     VersionStatus,
     explain_refusal,
 )
+from nx_engine.contracts.security import Security
 from nx_engine.core import registry as modules
 from nx_engine.core.errors import NotAvailableError
 from nx_engine.core.types import BigInt, ContractModel, UtcDatetime
@@ -327,3 +339,191 @@ def key_view(key: Key) -> KeyView:
         decided_at=key.decided_at,
         decided_by=key.decided_by,
     )
+
+
+# Traces
+
+
+class NodeView(ContractModel):
+    kind: NodeKind
+    id: str
+    label: str
+    digest: str | None
+    object_version: str | None
+    deleted: bool
+    screen_path: str | None
+    rows: int | None
+    """How many rows it gave to the datasets in this trace. None when that does not apply."""
+
+
+class EdgeView(ContractModel):
+    source_kind: NodeKind
+    source_id: str
+    target_kind: NodeKind
+    target_id: str
+    rows: int | None
+
+
+class GroupView(ContractModel):
+    kind: NodeKind
+    count: int
+
+
+class GapView(ContractModel):
+    kind: NodeKind
+    id: str
+    reason: str
+    is_error: bool
+
+
+class TraceView(ContractModel):
+    root: NodeView
+    direction: Direction
+    is_complete: bool
+    groups: list[GroupView]
+    nodes: list[NodeView]
+    edges: list[EdgeView]
+    gaps: list[GapView]
+    next_cursor: str | None
+
+
+class LinkReportView(ContractModel):
+    checked_at: UtcDatetime
+    versions: int
+    datasets: int
+    documents: int
+    gaps: list[GapView]
+
+
+class PassageView(ContractModel):
+    """The text that a row was made from."""
+
+    chunk_id: str
+    document_id: str
+    document_name: str
+    document_version: str
+    headings: list[str]
+    text: str
+
+
+def trace_view(trace: Trace) -> TraceView:
+    rows: dict[tuple[NodeKind, str], int] = {}
+    for edge in trace.edges:
+        if edge.rows is not None:
+            key = (edge.source_kind, edge.source_id)
+            rows[key] = rows.get(key, 0) + edge.rows
+    return TraceView(
+        root=node_view(trace.root, rows.get((trace.root.kind, trace.root.id))),
+        direction=trace.direction,
+        is_complete=trace.is_complete,
+        groups=[GroupView(kind=group.kind, count=group.count) for group in trace.groups],
+        nodes=[node_view(node, rows.get((node.kind, node.id))) for node in trace.nodes],
+        edges=[
+            EdgeView(
+                source_kind=edge.source_kind,
+                source_id=edge.source_id,
+                target_kind=edge.target_kind,
+                target_id=edge.target_id,
+                rows=edge.rows,
+            )
+            for edge in trace.edges
+        ],
+        gaps=[_gap_view(gap) for gap in trace.gaps],
+        next_cursor=trace.next_cursor,
+    )
+
+
+def node_view(node: TraceNode, rows: int | None = None) -> NodeView:
+    return NodeView(
+        kind=node.kind,
+        id=node.id,
+        label=node.label,
+        digest=node.digest,
+        object_version=node.object_version,
+        deleted=node.deleted,
+        screen_path=node.screen_path,
+        rows=rows,
+    )
+
+
+def _gap_view(gap: TraceGap) -> GapView:
+    return GapView(kind=gap.kind, id=gap.id, reason=gap.reason, is_error=gap.is_error)
+
+
+def link_report_view(report: LinkReport) -> LinkReportView:
+    return LinkReportView(
+        checked_at=report.checked_at,
+        versions=report.versions,
+        datasets=report.datasets,
+        documents=report.documents,
+        gaps=[_gap_view(gap) for gap in report.gaps],
+    )
+
+
+def passage(chunk_id: str) -> PassageView:
+    chunk = modules.get(Curation).get_chunk(chunk_id)
+    modules.get(Security).audit.record_read("chunk", chunk_id, project_id=chunk.project_id)
+    return PassageView(
+        chunk_id=chunk.id,
+        document_id=chunk.document_id,
+        document_name=chunk.document_name,
+        document_version=chunk.document_version,
+        headings=list(chunk.heading_path),
+        text=chunk.text,
+    )
+
+
+# Export of a trace
+
+_COLUMNS = ("kind", "id", "name", "version", "sha256", "deleted_at_source")
+
+
+def trace_csv(trace: Trace, batches: Iterable[Sequence[TraceNode]]) -> Iterator[str]:
+    """One line for each node, the root first."""
+    yield _csv_lines([_COLUMNS])
+    for batch in itertools.chain([[trace.root]], batches):
+        yield _csv_lines(
+            [
+                (
+                    node.kind.value,
+                    node.id,
+                    node.label,
+                    node.object_version or "",
+                    node.digest or "",
+                    "yes" if node.deleted else "no",
+                )
+                for node in batch
+            ]
+        )
+
+
+def _csv_lines(rows: Iterable[Sequence[str]]) -> str:
+    out = io.StringIO()
+    csv.writer(out).writerows([_as_text(value) for value in row] for row in rows)
+    return out.getvalue()
+
+
+def _as_text(value: str) -> str:
+    """A spreadsheet runs a cell that starts with one of these as a formula, and the names of
+    documents come from outside. The quote makes it plain text."""
+    return f"'{value}" if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
+def trace_json(trace: Trace, batches: Iterable[Sequence[TraceNode]]) -> Iterator[str]:
+    view = trace_view(trace)
+    head = {
+        "format": "nx.trace/v1",
+        "root": view.root.model_dump(mode="json", exclude={"rows", "screen_path"}),
+        "direction": view.direction.value,
+        "is_complete": view.is_complete,
+        "groups": {group.kind.value: group.count for group in view.groups},
+        "gaps": [gap.model_dump(mode="json") for gap in view.gaps],
+    }
+    yield json.dumps(head, ensure_ascii=False)[:-1] + ', "nodes": ['
+    separator = "\n"
+    for batch in batches:
+        for node in batch:
+            data = node_view(node).model_dump(mode="json", exclude={"rows", "screen_path"})
+            yield separator + json.dumps(data, ensure_ascii=False)
+            separator = ",\n"
+    yield "\n]}\n"
