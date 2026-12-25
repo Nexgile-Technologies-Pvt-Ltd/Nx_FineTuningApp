@@ -477,6 +477,10 @@ class FakeRouter:
                 and w.version_id in (None, e.version_id)
                 and w.target_id in (None, e.decision.target_id)
                 and (not w.results or e.result in w.results)
+                and w.policy_version_id in (None, e.decision.policy_version_id)
+                and (not w.unknown_task or e.decision.unknown_task)
+                and w.user_digest in (None, e.user_digest)
+                and w.conversation_digest in (None, e.conversation_digest)
             ):
                 yield e
 

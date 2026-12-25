@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
-from sqlalchemy import Select, case, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,9 @@ from nx_engine.contracts.router import (
     UsageRow,
     Verdict,
 )
-from nx_engine.modules.router.models import DecisionRow, ExplanationRow, GatewayRow
+from nx_engine.modules.router import log_queries
+from nx_engine.modules.router.log_queries import narrow
+from nx_engine.modules.router.models import DecisionRow, ExplanationRow, GatewayRow, LogGapRow
 from nx_engine.modules.router.parts import Parts
 
 GATEWAY_ROW = 1
@@ -39,16 +41,6 @@ GATEWAY_ROW = 1
 #: What a model on this computer costs is zero, and the ledger of `cost` writes this zero
 #: in US dollars. The same amount has to look the same on both screens.
 FREE_CURRENCY = "USD"
-
-_GROUPS = {
-    UsageGroup.PROJECT: DecisionRow.project_id,
-    UsageGroup.AGENT: DecisionRow.agent_id,
-    UsageGroup.TASK: DecisionRow.task,
-    UsageGroup.LINE: DecisionRow.line_id,
-    UsageGroup.VERSION: DecisionRow.version_id,
-    UsageGroup.TARGET: DecisionRow.target_id,
-    UsageGroup.KIND: DecisionRow.kind,
-}
 
 
 class CursorError(RouterError):
@@ -74,10 +66,11 @@ class DecisionLog:
             row = session.get(GatewayRow, GATEWAY_ROW)
             return (row.log_instance, row.log_number) if row is not None else (None, 0)
 
-    def store(self, instance: str, entries: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    def store(self, instance: str, items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """Store the entries and how far we are, in one step. An entry that comes twice
         counts once. Returns the new ones."""
-        prepared = [(entry, *_explain(entry), self._cost_of(entry)) for entry in entries]
+        entries = [item for item in items if "gap" not in item]
+        prepared = {e["id"]: (_explain(e), self._cost_of(e)) for e in entries}
         new: list[Mapping[str, Any]] = []
         with self._parts.session() as session:
             known = set(
@@ -86,20 +79,34 @@ class DecisionLog:
                 )
             )
             last = session.scalar(select(func.max(DecisionRow.position))) or 0
-            texts = {digest: text for _, digest, text, _, _ in prepared}
-            session.execute(
-                insert(ExplanationRow)
-                .values([{"digest": d, "content": t} for d, t in texts.items()])
-                .on_conflict_do_nothing()
-            )
-            for entry, digest, _, costs, cost in prepared:
-                if entry["id"] in known:
-                    continue
-                last += 1
-                session.add(_row(entry, last, digest, costs, cost))
-                new.append(entry)
+            texts = {digest: text for (digest, text, _), _ in prepared.values()}
+            if texts:
+                session.execute(
+                    insert(ExplanationRow)
+                    .values([{"digest": d, "content": t} for d, t in texts.items()])
+                    .on_conflict_do_nothing()
+                )
             gateway = session.get_one(GatewayRow, GATEWAY_ROW)
-            gateway.log_instance, gateway.log_number = instance, entries[-1]["number"]
+            before = gateway.log_number if gateway.log_instance == instance else 0
+            rows, gaps = [], []
+            for item in items:
+                if (missing := item["number"] - before - 1) > 0:
+                    gaps.append(_numbers_missing(instance, before, missing, last, item))
+                    gateway.lost_entries += missing
+                before = item["number"]
+                if "gap" in item:
+                    gaps.append(_as_gap(item, last))
+                elif item["id"] not in known:
+                    known.add(item["id"])
+                    last += 1
+                    (digest, _, costs), cost = prepared[item["id"]]
+                    rows.append(_row(item, last, digest, costs, cost))
+                    new.append(item)
+            if rows:
+                session.execute(insert(DecisionRow), rows)
+            if gaps:
+                session.execute(insert(LogGapRow).on_conflict_do_nothing(), gaps)
+            gateway.log_instance, gateway.log_number = instance, before
         return new
 
     # Reading
@@ -108,7 +115,7 @@ class DecisionLog:
         self, where: DecisionFilter | None, *, cursor: str | None = None, limit: int = DEFAULT_LIMIT
     ) -> DecisionPage:
         limit = max(1, min(limit, MAX_LIMIT))
-        query = _where(select(DecisionRow), where).order_by(DecisionRow.position.desc())
+        query = narrow(select(DecisionRow), where).order_by(DecisionRow.position.desc())
         if cursor is not None:
             if not cursor.isdecimal():
                 raise CursorError("The position in this list is not valid.")
@@ -129,77 +136,53 @@ class DecisionLog:
             return _entries(session, [row])[0]
 
     def usage(self, where: DecisionFilter | None, by: Sequence[UsageGroup] = ()) -> list[UsageRow]:
-        groups = [_GROUPS[group] for group in by]
-        failed = DecisionRow.result.in_([Result.FAILED, Result.INTERRUPTED])
-        query = _where(
-            select(
-                *groups,
-                DecisionRow.currency,
-                func.count(),
-                func.sum(case((failed, 1), else_=0)),
-                func.sum(case((DecisionRow.result == Result.CANCELLED, 1), else_=0)),
-                func.coalesce(func.sum(DecisionRow.input_tokens), 0),
-                func.coalesce(func.sum(DecisionRow.cached_input_tokens), 0),
-                func.coalesce(func.sum(DecisionRow.output_tokens), 0),
-                func.sum(case((DecisionRow.input_tokens.is_(None), 1), else_=0)),
-                func.coalesce(func.sum(DecisionRow.cost_micros), 0),
-                func.coalesce(func.sum(DecisionRow.cost_picos), 0),
-            ),
-            where,
-        ).group_by(*groups, DecisionRow.currency)
         with self._parts.read_session() as session:
-            found: list[tuple[Any, ...]] = [tuple(row) for row in session.execute(query)]
-        rows = []
-        for values in found:
-            keys, currency = values[: len(by)], values[len(by)]
-            sums: list[int] = [int(value or 0) for value in values[len(by) + 1 :]]
-            micros, picos = sums.pop(-2), sums.pop(-1)
-            cost = None
-            if currency is not None:
-                cost = Money.from_picos(micros * 1_000_000 + picos, currency)
-            rows.append(
-                UsageRow(
-                    keys=dict(zip(by, keys, strict=True)),
-                    cost=cost,
-                    requests=sums[0],
-                    failed=sums[1],
-                    cancelled=sums[2],
-                    input_tokens=sums[3],
-                    cached_input_tokens=sums[4],
-                    output_tokens=sums[5],
-                    requests_without_tokens=sums[6],
-                )
-            )
-        return sorted(
-            rows,
-            key=lambda r: [*(x or "" for x in r.keys.values()), str(r.cost and r.cost.currency)],
-        )
+            return log_queries.usage(session, where, by)
 
     def latency(self, where: DecisionFilter | None) -> LatencySummary:
-        columns = (DecisionRow.first_token_ms, DecisionRow.total_ms, DecisionRow.added_ms)
         with self._parts.read_session() as session:
-            requests = session.scalar(_where(select(func.count(DecisionRow.position)), where)) or 0
-            found: list[float | None] = []
-            for column in columns:
-                values = _where(select(column), where).where(column.is_not(None))
-                count = session.scalar(select(func.count()).select_from(values.subquery())) or 0
-                for percent in (50, 95):
-                    # The nearest rank, so the answer is always a value that was measured.
-                    rank = max(0, -(-count * percent // 100) - 1)
-                    found.append(
-                        session.scalar(values.order_by(column).offset(rank).limit(1))
-                        if count
-                        else None
-                    )
-        return LatencySummary(
-            requests=requests,
-            first_token_ms_p50=found[0],
-            first_token_ms_p95=found[1],
-            total_ms_p50=found[2],
-            total_ms_p95=found[3],
-            added_ms_p50=found[4],
-            added_ms_p95=found[5],
-        )
+            return log_queries.latency(session, where)
+
+    def everything(self, where: DecisionFilter | None) -> Iterator[DecisionEntry]:
+        """All entries that fit, the oldest first. For a file."""
+        after = 0
+        while True:
+            query = narrow(select(DecisionRow), where).where(DecisionRow.position > after)
+            with self._parts.read_session() as session:
+                rows = session.scalars(query.order_by(DecisionRow.position).limit(1_000)).all()
+                entries = _entries(session, rows)
+            if not rows:
+                return
+            yield from entries
+            after = rows[-1].position
+
+
+def _numbers_missing(
+    instance: str, before: int, missing: int, position: int, item: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The gateway had no room for some entries while the engine was away."""
+    at = item["at"] if "gap" not in item else item["gap"]["to"]
+    return {
+        "id": f"{instance}:{before}",
+        "position": position,
+        "since": None,
+        "until": datetime.fromisoformat(at),
+        "lost": missing,
+        "reason": "router.log_full",
+    }
+
+
+def _as_gap(item: Mapping[str, Any], position: int) -> dict[str, Any]:
+    gap = item["gap"]
+    since = gap["from"]
+    return {
+        "id": item["id"],
+        "position": position,
+        "since": datetime.fromisoformat(since) if since is not None else None,
+        "until": datetime.fromisoformat(gap["to"]),
+        "lost": None,
+        "reason": gap["reason"],
+    }
 
 
 def _explain(entry: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -218,67 +201,47 @@ def _row(
     explanation: str,
     costs: str,
     cost: tuple[Money, str | None] | None,
-) -> DecisionRow:
+) -> dict[str, Any]:
     decision = entry["decision"] or {}
     amount, price_id = cost if cost is not None else (None, None)
-    return DecisionRow(
-        position=position,
-        id=entry["id"],
-        at=datetime.fromisoformat(entry["at"]),
-        operation=entry["operation"],
-        project_id=entry["project_id"],
-        agent_id=entry["agent_id"],
-        key_id=entry["key_id"],
-        task=entry["task"],
-        unknown_task=bool(decision.get("unknown_task")),
-        policy_version_id=entry["policy_version_id"] or "",
-        policy_number=entry["policy_number"] or 0,
-        explanation=explanation,
-        costs=costs,
-        target_id=entry["target_id"],
-        line_id=entry["line_id"],
-        version_id=entry["version_id"],
-        kind=entry["kind"],
-        result=entry["result"],
-        status=entry["status"],
-        error_code=entry["error_code"],
-        input_tokens=entry["input_tokens"],
-        cached_input_tokens=entry["cached_input_tokens"],
-        output_tokens=entry["output_tokens"],
-        cost_micros=amount.micros if amount is not None else None,
-        cost_picos=amount.picos if amount is not None else None,
-        currency=amount.currency if amount is not None else None,
-        price_id=price_id,
-        first_token_ms=entry["first_token_ms"],
-        total_ms=entry["total_ms"],
-        added_ms=entry["added_ms"],
-        streamed=entry["streamed"],
-        is_test=entry["is_test"],
-        rollout_id=entry.get("rollout_id"),
-    )
-
-
-def _where[S: Select[*tuple[Any, ...]]](query: S, where: DecisionFilter | None) -> S:
-    w = where or DecisionFilter()
-    if not w.include_tests:
-        query = query.where(DecisionRow.is_test.is_(False))
-    if w.since is not None:
-        query = query.where(DecisionRow.at >= w.since)
-    if w.until is not None:
-        query = query.where(DecisionRow.at < w.until)
-    for column, value in (
-        (DecisionRow.project_id, w.project_id),
-        (DecisionRow.agent_id, w.agent_id),
-        (DecisionRow.task, w.task),
-        (DecisionRow.line_id, w.line_id),
-        (DecisionRow.version_id, w.version_id),
-        (DecisionRow.target_id, w.target_id),
-    ):
-        if value is not None:
-            query = query.where(column == value)
-    if w.results:
-        query = query.where(DecisionRow.result.in_(sorted(w.results)))
-    return query
+    return {
+        "position": position,
+        "id": entry["id"],
+        "at": datetime.fromisoformat(entry["at"]),
+        "operation": entry["operation"],
+        "project_id": entry["project_id"],
+        "agent_id": entry["agent_id"],
+        "key_id": entry["key_id"],
+        "task": entry["task"],
+        "unknown_task": bool(decision.get("unknown_task")),
+        "policy_version_id": entry["policy_version_id"] or "",
+        "policy_number": entry["policy_number"] or 0,
+        "explanation": explanation,
+        "costs": costs,
+        "target_id": entry["target_id"],
+        "line_id": entry["line_id"],
+        "version_id": entry["version_id"],
+        "kind": entry["kind"],
+        "result": entry["result"],
+        "status": entry["status"],
+        "error_code": entry["error_code"],
+        "input_tokens": entry["input_tokens"],
+        "cached_input_tokens": entry["cached_input_tokens"],
+        "output_tokens": entry["output_tokens"],
+        "cost_micros": amount.micros if amount is not None else None,
+        "cost_picos": amount.picos if amount is not None else None,
+        "currency": amount.currency if amount is not None else None,
+        "price_id": price_id,
+        "first_token_ms": entry["first_token_ms"],
+        "total_ms": entry["total_ms"],
+        "added_ms": entry["added_ms"],
+        "streamed": entry["streamed"],
+        "is_test": entry["is_test"],
+        "rollout_id": entry.get("rollout_id"),
+        "details": json.dumps(entry["details"]),
+        "user_digest": entry["user_digest"],
+        "conversation_digest": entry["conversation_digest"],
+    }
 
 
 def _entries(session: Session, rows: Iterable[DecisionRow]) -> list[DecisionEntry]:
@@ -315,6 +278,9 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
             reason=explanation.get("reason")
             or "The request ended before the router looked for a model.",
             target_id=row.target_id,
+            limit_ids=tuple(explanation.get("limit_ids", ())),
+            unknown_task=row.unknown_task,
+            unknown_details=tuple(explanation.get("unknown_details", ())),
         ),
         result=Result(row.result),
         project_id=row.project_id,
@@ -333,6 +299,9 @@ def _entry(row: DecisionRow, explanation: Mapping[str, Any]) -> DecisionEntry:
         streamed=row.streamed,
         is_test=row.is_test,
         rollout_id=row.rollout_id,
+        details=json.loads(row.details),
+        user_digest=row.user_digest,
+        conversation_digest=row.conversation_digest,
     )
 
 

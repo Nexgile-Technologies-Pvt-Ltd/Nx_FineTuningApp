@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Response
 from pydantic import Field
 
-from nx_engine.contracts import pricing
 from nx_engine.contracts.router import (
     Agent,
-    Candidate,
     GatewayStatus,
     ModelKind,
     RouteRequest,
@@ -18,7 +16,8 @@ from nx_engine.contracts.router import (
     Target,
     TargetSpec,
 )
-from nx_engine.core.types import ContractModel, Money, UtcDatetime
+from nx_engine.core.types import ContractModel, UtcDatetime
+from nx_engine.modules.router import log_api
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
 from nx_engine.modules.router.policy import RoutingPolicy
@@ -28,27 +27,15 @@ from nx_engine.modules.router.routing import (
     PolicyComparison,
     TaskTraffic,
 )
-from nx_engine.modules.router.service import RouterService, current
+from nx_engine.modules.router.service import RouterService
 from nx_engine.modules.router.targets import LINE
+from nx_engine.modules.router.web import CandidateView, Service, candidate_view, logs
 
 router = APIRouter()
+router.include_router(log_api.router)
 
 
-def _started() -> RouterService:
-    """The core starts the router with the workspace. If that failed, the screen tries it
-    again. Starting twice does nothing."""
-    service = current()
-    service.start()
-    return service
-
-
-Service = Annotated[RouterService, Depends(_started)]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
-
-
-def _logs(*actions: str) -> dict[str, list[str]]:
-    """Which entries a route leaves in the activity log. A test of `security` checks it."""
-    return {"x-audit": list(actions)}
 
 
 # The gateway
@@ -65,7 +52,7 @@ def get_gateway(service: Service) -> GatewayStatus:
     return service.status()
 
 
-@router.put("/gateway", openapi_extra=_logs("router.gateway_changed"))
+@router.put("/gateway", openapi_extra=logs("router.gateway_changed"))
 def change_gateway(body: GatewayChange, service: Service) -> GatewayStatus:
     """Change the port, or let the local network in."""
     return service.change_listen(body.port, body.network_access)
@@ -131,35 +118,35 @@ def list_agents(service: Service, project_id: str | None = None) -> list[AgentVi
     ]
 
 
-@router.post("/agents", status_code=201, openapi_extra=_logs("router.agent_added"))
+@router.post("/agents", status_code=201, openapi_extra=logs("router.agent_added"))
 def create_agent(body: NewAgent, service: Service) -> AgentView:
     """Add an agent. It gets an address that stays the same for good."""
     agent = service.add_agent(body.project_id, body.values())
     return _agent_view(service, agent, [])
 
 
-@router.put("/agents/{agent_id}", openapi_extra=_logs("router.agent_changed"))
+@router.put("/agents/{agent_id}", openapi_extra=logs("router.agent_changed"))
 def change_agent(agent_id: str, body: AgentBody, service: Service) -> AgentView:
     """Change the name, the usual model or the limits of an agent. Its address stays."""
     agent = service.change_agent(agent_id, body.values())
     return _agent_view(service, agent, list(service.agents.keys(agent_id)))
 
 
-@router.delete("/agents/{agent_id}", status_code=204, openapi_extra=_logs("router.agent_archived"))
+@router.delete("/agents/{agent_id}", status_code=204, openapi_extra=logs("router.agent_archived"))
 def archive_agent(agent_id: str, service: Service) -> Response:
     """Archive an agent. Its keys stop working, and nobody else gets its address."""
     service.archive_agent(agent_id)
     return Response(status_code=204)
 
 
-@router.post("/agents/{agent_id}/keys", status_code=201, openapi_extra=_logs("router.key_issued"))
+@router.post("/agents/{agent_id}/keys", status_code=201, openapi_extra=logs("router.key_issued"))
 def issue_key(agent_id: str, body: NewAgentKey, service: Service) -> IssuedKey:
     """Make a key for an agent. The answer is the only place where it is ever shown."""
     info, key = service.add_key(agent_id, expires_at=body.expires_at, tasks=body.tasks)
     return IssuedKey(info=info, key=key)
 
 
-@router.delete("/keys/{key_id}", openapi_extra=_logs("router.key_revoked"))
+@router.delete("/keys/{key_id}", openapi_extra=logs("router.key_revoked"))
 def revoke_key(key_id: str, service: Service) -> KeyInfo:
     """Make a key stop working."""
     return service.revoke_key(key_id)
@@ -229,7 +216,7 @@ def list_choices(service: Service, project_id: str) -> list[AgentModelChoice]:
 @router.post(
     "/targets",
     status_code=201,
-    openapi_extra=_logs("router.model_added", "router.model_key_changed"),
+    openapi_extra=logs("router.model_added", "router.model_key_changed"),
 )
 def add_target(body: TargetBody, service: Service) -> RoutedModelView:
     """Add a model that the app does not run itself, such as a frontier model."""
@@ -237,14 +224,14 @@ def add_target(body: TargetBody, service: Service) -> RoutedModelView:
 
 
 @router.put(
-    "/targets/{target_id}", openapi_extra=_logs("router.model_changed", "router.model_key_changed")
+    "/targets/{target_id}", openapi_extra=logs("router.model_changed", "router.model_key_changed")
 )
 def change_target(target_id: str, body: TargetBody, service: Service) -> RoutedModelView:
     """Change a model that the app does not run itself."""
     return _save_target(body, service, target_id)
 
 
-@router.delete("/targets/{target_id}", status_code=204, openapi_extra=_logs("router.model_removed"))
+@router.delete("/targets/{target_id}", status_code=204, openapi_extra=logs("router.model_removed"))
 def remove_target(target_id: str, service: Service) -> Response:
     """Remove a model that gets no requests any more."""
     service.remove_target(target_id)
@@ -306,17 +293,6 @@ class RouteTrial(ContractModel):
     use_draft: bool = Field(default=False, description="Decide with the draft.")
 
 
-class CandidateView(ContractModel):
-    target_id: str
-    name: str
-    kind: ModelKind
-    verdict: Literal["chosen", "not_needed", "refused", "failed"]
-    reason_code: str
-    reason: str
-    evaluation_id: str | None = Field(description="The test run that this model passed.")
-    estimated_cost: Money | None = Field(description="For this request. None: not known.")
-
-
 class RouteTrialResult(ContractModel):
     """What would happen to a request. The same candidates stand in the decision log."""
 
@@ -336,7 +312,7 @@ def get_policy(service: Service) -> PolicyOverview:
     return _policy_overview(service)
 
 
-@router.put("/policy/draft", openapi_extra=_logs("router.policy_draft_saved"))
+@router.put("/policy/draft", openapi_extra=logs("router.policy_draft_saved"))
 def save_policy_draft(body: DraftBody, service: Service) -> PolicyOverview:
     """Save the draft. No request uses it before it is activated."""
     service.routing.policies.save_draft(body.policy, revision=body.revision, based_on=body.based_on)
@@ -344,7 +320,7 @@ def save_policy_draft(body: DraftBody, service: Service) -> PolicyOverview:
 
 
 @router.delete(
-    "/policy/draft", status_code=204, openapi_extra=_logs("router.policy_draft_discarded")
+    "/policy/draft", status_code=204, openapi_extra=logs("router.policy_draft_discarded")
 )
 def discard_policy_draft(service: Service) -> Response:
     """Throw the draft away."""
@@ -363,14 +339,14 @@ def review_policy_draft(service: Service) -> DraftReview:
     return review
 
 
-@router.post("/policy/draft/activate", openapi_extra=_logs("router.policy_activated"))
+@router.post("/policy/draft/activate", openapi_extra=logs("router.policy_activated"))
 def activate_policy_draft(body: DraftActivation, service: Service) -> PolicyOverview:
     """Make the draft the active policy, all of it at once."""
     service.activate_draft(revision=body.revision, reason=body.reason)
     return _policy_overview(service)
 
 
-@router.post("/policy/return", openapi_extra=_logs("router.policy_returned"))
+@router.post("/policy/return", openapi_extra=logs("router.policy_returned"))
 def return_to_policy(body: PolicyReturn, service: Service) -> PolicyOverview:
     """Make an older version active again, exactly as it was."""
     service.return_to(body.version_id, reason=body.reason)
@@ -419,27 +395,6 @@ def try_request(body: RouteTrial, service: Service) -> RouteTrialResult:
         limit_names=list(tried.limit_names),
         candidates=[candidate_view(candidate) for candidate in decision.candidates],
     )
-
-
-def candidate_view(candidate: Candidate) -> CandidateView:
-    return CandidateView(
-        target_id=candidate.target_id,
-        name=candidate.target_name,
-        kind=candidate.kind,
-        verdict=candidate.verdict.value,
-        reason_code=candidate.reason_code,
-        reason=candidate.reason,
-        evaluation_id=candidate.evidence.evaluation_id if candidate.evidence else None,
-        estimated_cost=money_view(candidate.estimated_cost),
-    )
-
-
-def money_view(amount: pricing.Money | None) -> Money | None:
-    """Rounded to one millionth of the currency, for the screen only."""
-    if amount is None:
-        return None
-    micros = amount.micros + (2 * amount.picos >= pricing.PICOS_PER_MICRO)
-    return Money(amount_micros=micros, currency=amount.currency)
 
 
 def _policy_overview(service: RouterService) -> PolicyOverview:

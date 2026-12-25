@@ -11,13 +11,13 @@ from dataclasses import dataclass, replace
 
 from nx_gateway import decide as rules
 from nx_gateway.settings import Key, Listen, Refusal
-from sqlalchemy import func, select
 
 from nx_engine.contracts.projects import ProjectsError
-from nx_engine.contracts.router import Decision, RouteRequest, RouterError
+from nx_engine.contracts.router import Decision, DecisionFilter, RouteRequest, RouterError
+from nx_engine.modules.router import log_queries
 from nx_engine.modules.router.agents import Agents
 from nx_engine.modules.router.decision_log import as_candidate
-from nx_engine.modules.router.models import AgentRow, DecisionRow
+from nx_engine.modules.router.models import AgentRow
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.policies import (
     Policies,
@@ -339,24 +339,25 @@ class Routing:
             unknown_task=decision.unknown_task,
         )
 
+    def names_in(
+        self, version_id: str, rule_ids: Sequence[str], limit_ids: Sequence[str]
+    ) -> tuple[list[str], list[str]]:
+        """The names that some rules and limits had in this version of the policy."""
+        try:
+            policy = self.policies.get(version_id).policy
+        except RouterError:
+            policy = None
+        rules = {rule.id: rule.name for rule in policy.rules} if policy else {}
+        limits = {limit.id: limit.name for limit in policy.limits} if policy else {}
+        return [rules.get(i, i) for i in rule_ids], [limits.get(i, i) for i in limit_ids]
+
     def task_traffic(self) -> TaskTraffic:
         """Counted since the active policy is active, without test requests."""
         active = self.policies.active()
+        where = DecisionFilter(since=active.activated_at, policy_version_id=active.id)
         with self._parts.read_session() as session:
-            row = session.execute(
-                select(
-                    func.count(),
-                    func.count().filter(DecisionRow.unknown_task.is_(True)),
-                    func.count().filter(
-                        DecisionRow.unknown_task.is_(False), DecisionRow.task.is_(None)
-                    ),
-                ).where(
-                    DecisionRow.is_test.is_(False),
-                    DecisionRow.policy_version_id == active.id,
-                    DecisionRow.at >= active.activated_at,
-                )
-            ).one()
-        return TaskTraffic(requests=row[0], unknown_task=row[1], no_task=row[2])
+            requests, unknown, without = log_queries.task_counts(session, where)
+        return TaskTraffic(requests=requests, unknown_task=unknown, no_task=without)
 
 
 def _key(snapshot: Snapshot, key_id: str | None, agent_id: str) -> Key | None:

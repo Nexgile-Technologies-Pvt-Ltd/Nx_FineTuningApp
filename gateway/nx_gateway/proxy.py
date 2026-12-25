@@ -99,6 +99,8 @@ class Exchange:
         entry = self.entry
         entry.agent_id, entry.project_id = agent.id, agent.project_id
         entry.key_id, entry.is_test = key.id, key.is_test
+        if conversation := headers.get("x-nx-conversation"):
+            entry.conversation_digest = self.runtime.digests.conversation(conversation)
         settings = self.runtime.settings
         entry.settings_revision = settings.revision
         if settings.policy is not None:
@@ -135,9 +137,12 @@ class Exchange:
         body = await self._read_body(headers, book.settings.limits)
         payload = _parse(body)
         self.entry.streamed = payload.get("stream") is True
+        if (user := _user(headers, payload)) is not None:
+            self.entry.user_digest = self.runtime.digests.user(user)
         decision = self._decide(book, agent, key, headers, payload, len(body))
         target = book.targets[decision.plan[0]]
         self._note_target(target)
+        self.runtime.log.begin(self.entry)
         with self.runtime.answering(target):
             await self._until_caller_leaves(self._ask(target, payload))
 
@@ -174,6 +179,12 @@ class Exchange:
                 kind="permission_error",
             ) from None
         self.entry.task, self.entry.decision = decision.task, decision.as_dict(book)
+        self.entry.details = {
+            **decision.details,
+            "has_tools": request.has_tools,
+            "request_tokens": request.input_tokens,
+            "max_output_tokens": request.max_output_tokens,
+        }
         if not decision.candidates:
             raise GatewayError(
                 503,
@@ -579,3 +590,15 @@ def _object(data: bytes) -> dict[str, Any] | None:
 
 def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _user(headers: dict[str, str], payload: dict[str, Any]) -> str | None:
+    """Who uses the agent, if it says so. The log only gets a digest of it."""
+    for value in (
+        headers.get("x-nx-user"),
+        payload.get("safety_identifier"),
+        payload.get("user"),
+    ):
+        if isinstance(value, str) and value:
+            return value
+    return None

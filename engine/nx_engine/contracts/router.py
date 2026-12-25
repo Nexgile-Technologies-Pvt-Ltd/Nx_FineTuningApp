@@ -23,7 +23,11 @@ Who does what:
 
 Rules a caller can rely on:
 
-* A decision never holds the text of a request or an answer.
+* A decision never holds the text of a request or an answer. An ID of a person or a
+  conversation is only there as a digest.
+* The log is in the order in which the requests ended, whatever the clock did.
+* Old entries are summarised after a set time. ``usage`` still counts them, by the full
+  hour. ``latency`` and ``list_decisions`` only see the entries that are still there.
 * Hard limits come first, then passed tests, then price. A model that has not
   passed the tests for a task never gets this task.
 * A missing price, token count or time is ``None``, never zero.
@@ -83,6 +87,8 @@ class GatewayStatus:
     """Log entries that the engine has not stored yet."""
     lost_entries: int = 0
     """Log entries that could not be kept. More than zero needs the user's attention."""
+    log_problem: str | None = None
+    """Why the log cannot be stored now, in one sentence. Requests go on."""
 
 
 # --- Models that can answer --------------------------------------------------
@@ -240,6 +246,12 @@ class Decision:
     reason: str
     target_id: str | None
     """The chosen model, or None when the request was refused."""
+    limit_ids: Sequence[str] = ()
+    """The hard limits that counted for this request."""
+    unknown_task: bool = False
+    """The agent named a task that the policy does not know."""
+    unknown_details: Sequence[str] = ()
+    """Where the agent said a value that the policy does not know, such as ``region``."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -271,6 +283,12 @@ class DecisionEntry:
     is_test: bool = False
     """Sent from a test field or a load test. Left out unless asked for."""
     rollout_id: str | None = None
+    details: Mapping[str, str | int | bool | None] = field(default_factory=dict)
+    """What the decision looked at, such as ``data_class`` or ``has_tools``. Only values
+    that the policy knows, never a word from outside."""
+    user_digest: str | None = None
+    """Stands for the person who used the agent, if the agent said so."""
+    conversation_digest: str | None = None
 
 
 # --- Reading the log ---------------------------------------------------------
@@ -291,6 +309,11 @@ class DecisionFilter:
     results: frozenset[Result] = frozenset()
     """Empty means every result."""
     include_tests: bool = False
+    policy_version_id: str | None = None
+    unknown_task: bool = False
+    """Only the requests with a task that the policy does not know."""
+    user_digest: str | None = None
+    conversation_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

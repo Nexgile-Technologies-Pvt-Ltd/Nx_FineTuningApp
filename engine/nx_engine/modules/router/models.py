@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Integer
+from sqlalchemy import Index, Integer, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nx_engine.core import db
@@ -15,6 +15,11 @@ class Base(DeclarativeBase):
 
     metadata = db.metadata_for("router")
     type_annotation_map = db.TYPES
+
+
+def _index(name: str, only: str) -> Index:
+    """For a column that most entries leave empty."""
+    return Index(None, name, sqlite_where=text(only))
 
 
 class GatewayRow(Base):
@@ -29,6 +34,8 @@ class GatewayRow(Base):
     """The start of the gateway that the last stored entry came from."""
     log_number: Mapped[int]
     lost_entries: Mapped[int]
+    log_days: Mapped[int | None]
+    """Older entries are summarised. None keeps every entry for good."""
 
 
 class AgentRow(Base):
@@ -155,7 +162,7 @@ class DecisionRow(Base):
     key_id: Mapped[str | None]
     task: Mapped[str | None] = mapped_column(index=True)
     unknown_task: Mapped[bool]
-    policy_version_id: Mapped[str]
+    policy_version_id: Mapped[str] = mapped_column(index=True)
     policy_number: Mapped[int]
     explanation: Mapped[str]
     costs: Mapped[str]
@@ -182,3 +189,60 @@ class DecisionRow(Base):
     streamed: Mapped[bool]
     is_test: Mapped[bool]
     rollout_id: Mapped[str | None]
+    details: Mapped[str] = mapped_column(server_default="{}")
+    """What the decision looked at, as JSON: known values and sizes. Never text."""
+    user_digest: Mapped[str | None]
+    conversation_digest: Mapped[str | None]
+
+    __table_args__ = (
+        # Without them, a search for something rare reads the whole table. In a workspace that
+        # was just opened, that takes more than three seconds for a million entries.
+        _index("user_digest", "user_digest IS NOT NULL"),
+        _index("conversation_digest", "conversation_digest IS NOT NULL"),
+        _index("unknown_task", "unknown_task IS 1"),
+    )
+
+
+class LogHourRow(Base):
+    """The sum of old entries that were alike in one hour. The entries are gone then."""
+
+    __tablename__ = "router_log_hours"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(index=True)
+    """The start of the hour, in UTC."""
+    project_id: Mapped[str]
+    agent_id: Mapped[str]
+    task: Mapped[str | None]
+    unknown_task: Mapped[bool]
+    policy_version_id: Mapped[str]
+    target_id: Mapped[str | None]
+    line_id: Mapped[str | None]
+    version_id: Mapped[str | None]
+    kind: Mapped[str | None]
+    result: Mapped[str]
+    currency: Mapped[str | None]
+    is_test: Mapped[bool]
+    rollout_id: Mapped[str | None]
+    requests: Mapped[int]
+    requests_without_tokens: Mapped[int]
+    input_tokens: Mapped[int]
+    cached_input_tokens: Mapped[int]
+    output_tokens: Mapped[int]
+    cost_micros: Mapped[int]
+    cost_picos: Mapped[int]
+
+
+class LogGapRow(Base):
+    """A place in the log where entries are missing, or can be missing."""
+
+    __tablename__ = "router_log_gaps"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    position: Mapped[int]
+    """The last entry before the gap."""
+    since: Mapped[datetime | None]
+    until: Mapped[datetime]
+    lost: Mapped[int | None]
+    """None when nobody knows how many, and if any."""
+    reason: Mapped[str]

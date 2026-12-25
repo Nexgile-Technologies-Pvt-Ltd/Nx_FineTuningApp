@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -9,6 +12,9 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.security import EgressPurpose, Security
 from nx_engine.core import registry as modules
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.modules.router.service import current
+
+from .test_log import decision, gap, item
 
 URL = "/api/v1/router"
 MODEL = {
@@ -159,3 +165,55 @@ def test_a_draft_that_cannot_be_read_is_refused(client: TestClient) -> None:
     assert client.put(f"{URL}/policy/draft", json=body).status_code == 200
     assert client.delete(f"{URL}/policy/draft").status_code == 204
     assert client.get(f"{URL}/policy").json()["draft"] is None
+
+
+def test_the_decision_log(client: TestClient) -> None:
+    model = client.post(f"{URL}/targets", json=MODEL | {"name": "=1+1"}).json()["target"]
+    body = {"name": "Sample: Claims agent", "project_id": CLAIMS_PROJECT_ID, "model": model["id"]}
+    agent = client.post(f"{URL}/agents", json=body).json()["agent"]
+    service = current()
+    service.change_listen(18_124, network_access=False)
+    tried = decision(model["id"], reason="Sample: made up, “quotes”, and a comma")
+    tried["candidates"][0]["target_name"] = model["name"]
+    values = {"project_id": CLAIMS_PROJECT_ID, "agent_id": agent["id"], "target_id": model["id"]}
+    entries = [
+        item(1, decision=tried, input_tokens=1000, output_tokens=7, **values),
+        item(2, user_digest=service.digest_of_user("me@example.org"), **values),
+        gap(3),
+    ]
+    service.store("start-1", entries)
+
+    page = client.get(f"{URL}/log", params={"limit": 1}).json()
+    assert [i["id"] for i in page["items"]] == [entries[1]["id"]]
+    more = client.get(f"{URL}/log", params={"limit": 1, "cursor": page["next_cursor"]}).json()
+    first = more["items"][0]
+    assert (first["agent_name"], first["target_name"]) == ("Sample: Claims agent", "=1+1")
+    assert first["cost"] is None
+    assert more["next_cursor"] is None
+    assert client.get(f"{URL}/log", params={"result": ["failed", "refused"]}).json()["items"] == []
+    assert client.get(f"{URL}/log", params={"result": "nonsense"}).status_code == 422
+
+    details = client.get(f"{URL}/log/entries/{first['id']}").json()
+    assert details["entry"] == first
+    assert [c["verdict"] for c in details["candidates"]] == ["chosen"]
+    assert client.get(f"{URL}/log/entries/nope").status_code == 404
+
+    digests = client.post(f"{URL}/log/digests", json={"text": "me@example.org"}).json()
+    where = {"user_digest": digests["user_digest"]}
+    assert [i["id"] for i in client.get(f"{URL}/log", params=where).json()["items"]] == [
+        entries[1]["id"]
+    ]
+
+    table = list(csv.DictReader(io.StringIO(client.get(f"{URL}/log/export").text)))
+    assert [row["id"] for row in table] == [entries[0]["id"], entries[1]["id"]]
+    # A spreadsheet must not run a name as a formula.
+    assert table[0]["target_name"] == "'=1+1"
+    assert table[0]["reason"] == "Sample: made up, “quotes”, and a comma"
+    lines = client.get(f"{URL}/log/export", params={"format": "jsonl"}).text.splitlines()
+    assert next(json.loads(line)["candidates"][0]["name"] for line in lines) == "=1+1"
+
+    state = client.get(f"{URL}/log/state").json()
+    assert (state["days"], len(state["gaps"]), state["problem"]) == (90, 1, None)
+    assert client.put(f"{URL}/log/time", json={"days": None}).json()["days"] is None
+    refused = client.put(f"{URL}/log/time", json={"days": 1})
+    assert refused.json()["code"] == "router.log_days_not_allowed"

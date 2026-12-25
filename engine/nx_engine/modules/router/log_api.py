@@ -1,0 +1,335 @@
+"""Routes of the decision log. The app adds `/api/v1/router` in front of each path."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Query
+from fastapi.responses import StreamingResponse
+from pydantic import Field
+
+from nx_engine.contracts.router import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    DecisionEntry,
+    DecisionFilter,
+    ModelKind,
+    Result,
+)
+from nx_engine.core.types import ContractModel, Money, UtcDatetime
+from nx_engine.modules.router.service import RouterService
+from nx_engine.modules.router.web import (
+    CandidateView,
+    Service,
+    candidate_view,
+    logs,
+    money_view,
+)
+
+router = APIRouter()
+
+type Outcome = Literal[
+    "answered", "answered_by_fallback", "refused", "failed", "interrupted", "cancelled"
+]
+type Text = Annotated[str, Field(max_length=200)]
+
+
+class LogQuery(ContractModel):
+    since: UtcDatetime | None = Field(default=None, description="Included.")
+    until: UtcDatetime | None = Field(default=None, description="Not included.")
+    project_id: Text | None = None
+    agent_id: Text | None = None
+    task: Text | None = None
+    target_id: Text | None = None
+    policy_version_id: Text | None = None
+    result: list[Outcome] = Field(default=[], description="Empty means every result.")
+    unknown_task: bool = Field(
+        default=False, description="Only requests with a task that the policy does not know."
+    )
+    user_digest: Text | None = None
+    conversation_digest: Text | None = None
+    include_tests: bool = False
+
+    def where(self) -> DecisionFilter:
+        return DecisionFilter(
+            since=self.since,
+            until=self.until,
+            project_id=self.project_id,
+            agent_id=self.agent_id,
+            task=self.task,
+            target_id=self.target_id,
+            policy_version_id=self.policy_version_id,
+            results=frozenset(Result(r) for r in self.result),
+            unknown_task=self.unknown_task,
+            user_digest=self.user_digest,
+            conversation_digest=self.conversation_digest,
+            include_tests=self.include_tests,
+        )
+
+
+class LogPageQuery(LogQuery):
+    cursor: Text | None = None
+    limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT
+
+
+class LogExportQuery(LogQuery):
+    format: Literal["csv", "jsonl"] = "csv"
+
+
+class LogEntryView(ContractModel):
+    id: str
+    at: UtcDatetime
+    project_id: str
+    agent_id: str
+    agent_name: str
+    task: str | None
+    unknown_task: bool
+    target_id: str | None
+    target_name: str | None = Field(description="The name at the time of the request.")
+    kind: ModelKind | None
+    result: Outcome
+    error_code: str | None
+    reason: str
+    policy_number: int
+    input_tokens: int | None
+    cached_input_tokens: int | None
+    output_tokens: int | None
+    cost: Money | None = Field(description="None when it is not known. Never zero then.")
+    first_token_ms: float | None
+    total_ms: float | None
+    added_ms: float | None
+    streamed: bool
+    is_test: bool
+
+
+class LogEntryDetails(ContractModel):
+    entry: LogEntryView
+    candidates: list[CandidateView]
+    policy_version_id: str
+    rule_names: list[str]
+    limit_names: list[str]
+    price_id: str | None
+    details: dict[str, str | int | bool | None] = Field(
+        description="What the decision looked at. Only values that the policy knows."
+    )
+    unknown_details: list[str] = Field(
+        description="Where the agent said something that the policy does not know."
+    )
+    user_digest: str | None
+    conversation_digest: str | None
+
+
+class LogPage(ContractModel):
+    items: list[LogEntryView]
+    next_cursor: str | None
+
+
+class LogGapView(ContractModel):
+    since: UtcDatetime | None
+    until: UtcDatetime
+    lost: int | None = Field(description="None when nobody knows if an entry is missing.")
+    reason: str
+
+
+class LogStateView(ContractModel):
+    days: int | None = Field(description="None keeps every entry for good.")
+    oldest_at: UtcDatetime | None
+    summarised_until: UtcDatetime | None
+    gaps: list[LogGapView]
+    waiting_entries: int
+    problem: str | None = Field(description="Why the log cannot be stored now.")
+
+
+class LogTimeChange(ContractModel):
+    days: int | None = Field(description="None keeps every entry for good.")
+
+
+class LogSearch(ContractModel):
+    text: Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class LogDigests(ContractModel):
+    user_digest: str
+    conversation_digest: str
+
+
+@router.get("/log")
+def list_log(query: Annotated[LogPageQuery, Query()], service: Service) -> LogPage:
+    """List the decisions, the newest first."""
+    page = service.list_decisions(query.where(), cursor=query.cursor, limit=query.limit)
+    names = _agent_names(service)
+    return LogPage(
+        items=[_entry_view(entry, names) for entry in page.items], next_cursor=page.next_cursor
+    )
+
+
+@router.get("/log/entries/{entry_id}")
+def get_log_entry(entry_id: str, service: Service) -> LogEntryDetails:
+    """Return one decision with every model that was looked at. The ID stands in the header
+    `x-nx-request-id` of each answer."""
+    entry = service.get_decision(entry_id)
+    decision = entry.decision
+    rules, limits = service.routing.names_in(
+        decision.policy_version_id, decision.rule_ids, decision.limit_ids
+    )
+    return LogEntryDetails(
+        entry=_entry_view(entry, _agent_names(service)),
+        candidates=[candidate_view(c) for c in decision.candidates],
+        policy_version_id=decision.policy_version_id,
+        rule_names=rules,
+        limit_names=limits,
+        price_id=entry.price_id,
+        details=dict(entry.details),
+        unknown_details=list(decision.unknown_details),
+        user_digest=entry.user_digest,
+        conversation_digest=entry.conversation_digest,
+    )
+
+
+@router.get("/log/export")
+def export_log(query: Annotated[LogExportQuery, Query()], service: Service) -> StreamingResponse:
+    """Return all entries that fit as one file, the oldest first."""
+    entries, names = service.log.everything(query.where()), _agent_names(service)
+    if query.format == "jsonl":
+        return StreamingResponse(_as_jsonl(entries, names), media_type="application/x-ndjson")
+    return StreamingResponse(_as_csv(entries, names), media_type="text/csv; charset=utf-8")
+
+
+@router.get("/log/state")
+def get_log_state(service: Service) -> LogStateView:
+    """Return how long entries stay, and where entries are missing."""
+    state, status = service.history.state(), service.status()
+    return LogStateView(
+        days=state.days,
+        oldest_at=state.oldest_at,
+        summarised_until=state.summarised_until,
+        gaps=[
+            LogGapView(since=g.since, until=g.until, lost=g.lost, reason=g.reason)
+            for g in state.gaps
+        ],
+        waiting_entries=status.waiting_entries,
+        problem=status.log_problem,
+    )
+
+
+@router.put("/log/time", openapi_extra=logs("router.log_time_changed"))
+def change_log_time(body: LogTimeChange, service: Service) -> LogStateView:
+    """Change how long single entries stay. Older ones become sums for each hour."""
+    service.history.change_days(body.days)
+    return get_log_state(service)
+
+
+@router.post("/log/digests", openapi_extra={"x-audit": "It only calculates."})
+def get_digests(body: LogSearch, service: Service) -> LogDigests:
+    """Say how the log writes an ID of a person or a conversation, to look for it."""
+    return LogDigests(
+        user_digest=service.digest_of_user(body.text),
+        conversation_digest=service.digest_of_conversation(body.text),
+    )
+
+
+def _agent_names(service: RouterService) -> dict[str, str]:
+    return {agent_id: row.name for agent_id, row in service.agents.with_archived().items()}
+
+
+def _entry_view(entry: DecisionEntry, agent_names: dict[str, str]) -> LogEntryView:
+    decision = entry.decision
+    chosen = next((c for c in decision.candidates if c.target_id == decision.target_id), None)
+    return LogEntryView(
+        id=entry.id,
+        at=entry.at,
+        project_id=entry.project_id,
+        agent_id=decision.agent_id,
+        agent_name=agent_names.get(decision.agent_id, decision.agent_id),
+        task=decision.task,
+        unknown_task=decision.unknown_task,
+        target_id=decision.target_id,
+        target_name=chosen.target_name if chosen is not None else None,
+        kind=entry.kind,
+        result=entry.result.value,
+        error_code=entry.error_code,
+        reason=decision.reason,
+        policy_number=decision.policy_number,
+        input_tokens=entry.input_tokens,
+        cached_input_tokens=entry.cached_input_tokens,
+        output_tokens=entry.output_tokens,
+        cost=money_view(entry.cost),
+        first_token_ms=entry.first_token_ms,
+        total_ms=entry.total_ms,
+        added_ms=entry.added_ms,
+        streamed=entry.streamed,
+        is_test=entry.is_test,
+    )
+
+
+# Files
+
+_COLUMNS = (
+    "at",
+    "id",
+    "agent_name",
+    "task",
+    "policy_number",
+    "target_name",
+    "kind",
+    "result",
+    "error_code",
+    "reason",
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "first_token_ms",
+    "total_ms",
+    "added_ms",
+    "streamed",
+    "is_test",
+)
+
+
+def _as_jsonl(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator[str]:
+    for entry in entries:
+        row = _entry_view(entry, names).model_dump(mode="json")
+        row["cost"] = _exact_cost(entry)
+        row["policy_version_id"] = entry.decision.policy_version_id
+        row["price_id"] = entry.price_id
+        row["details"] = dict(entry.details)
+        row["candidates"] = [
+            candidate_view(c).model_dump(mode="json") for c in entry.decision.candidates
+        ]
+        yield json.dumps(row, ensure_ascii=False) + "\n"
+
+
+def _as_csv(entries: Iterable[DecisionEntry], names: dict[str, str]) -> Iterator[str]:
+    yield _csv_line([*_COLUMNS, "cost", "currency", "price_id"])
+    for entry in entries:
+        row = _entry_view(entry, names).model_dump(mode="json")
+        cost = _exact_cost(entry) or {}
+        money = (cost.get("amount"), cost.get("currency"))
+        yield _csv_line([*(row[name] for name in _COLUMNS), *money, entry.price_id])
+
+
+def _exact_cost(entry: DecisionEntry) -> dict[str, str] | None:
+    """A file must not round, so that its sum is the sum on the screen."""
+    if entry.cost is None:
+        return None
+    whole, rest = divmod(entry.cost.total_picos, 10**12)
+    amount = f"{whole}.{rest:012d}".rstrip("0").rstrip(".")
+    return {"amount": amount, "currency": entry.cost.currency}
+
+
+def _csv_line(values: Sequence[object]) -> str:
+    out = io.StringIO()
+    csv.writer(out).writerow(["" if v is None else _harmless(v) for v in values])
+    return out.getvalue()
+
+
+def _harmless(value: object) -> object:
+    """A spreadsheet runs a cell that starts with one of these as a formula. People choose
+    the names of agents and models. The quote makes it plain text."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{value}"
+    return value

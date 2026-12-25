@@ -68,6 +68,7 @@ class Control:
                 "settings_revision": self.runtime.settings.revision,
                 "waiting_entries": log.waiting,
                 "lost_entries": log.lost,
+                "log_problem": log.problem,
                 "in_flight": dict(self.runtime.in_flight),
                 **self.listener.describe(),
                 **self.runtime.added_times.summary(),
@@ -104,12 +105,10 @@ class Control:
             wait = min(max(0.0, float(query.get("wait", "0"))), MAX_WAIT_SECONDS)
         except ValueError:
             return JSONResponse({"code": "gateway.query_not_valid"}, status_code=400)
-        if query.get("instance") != self.runtime.log.instance:
-            # Numbers of an earlier start say nothing about the entries of this one.
-            after = 0
-        return JSONResponse(
-            await self.runtime.log.read(after=after, limit=limit, wait_seconds=wait)
+        batch = await self.runtime.log.read(
+            instance=query.get("instance"), after=after, limit=limit, wait_seconds=wait
         )
+        return Response(batch.encode(), media_type="application/json")
 
     async def _stop(self, request: Request) -> Response:
         if refused := self._refused(request):

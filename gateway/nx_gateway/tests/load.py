@@ -64,6 +64,9 @@ async def one_run(
     return times, failed
 
 
+WARM_UP = 50
+
+
 async def compare(options: argparse.Namespace, model_port: int, gateway_port: int) -> bool:
     model = f"http://127.0.0.1:{model_port}/v1/chat/completions"
     gateway = f"http://127.0.0.1:{gateway_port}/agents/claims/v1/chat/completions"
@@ -73,7 +76,7 @@ async def compare(options: argparse.Namespace, model_port: int, gateway_port: in
         limits=limits, trust_env=False, timeout=60, headers={"authorization": f"Bearer {KEY}"}
     ) as client:
         for url in (model, gateway):
-            await one_run(client, url, 50, 50, False)
+            await one_run(client, url, WARM_UP, 50, False)
         for stream in (False, True):
             direct: list[float] = []
             through: list[float] = []
@@ -146,6 +149,10 @@ def main() -> int:
                 while control.get("/control/status").json()["state"] != "running":
                     pass
                 good = asyncio.run(compare(options, model_port, port))
+                sent = WARM_UP + 2 * options.rounds * (options.requests // options.rounds)
+                logged = count_entries(control)
+                print(f"\n{sent:,} requests, {logged:,} different entries in the log")
+                good = good and sent == logged
                 own = control.get("/control/status").json()
                 print(
                     f"\nThe gateway's own figure: p50 {own['added_ms_p50']:.1f} ms, "
@@ -155,8 +162,20 @@ def main() -> int:
             for process in (gateway, model):
                 process.kill()
                 process.wait()
-    print("Below 100 ms at p95." if good else "NOT below 100 ms at p95, or requests failed.")
+    print("Below 100 ms at p95, and nothing is missing." if good else "NOT good enough.")
     return 0 if good else 1
+
+
+def count_entries(control: httpx2.Client) -> int:
+    """Read the log as the engine does, in pages."""
+    ids: set[str] = set()
+    query: dict[str, str | int] = {}
+    while True:
+        found = control.get("/control/entries", params=query).json()
+        if not found["entries"]:
+            return len(ids)
+        ids.update(entry["id"] for entry in found["entries"])
+        query = {"instance": found["instance"], "after": found["last"]}
 
 
 def _bundle(port: int, model_port: int) -> dict[str, object]:

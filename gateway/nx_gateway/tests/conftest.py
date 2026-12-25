@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import socket
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -126,8 +127,8 @@ class Gateway:
 
     async def entries(self, count: int = 1) -> list[dict[str, Any]]:
         await until(lambda: self.runtime.log.waiting >= count)
-        found = await self.runtime.log.read(after=0, limit=1000, wait_seconds=0)
-        entries: list[dict[str, Any]] = found["entries"]
+        batch = await self.runtime.log.read(after=0, limit=1000, wait_seconds=0)
+        entries: list[dict[str, Any]] = json.loads(batch.encode())["entries"]
         assert len(entries) == count
         return entries
 

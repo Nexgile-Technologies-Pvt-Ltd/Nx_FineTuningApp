@@ -228,6 +228,40 @@ def test_a_gateway_that_crashes_is_started_again(
     assert ask(world, agent_id, key).status_code == 200
 
 
+def test_the_log_shows_a_crash_and_loses_no_entry_before_it(
+    world: World,
+    gateway_port: int,
+    models: tuple[ModelServer, ModelServer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent_id = world.add_agent(world.add_model(models[0].base_url))
+    _, key = world.router.add_key(agent_id)
+    world.router.start()
+    first = running(world)
+    link = world.router._link
+    assert link is not None
+    # The workspace cannot store anything now, so the entries stay at the gateway.
+    monkeypatch.setattr(world.router.log, "store", _full)
+    for _ in range(5):
+        assert ask(world, agent_id, key).status_code == 200
+    problem = until(lambda: world.router.status().log_problem)
+    assert "cannot be stored" in str(problem)
+    assert world.router.status().state is GatewayState.RUNNING
+    time.sleep(1)
+    psutil.Process(first).kill()
+    monkeypatch.undo()
+
+    assert len(until(lambda: _entries(world, 5))) == 5
+    gaps = until(lambda: world.router.history.state().gaps)
+    assert [(g.reason, g.lost) for g in gaps] == [("router.gateway_stopped", None)]
+    until(lambda: running(world) != first)
+    assert until(lambda: world.router.status().log_problem is None)
+
+
+def _full(*_: Any) -> None:
+    raise OSError(28, "No space left on device")
+
+
 def test_a_revoked_key_stops_at_once(
     world: World, gateway_port: int, models: tuple[ModelServer, ModelServer]
 ) -> None:

@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from nx_gateway.ids import Digests
 from nx_gateway.settings import DEFAULT_PORT, Listen
 
 from nx_engine.contracts.catalogue import Catalogue
@@ -73,6 +74,7 @@ from nx_engine.modules.router.link import (
     LinkOptions,
     SettingsNotTakenError,
 )
+from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.models import GatewayRow
 from nx_engine.modules.router.parts import Parts, later
 from nx_engine.modules.router.policies import PolicyNotAllowedError, PolicyVersion
@@ -83,6 +85,8 @@ from nx_engine.modules.router.targets import Targets
 log = logging.getLogger(__name__)
 
 CONTROL_TOKEN = "router/gateway/control_token"
+FIRST_TIDY_SECONDS = 60.0
+TIDY_SECONDS = 3600.0
 
 _service: RouterService | None = None
 
@@ -142,6 +146,8 @@ class RouterService:
         self.targets = Targets(parts)
         self.routing = Routing(parts, self.agents, self.targets)
         self.log = DecisionLog(parts, self._cost_of)
+        self.history = LogHistory(parts)
+        self._stopping = threading.Event()
         self._link: GatewayLink | None = None
         self._lock = threading.Lock()
 
@@ -157,14 +163,28 @@ class RouterService:
                 )
                 # For an engine that ends without closing the workspace first.
                 atexit.register(self.stop)
+                self._stopping.clear()
+                threading.Thread(target=self._tidy, name="router_tidy", daemon=True).start()
             self._link.start()
 
     def stop(self) -> None:
         with self._lock:
             link, self._link = self._link, None
         if link is not None:
+            self._stopping.set()
             atexit.unregister(self.stop)
             link.stop()
+
+    def _tidy(self) -> None:
+        """Sum up old log entries now and then. It waits first, because the start of the app
+        has more important work."""
+        stopping, wait = self._stopping, FIRST_TIDY_SECONDS
+        while not stopping.wait(wait):
+            wait = TIDY_SECONDS
+            try:
+                self.history.summarise(may_go_on=lambda: not stopping.is_set())
+            except Exception:
+                log.exception("Old entries of the decision log could not be summarised")
 
     def _link_options(self) -> LinkOptions:
         egress = self._parts.security.egress
@@ -207,6 +227,7 @@ class RouterService:
                     network_access=False,
                     log_number=0,
                     lost_entries=0,
+                    log_days=DEFAULT_DAYS,
                 )
                 session.add(row)
         return Listen(port=row.port, network_access=row.network_access)
@@ -463,6 +484,13 @@ class RouterService:
 
     def get_decision(self, entry_id: str) -> DecisionEntry:
         return self.log.get(entry_id)
+
+    def digest_of_user(self, value: str) -> str:
+        """How the log writes this person. So one can look for them without their ID."""
+        return Digests(self._control_token()).user(value)
+
+    def digest_of_conversation(self, value: str) -> str:
+        return Digests(self._control_token()).conversation(value)
 
     def usage(
         self, where: DecisionFilter | None = None, *, by: Sequence[UsageGroup] = ()

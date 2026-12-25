@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from pydantic import SecretStr, ValidationError
 
 from nx_gateway import errors
 from nx_gateway.decide import Book
+from nx_gateway.ids import Digests
 from nx_gateway.log import EntryLog
 from nx_gateway.settings import Agent, Bundle, Key, Settings, Target
 from nx_gateway.timing import AddedTimes
@@ -38,7 +40,9 @@ class SettingsRefusedError(Exception):
 
 
 class Runtime:
-    def __init__(self) -> None:
+    def __init__(self, token: str = "") -> None:
+        """``token`` is the control token. Without it, digests only fit until the stop."""
+        self.digests = Digests(token or secrets.token_urlsafe(32))
         self.settings = Settings()
         self.book = Book(self.settings)
         self.log = EntryLog()

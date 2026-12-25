@@ -24,6 +24,7 @@ from typing import Any
 
 from nx_gateway import __version__
 from nx_gateway.control import Control
+from nx_gateway.journal import Journal
 from nx_gateway.listener import Listener, make_server, open_socket
 from nx_gateway.public import PublicApp
 from nx_gateway.runtime import Runtime, SettingsFile
@@ -34,12 +35,13 @@ MIN_TOKEN_LENGTH = 32
 
 
 async def serve(token: str, folder: Path) -> None:
-    runtime = Runtime()
+    runtime = Runtime(token)
     listener = Listener(PublicApp(runtime))
     file = SettingsFile(folder, token)
     if (settings := file.load()) is not None:
         runtime.apply(Bundle(settings=settings))
         listener.want(settings.listen)
+    await runtime.log.open(Journal(folder / "log", runtime.log.instance))
     control = Control(runtime, listener, file, token)
     door = open_socket("127.0.0.1", 0)
     port = door.getsockname()[1]
@@ -61,7 +63,7 @@ async def serve(token: str, folder: Path) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await listen_task
         await listener.close(drain_seconds=control.drain_seconds)
-        runtime.log.close()
+        await runtime.log.close()
         door_server.should_exit = True
         await asyncio.gather(door_task, return_exceptions=True)
         stopping.cancel()

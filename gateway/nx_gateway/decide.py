@@ -9,7 +9,7 @@ rule fits, or whose task nobody recognises, stays with the model of its agent.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -36,6 +36,9 @@ from nx_gateway.settings import (
 USUAL_OUTPUT_TOKENS = 500
 
 PICOS_PER_MICRO = 1_000_000
+
+#: What an agent can say about a request, and where the policy lists the known values.
+_DETAILS = {"data_class": "data_classes", "region": "regions", "user_group": "user_groups"}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -89,10 +92,16 @@ class Decision:
     plan: tuple[str, ...]
     """The allowed models, in the order in which they are tried."""
     reason: str
+    details: Mapping[str, str | None]
+    """The data class, the region and the user group that counted. None: not said."""
+    unknown_details: tuple[str, ...]
+    """Where the agent said something that the policy does not know. The word itself is not
+    kept, because it comes from outside and could be anything."""
 
     def as_dict(self, book: Book) -> dict[str, Any]:
         """For the log. The names go along, because a model can get another one later."""
         values = asdict(self)
+        del values["details"]
         for candidate in values["candidates"]:
             target = book.targets[candidate["target_id"]]
             candidate["target_name"], candidate["kind"] = target.name, target.kind.value
@@ -135,7 +144,18 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
     )
     policy = book.settings.policy or Policy(version_id="", number=0)
     task, unknown = _recognise(policy, request, key)
-    limits = [limit for limit in policy.limits if _counts(policy, limit, request, task)]
+    said = {name: getattr(request, name) for name in _DETAILS}
+    known = {
+        name: value
+        if value in getattr(policy, _DETAILS[name]) or value == getattr(agent, name)
+        else None
+        for name, value in said.items()
+    }
+    limits = _Bounds(
+        limits=tuple(li for li in policy.limits if _counts(policy, li, request, task)),
+        region=request.region,
+        known_region=known["region"],
+    )
     fitting = [rule for rule in policy.rules if _fits(rule.when, request, task)]
     rule = fitting[0] if fitting else None
 
@@ -158,10 +178,12 @@ def decide(book: Book, request: Request, key: Key | None = None) -> Decision:
         task=task,
         unknown_task=unknown,
         rule_ids=tuple(r.id for r in fitting),
-        limit_ids=tuple(limit.id for limit in limits),
+        limit_ids=tuple(limit.id for limit in limits.limits),
         candidates=tuple(candidates),
         plan=tuple(c.target_id for c in allowed),
         reason=_summary(book, rule, fitting, task, unknown, allowed, candidates),
+        details=known,
+        unknown_details=tuple(n for n in said if said[n] is not None and known[n] is None),
     )
 
 
@@ -225,24 +247,34 @@ def _counts(policy: Policy, limit: HardLimit, request: Request, task: str | None
     return all(counts(name, value) for name, value in _values(request, task))
 
 
-def _broken_limit(
-    target: Target, request: Request, limits: Iterable[HardLimit]
-) -> tuple[str, str] | None:
+@dataclass(frozen=True, slots=True)
+class _Bounds:
+    """The hard limits of one request."""
+
+    limits: tuple[HardLimit, ...]
+    region: str | None
+    known_region: str | None
+
+
+def _broken_limit(target: Target, bounds: _Bounds) -> tuple[str, str] | None:
     """The first hard limit that forbids this model, as a code and a sentence."""
     where = f"“{target.region}”" if target.region else "an unknown region"
     if target.region != LOCAL_REGION:
-        if request.region is not None and target.region != request.region:
+        if bounds.region is not None and target.region != bounds.region:
+            place = "a region that the policy does not know"
+            if bounds.known_region is not None:
+                place = f"“{bounds.known_region}”"
             return (
                 "router.region_not_allowed",
-                f"The request must stay in “{request.region}”, and this model runs in {where}.",
+                f"The request must stay in {place}, and this model runs in {where}.",
             )
-        for limit in limits:
+        for limit in bounds.limits:
             if limit.regions is not None and target.region not in limit.regions:
                 return (
                     "router.region_not_allowed",
                     f"The limit “{limit.name}” does not allow {where}.",
                 )
-    for limit in limits:
+    for limit in bounds.limits:
         if limit.kinds is not None and target.kind not in limit.kinds:
             return (
                 "router.kind_not_allowed",
@@ -258,8 +290,8 @@ def _refused(target_id: str, code: str, reason: str) -> Candidate:
     return Candidate(target_id=target_id, verdict=Verdict.REFUSED, reason_code=code, reason=reason)
 
 
-def _forbidden(target: Target, request: Request, limits: Sequence[HardLimit]) -> Candidate | None:
-    if (broken := _broken_limit(target, request, limits)) is not None:
+def _forbidden(target: Target, limits: _Bounds) -> Candidate | None:
+    if (broken := _broken_limit(target, limits)) is not None:
         return _refused(target.id, *broken)
     if target.refusal is not None:
         return _refused(target.id, target.refusal.code, target.refusal.reason)
@@ -276,14 +308,14 @@ def _not_passed(target_id: str, task: str) -> Candidate:
 
 
 def _by_rule(
-    book: Book, rule: Rule, request: Request, task: str | None, limits: Sequence[HardLimit]
+    book: Book, rule: Rule, request: Request, task: str | None, limits: _Bounds
 ) -> list[Candidate]:
     """The models of a rule: the allowed ones in the order to try them, then the others."""
     allowed: list[Candidate] = []
     refused: list[Candidate] = []
     for target_id in rule.candidates:
         target = book.targets[target_id]
-        if (forbidden := _forbidden(target, request, limits)) is not None:
+        if (forbidden := _forbidden(target, limits)) is not None:
             refused.append(forbidden)
             continue
         proof = _proof(target, task)
@@ -325,10 +357,8 @@ def _cheapest_first(allowed: list[Candidate]) -> list[Candidate]:
     ]
 
 
-def _usual(
-    target: Target, request: Request, task: str | None, limits: Sequence[HardLimit]
-) -> Candidate:
-    if (forbidden := _forbidden(target, request, limits)) is not None:
+def _usual(target: Target, request: Request, task: str | None, limits: _Bounds) -> Candidate:
+    if (forbidden := _forbidden(target, limits)) is not None:
         return forbidden
     proof = _proof(target, task)
     if target.kind is ModelKind.TUNED and task is not None and proof is None:

@@ -87,6 +87,8 @@ class GatewayLink:
         self._sent: str | None = None
         self._revision = 0
         self._problem: str | None = None
+        self._store_problem: str | None = None
+        """Why the entries cannot be stored in the workspace now."""
         self._call = options.client()
 
     # Start and stop
@@ -170,7 +172,22 @@ class GatewayLink:
             measured_requests=found["measured_requests"],
             waiting_entries=found["waiting_entries"],
             lost_entries=found["lost_entries"],
+            log_problem=self._log_problem(found["log_problem"]),
         )
+
+    def _log_problem(self, at_the_gateway: str | None) -> str | None:
+        """Requests go on, and still a person should know that the log is at risk."""
+        if self._store_problem is not None:
+            return (
+                "The decision log cannot be stored in the workspace. "
+                f"Its entries wait at the gateway. {self._store_problem}"
+            )
+        if at_the_gateway is not None:
+            return (
+                "The gateway cannot write new log entries to the disk "
+                f"({at_the_gateway}). They wait in memory until the app has stored them."
+            )
+        return None
 
     def raw_status(self) -> dict[str, Any]:
         """What the gateway says about itself. Raises GatewayUnreachableError."""
@@ -208,11 +225,14 @@ class GatewayLink:
                 more = self._fetch_once()
             except GatewayUnreachableError:
                 self._stop.wait(1.0)
-            except Exception:
+            except Exception as error:
                 # They stay at the gateway until they are stored, and it counts them.
-                log.exception("The entries of the gateway could not be stored")
+                if self._store_problem is None:
+                    log.exception("The entries of the gateway could not be stored")
+                self._store_problem = getattr(error, "detail", None) or "Look at the log file."
                 self._stop.wait(2.0)
             else:
+                self._store_problem = None
                 if not more:
                     self._stop.wait(GROUP_SECONDS)
 
