@@ -35,7 +35,7 @@ def test_a_document_leads_to_every_dataset_and_version_and_to_no_other(estate: E
     assert ids(found, TouchedKind.VERSION) == {
         it.id for it in (estate.v1, estate.v2, estate.v3, estate.v5, estate.s1, estate.s2)
     }
-    assert [it.what for it in found.notes] == ["Test results", "Answers that are kept for a while"]
+    assert [it.what for it in found.notes] == ["Test results"]
 
 
 def test_each_thing_says_why_it_is_in_the_list(estate: Estate) -> None:

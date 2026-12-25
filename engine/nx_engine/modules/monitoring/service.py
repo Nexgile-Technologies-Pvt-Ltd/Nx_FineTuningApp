@@ -307,6 +307,7 @@ class MonitoringService:
                 refreshes=self.refreshes,
                 test_cases=self.test_case_book,
                 distill=parts.distill,
+                llm=parts.llm,
             ),
             self.alert_book,
         )

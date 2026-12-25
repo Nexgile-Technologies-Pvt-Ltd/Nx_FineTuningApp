@@ -69,8 +69,6 @@ _COPIES = {
 }
 _LOOK = "A removal looks for the name of a person."
 """Stands in the list of looks at blind cases, so it never names the person."""
-_ANSWERS_STAY_DAYS = 30
-"""So long `llm` keeps an answer (`KEEP_DAYS` there). Its contract does not say it yet."""
 
 
 class TouchedKind(StrEnum):
@@ -124,8 +122,6 @@ class RemovalNote:
 
     what: str
     why: str
-    days: int | None = None
-    """Counted from the search. After them it is gone by itself."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -579,12 +575,6 @@ class RemovalData:
                 what="Test results",
                 why="What models answered to other test cases was not searched.",
             )
-        yield RemovalNote(
-            what="Answers that are kept for a while",
-            why="The app keeps answers of models for some time, so that the same question is not "
-            "paid for twice. They were not searched.",
-            days=_ANSWERS_STAY_DAYS,
-        )
         if not subject.spellings:
             return
         if any(it.blind_cases for it in test_sets):

@@ -338,7 +338,7 @@ const plan = removal('to_decide', {
     line(CLAIMS, 'Claims'),
     line(FRAUD, 'Fraud', { versions: 1, in_service: [], can_replace: false }),
   ],
-  notes: [{ what: 'Training runs', why: 'They keep checkpoints.', days: null }],
+  notes: [{ what: 'Training runs', why: 'They keep checkpoints.' }],
   can_cancel: true,
 });
 
