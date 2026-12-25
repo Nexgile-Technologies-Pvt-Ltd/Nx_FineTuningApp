@@ -3,7 +3,7 @@ import { RadioField } from '@nexgile/ui';
 import { useState } from 'react';
 import { closedAddresses } from './AllowAddresses';
 import { RemoteForm } from './RemoteForm';
-import { accountOf, placeOf, OFFERED_KINDS, remoteKind } from './remote';
+import { accountOf, placeOf, REMOTE_KINDS, remoteKind } from './remote';
 import { FolderForm } from './SourceForm';
 
 const FOLDER = 'local_folder';
@@ -30,7 +30,7 @@ export function ConnectForm(props: {
         onChange={setChosen}
         options={[
           { value: FOLDER, label: 'In a folder on this computer or on a connected drive' },
-          ...OFFERED_KINDS.map((known) => ({ value: known.kind, label: `In ${known.label}` })),
+          ...REMOTE_KINDS.map((known) => ({ value: known.kind, label: `In ${known.label}` })),
         ]}
       />
       {kind ? (

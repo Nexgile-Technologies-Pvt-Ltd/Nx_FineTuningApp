@@ -4,8 +4,8 @@ and ``test_google_storage.py``."""
 
 from __future__ import annotations
 
+import gc
 import logging
-import tracemalloc
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,6 +29,7 @@ from nx_engine.modules.sources.connectors.base import (
     ConnectionProblemError,
     HasPlaces,
     PlaceKind,
+    SourceItem,
     StoppedError,
 )
 from nx_engine.modules.sources.models import SourceRow
@@ -388,21 +389,22 @@ def test_100_000_files_are_listed_page_by_page(kind: str) -> None:
         security.secrets.put(secret_name("one", name), value, label="x", screen_path="/x")
     progress: list[int] = []
     connector = open_connector(kind, settings, Access("one", security, found=progress.append))
-    first = connector.list_items()
-    next(first)  # Everything that Python loads is there now.
-    del first
-
-    tracemalloc.start()
-    try:
-        count = sum(1 for _ in connector.list_items())
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    count = most = 0
+    for count, _ in enumerate(connector.list_items(), start=1):
+        if count % 25_000 == 0:
+            # Counted and not weighed, because other tests use memory at the same time.
+            most = max(most, _alive(SourceItem, httpx.Response))
     assert count == 100_000
     assert progress[-1] == 100_000
-    assert remote.pages == 1 + 100_000 // (2000 if kind == "azure_blob" else 1000)
-    # One page needs a few megabytes. All files together would need more than fifty.
-    assert peak < 16_000_000
+    pages = 100_000 // (2000 if kind == "azure_blob" else 1000)
+    assert remote.pages == pages
+    assert 0 < most < 3 * 100_000 // pages
+
+
+def _alive(*kinds: type) -> int:
+    """How many objects of these kinds nobody has let go of."""
+    gc.collect()
+    return sum(isinstance(found, kinds) for found in gc.get_objects())
 
 
 def test_a_long_list_can_be_stopped(store: Store) -> None:
