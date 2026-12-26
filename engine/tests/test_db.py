@@ -4,6 +4,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -71,7 +72,7 @@ def test_writers_take_turns_in_the_order_they_asked(workspace: Database) -> None
             thread = threading.Thread(target=write, args=(number,))
             thread.start()
             threads.append(thread)
-            while len(workspace._queue._waiting) <= number:  # type: ignore[union-attr]
+            while len(workspace._queue._waiting) <= number:
                 time.sleep(0.001)
     for thread in threads:
         thread.join()
@@ -99,6 +100,47 @@ def test_a_writer_that_waits_too_long_gets_a_clear_error(
     assert len(errors) == 1
     with workspace.session() as session:  # the queue still works
         session.add(row())
+
+
+def test_one_writer_at_a_time_on_postgresql_too(empty_postgres: str) -> None:
+    """Many services read a row, decide, and write it back. On SQLite nobody comes between, so also not here."""
+    # Two of them, as the engine and a job in a process of its own.
+    both = [Database(sa.make_url(empty_postgres)) for _ in range(2)]
+    table = sa.Table("counts", sa.MetaData(), sa.Column("name", sa.Text, primary_key=True))
+    table.append_column(sa.Column("number", sa.Integer))
+    table.create(both[0].engine)
+
+    def count(turn: int) -> None:
+        with both[turn % 2].session() as session:
+            found = session.scalar(sa.select(table.c.number))
+            time.sleep(0.002)
+            if found is None:
+                session.execute(table.insert().values(name="all", number=1))
+            else:
+                session.execute(table.update().values(number=found + 1))
+
+    with ThreadPoolExecutor(12) as pool:
+        list(pool.map(count, range(60)))
+    with both[0].read_session() as session:
+        assert session.scalar(sa.select(table.c.number)) == 60
+    for database in both:
+        database.close()
+
+
+def test_a_writer_that_waits_too_long_on_postgresql_gets_the_same_error(
+    empty_postgres: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, job = (Database(sa.make_url(empty_postgres)) for _ in range(2))
+    monkeypatch.setattr(db, "WAIT_FOR_TURN", 0.2)
+    with engine.session():
+        with pytest.raises(db.DatabaseBusyError), job.session():
+            pass
+        with job.read_session() as session:  # reading waits for nobody
+            assert session.scalar(sa.select(1)) == 1
+    with job.session() as session:
+        assert session.scalar(sa.select(1)) == 1
+    engine.close()
+    job.close()
 
 
 def test_reading_goes_on_while_somebody_writes(workspace: Database) -> None:

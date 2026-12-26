@@ -11,7 +11,9 @@ Use it from a service like this:
         ...
 
 `session()` commits when the block ends and rolls back when it raises. SQLite allows one writer at a time,
-so writers wait in line inside the engine. Keep a `session()` block short: no model calls, no downloads.
+so writers wait in line inside the engine. PostgreSQL would allow many, but then two of them could read the same row,
+decide, and write it back. So a lock lets only one in there too, also from other processes. Keep a `session()` block
+short: no model calls, no downloads.
 
 A service that calls another one inside its block, for example to write to the activity log, needs nothing
 special: the second block joins the first, and both are saved together or not at all.
@@ -29,7 +31,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,6 +57,8 @@ BUSY_TIMEOUT = 15.0
 """Seconds that SQLite waits for a lock before it gives up."""
 WAIT_FOR_TURN = 60.0
 """Seconds that a thread waits for the writers before it (proposed)."""
+ONE_WRITER = 0x6E78_0003
+"""The lock of the one that writes to PostgreSQL. `core/server.py` has 0x6E78_0001 and 0x6E78_0002."""
 WAL_WARNING = 256 * 1024 * 1024
 """Size of the write-ahead log that is worth a warning (proposed)."""
 VERSION_TABLE = "alembic_version_"
@@ -234,7 +238,7 @@ class Database:
             # put up to 1,000 rows into one statement instead (E02.6).
             self.engine.dialect.use_insertmanyvalues_wo_returning = True
         self.slow = SlowQueries(self.engine)
-        self._queue = _WriteQueue() if self.file else None
+        self._queue = _WriteQueue()
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
         self._here = threading.local()
         self._readers: dict[int, float] = {}
@@ -264,11 +268,10 @@ class Database:
                     del outer.after[waiting:]
                     raise
                 return
-            with (
-                self._queue.turn() if self._queue else nullcontext(),
-                self._sessions.begin() as session,
-            ):
-                session.connection(execution_options={"nx_write": True})
+            with self._queue.turn(), self._sessions.begin() as session:
+                connection = session.connection(execution_options={"nx_write": True})
+                if self.file is None:
+                    _wait_for_other_writers(connection)
                 self._here.open = opened = _Open(session, _task())
                 try:
                     yield session
@@ -333,6 +336,10 @@ class Database:
             return WorkspaceDamagedError()
         if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             return DatabaseBusyError()
+        # https://www.postgresql.org/docs/current/errcodes-appendix.html: lock_not_available and deadlock_detected
+        said = error.args[0] if error and error.args else None
+        if isinstance(said, dict) and said.get("C") in ("55P03", "40P01"):
+            return DatabaseBusyError()
         return None
 
     # --- The write-ahead log ---
@@ -391,7 +398,7 @@ class Database:
 
     def migrate(self, modules: Iterable[ModuleInfo]) -> None:
         """Bring the tables of the core and of these modules to the newest version."""
-        with self._queue.turn() if self._queue else nullcontext(), self._explained():
+        with self._queue.turn(), self._explained():
             for module in (CORE, *modules):
                 with self.engine.connect().execution_options(nx_write=True) as connection:
                     _migrate(module, connection)
@@ -531,6 +538,13 @@ def _begin_sqlite(connection: sa.Connection) -> None:
     # A writer takes the write lock at once. Otherwise two readers that both turn into writers can deadlock.
     write = connection.get_execution_options().get("nx_write")
     connection.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
+
+
+def _wait_for_other_writers(connection: sa.Connection) -> None:
+    """Take the lock of the one writer. PostgreSQL gives it back at the end of the transaction."""
+    # https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS
+    limit = sa.func.set_config("lock_timeout", f"{int(WAIT_FOR_TURN * 1000)}ms", True)
+    connection.execute(sa.select(limit, sa.func.pg_advisory_xact_lock(ONE_WRITER)))
 
 
 def alembic_config(module: ModuleInfo, connection: sa.Connection | None = None) -> Config:
