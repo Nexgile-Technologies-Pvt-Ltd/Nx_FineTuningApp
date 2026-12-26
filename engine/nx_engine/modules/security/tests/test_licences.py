@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import platform
 from collections.abc import Iterator
 from importlib.metadata import distributions
 from pathlib import Path
@@ -136,6 +137,24 @@ def test_the_build_writes_what_the_installed_app_reads(
     assert python.version == next(parts.bundled_python(parts.ROOT)).version.removeprefix("v")
     assert {"react", "Electron"} <= in_app(found).keys()
     assert not {"nx-engine", "fastapi"} & in_app(found).keys(), "only what is in the folder"
+
+
+def test_the_list_of_a_team_server_has_no_parts_of_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = packages(tmp_path)
+    (folder.parent / "LICENSE.txt").unlink()  # it runs with the Python of its image
+    assert main(["licences", str(folder), "--server"]) == 0
+
+    monkeypatch.setattr(licences, "FILE", folder / ENGINE / "licences.json.gz")
+    monkeypatch.setattr(licences, "LOCKFILE", tmp_path / "not-there")
+    found = licences.notices()
+    names = in_app(found).keys()
+    assert {"Python", "sample_part", "SQLCipher, in sqlcipher3"} <= names
+    assert not {"react", "Electron"} & names
+    number, python = in_app(found)["Python"]
+    assert python.version == platform.python_version()
+    assert "PYTHON SOFTWARE FOUNDATION" in found.text_of(number)
 
 
 def test_a_build_without_the_licence_of_python_stops(tmp_path: Path) -> None:
