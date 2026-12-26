@@ -61,9 +61,21 @@ SHAPES: dict[str, dict[str, Any]] = {
         "vocab_size": 151_936,
         "tie_word_embeddings": True,
     },
+    # Also made up: a layer of Llama 3.1 8B, twice, with few words. So that its large steps fit.
+    "Llama-3.1-8B, 2 layers": {
+        "model_type": "llama",
+        "hidden_size": 4096,
+        "intermediate_size": 14_336,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "head_dim": 128,
+        "num_hidden_layers": 2,
+        "vocab_size": 8192,
+        "tie_word_embeddings": True,
+    },
 }
 COMMON = {"rms_norm_eps": 1e-6, "rope_theta": 1e6, "max_position_embeddings": 32_768}
-SMOL, SMALL, WIDE = SHAPES
+SMOL, SMALL, WIDE, LARGE = SHAPES
 CASES: list[dict[str, Any]] = [
     {"model": SMOL, "rows": 1, "tokens": 512},
     {"model": SMOL, "rows": 4, "tokens": 512},
@@ -90,6 +102,13 @@ CASES: list[dict[str, Any]] = [
     {"model": WIDE, "rows": 1, "tokens": 1024, "saves": False},
     {"model": WIDE, "rows": 2, "tokens": 512, "saves": False},
     {"model": WIDE, "rows": 1, "tokens": 512, "bits": 4},
+    {"model": WIDE, "rows": 1, "tokens": 2048, "bits": 4},
+    {"model": LARGE, "rows": 1, "tokens": 512},
+    {"model": LARGE, "rows": 1, "tokens": 1024},
+    {"model": LARGE, "rows": 1, "tokens": 2048},
+    {"model": LARGE, "rows": 1, "tokens": 4096, "bits": 4},
+    {"model": LARGE, "rows": 1, "tokens": 1024, "saves": False},
+    {"model": LARGE, "rows": 1, "tokens": 2048, "bits": 4, "saves": False},
 ]
 
 
