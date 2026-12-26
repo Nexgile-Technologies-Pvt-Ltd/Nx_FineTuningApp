@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -137,7 +138,15 @@ def measure(case: dict[str, Any]) -> dict[str, Any]:
         del gradients
     seconds = (time.perf_counter() - started) / 2
     parts = memory_parts(model, optimizer, whole=whole)
-    return case | {"seconds": round(seconds, 2), "bytes": parts}
+    return case | {"seconds": round(seconds, 2), "bytes": parts, "process": whole_process()}
+
+
+def whole_process() -> str | None:
+    """What macOS counts for this process, with Python, MLX and Metal in it."""
+    if sys.platform != "darwin":
+        return None
+    said = subprocess.run(["footprint", str(os.getpid())], capture_output=True, text=True).stdout
+    return " ".join(line.strip() for line in said.splitlines() if "phys_footprint" in line)
 
 
 def main(result: Path) -> None:
