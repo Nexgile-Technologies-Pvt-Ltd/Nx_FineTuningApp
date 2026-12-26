@@ -33,13 +33,18 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(autouse=True, scope="session")
 def _no_proxy() -> Iterator[None]:
-    """Tests see no proxy of this computer, so they give the same result here and on GitHub.
+    """Tests do not see the proxy of this computer, so they give the same result here and on GitHub.
 
     Behind a proxy the app does not ask who `models.example` is. Without one it does, and nobody knows the name.
-    Programs that a test starts still find the proxy.
+    A test can still set a proxy of its own, and programs that a test starts still find the one of the computer.
     """
+    look, ours = urllib.request.getproxies, urllib.request.getproxies()
+
+    def of_the_test() -> dict[str, str]:
+        return {kind: where for kind, where in look().items() if ours.get(kind) != where}
+
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(urllib.request, "getproxies", dict)
+        patch.setattr(urllib.request, "getproxies", of_the_test)
         yield
 
 
