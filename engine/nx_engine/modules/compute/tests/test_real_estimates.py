@@ -22,7 +22,13 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 from nx_engine.contracts.catalogue import Catalogue
-from nx_engine.contracts.compute import Compute, InstalledPack, PackKind, RunState
+from nx_engine.contracts.compute import (
+    Compute,
+    DoesNotFitError,
+    InstalledPack,
+    PackKind,
+    RunState,
+)
 from nx_engine.contracts.datasets import Datasets, Message, NewRow, RowKind, RowOrigin
 from nx_engine.contracts.training import (
     BaseModelRef,
@@ -45,7 +51,7 @@ from nx_engine.core import registry
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.fakes.datasets import FakeDatasets
 from nx_engine.modules.compute import service as module
-from nx_engine.modules.compute.memory import text
+from nx_engine.modules.compute.memory import MAC_SOFTWARE_BYTES, text
 from nx_engine.modules.compute.packs.manager import Packs
 from nx_engine.modules.compute.service import ComputeService
 
@@ -63,6 +69,8 @@ TARGET = (
     if HAS_NVIDIA
     else TargetKind.LOCAL_CPU
 )
+NOT_MEASURED = MAC_SOFTWARE_BYTES if IS_MAC else 0
+"""MLX counts its own memory, and not Python beside it."""
 WORDS = "The insured reports water damage in the kitchen after a pipe has burst at night. " * 200
 RUNS: dict[str, dict[str, Any]] = {
     "short": {"batch_size": 1, "max_length": 512},
@@ -157,16 +165,24 @@ def _start(app: ComputeService, folder: Path, name: str, settings: dict[str, Any
 
 
 def test_estimates_beside_real_runs(app: ComputeService, tmp_path: Path) -> None:
-    for name, settings in RUNS.items():
-        _start(app, tmp_path, name, settings)
-    report = {run.run_id: run for run in app.comparisons()}
     print(f"\nOn {TARGET.value}:")
-    for name in RUNS:
-        run = report[name]
+    errors = {}
+    for name, settings in RUNS.items():
+        try:
+            _start(app, tmp_path, name, settings)
+        except DoesNotFitError as refused:
+            print(f"| {name} | refused: {refused} |", flush=True)
+            continue
+        run = next(run for run in app.comparisons() if run.run_id == name)
         assert run.measured_bytes and run.error is not None and run.tokens_per_second
         print(
             f"| {name} | {text(run.estimated_bytes)} | {text(run.measured_bytes)} | "
             f"{run.error:+.0%} | {run.low_seconds} to {run.high_seconds} s | "
-            f"{run.measured_seconds:.0f} s | {run.tokens_per_second:.0f} |"
+            f"{run.measured_seconds:.0f} s | {run.tokens_per_second:.0f} |",
+            flush=True,
         )
-    assert all(abs(report[name].error or 0) < 0.35 for name in RUNS)
+        for part in run.parts:
+            print(f"  {part.name}: {text(part.estimated_bytes)}, {text(part.measured_bytes or 0)}")
+        errors[name] = (run.estimated_bytes - NOT_MEASURED) / run.measured_bytes - 1
+    assert len(errors) >= 3
+    assert all(abs(error) < 0.35 for error in errors.values()), errors

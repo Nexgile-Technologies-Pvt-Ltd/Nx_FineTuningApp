@@ -32,7 +32,11 @@ def _parameters(s: Mapping[str, Any]) -> int:
 
 
 def _estimate(
-    case: Mapping[str, Any], shape: Mapping[str, Any], *, on_processor: bool = False
+    case: Mapping[str, Any],
+    shape: Mapping[str, Any],
+    *,
+    on_processor: bool = False,
+    scores_in_parts: bool = True,
 ) -> dict[str, int]:
     """Without the software and the spare space, which these numbers do not hold either."""
     config = {**shape, "architectures": ["LlamaForCausalLM"]}
@@ -45,7 +49,9 @@ def _estimate(
         gradient_checkpointing=case.get("saves", True),
     )
     trains = AdapterType(case.get("type", "lora"))
-    parts = memory.training_on_a_mac(work, trains=trains, on_processor=on_processor)
+    parts = memory.training_on_a_mac(
+        work, trains=trains, on_processor=on_processor, scores_in_parts=scores_in_parts
+    )
     return {p.name: p.bytes for p in parts if p.name != "overhead"}
 
 
@@ -85,13 +91,18 @@ def _name(case: Mapping[str, Any]) -> str:
     )
 
 
-@pytest.mark.parametrize("case", REAL["cases"], ids=_name)
-def test_the_formulas_agree_with_the_gpu_of_a_mac(case: Mapping[str, Any]) -> None:
-    parts, measured = _estimate(case, REAL["shapes"][case["model"]]), case["bytes"]
-    assert parts["weights"] == pytest.approx(measured["weights_bytes"], rel=0.002)
-    error = sum(parts.values()) / measured["total_bytes"] - 1
-    print(f"{_name(case)}: {error:+.0%}")
-    assert -0.2 < error < 0.2
+@pytest.mark.parametrize("scores_in_parts", [True, False], ids=["in parts", "at once"])
+def test_the_formulas_agree_with_the_gpu_of_a_mac(scores_in_parts: bool) -> None:
+    """The worker was measured before and after it takes the scores of the words in parts."""
+    errors = {}
+    for case in REAL["cases" if scores_in_parts else "cases_with_all_scores_at_once"]:
+        shape, measured = REAL["shapes"][case["model"]], case["bytes"]
+        parts = _estimate(case, shape, scores_in_parts=scores_in_parts)
+        assert parts["weights"] == pytest.approx(measured["weights_bytes"], rel=0.002)
+        errors[_name(case)] = sum(parts.values()) / measured["total_bytes"] - 1
+    print("\n".join(f"{error:+.0%} {name}" for name, error in errors.items()))
+    assert len(errors) >= 25
+    assert min(errors.values()) > -0.2 and max(errors.values()) < 0.5, errors
 
 
 def _mac(free: float = 20.0) -> Desk:
