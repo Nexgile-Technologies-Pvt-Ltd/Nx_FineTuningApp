@@ -6,6 +6,7 @@ gateway, the ledger or a table runs in the engine.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
@@ -79,19 +80,34 @@ def check_confidence(job: jobs.Running, payload: dict[str, Any]) -> None:
         if first == min(FAILED_AT_START, total):
             raise CheckNotPossibleError(answer, next_step="Look at the model, and start again.")
 
+    over = threading.Event()
+
+    def ask(number: int, question: Question) -> ModelAnswer | str | None:
+        """None when an error or a person has ended the test meanwhile. The thread below can be
+        far behind, and until it knows of that, each further question would be paid."""
+        if over.is_set() or job.stopping:
+            return None
+        try:
+            return job.in_engine(_ask, check_id, number, question.messages)
+        except BaseException:
+            over.set()
+            raise
+
     with ThreadPoolExecutor(AT_ONCE) as pool:
         waiting = {
-            pool.submit(job.in_engine, _ask, check_id, number, question.messages): question
+            pool.submit(ask, number, question): question
             for number, question in enumerate(questions[first:], first + 1)
         }
         try:
             for done, future in enumerate(as_completed(waiting), first + 1):
                 if job.stopping:
                     return
-                answer = future.result()
+                given = future.result()
+                if given is None:
+                    continue  # The question that ended the test comes, too.
                 job.progress(done, total)
-                if isinstance(answer, ModelAnswer) and answer.confidence is not None:
-                    answered.append(_graded(waiting[future], answer))
+                if isinstance(given, ModelAnswer) and given.confidence is not None:
+                    answered.append(_graded(waiting[future], given))
                 else:
                     unanswered += 1
         finally:

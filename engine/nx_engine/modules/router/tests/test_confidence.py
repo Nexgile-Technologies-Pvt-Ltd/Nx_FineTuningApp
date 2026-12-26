@@ -282,7 +282,11 @@ def test_the_questions_are_in_the_ledger_and_not_in_the_log(stage: Stage) -> Non
     assert not stage.world.router.list_decisions(DecisionFilter()).items
 
 
-def test_a_gateway_that_goes_away_ends_the_test_and_asks_no_more(stage: Stage) -> None:
+def test_a_gateway_that_goes_away_ends_the_test_and_asks_no_more(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the thread that collects the answers is slow, as on a busy computer."""
+    monkeypatch.setattr(InThisProcess, "progress", lambda *_: time.sleep(0.02))
     stage.cases(200)
 
     def gone(number: int) -> dict[str, Any]:
@@ -293,7 +297,8 @@ def test_a_gateway_that_goes_away_ends_the_test_and_asks_no_more(stage: Stage) -
     stage.told.answer = gone
     with pytest.raises(NoGatewayError):
         stage.run()
-    assert len(stage.told.asked) < 40
+    # The 20 good ones, and at most one more in each thread.
+    assert len(stage.told.asked) <= 20 + tasks.AT_ONCE
 
 
 def test_a_used_up_budget_ends_the_test(stage: Stage) -> None:
