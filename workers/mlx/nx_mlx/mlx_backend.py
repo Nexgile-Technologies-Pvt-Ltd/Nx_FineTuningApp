@@ -89,14 +89,14 @@ class MlxBackend:
     @property
     def memory_limit(self) -> int:
         """What macOS recommends that the GPU uses. It is about two thirds of the memory."""
-        return int(mx.device_info()["max_recommended_working_set_size"])
+        return int(mx.device_info(mx.gpu)["max_recommended_working_set_size"])
 
     # Before the training
 
     def devices(self) -> tuple[DeviceInfo, ...]:
         if not self.metal:
             return (DeviceInfo(kind="cpu", name=platform.processor() or platform.machine()),)
-        info = mx.device_info()
+        info = mx.device_info(mx.gpu)
         return (
             DeviceInfo(
                 kind="apple",
