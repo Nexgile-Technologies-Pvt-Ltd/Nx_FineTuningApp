@@ -29,12 +29,12 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 import uvicorn
 
 from . import __version__, agent_requests
-from .core import availability, bundle_files, events, server, server_settings
+from .core import availability, bundle_files, events, own_input, server, server_settings
 from .core.api import create_app
 from .core.disks import size_text
 from .core.errors import AppError
@@ -86,9 +86,9 @@ def _fail(error: Exception) -> int:
     return 1
 
 
-def _read_start() -> tuple[str, Literal["make", "ask"], Literal["go_on", "ask"]]:
+def _read_start(orders: BinaryIO) -> tuple[str, Literal["make", "ask"], Literal["go_on", "ask"]]:
     """Return the token, what to do when there is no workspace yet, and what to do with interrupted jobs."""
-    line = sys.stdin.readline()
+    line = orders.readline()
     try:
         message = json.loads(line)
         if message["protocol"] != PROTOCOL:
@@ -106,9 +106,9 @@ def _read_start() -> tuple[str, Literal["make", "ask"], Literal["go_on", "ask"]]
         ) from None
 
 
-def _stop_with_parent(server: uvicorn.Server) -> None:
+def _stop_with_parent(server: uvicorn.Server, orders: BinaryIO) -> None:
     """Stop cleanly on a shutdown command, or when the program that started the engine is gone."""
-    for line in sys.stdin:
+    for line in orders:
         try:
             if json.loads(line).get("command") == "shutdown":
                 break
@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
         return _gateway()
     if args.mode == "server":
         return _server(args)
-    token, first_workspace, interrupted_jobs = _read_start()
+    token, first_workspace, interrupted_jobs = _read_start(orders := own_input.take())
     try:
         app = create_app(
             Settings.from_env(
@@ -315,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         listener.bind(("127.0.0.1", 0))
         config = uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=5)
         server = _Server(config)
-        threading.Thread(target=_stop_with_parent, args=(server,), daemon=True).start()
+        threading.Thread(target=_stop_with_parent, args=(server, orders), daemon=True).start()
         server.run(sockets=[listener])
     except Exception as error:
         return _fail(error)
