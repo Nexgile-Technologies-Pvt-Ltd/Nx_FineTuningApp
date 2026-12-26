@@ -31,6 +31,7 @@ class Registry:
         self._enabled = frozenset(enabled)
         self._allow_fakes = allow_fakes
         self._instances: dict[type[Any], Any] = {}
+        self._replaced: dict[type[Any], Any] = {}
         self._fakes_used: set[str] = set()
         self._lock = threading.RLock()
 
@@ -48,7 +49,17 @@ class Registry:
     def provide[C](self, contract: type[C], implementation: C) -> None:
         """Use this implementation from now on. For tests, and for proxies in job processes."""
         with self._lock:
+            if contract in self._instances:
+                self._replaced.setdefault(contract, self._instances[contract])
             self._instances[contract] = implementation
+
+    def put_back(self) -> set[str]:
+        """Undo every `provide` that took the place of another implementation. Returns the modules of these."""
+        with self._lock:
+            self._instances.update(self._replaced)
+            modules = {module_of(contract) for contract in self._replaced}
+            self._replaced.clear()
+            return modules
 
     def get[C](self, contract: type[C]) -> C:
         """Return the implementation of this contract."""

@@ -113,3 +113,25 @@ def test_every_module_starts_and_stops_and_one_that_fails_does_not_stop_the_othe
     ours = sorted(call for call in calls if call.split()[1] in ("projects", "hello"))
     assert ours == ["start hello", "start projects", "stop hello"]
     assert "`projects` could not start" in caplog.text
+
+
+def test_a_part_that_a_test_has_replaced_is_stopped_too(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise its threads go on, and the closed workspace stays in memory until the last test."""
+    from nx_engine.core import host
+
+    stopped: list[object] = []
+
+    def service_of(module: ModuleInfo) -> object:
+        if module.name != "hello":
+            return SimpleNamespace()
+        return SimpleNamespace(stop=lambda: stopped.append(registry.get(Hello)))
+
+    monkeypatch.setattr(host, "_service_of", service_of)
+    headers = {"Authorization": f"Bearer {settings.token}"}
+    with TestClient(create_app(settings), BASE_URL, headers=headers):
+        real, *stand_ins = registry.get(Hello), FakeHello(), FakeHello()
+        for stand_in in stand_ins:
+            registry.current().provide(Hello, stand_in)
+    assert stopped == [stand_ins[-1], real]
