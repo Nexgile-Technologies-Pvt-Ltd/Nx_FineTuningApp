@@ -211,6 +211,7 @@ def counts() -> dict[str, int]:
         }
 
 
+@pytest.mark.timeout(400)  # hundreds of routes, and GitHub is slow with PostgreSQL
 def test_no_route_deletes_anything_of_a_project_under_a_hold(
     client: TestClient, filled: Filler
 ) -> None:

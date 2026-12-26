@@ -546,6 +546,30 @@ def test_a_library_that_connects_by_itself_is_stopped(tmp_path: Path) -> None:
     assert "not_declared telemetry.example refused" in lines
 
 
+def test_the_way_in_which_asyncio_connects_on_windows_is_told(tmp_path: Path) -> None:
+    """There it calls the system itself, and Python tells no hook. A stand-in plays that part of `asyncio`."""
+    lines = run_guarded(
+        tmp_path,
+        """
+        from nx_engine.modules.security.egress import guard
+
+        class Proactor:
+            def connect(self, conn, address):
+                return "connected"
+            def sendto(self, conn, buf, flags=0, addr=None):
+                return "sent"
+
+        guard.tell_about(Proactor)
+        stream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        datagram = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        refused(lambda: Proactor().connect(stream, ("192.0.2.1", 443)))
+        refused(lambda: Proactor().sendto(datagram, b"x", 0, ("192.0.2.1", 53)))
+        print(Proactor().connect(stream, ("127.0.0.1", 443)), Proactor().sendto(datagram, b"x"))
+        """,
+    )
+    assert lines == ["refused 192.0.2.1", "refused 192.0.2.1", "connected sent"]
+
+
 def test_the_guard_lets_this_computer_and_checked_connections_through(tmp_path: Path) -> None:
     lines = run_guarded(
         tmp_path,
@@ -578,10 +602,11 @@ def test_the_guard_lets_this_computer_and_checked_connections_through(tmp_path: 
 def test_a_proxy_on_this_computer_is_not_a_way_around(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
-    monkeypatch.delenv("NO_PROXY", raising=False)
-    monkeypatch.delenv("no_proxy", raising=False)
-    monkeypatch.delenv("https_proxy", raising=False)
+    for name in ("NO_PROXY", "no_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(
+        "HTTPS_PROXY", "http://127.0.0.1:9"
+    )  # Last: for Windows, `https_proxy` is the same.
     lines = run_guarded(
         tmp_path,
         """
