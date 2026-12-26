@@ -62,8 +62,8 @@ from nx_mlx.adapter import (
     write_arrays,
 )
 from nx_mlx.mac import Pressure, memory_pressure
-from nx_mlx.scores import loss_of_answers, places_that_count
 from nx_mlx.plan import Batch, filled, learning_rate, steps_of_epoch
+from nx_mlx.scores import loss_of_answers, places_that_count
 
 METHODS = (Method.SFT, Method.CONTINUED_PRETRAINING)
 """What MLX-LM 0.32.2 can train. Everything else needs a GPU server."""

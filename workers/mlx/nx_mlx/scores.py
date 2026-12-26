@@ -59,9 +59,10 @@ def loss_of_answers(model: Any, ids: Any, labels: Any, share: Any, places: Any =
 
     def loss_of(values: Any, tables: Any, some: slice) -> Any:
         guesses = scores_of(tables, values[None])[0].astype(mx.float32)
-        return (nn.losses.cross_entropy(guesses, wanted[some]) * counts[some]).sum()
+        return (nn.losses.cross_entropy(guesses, wanted[some]) * counts[some]).sum() * share
 
-    total, for_values, for_tables = mx.array(0.0), [], tree_map(mx.zeros_like, tables)
+    for_values: list[Any] = []
+    total, for_tables = mx.array(0.0), tree_map(mx.zeros_like, tables)
     for start in range(0, places.size, AT_ONCE):
         some = slice(start, start + AT_ONCE)
         # MLX would begin with all parts at the same time. So each one waits for the one before.
@@ -80,12 +81,16 @@ def loss_of_answers(model: Any, ids: Any, labels: Any, share: Any, places: Any =
         # Adds nothing to the loss, and has the gradients that were calculated above.
         ways = [(values, mx.concatenate(for_values))]
         ways += zip(_leaves(tables), _leaves(for_tables), strict=True)
-        path = sum((value * mx.stop_gradient(gradient)).sum() for value, gradient in ways)
-        total = mx.stop_gradient(total) + path - mx.stop_gradient(path)
-    return total * share
+        path = sum(
+            (value.astype(mx.float32) * mx.stop_gradient(gradient)).sum()
+            for value, gradient in ways
+        )
+        total = mx.stop_gradient(total) + (path - mx.stop_gradient(path))
+    return total
 
 
 def _leaves(tree: Any) -> list[Any]:
+    """The arrays of a tree, always in the same order."""
     return [value for _, value in tree_flatten(tree)]
 
 
