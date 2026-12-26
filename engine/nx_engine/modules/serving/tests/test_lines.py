@@ -113,6 +113,8 @@ class Town(World):
         self.registry = _ReadsTheWorkspace(self.registry, database)  # type: ignore[assignment]
         self.evaluation = FakeEvaluation()
         self.asked: list[tuple[Version, Form, bool]] = []
+        self.used_copies: set[str] = set()
+        """The router sends them questions."""
         self.speed: Callable[..., float | None] = health.measure
         self.builds = Builds(
             self.controller,
@@ -227,6 +229,7 @@ class Town(World):
             pricing=lambda: self.prices,
             cost=lambda: self.cost,
             guardrails=lambda: self.serving.guardrails,
+            gets_questions=lambda copy_id: copy_id in self.used_copies,
             served=lambda endpoint: self.served(endpoint),
             submit=self.submit_outside,
             publish=self.publish,

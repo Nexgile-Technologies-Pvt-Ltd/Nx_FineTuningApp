@@ -34,6 +34,7 @@ from nx_engine.core.db import Database
 from nx_engine.fakes.catalogue import make_licence, make_model
 from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
 from nx_engine.fakes.registry import sample_build, sample_new_version
+from nx_engine.modules.serving.figures import HERE
 from nx_engine.modules.serving.outside.base import (
     Answer,
     Cancelled,
@@ -53,6 +54,7 @@ from nx_engine.modules.serving.outside.base import (
 from nx_engine.modules.serving.outside.places import UNIT, Place
 from nx_engine.modules.serving.outside.service import (
     CopyNotFoundError,
+    CopyUsedError,
     CostUnknownError,
     OutsideState,
     What,
@@ -536,25 +538,51 @@ def test_a_place_that_is_away_answers_with_an_error_of_the_server(port: Port) ->
     assert "secret" not in answer.text
 
 
-def test_the_figures_count_for_the_version(port: Port) -> None:
+def test_each_copy_has_figures_of_its_own(port: Port) -> None:
+    """It is another computer, so its times say nothing about the server here."""
     version = port.released("Hello")
+    port.serving.lines.switch(LINE, version.id)
+    eventually(lambda: port.serving.lines.live_version(LINE) == version.id)
     port.sent(version)
+    here, there = port.serving.lines.route(LINE), port.copy().endpoint
+    assert here
     now = port.now()
-    port.serving.record_request(
-        RequestRecord(
-            endpoint_id=port.copy().endpoint.id,
-            at=now,
-            agent=None,
-            first_token_ms=None,
-            total_ms=10.0,
-            outcome=RequestOutcome.OK,
-            input_tokens=5,
-            output_tokens=7,
+    for endpoint, total_ms in ((here.endpoint, 10.0), (here.endpoint, 12.0), (there, 900.0)):
+        port.serving.record_request(
+            RequestRecord(
+                endpoint_id=endpoint.id,
+                at=now,
+                agent=None,
+                first_token_ms=None,
+                total_ms=total_ms,
+                outcome=RequestOutcome.OK,
+                input_tokens=5,
+                output_tokens=7,
+            )
         )
-    )
-    port.serving.figures.write()
     minute = timedelta(minutes=1)
-    assert port.serving.stats(version.id, now - minute, now + minute).requests == 1
+    period = now - minute, now + minute
+    figures = port.serving.figures
+    slowest = {
+        by: found.total.p95_ms
+        for by in (HERE, there.id, None)
+        if (found := port.serving.stats(version.id, *period, by=by)).total
+    }
+    assert slowest == {HERE: 12.0, there.id: 900.0, None: 900.0}
+    assert port.serving.stats(version.id, *period).requests == 3
+    assert figures.versions(LINE, *period) == [version.id]
+    assert figures.copies([version.id], *period) == {there.id}
+
+
+def test_a_copy_in_use_is_removed_only_when_somebody_says_so(port: Port) -> None:
+    copy_id = port.sent(port.released("Hello"))
+    port.used_copies.add(copy_id)
+    with pytest.raises(CopyUsedError) as refused:
+        port.serving.outside.remove(copy_id)
+    assert "policy" in refused.value.next_step
+    assert port.copy().endpoint.state is EndpointState.READY
+    port.serving.outside.remove(copy_id, even_if_used=True)
+    port.wait(copy_id, OutsideState.REMOVED)
 
 
 def test_after_a_restart_the_same_copy_answers_again(port: Port) -> None:
