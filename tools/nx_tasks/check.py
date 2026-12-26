@@ -56,12 +56,12 @@ def check(
 ) -> int:
     """Run lint, types, architecture rules and tests on what changed.
 
-    With `part`, several computers share the Python tests, and the first one does all the rest.
+    With `part`, several computers share the work: 0/4 does everything but the Python tests, and 1/4 to 4/4 share those.
     """
     scope = _scope(everything, base)
     if not scope.empty:
         ensure_installed()
-    if part and not part.startswith("1/"):
+    if part and not part.startswith("0/"):
         tests = _test_paths(scope)
         return _run_steps(
             [_python_tests(tests, slow=scope.slow, part=part)] if tests else [],
@@ -69,7 +69,7 @@ def check(
         )
     if fix:
         _fix()
-    steps = _python_steps(scope, part) + _web_steps(scope)
+    steps = _python_steps(scope, with_tests=part is None) + _web_steps(scope)
     steps.append(Step("architecture rules", architecture.check))
     if scope.packages_changed:
         steps.append(Step("licences", licences.check))
@@ -108,11 +108,11 @@ def _fix() -> None:
     run([*pnpm(), "exec", "biome", "check", "--write", "."])
 
 
-def _python_steps(scope: Scope, part: str | None = None) -> list[Step]:
+def _python_steps(scope: Scope, *, with_tests: bool = True) -> list[Step]:
     if not scope.python:
         return []
     code = _python_paths(scope)
-    tests = _test_paths(scope)
+    tests = _test_paths(scope) if with_tests else []
     steps = [
         Step("Python format", _command(python_module("ruff", "format", "--check", *code))),
         Step(
@@ -122,7 +122,7 @@ def _python_steps(scope: Scope, part: str | None = None) -> list[Step]:
         *_python_types(code),
     ]
     if tests:
-        steps.append(_python_tests(tests, slow=scope.slow, part=part))
+        steps.append(_python_tests(tests, slow=scope.slow))
     return steps
 
 

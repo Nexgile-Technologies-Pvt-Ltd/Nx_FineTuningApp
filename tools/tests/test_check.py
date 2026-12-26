@@ -37,7 +37,7 @@ def test_the_parts_share_all_test_files(monkeypatch: pytest.MonkeyPatch) -> None
     assert set.union(*parts) == files()
 
 
-def test_only_the_first_part_does_more_than_python_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_part_0_does_everything_but_the_python_tests(monkeypatch: pytest.MonkeyPatch) -> None:
     done: list[list[str]] = []
     monkeypatch.setattr(check, "_scope", lambda *_: everything())
     monkeypatch.setattr(check, "ensure_installed", lambda: None)
@@ -47,15 +47,15 @@ def test_only_the_first_part_does_more_than_python_tests(monkeypatch: pytest.Mon
         return 0
 
     monkeypatch.setattr(check, "_run_steps", note)
-    for part in (None, "1/4", "2/4"):
+    for part in (None, "0/4", "1/4", "2/4"):
         check.check(everything=True, base=None, fix=False, part=part)
-    whole, first, second = done
-    assert whole == first
-    assert {"Python tests", "Python lint", "TypeScript tests", "documents"} <= set(first)
-    assert second == ["Python tests"]
+    whole, rest, first, second = done
+    assert {"Python tests", "Python lint", "TypeScript tests", "documents"} <= set(whole)
+    assert rest == [step for step in whole if step != "Python tests"]
+    assert first == second == ["Python tests"]
 
 
-@pytest.mark.parametrize("wrong", ["2", "0/4", "5/4", "a/b", ""])
+@pytest.mark.parametrize("wrong", ["2", "0/0", "5/4", "a/b", ""])
 def test_a_part_is_written_like_two_of_four(wrong: str) -> None:
     with pytest.raises(SystemExit):
         cli.main(["check", "--part", wrong])

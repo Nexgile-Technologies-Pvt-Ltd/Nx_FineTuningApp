@@ -11,8 +11,8 @@ from .shell import OutsideError, TaskError, say
 
 def _part(text: str) -> str:
     found = re.fullmatch(r"(\d+)/(\d+)", text)
-    if not found or not 1 <= int(found[1]) <= int(found[2]):
-        raise argparse.ArgumentTypeError("write it like 2/4, for the second of four shares")
+    if not found or not int(found[1]) <= int(found[2]) or found[2] == "0":
+        raise argparse.ArgumentTypeError("write it like 2/4, for the second of four shares, or 0/4")
     return text
 
 
@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument(
         "--part",
         type=_part,
-        help="for GitHub: only this share of the Python tests, for example 2/4. The first share does all other checks",
+        help="for GitHub: only this share of the Python tests, for example 2/4. 0/4 does all other checks",
     )
     check.add_argument(
         "--ci", action="store_true", help="for GitHub: mark failures, run failed tests twice"

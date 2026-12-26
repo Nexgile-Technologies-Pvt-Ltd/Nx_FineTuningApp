@@ -40,7 +40,7 @@ jobs:
           - { name: Ubuntu, os: ubuntu-latest }
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
-        part: ["1/4", "2/4", "3/4", "4/4"] # the first one also does the types, the rules, the screens and the window
+        part: ["0/4", "1/4", "2/4", "3/4", "4/4"] # 0 is the types, the rules, the screens and the window
     runs-on: ${{ matrix.system.os }}
     timeout-minutes: 45
     env:
@@ -68,7 +68,7 @@ jobs:
       - run: uv run nx setup --ci
       - run: uv run nx check --all --ci --part ${{ matrix.part }}
       - name: Start the app and test its screens
-        if: matrix.part == '1/4'
+        if: matrix.part == '0/4'
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run nx e2e --window
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''
