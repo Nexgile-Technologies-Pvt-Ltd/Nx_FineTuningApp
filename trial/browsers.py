@@ -139,6 +139,12 @@ def one(name: str, port: int) -> str:
         program.terminate()
 
 
+CONTENT = """
+return {title: document.title, heads: [...document.querySelectorAll('h1,h2')].map(it => it.innerText),
+ words: document.body.innerText.split(/\\s+/).length, tables: document.querySelectorAll('table').length,
+ charts: [...document.querySelectorAll('svg')].filter(it => it.getBoundingClientRect().height > 20).length,
+ wide: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+ loaded: performance.getEntriesByType('resource').map(it => it.name)}"""
 STATE = """return {url: location.href, title: document.title, ready: document.readyState,
  secure: isSecureContext, subtle: Boolean(globalThis.crypto && crypto.subtle), length: document.documentElement.outerHTML.length}"""
 
@@ -151,6 +157,63 @@ def safari_from_disk() -> None:
         subprocess.run(["/usr/bin/open", "-a", "Safari", str(file)], check=False)
         time.sleep(12)
         subprocess.run(["/usr/sbin/screencapture", "-x", str(OUT / f"safari-disk-{number}.png")], check=False)
+
+
+PARTS = """
+const [text, done] = arguments;
+const bytes = Uint8Array.from(atob(text), (it) => it.charCodeAt(0));
+const said = {};
+const go = async (name, step) => {
+  try { said[name] = String(await step()); }
+  catch (error) { said[name] = `${error?.name}: ${error?.message}`; }
+};
+(async () => {
+  const [file] = document.getElementById("file").files;
+  await go("file", () => `${file.name}, ${file.size} bytes`);
+  await go("read the chosen file", async () => (await file.arrayBuffer()).byteLength);
+  await go("hash", async () => hex(await crypto.subtle.digest("SHA-256", bytes)));
+  const [, purpose, key, signature] = PATTERN.exec(String.fromCharCode(...bytes.subarray(-256)));
+  let ready;
+  await go("import the key", async () => {
+    ready = await crypto.subtle.importKey("raw", unhex(key), { name: "Ed25519" }, false, ["verify"]);
+    return ready.type;
+  });
+  await go("verify", () => crypto.subtle.verify({ name: "Ed25519" }, ready, unhex(signature), bytes));
+  await go("check", async () => JSON.stringify(await check(bytes)));
+  done(said);
+})();
+"""
+CHOOSE = """
+const [text, name] = arguments;
+const bytes = Uint8Array.from(atob(text), (it) => it.charCodeAt(0));
+const given = new DataTransfer();
+given.items.add(new File([bytes], name, { type: "application/zip" }));
+const input = document.getElementById("file");
+input.files = given.files;
+input.dispatchEvent(new Event("change", { bubbles: true }));
+"""
+
+
+def parts(browser: Browser, page: Path) -> None:
+    """Which part of the check does this browser refuse? And the same pack without the driver's way
+    to choose a file, which may hand over one that the page is not allowed to read."""
+    browser.open(page)
+    pack = HERE / "sample-evidence-pack.zip"
+    browser.type("#file", str(pack))
+    time.sleep(2)
+    text = base64.b64encode(pack.read_bytes()).decode()
+    print("   parts:", browser.ask("POST", "/execute/async", {"script": PARTS, "args": [text]}))
+    for file in (pack, HERE / "sample-evidence-pack-one-byte-changed.zip"):
+        browser.open(page)
+        text = base64.b64encode(file.read_bytes()).decode()
+        browser.ask("POST", "/execute/sync", {"script": CHOOSE, "args": [text, file.name]})
+        time.sleep(2)
+        said = browser.run("return document.getElementById('result').innerText")
+        print(f"   {file.name}: {said!r}")
+        browser.picture(OUT / f"safari-{file.stem}.png")
+    browser.open(page.parent.parent / "unpacked/evidence.html")
+    print("   evidence.html:", browser.run(CONTENT))
+    browser.picture(OUT / "safari-content.png")
 
 
 def look(browser: Browser, name: str) -> str:
@@ -173,6 +236,8 @@ def look(browser: Browser, name: str) -> str:
             time.sleep(3)
             print(f"   safari from a server on this computer: {browser.run(STATE)}")
 
+    if name == "safari":
+        parts(browser, page)
     browser.open(page)
     browser.type("#file", str(HERE / "sample-evidence-pack.zip"))
     good = says(browser, "This evidence pack is exactly as signed")
@@ -194,13 +259,7 @@ def look(browser: Browser, name: str) -> str:
     with zipfile.ZipFile(HERE / "sample-evidence-pack.zip") as pack:
         pack.extractall(folder)
     browser.open(folder / "evidence.html")
-    seen = browser.run(
-        "return {title: document.title, heads: [...document.querySelectorAll('h1,h2')].map(it => it.innerText),"
-        " words: document.body.innerText.split(/\\s+/).length, tables: document.querySelectorAll('table').length,"
-        " charts: [...document.querySelectorAll('svg')].filter(it => it.getBoundingClientRect().height > 20).length,"
-        " wide: document.documentElement.scrollWidth - document.documentElement.clientWidth,"
-        " loaded: performance.getEntriesByType('resource').map(it => it.name)}"
-    )
+    seen = browser.run(CONTENT)
     browser.picture(OUT / f"{name}-3-content.png")
     assert seen["heads"] and seen["words"] > 200 and seen["tables"], seen
     assert seen["loaded"] == [], f"The page asked for more files: {seen['loaded']}"
