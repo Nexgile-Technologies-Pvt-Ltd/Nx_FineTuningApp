@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,6 +24,7 @@ from nx_engine.contracts.projects import (
 from nx_engine.core import db, events, registry
 from nx_engine.core.db import Database
 from nx_engine.core.ids import new_id
+from nx_engine.core.settings import Settings
 from nx_engine.modules.projects import run_log
 from nx_engine.modules.projects.models import LogRow, RunRow, SessionRow
 from nx_engine.modules.projects.service import LOGGED, ProjectsService
@@ -31,6 +33,12 @@ from .support import Keeper, a_line, a_project
 
 URL = "/api/v1/projects/lines"
 NOON = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """`training` is off here, also when the app has it."""
+    return replace(settings, disable_modules=settings.disable_modules | {"training", "distill"})
 
 
 @pytest.fixture
