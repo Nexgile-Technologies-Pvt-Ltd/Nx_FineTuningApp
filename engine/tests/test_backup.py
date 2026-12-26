@@ -294,10 +294,11 @@ def test_the_command_prints_the_report_and_the_list(
         assert capsys.readouterr().out == ""
 
 
-def test_a_database_with_content_is_never_touched(
-    settings: Settings, client: TestClient, tmp_path: Path
-) -> None:
+def test_a_database_with_content_is_never_touched(settings: Settings, tmp_path: Path) -> None:
     assert settings.server
+    server.migrate(settings, modules(settings))
+    with running(settings):
+        pass  # It fills some tables. From here on nobody else writes, so the digests can be compared.
     make(settings.server, place_of(settings, tmp_path))
     before = digests(settings)
     with pytest.raises(DatabaseNotEmptyError):
