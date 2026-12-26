@@ -14,8 +14,9 @@ from nx_engine.contracts.router import Router, RouterNotFoundError
 from nx_engine.contracts.serving import Percentiles, ServingError, ServingStats
 from nx_engine.core import registry
 from nx_engine.core.types import ContractModel, Id, UtcDatetime, utc_now
-from nx_engine.modules.serving.figures import KEPT
+from nx_engine.modules.serving.figures import HERE, KEPT
 from nx_engine.modules.serving.line_api import NameOf, version_names
+from nx_engine.modules.serving.outside.service import OutsideState
 from nx_engine.modules.serving.service import service
 
 router = APIRouter()
@@ -110,6 +111,15 @@ class VersionFigures(ContractModel):
         )
 
 
+class CopyFigures(VersionFigures):
+    """The questions that a copy at another place answered. They are not in the row of its
+    version, because it is another computer."""
+
+    copy_id: str
+    place_name: str
+    region: str
+
+
 class LineFigures(ContractModel):
     """One row for each version that had requests, and for the live one."""
 
@@ -118,6 +128,9 @@ class LineFigures(ContractModel):
     until: UtcDatetime
     kept_days: int = Field(KEPT.days, description="Older figures are removed.")
     versions: list[VersionFigures]
+    copies: list[CopyFigures] = Field(
+        description="Each copy that had requests, and each one that can answer."
+    )
 
 
 @router.get("/lines/{line_id}/figures", openapi_extra={"x-right": "look"})
@@ -137,19 +150,32 @@ def get_line_figures(
     found = figures.versions(line_id, since, until)
     if live is not None:
         found = [live, *(version_id for version_id in found if version_id != live)]
+    copies = service().outside.rows(line_id)
+    asked = figures.copies((it.version_id for it in copies), since, until)
     name_of, agent_of = version_names(), _agent_names()
+
+    def figures_of(version_id: str, by: str) -> VersionFigures:
+        return VersionFigures.of(
+            service().stats(version_id, since, until, by=by),
+            is_live=by == HERE and version_id == live,
+            name_of=name_of,
+            agent_of=agent_of,
+        )
+
     return LineFigures(
         line_id=line_id,
         since=since,
         until=until,
-        versions=[
-            VersionFigures.of(
-                service().stats(version_id, since, until),
-                is_live=version_id == live,
-                name_of=name_of,
-                agent_of=agent_of,
+        versions=[figures_of(version_id, HERE) for version_id in found],
+        copies=[
+            CopyFigures(
+                **figures_of(it.version_id, it.id).model_dump(),
+                copy_id=it.id,
+                place_name=it.place_name,
+                region=it.region,
             )
-            for version_id in found
+            for it in copies
+            if it.id in asked or it.state == OutsideState.READY
         ],
     )
 

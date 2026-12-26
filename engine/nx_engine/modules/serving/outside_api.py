@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
@@ -324,14 +325,20 @@ def send_copy(version_id: Id, body: CopyWanted) -> NewCopy:
         ],
     },
 )
-def work_on_copy(copy_id: Id, action: Literal["again", "check", "remove"]) -> CopyJob:
+def work_on_copy(
+    copy_id: Id,
+    action: Literal["again", "check", "remove"],
+    even_if_used: Annotated[
+        bool, Query(description="Remove it although the router sends it questions.")
+    ] = False,
+) -> CopyJob:
     """Start a job for a copy: try again what did not work, compare its files with those of the
     version, or remove everything there."""
     outside = service().outside
     do: dict[str, Callable[[str], str]] = {
         "again": outside.again,
         What.CHECK: outside.check,
-        What.REMOVE: outside.remove,
+        What.REMOVE: partial(outside.remove, even_if_used=even_if_used),
     }
     return CopyJob(job_id=do[action](copy_id))
 

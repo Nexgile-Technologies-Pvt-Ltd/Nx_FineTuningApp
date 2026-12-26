@@ -140,21 +140,22 @@ async function finish(page: Page) {
     await button('Start a run').click();
     await expect(dialog.getByLabel('Version', { exact: true })).toContainText('v1');
     await dialog.getByRole('button', { name: 'Start the run' }).click();
-    // The made-up model does not know every thing in the file. Its result does not matter here.
-    await expect(page.getByText(/^\d+ of 144 passed$/)).toBeVisible({ timeout: 30_000 });
+    // Every answer is right, and still it may not be released: nobody has compared it.
+    await expect(page.getByText('144 of 144 passed')).toBeVisible({ timeout: 30_000 });
+    await expect(guide).toContainText('Needs attention');
   });
 
-  await test.step('the last steps, where the user says it when no part of the app does', async () => {
-    const said = guide.getByRole('button', { name: /^(This step is done|Skip this step)$/ });
+  await test.step('a practice version needs no release, so the last steps can be skipped', async () => {
     for (const [number, title] of [
       [7, 'Evaluate'],
       [8, 'Approve'],
       [9, 'Serve'],
+      [10, 'Monitor'],
     ] as const) {
       await isAt(number, title);
-      await said.click();
+      await guide.getByRole('button', { name: 'Skip this step' }).click();
     }
-    await isAt(10, 'Monitor');
+    await expect(guide).toContainText('Every step of the guide is done');
   });
 
   await test.step('a screen below the guide, and its own page, meet the rules', async () => {
@@ -162,6 +163,7 @@ async function finish(page: Page) {
     await expect(guide).toBeVisible();
     await guide.getByRole('link', { name: 'All steps' }).click();
     await expect(page.getByRole('list', { name: 'Steps of the guide' })).toBeVisible();
+    await expect(page.getByText('You have seen the whole way', { exact: true })).toBeVisible();
     expect(await checkScreen(page, page.url())).toEqual([]);
   });
 }

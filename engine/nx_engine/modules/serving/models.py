@@ -118,6 +118,8 @@ class RequestRow(Base):
     input_tokens: Mapped[int | None]
     output_tokens: Mapped[int | None]
     outcome: Mapped[str]
+    copy_id: Mapped[str | None]
+    """The copy at another place that answered (SRV-9). None for a model server here."""
 
 
 class ScalingRow(Base):

@@ -59,7 +59,6 @@ def settings(settings: Settings) -> Settings:
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
     app = create_app(settings)
-    app.add_middleware(Reads)
     app.add_middleware(Spy)
     headers = {"Authorization": f"Bearer {settings.token}"}
     with TestClient(

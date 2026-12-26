@@ -21,7 +21,6 @@ from nx_engine.core.types import utc_now
 from . import guide
 from .guide import Computer, Facts, Guide, GuideStart, GuideStepId
 from .models import GuideRow, LineRow
-from .pipeline import Answer
 from .service import CHANGED, ProjectsService
 
 log = logging.getLogger(__name__)
@@ -65,6 +64,7 @@ def of_line(service: ProjectsService, line_id: str) -> GuideOfALine:
         decision=decision,
         computer=_computer(),
         starts_from=starts_from,
+        is_sample=is_sample,
     )
     return GuideOfALine(
         line=line,
@@ -120,14 +120,11 @@ def change(
 def say(
     service: ProjectsService, line_id: str, step: GuideStepId, *, is_done: bool
 ) -> GuideOfALine:
-    """The user says that a step is done which the app cannot see, or takes that back."""
+    """The user says that a step is done which the app cannot see, or skips one, or takes that
+    back."""
     line = service.require_writable(line_id)
-    unseen = {
-        one.status.stage.value
-        for one in service.pipeline(line_id)
-        if one.answer is not Answer.MODULE
-    }
-    if step.value not in unseen:
+    steps = of_line(service, line_id).guide.steps
+    if not any(one.id is step and one.asks_user for one in steps):
         raise StepIsSeenError("The app sees by itself whether this step is done.")
     now = utc_now()
     with db.session() as session:

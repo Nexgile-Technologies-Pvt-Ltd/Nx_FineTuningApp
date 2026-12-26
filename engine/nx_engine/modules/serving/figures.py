@@ -32,7 +32,7 @@ from nx_engine.contracts.serving import (
 )
 from nx_engine.core.ids import new_id
 from nx_engine.modules.serving.conversion import Sessions
-from nx_engine.modules.serving.models import GpuUseRow, RequestRow, ServedRow
+from nx_engine.modules.serving.models import GpuUseRow, OutsideRow, RequestRow, ServedRow
 from nx_engine.modules.serving.old import delete_old
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,9 @@ CLEAN_EVERY = timedelta(hours=6)
 
 type Busy = Callable[[], Iterable[tuple[str, str | None]]]
 """The versions that answer real users now, each with the GPU that it runs on."""
+
+HERE = "here"
+"""Only what a model server of this app answered, without the copies at other places."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +179,7 @@ class Figures:
                 )
             )
             version_of = {endpoint_id: version_id for endpoint_id, version_id in rows}
+            copies = set(session.scalars(sa.select(OutsideRow.id).where(OutsideRow.id.in_(ids))))
             session.add_all(
                 RequestRow(
                     id=new_id(),
@@ -187,6 +191,7 @@ class Figures:
                     input_tokens=record.input_tokens,
                     output_tokens=record.output_tokens,
                     outcome=record.outcome.value,
+                    copy_id=record.endpoint_id if record.endpoint_id in copies else None,
                 )
                 for record in found
                 if record.endpoint_id in version_of
@@ -247,14 +252,16 @@ class Figures:
     # --- what comes out ---
 
     def versions(self, line_id: str, since: datetime, until: datetime) -> list[str]:
-        """The versions of a line that had requests in this period."""
+        """The versions of a line that answered requests here in this period."""
         self.write()
         query = (
             sa.select(ServedRow.version_id)
             .where(
                 ServedRow.line_id == line_id,
                 sa.exists().where(
-                    RequestRow.version_id == ServedRow.version_id, *_within(since, until)
+                    RequestRow.version_id == ServedRow.version_id,
+                    *_within(since, until),
+                    *_by(HERE),
                 ),
             )
             .group_by(ServedRow.version_id)
@@ -263,16 +270,30 @@ class Figures:
         with self._read_session() as session:
             return list(session.scalars(query))
 
+    def copies(self, version_ids: Iterable[str], since: datetime, until: datetime) -> set[str]:
+        """The copies of these versions that answered requests in this period."""
+        self.write()
+        query = (
+            sa.select(RequestRow.copy_id)
+            .where(RequestRow.version_id.in_(set(version_ids)), *_within(since, until))
+            .distinct()
+        )
+        with self._read_session() as session:
+            return {copy_id for copy_id in session.scalars(query) if copy_id is not None}
+
     def all_versions(self, line_id: str) -> list[str]:
         """Every version that has answered real users of this line, as far as it is known."""
         query = sa.select(ServedRow.version_id).where(ServedRow.line_id == line_id).distinct()
         with self._read_session() as session:
             return list(session.scalars(query))
 
-    def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
+    def stats(
+        self, version_id: str, since: datetime, until: datetime, *, by: str | None = None
+    ) -> ServingStats:
+        """`by` is one copy, or `HERE`. Without it, everything that answered as this version."""
         self.write()
         seconds = max((until - since).total_seconds(), 1e-9)
-        mine = (RequestRow.version_id == version_id, *_within(since, until))
+        mine = (RequestRow.version_id == version_id, *_within(since, until), *_by(by))
         first, total = array("d"), array("d")
         with self._read_session() as session:
             # Sorting a million values here takes a second. SQLite needs much longer.
@@ -285,7 +306,7 @@ class Figures:
                 if first_ms is not None:
                     first.append(first_ms)
             written, by_agent = _use(session, mine)
-            gpu_use = _gpu_use(session, version_id, since, until)
+            gpu_use = _gpu_use(session, version_id, since, until) if by in (None, HERE) else None
         return ServingStats(
             version_id=version_id,
             since=since,
@@ -315,6 +336,13 @@ class Figures:
 
 def _within(since: datetime, until: datetime) -> tuple[sa.ColumnElement[bool], ...]:
     return RequestRow.at >= since, RequestRow.at < until
+
+
+def _by(who: str | None) -> tuple[sa.ColumnElement[bool], ...]:
+    """A copy is far away, on another GPU. Its times say nothing about the server here."""
+    if who is None:
+        return ()
+    return (RequestRow.copy_id.is_(None) if who == HERE else RequestRow.copy_id == who,)
 
 
 def _use(

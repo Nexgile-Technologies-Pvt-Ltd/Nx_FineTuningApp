@@ -118,7 +118,7 @@ function Copies({ copies, places, line, onChanged, onSendEnds }: CopiesProps) {
   const rows = withRemoved ? copies : copies.filter((it) => it.state !== 'removed');
   const shown = copies.find((it) => it.id === open);
 
-  async function ask(copy: OutsideCopy, action: Asked) {
+  async function ask(copy: OutsideCopy, action: Asked, evenIfUsed = false) {
     const path = { copy_id: copy.id };
     if (action === 'dismiss') {
       await unwrap(engine.DELETE('/api/v1/serving/outside/{copy_id}', { params: { path } }));
@@ -126,7 +126,7 @@ function Copies({ copies, places, line, onChanged, onSendEnds }: CopiesProps) {
     } else {
       await unwrap(
         engine.POST('/api/v1/serving/outside/{copy_id}/{action}', {
-          params: { path: { ...path, action } },
+          params: { path: { ...path, action }, query: evenIfUsed ? { even_if_used: true } : {} },
         }),
       );
     }
@@ -241,21 +241,46 @@ function Copies({ copies, places, line, onChanged, onSendEnds }: CopiesProps) {
       )}
       {shown && <CopyDetails copy={shown} onClose={() => setOpen(null)} />}
       {leaving && (
-        <ConfirmDialog
-          open
-          danger
-          title={`Remove ${leaving.version_name} from “${leaving.place_name}”?`}
-          confirmLabel="Remove it there"
-          cancelLabel="Keep it"
-          onConfirm={() => ask(leaving, 'remove')}
+        <RemoveCopy
+          copy={leaving}
+          onRemove={(evenIfUsed) => ask(leaving, 'remove', evenIfUsed)}
           onClose={() => setLeaving(null)}
-        >
-          It stops answering at once. Then the app deletes its files and everything else that it has
-          made there. The version itself stays here. If something cannot be deleted, you see what is
-          left.
-        </ConfirmDialog>
+        />
       )}
     </Card>
+  );
+}
+
+interface RemoveProps {
+  copy: OutsideCopy;
+  onRemove: (evenIfUsed: boolean) => Promise<void>;
+  onClose: () => void;
+}
+
+/** The app looks who uses the copy only when somebody really wants to remove it. */
+function RemoveCopy({ copy, onRemove, onClose }: RemoveProps) {
+  const [isUsed, setIsUsed] = useState(false);
+  return (
+    <ConfirmDialog
+      open
+      danger
+      title={`Remove ${copy.version_name} from “${copy.place_name}”?`}
+      confirmLabel={isUsed ? 'Remove it anyway' : 'Remove it there'}
+      cancelLabel="Keep it"
+      onConfirm={async () => {
+        try {
+          await onRemove(isUsed);
+        } catch (error) {
+          setIsUsed(toProblem(error).code === 'serving.copy_used');
+          throw error; // The question stays open and shows it.
+        }
+      }}
+      onClose={onClose}
+    >
+      It stops answering at once. Then the app deletes its files and everything else that it has
+      made there. The version itself stays here. If something cannot be deleted, you see what is
+      left.
+    </ConfirmDialog>
   );
 }
 
