@@ -14,16 +14,17 @@ import resource
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from nx_engine.core import disks, server, server_settings
+from nx_engine.core import backup_watch, disks, jobs, server, server_settings
 from nx_engine.core.api import create_app
-from nx_engine.core.backup import make
-from nx_engine.core.backup_place import Place
+from nx_engine.core.backup import BACKUP
+from nx_engine.core.jobs import FINAL, JobState
 from nx_engine.core.modules import enabled_modules
 from nx_engine.core.restore import restore
 from nx_engine.core.settings import Settings
@@ -64,6 +65,21 @@ def _remove(database: str, storage: Storage, folder: Path) -> None:
     shutil.rmtree(folder)
 
 
+def _back_up(what: str) -> None:
+    """Make a backup as the server does it, in a process of its own."""
+    job = jobs.submit(BACKUP)
+    while (done := jobs.get(job)).state not in FINAL:
+        time.sleep(1)
+    if done.state is not JobState.SUCCEEDED or not (done.started_at and done.finished_at):
+        raise SystemExit(f"{what} failed: {done.reason}")
+    made = done.result or {}
+    print(f"{what}: {(done.finished_at - done.started_at).total_seconds():,.1f} s", flush=True)
+    size = disks.size_text(made["size"])
+    print(
+        f"  {made['rows']:,} rows, {made['files']:,} files, {size}, {made['new_pieces']:,} new pieces"
+    )
+
+
 def main() -> None:
     """Back up the filled server twice, and restore the second backup into another one."""
     arguments = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
@@ -89,12 +105,10 @@ def main() -> None:
     there = old.server
     assert there
     server.migrate(old, modules)
+    backup_watch._start_due = lambda now: None  # Otherwise the server would start one beside ours.
     with TestClient(create_app(old)):
-        place = Place(there, old.data_dir)
-        first = timed("The first backup", lambda: make(there, place))
-        head = first.head
-        print(f"  {head.rows:,} rows, {head.files:,} files, {disks.size_text(head.size)}")
-        timed("The next backup, with nothing new", lambda: make(there, place))
+        _back_up("The first backup")
+        _back_up("The next backup, with nothing new")
     if given.move:
         timed("Deleting the first server", lambda: _remove(database, storage, given.keep))
     with (
@@ -110,8 +124,9 @@ def main() -> None:
         )
         assert report
         print(report.text())
-    most = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    print(f"\nIt needed at most {most / 1e6:.1f} GB of memory.")
+    for what, who in (("restore", resource.RUSAGE_SELF), ("backups", resource.RUSAGE_CHILDREN)):
+        most = resource.getrusage(who).ru_maxrss
+        print(f"The {what} needed at most {most / 1e6:.1f} GB of memory.")
 
 
 if __name__ == "__main__":

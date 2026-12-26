@@ -44,6 +44,9 @@ One virtual machine for everything: the server, the gateway, PostgreSQL, the sto
 | Find a text in all 5 million pairs | 13 seconds |
 | Change one row of that dataset, until all its checks are done | 22 minutes |
 | Export 5 million pairs | 9 minutes |
+| The first backup: 45.7 million rows and 100,000 files, 24 GB (4.3 GB in the backup) | 22 minutes |
+| Each backup after it, with nothing new | 2.6 minutes |
+| Bring all of it back into an empty server | 24 minutes. The target is 4 hours (proposed) |
 
 ## How fast the screens are
 
