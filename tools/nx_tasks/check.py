@@ -34,6 +34,10 @@ SUPPLY_CHECK = python_module("nx_engine.modules.security.supply", "check")
 """Asks public databases about known holes, licences and the age of packages. Made by dev200 in #189."""
 NO_TESTS = 5
 """The exit code of pytest when a folder has no tests."""
+TESTS_END_AFTER = 30 * 60
+"""Seconds. The workflows give a computer 40 minutes and more."""
+UNSTABLE_AT_MOST = 20
+"""When more tests fail than this, something is broken and a second run would only take time."""
 
 
 @dataclass(frozen=True)
@@ -64,7 +68,7 @@ def check(
     if part and not part.startswith("0/"):
         tests = _test_paths(scope)
         return _run_steps(
-            [_python_tests(tests, slow=scope.slow, part=part)] if tests else [],
+            [_python_tests(tests, slow=scope.slow, part=part, ends=on_github)] if tests else [],
             on_github=on_github,
         )
     if fix:
@@ -166,8 +170,12 @@ def _test_paths(scope: Scope) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
-def _python_tests(paths: Sequence[str], *, slow: bool = True, part: str | None = None) -> Step:
+def _python_tests(
+    paths: Sequence[str], *, slow: bool = True, part: str | None = None, ends: bool = False
+) -> Step:
+    """With `ends` the tests stop in time to say what failed, before GitHub stops the whole computer."""
     workers = str(min(8, os.cpu_count() or 1))
+    limit = ["--session-timeout", str(TESTS_END_AFTER)] if ends else []
     paths = [
         *([] if slow else ["-m", "not slow"]),
         *(["--part", part] if part else []),
@@ -175,7 +183,9 @@ def _python_tests(paths: Sequence[str], *, slow: bool = True, part: str | None =
     ]
     return Step(
         "Python tests",
-        _command(python_module("pytest", "-q", "-n", workers, *paths), passing=(0, NO_TESTS)),
+        _command(
+            python_module("pytest", "-q", "-n", workers, *limit, *paths), passing=(0, NO_TESTS)
+        ),
         _command(python_module("pytest", "-q", "--last-failed", *paths)),
     )
 
@@ -232,7 +242,10 @@ def _run_steps(steps: Sequence[Step], *, on_github: bool = False) -> int:
             problem, seconds = done.result()
             step = waiting[done]
             say(f"  {'FAILED' if problem else 'ok    '}  {step.name} ({seconds:.1f} s)")
-            if problem and on_github and step.run_again and ci.failed_tests(problem):
+            names = ci.failed_tests(problem) if on_github and step.run_again else []
+            if names:
+                say("\n".join(f"          {name}" for name in names))
+            if step.run_again and 0 < len(names) <= UNSTABLE_AT_MOST:
                 say(f"          {step.name}: running what failed once more")
                 if not step.run_again():
                     say(f"          {step.name}: passed the second time, so a test is unstable")
