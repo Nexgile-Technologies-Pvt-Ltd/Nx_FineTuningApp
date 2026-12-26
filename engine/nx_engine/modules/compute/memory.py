@@ -30,8 +30,17 @@ SCORE_TOKENS, SCORE_WORDS = 4096, 32_768
 """The size of a block in trl/kernels/chunked_logprob.py (TRL 1.20)."""
 MAC_SCORE_TOKENS = 256
 """`AT_ONCE` in workers/mlx/nx_mlx/scores.py."""
-MAC_SCORE_BYTES = 40
+MAC_SCORE_BYTES = 32
 """For each token and word, on the way there and back."""
+MAC_AHEAD_BYTES = GB
+"""MLX gives the GPU the next steps before the last ones have ended, and keeps the memory of all of
+them. When less is free, it waits instead. MLX 0.33.0 has at most 11 pieces of work under way, with
+40 steps or 40 MB each (scheduler.cpp, metal/device.cpp)."""
+MAC_SOFTWARE_BYTES = GB // 4
+"""What the memory of MLX does not hold. Python with MLX took 0.15 GB, and the rest is for the rows
+and the tokenizer (proposed)."""
+MAC_SLOW_HEADS = (192, 256, 512)
+"""Sizes for which MLX 0.33.0 trains without its fast program (scaled_dot_product_attention.cpp)."""
 CHAT_BITS = 4.89
 """Q4_K_M, from the table in llama.cpp's tools/quantize/README.md."""
 CHAT_TOKENS = 4096
@@ -123,64 +132,65 @@ def adapter_width(bits: int, *, on_a_mac: bool = False) -> int:
 
 
 def training_on_a_mac(
-    work: Workload, *, is_known: bool = True, trains: AdapterType = AdapterType.LORA
+    work: Workload,
+    *,
+    is_known: bool = True,
+    trains: AdapterType = AdapterType.LORA,
+    on_processor: bool = False,
 ) -> list[EstimatePart]:
-    """The same for the worker with MLX, which stores and calculates in another way. The numbers
-    were counted on real training steps with MLX (docs/decisions/E15.4.md)."""
+    """The same for the worker with MLX, which stores and calculates in another way.
+    docs/decisions/E15.4.md has the steps that this was compared with. Some of them ran on a
+    processor, and `on_processor` is for these."""
     s = _known(work.model)
-    step = _step_on_a_mac(work, s, is_whole=trains is AdapterType.NONE)
-    if trains is AdapterType.NONE:
-        parts = _all_weights(s)
-        # New weights and new numbers of AdamW are made beside the old ones.
-        if (new := 3 * 4 * s.parameters) > step.bytes:
-            step = replace(step, bytes=new, formula="all weights and AdamW twice while they change")
-    else:
-        parts = _adapter(work, copy=False, on_a_mac=True)
-        if trains is AdapterType.DORA:
-            size = 4 * s.parameters if work.gradient_checkpointing else step.bytes // 10
-            step = _more(step, size, "for the size of each changed weight (DoRA)")
-    parts.append(step)
-    parts.append(_overhead(parts, is_known=is_known))
+    is_whole = trains is AdapterType.NONE
+    parts = _all_weights(s) if is_whole else _adapter(work, copy=False, on_a_mac=True)
+    parts.append(_step_on_a_mac(work, s, trains, on_processor))
+    parts.append(_overhead(parts, fixed=MAC_SOFTWARE_BYTES, is_software=True, is_known=is_known))
     return parts
 
 
-def _step_on_a_mac(work: Workload, s: _Shape, *, is_whole: bool) -> EstimatePart:
-    """MLX keeps the scores between the words of a text for each head, which grow with the square
-    of its length."""
+def _step_on_a_mac(
+    work: Workload, s: _Shape, trains: AdapterType, on_processor: bool
+) -> EstimatePart:
     rows, length = work.batch_size, work.longest_tokens
     tokens = rows * length
-    between_words = s.heads * length
+    is_whole, is_dora = trains is AdapterType.NONE, trains is AdapterType.DORA
+    # The GPU has a program that needs no value for each pair of tokens, but not for these heads.
+    has_pairs = on_processor or s.query_width // s.heads in MAC_SLOW_HEADS
+    pairs = s.heads * length if has_pairs else 0
     if work.gradient_checkpointing:
         kept: float = 2 * s.layers * s.hidden
         layer = (
-            45 * s.hidden
-            + 30 * s.intermediate
-            + 29 * (s.query_width + s.kv_width)
-            + 11.4 * between_words
+            45 * s.hidden + 30 * s.intermediate + 29 * (s.query_width + s.kv_width) + 11.4 * pairs
         )
         how = f"{s.layers} saved layer inputs"
     else:
-        kept = s.layers * (
-            15 * s.hidden + 12 * s.intermediate + 10 * s.kv_width + 6 * between_words
-        )
-        layer = 40 * s.hidden + 10 * s.intermediate + 43 * s.query_width + 3 * between_words
+        kept = s.layers * (15 * s.hidden + 12 * s.intermediate + 10 * s.kv_width + 6 * pairs)
+        layer = 40 * s.hidden + 10 * s.intermediate + 43 * s.query_width + 3 * pairs
         how = f"the inside of all {s.layers} layers"
     # Full tuning calculates with 32 bits, and the rest mostly with 16.
-    width = 1.9 if is_whole else 1.0
+    width = 1.9 if is_whole else 1.1 if is_dora and not work.gradient_checkpointing else 1.0
+    kept, inside = tokens * kept * width, tokens * layer * width
+    ahead = 0.0 if on_processor else min(7 * inside, MAC_AHEAD_BYTES)
+    if is_dora and work.gradient_checkpointing:
+        # The whole changed weight of each layer in 32 bits, to see how large it is.
+        ahead = max(ahead, 4 * s.parameters)
     scores = min(tokens, MAC_SCORE_TOKENS) * s.vocabulary * MAC_SCORE_BYTES
     highest, what = max(
-        (tokens * layer * width, "the work inside one layer"), (scores, "the scores for the words")
+        (inside + ahead, "the work inside one layer and what the GPU has begun after it"),
+        (scores, "the scores for the words"),
     )
-    kept = tokens * kept * width
-    return EstimatePart(
-        name="activations",
-        label="Activations",
-        bytes=int(kept + highest),
-        formula=(
-            f"{rows} {'row' if rows == 1 else 'rows'} × {length} tokens: {how} "
-            f"({text(int(kept))}), and {what} ({text(int(highest))})"
-        ),
+    size = int(kept + highest)
+    formula = (
+        f"{rows} {'row' if rows == 1 else 'rows'} × {length} tokens: {how} "
+        f"({text(int(kept))}), and {what} ({text(int(highest))})"
     )
+    if is_whole:
+        # New weights and new numbers of AdamW are made beside the old ones.
+        begun = 0 if on_processor else min(4 * s.parameters, MAC_AHEAD_BYTES)
+        if (new := 12 * s.parameters + begun) > size:
+            size, formula = new, "new weights and new numbers of AdamW beside the old ones"
+    return EstimatePart(name="activations", label="Activations", bytes=size, formula=formula)
 
 
 def training(
@@ -222,7 +232,8 @@ def training(
         parts.append(
             weights(work.teacher, work.teacher_bits, name="teacher", label="Teacher weights")
         )
-    parts.append(_overhead(parts, on_processor=on_processor, is_known=is_known))
+    fixed = SOFTWARE_BYTES if on_processor else CONTEXT_BYTES
+    parts.append(_overhead(parts, fixed=fixed, is_software=on_processor, is_known=is_known))
     return parts
 
 
@@ -401,16 +412,19 @@ def chat(shape: ModelShape, *, tokens: int = CHAT_TOKENS) -> list[EstimatePart]:
 
 
 def _overhead(
-    parts: list[EstimatePart], *, on_processor: bool = False, is_known: bool = True
+    parts: list[EstimatePart],
+    *,
+    fixed: int = CONTEXT_BYTES,
+    is_software: bool = False,
+    is_known: bool = True,
 ) -> EstimatePart:
-    fixed = SOFTWARE_BYTES if on_processor else CONTEXT_BYTES
     share = SPARE_SHARE if is_known else SPARE_SHARE + UNKNOWN_SHARE
-    formula = f"{text(fixed)} for the {'software' if on_processor else 'driver'}, plus "
+    formula = f"{text(fixed)} for the {'software' if is_software else 'driver'}, plus "
     if not is_known:
         formula += f"{UNKNOWN_SHARE:.0%} because the type of model is not known, and "
     return EstimatePart(
         name="overhead",
-        label="Software and spare space" if on_processor else "Driver and spare space",
+        label="Software and spare space" if is_software else "Driver and spare space",
         bytes=fixed + int(sum(p.bytes for p in parts) * share),
         formula=f"{formula}{SPARE_SHARE:.0%} of the rest",
     )

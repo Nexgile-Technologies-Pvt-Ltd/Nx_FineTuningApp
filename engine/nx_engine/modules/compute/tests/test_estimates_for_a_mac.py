@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from nx_engine.contracts.compute import GpuVendor, OperatingSystem, Workload
+from nx_engine.contracts.compute import GpuVendor, ModelShape, OperatingSystem, Workload
 from nx_engine.contracts.training import AdapterType
 from nx_engine.modules.compute import memory, shapes
 
@@ -20,6 +20,7 @@ from .test_estimates import Desk, card, part
 
 HERE = Path(__file__).parent
 SMALL = json.loads((HERE / "counted_with_mlx.json").read_text("utf-8"))
+REAL = json.loads((HERE / "measured_on_a_mac.json").read_text("utf-8"))
 
 
 def _parameters(s: Mapping[str, Any]) -> int:
@@ -30,8 +31,10 @@ def _parameters(s: Mapping[str, Any]) -> int:
     return int(s["num_hidden_layers"] * layer + s["vocab_size"] * s["hidden_size"])
 
 
-def _estimate(case: Mapping[str, Any], shape: Mapping[str, Any]) -> dict[str, int]:
-    """Without the driver and the spare space, which these numbers do not hold either."""
+def _estimate(
+    case: Mapping[str, Any], shape: Mapping[str, Any], *, on_processor: bool = False
+) -> dict[str, int]:
+    """Without the software and the spare space, which these numbers do not hold either."""
     config = {**shape, "architectures": ["LlamaForCausalLM"]}
     work = Workload(
         model=shapes.from_config(config, _parameters(shape)),
@@ -41,7 +44,8 @@ def _estimate(case: Mapping[str, Any], shape: Mapping[str, Any]) -> dict[str, in
         adapter_rank=case.get("rank", 16),
         gradient_checkpointing=case.get("saves", True),
     )
-    parts = memory.training_on_a_mac(work, trains=AdapterType(case.get("type", "lora")))
+    trains = AdapterType(case.get("type", "lora"))
+    parts = memory.training_on_a_mac(work, trains=trains, on_processor=on_processor)
     return {p.name: p.bytes for p in parts if p.name != "overhead"}
 
 
@@ -63,7 +67,7 @@ def test_the_formulas_agree_with_counted_steps(
     errors = {}
     for number, case in enumerate(SMALL["cases"]):
         if (case["type"], case["saves"]) == (kind, saves):
-            parts, counted = _estimate(case, case["shape"]), case["bytes"]
+            parts, counted = _estimate(case, case["shape"], on_processor=True), case["bytes"]
             if kind == "lora":  # DoRA has one more number for each row of a weight.
                 assert parts["adapters"] == counted["adapter_bytes"]
             if kind != "none":
@@ -73,6 +77,21 @@ def test_the_formulas_agree_with_counted_steps(
     assert len(errors) >= 25
     print(f"{kind}, saves {saves}: {min(errors.values()):+.0%} to {max(errors.values()):+.0%}")
     assert low < min(errors.values()) and max(errors.values()) < high, errors
+
+
+def _name(case: Mapping[str, Any]) -> str:
+    return " ".join(
+        str(value) for name, value in case.items() if name not in ("bytes", "process", "seconds")
+    )
+
+
+@pytest.mark.parametrize("case", REAL["cases"], ids=_name)
+def test_the_formulas_agree_with_the_gpu_of_a_mac(case: Mapping[str, Any]) -> None:
+    parts, measured = _estimate(case, REAL["shapes"][case["model"]]), case["bytes"]
+    assert parts["weights"] == pytest.approx(measured["weights_bytes"], rel=0.002)
+    error = sum(parts.values()) / measured["total_bytes"] - 1
+    print(f"{_name(case)}: {error:+.0%}")
+    assert -0.2 < error < 0.2
 
 
 def _mac(free: float = 20.0) -> Desk:
@@ -91,12 +110,23 @@ def test_an_estimate_for_a_mac_uses_the_formulas_for_a_mac() -> None:
     assert part(estimate, "adapters") == memory.adapter_parameters(work.model, 16) * 4
 
 
-def test_a_long_text_takes_more_than_twice_the_memory_of_half_of_it() -> None:
-    """MLX keeps a value for each pair of words and each head."""
-    model = shapes.REFERENCE_SHAPES[3]
+@pytest.mark.parametrize(("head", "grows"), [(128, 2.0), (256, 3.0)])
+def test_long_texts_take_more_when_the_heads_are_wide(head: int, grows: float) -> None:
+    """For these, MLX keeps a value for each pair of tokens and each head."""
+    model = ModelShape(
+        parameters=2_000_000_000,
+        layers=18,
+        hidden_size=2048,
+        attention_heads=8,
+        key_value_heads=1,
+        head_size=head,
+        intermediate_size=16_384,
+        vocabulary_size=1000,
+    )
 
     def step(tokens: int) -> int:
         work = Workload(model=model, longest_tokens=tokens)
         return next(p.bytes for p in memory.training_on_a_mac(work) if p.name == "activations")
 
-    assert step(8192) > 2.5 * step(4096)
+    more = (step(16_384) - memory.MAC_AHEAD_BYTES) / (step(8192) - memory.MAC_AHEAD_BYTES)
+    assert more == pytest.approx(grows, abs=0.1)

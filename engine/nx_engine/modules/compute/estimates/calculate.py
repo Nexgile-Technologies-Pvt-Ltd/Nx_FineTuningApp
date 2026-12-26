@@ -33,7 +33,7 @@ NEAR = 0.9
 START_LOW, START_HIGH = 10, 600
 """Seconds to start the software and load the model, from a small one to one of 60 GB (proposed)."""
 ONLY_SMALL_MODELS = (
-    "The memory for a run on a Mac was counted with small models. With a large one, the estimate "
+    "The memory for a run on a Mac was measured with small models. With a large one, the estimate "
     "can be further off."
 )
 
