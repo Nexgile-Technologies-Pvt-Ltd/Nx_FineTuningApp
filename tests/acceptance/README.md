@@ -8,7 +8,7 @@ One folder for each of the twelve scenarios in [docs/requirements.md](../../docs
 uv run python tests/acceptance/run.py              # every scenario, in a browser
 uv run python tests/acceptance/run.py 9            # one scenario
 uv run python tests/acceptance/run.py 9 --window   # in the desktop window, as a user sees it
-uv run python tests/acceptance/run.py 9 --enable fit,evaluation   # with modules that are still hidden
+uv run python tests/acceptance/run.py 9 --enable training   # with a module that is still hidden
 ```
 
 Scenario 1 reads Word files, web pages, PDFs and scans only with the document reader, an add-on of about 1 GB. Name the folder of its environment in `NX_DOCUMENT_READER`. Without it, the scenario goes on with the text files, and its result says so.

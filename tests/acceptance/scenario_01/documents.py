@@ -392,7 +392,9 @@ def all_files() -> list[File]:
 
     def copy(n: int, name: str, content: bytes, fate: Fate, it: Guide | None = None) -> None:
         source = files[n]
-        add(name, content, fate, guide=it or source.guide, original=source.path)
+        # Without a document reader the copy of a Word file cannot be read either.
+        needs = {"needs_reader": source.needs_reader}
+        add(name, content, fate, guide=it or source.guide, original=source.path, **needs)
 
     for n in (4, 9, 14, 41, 57, 70):
         name = files[n].path.rpartition("/")[2]
