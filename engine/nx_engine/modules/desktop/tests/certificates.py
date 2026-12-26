@@ -28,7 +28,7 @@ def make_certificate(
         return x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, text)])
 
     def signed(subject: str, public: Any, extension: x509.ExtensionType, authority: bool) -> Any:
-        return (
+        made = (
             x509.CertificateBuilder()
             .subject_name(named(subject))
             .issuer_name(named(COMPANY))
@@ -41,8 +41,12 @@ def make_certificate(
             .add_extension(
                 x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False
             )
-            .sign(root_key, hashes.SHA256())
         )
+        # macOS accepts no server without it: https://support.apple.com/en-us/103769
+        if not authority:
+            use = x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH])
+            made = made.add_extension(use, critical=False)
+        return made.sign(root_key, hashes.SHA256())
 
     root = signed(
         COMPANY,

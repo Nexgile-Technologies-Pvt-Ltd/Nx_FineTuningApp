@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -292,12 +292,13 @@ def with_certificate(folder: Path, **options: Any) -> Iterator[tuple[str, Path]]
             except OSError:
                 connection.close()
 
-    thread = threading.Thread(target=answer)
+    thread = threading.Thread(target=answer, daemon=True)
     thread.start()
     try:
         yield f"https://localhost:{listener.getsockname()[1]}", company_file
     finally:
-        listener.shutdown(socket.SHUT_RDWR)
+        with suppress(OSError):  # macOS closes it, and then says that nobody is connected
+            listener.shutdown(socket.SHUT_RDWR)
         listener.close()
         thread.join(5)
 
