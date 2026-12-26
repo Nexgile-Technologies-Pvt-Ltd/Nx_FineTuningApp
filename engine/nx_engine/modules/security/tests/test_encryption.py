@@ -151,7 +151,11 @@ def test_large_sorting_leaves_no_temporary_file(folder: Path, store: MemoryStore
         assert connection.execute("PRAGMA temp_store").fetchone()[0] in (0, 2)
         connection.execute("PRAGMA cache_size = 10")
         connection.execute("CREATE TABLE t (a TEXT)")
+        connection.execute(
+            "BEGIN"
+        )  # not a transaction for each row, which takes too long on Windows
         connection.executemany("INSERT INTO t VALUES (?)", [(f"{MARKER}{n}",) for n in range(5000)])
+        connection.execute("COMMIT")
         cursor = connection.execute("SELECT a FROM t ORDER BY substr(a, -3), a DESC")
         cursor.fetchone()
         if sys.platform == "linux":

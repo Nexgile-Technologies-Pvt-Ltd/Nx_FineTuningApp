@@ -271,7 +271,8 @@ def test_the_app_keeps_no_key(programs: Programs) -> None:
     assert token not in json.dumps(programs.accounts())
     secret = token.removeprefix("nxsa_").encode()
     for file in host.workspace().folder.rglob("*"):
-        if file.is_file():
+        # SQLite's index of the `-wal` file has no text, and Windows keeps it locked.
+        if file.is_file() and not file.name.endswith("-shm"):
             assert secret not in file.read_bytes(), file
 
 

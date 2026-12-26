@@ -24,7 +24,7 @@ import { useFirstOpenPath } from '../../app/open-paths';
 import { big, type Cost, type Estimate, type Plan } from './data';
 import { TeachersOfPlan } from './TeachersTable';
 import { NO_ORDINARY } from './values';
-import { aboutModel, costRange, promptsInWords, timeRange, whereItRuns } from './words';
+import { aboutModel, costRange, promptsInWords, timeRange, toLoad, whereItRuns } from './words';
 
 type Problem = Plan['problems'][number];
 
@@ -243,12 +243,14 @@ function Stop(props: {
       />
       {aboutTeacher && (
         <section aria-label="Other teachers" className="nx-stack">
-          <h3>{props.scores ? 'Teachers that can score now' : 'Teachers that can answer now'}</h3>
+          <h3>
+            {props.scores ? 'Teachers that can score now' : 'Teachers that you can use instead'}
+          </h3>
           {plan.alternatives.length === 0 && (
             <p>
               {props.scores
                 ? 'No other model that may be a teacher is here, runs here and has the words of the student.'
-                : 'No other model that may be a teacher can answer now.'}
+                : 'No other model that may be a teacher runs here or has a connection.'}
             </p>
           )}
           <ul className="ds-prompts">
@@ -261,7 +263,10 @@ function Stop(props: {
                     Use {model.name}
                   </Button>
                 </div>
-                <div className="nx-hint">{aboutModel(model)}</div>
+                <div className="nx-hint ds-model-facts">
+                  {aboutModel(model)}
+                  {toLoad(model)}
+                </div>
               </li>
             ))}
           </ul>
