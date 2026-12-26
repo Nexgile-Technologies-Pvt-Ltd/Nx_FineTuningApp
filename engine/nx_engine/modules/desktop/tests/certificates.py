@@ -9,6 +9,7 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 COMPANY = "Sample company (made up)"
 
@@ -44,7 +45,7 @@ def make_certificate(
         )
         # macOS accepts no server without it: https://support.apple.com/en-us/103769
         if not authority:
-            use = x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH])
+            use = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH])
             made = made.add_extension(use, critical=False)
         return made.sign(root_key, hashes.SHA256())
 
