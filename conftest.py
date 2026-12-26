@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import urllib.request
 import zlib
+from collections.abc import Iterator
 
 import pytest
 
@@ -27,6 +29,18 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         (kept if here else others).append(item)
     config.hook.pytest_deselected(items=others)
     items[:] = kept
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_proxy() -> Iterator[None]:
+    """Tests see no proxy of this computer, so they give the same result here and on GitHub.
+
+    Behind a proxy the app does not ask who `models.example` is. Without one it does, and nobody knows the name.
+    Programs that a test starts still find the proxy.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(urllib.request, "getproxies", dict)
+        yield
 
 
 def pytest_make_parametrize_id(val: object, argname: str) -> str | None:
