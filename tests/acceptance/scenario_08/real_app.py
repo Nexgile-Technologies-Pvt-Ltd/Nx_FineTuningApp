@@ -167,11 +167,6 @@ class App:
         body = {"line_id": line_id, "approver": "Sample Owner"} | reason
         self.call("POST", "/fit/overrides", json=body)
 
-    def approve_the_dataset(self, ids: dict[str, str]) -> None:
-        query = {"project_id": ids["project_id"]}
-        self.client.get("/api/v1/training/options", params=query | {"line_id": ids["line_id"]})
-        self.approve_all(ids["project_id"])
-
     def approve_all(self, project_id: str) -> None:
         """A person says yes to every decision that waits."""
         query = {"project_id": project_id}
@@ -184,7 +179,6 @@ class App:
 
     def train(self, ids: dict[str, str], model_id: str) -> str:
         """One real training, and the version that it makes."""
-        self.approve_the_dataset(ids)
         settings = {
             "epochs": 10,
             "learning_rate": 0.005,  # A model of random weights has to learn everything.
@@ -201,6 +195,8 @@ class App:
             "candidates": [{"model_id": model_id}],
             "stages": [stage],
         }
+        self.client.post("/api/v1/training/plan", json=choices)  # It asks about the dataset.
+        self.approve_all(ids["project_id"])
         plan = self.call("POST", "/training/plan", json=choices)
         assert not plan["blocked"], plan["blocked"]
         unusual = [one["field"] for it in plan["candidates"] for one in it["unusual"]]

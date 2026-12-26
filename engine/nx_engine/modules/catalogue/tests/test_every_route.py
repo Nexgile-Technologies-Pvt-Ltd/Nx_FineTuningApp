@@ -64,10 +64,10 @@ class App:
         body = {"effect": "block", "field": "model", "value": BLOCKED, "reason": WHY}
         self.ok("POST", "/catalogue/rules", body | {"scope": {"kind": "workspace"}})
 
-    def approve_everything(self) -> None:
-        """Before the block, a person says yes to all that waits for a decision."""
-        here = {"project_id": self.project_id, "line_id": self.line_id}
-        self.client.get("/api/v1/training/options", params=here)
+    def approve_everything(self, dataset_id: str) -> None:
+        """Before the block, a person says yes to all that waits for a decision. The plan of a
+        training asks them about the dataset."""
+        self.ask("POST", "/training/plan", launch(self, dataset_id))
         for gate in self.ok("GET", f"/registry/gates?project_id={self.project_id}")["items"]:
             path = f"/registry/gates/{gate['id']}"
             answer = {"seen": self.ok("GET", path)["seen"], "approve": True, "reason": "Sample"}
@@ -101,7 +101,7 @@ def dataset_id(app: App) -> str:
     ]
     datasets.add_rows(draft.id, rows)
     version_id = datasets.freeze(draft.id).id
-    app.approve_everything()
+    app.approve_everything(version_id)
     return version_id
 
 
