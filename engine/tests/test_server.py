@@ -414,7 +414,7 @@ def test_too_few_locks_are_explained() -> None:
 def environment(folder: Path, **more: str) -> dict[str, str]:
     folder.mkdir(exist_ok=True)
     (folder / "token").write_text(TOKEN + "\n")
-    (folder / "database-password").write_text("p@ss/wörd")
+    (folder / "database-password").write_text("p@ss/wörd", encoding="utf-8")
     return {
         "NX_SECRETS_DIR": str(folder),
         "NX_INSTALLATION": "team-ai/nx",

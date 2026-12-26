@@ -46,6 +46,7 @@ dev = [
     "mypy>=2.5",
     "opentelemetry-exporter-otlp-proto-http>=1.40", # what a team server tells the tools of its admin
     "opentelemetry-sdk>=1.40",
+    "packaging>=26", # which systems a package runs on, see tools/nx_tasks/older_systems.py
     "pg8000>=1.31", # tests on PostgreSQL
     "prometheus-client>=0.24",
     "pyjwt[crypto]>=2.15",

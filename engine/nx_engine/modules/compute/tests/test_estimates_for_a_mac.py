@@ -102,7 +102,7 @@ def test_the_formulas_agree_with_the_gpu_of_a_mac(scores_in_parts: bool) -> None
         errors[_name(case)] = sum(parts.values()) / measured["total_bytes"] - 1
     print("\n".join(f"{error:+.0%} {name}" for name, error in errors.items()))
     assert len(errors) >= 25
-    assert min(errors.values()) > -0.2 and max(errors.values()) < 0.5, errors
+    assert min(errors.values()) > -0.2 and max(errors.values()) < 0.35, errors
 
 
 def _mac(free: float = 20.0) -> Desk:

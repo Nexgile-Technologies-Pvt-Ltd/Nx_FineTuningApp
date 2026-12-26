@@ -1,5 +1,8 @@
 import { expect, type Page, test } from '@playwright/test';
 
+// The screens ask again now and then, so a question can be on its way when a test ends.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 async function saySampleDataFrom(page: Page, modules: string[]) {
   await page.route('**/api/v1/core/status', async (route) => {
     const answer = await route.fetch();

@@ -380,6 +380,44 @@ def test_a_file_that_antivirus_holds_for_a_moment_is_tried_again(
     assert len(attempts) == 4
 
 
+HOLD = """
+import ctypes, sys, time
+open_file = ctypes.windll.kernel32.CreateFileW
+open_file.restype = ctypes.c_void_p
+read, for_itself_alone, that_exists = 0x80000000, 0, 3
+handle = open_file(sys.argv[1], read, for_itself_alone, None, that_exists, 0, None)
+assert handle != ctypes.c_void_p(-1).value, ctypes.GetLastError()
+print("held", flush=True)
+time.sleep(0.8)
+"""
+"""What antivirus software does with a new file: it opens it so that nobody else can, and lets go a moment later."""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows lets a program lock out others")
+@pytest.mark.parametrize("what", ["open the database", "replace a file", "delete a file"])
+def test_a_file_that_another_program_really_holds_is_tried_again(
+    folder: Path, tmp_path: Path, what: str
+) -> None:
+    (tmp_path / "new").write_text("new")
+    (tmp_path / "old").write_text("old")
+    held = folder / "workspace.db" if what == "open the database" else tmp_path / "old"
+    with subprocess.Popen(
+        [sys.executable, "-c", HOLD, str(held)], stdout=subprocess.PIPE, text=True
+    ) as other:
+        assert other.stdout and other.stdout.readline().strip() == "held"
+        with pytest.raises(PermissionError):
+            held.open("rb")
+        if what == "open the database":
+            assert names(folder) == ["first"]
+        elif what == "replace a file":
+            disks.replace(tmp_path / "new", tmp_path / "old")
+            assert (tmp_path / "old").read_text() == "new"
+        else:
+            disks.remove(tmp_path / "old")
+            assert not (tmp_path / "old").exists()
+    assert other.returncode == 0
+
+
 # --- The engine ---
 
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from nx_engine.contracts import training as run_file
 from nx_engine.contracts.compute import EstimatePart, Method, ModelShape, Workload
 from nx_engine.contracts.training import AdapterType
-from nx_engine.modules.compute.shapes import complete
+from nx_engine.modules.compute.shapes import complete, is_known
 
 GB = 1024**3
 """What GPU tools call a gigabyte. A "24 GB" card has 24 of these."""
@@ -36,6 +36,8 @@ MAC_SCORE_BYTES = 32
 """For each token and word of a part, on the way there and back."""
 MAC_ALL_SCORES_BYTES, MAC_ALL_SCORES_AHEAD = 12, 5
 """The same for all tokens at once, and what the GPU begins in advance."""
+MAC_GPU_SHARE = 0.65
+"""How much of the inside of a layer the GPU needs, beside a processor (measured)."""
 MAC_AHEAD_BYTES = GB
 """MLX gives the GPU the next steps before the last ones have ended, and keeps the memory of all of
 them. When less is free, it waits instead. MLX 0.33.0 has at most 11 pieces of work under way, with
@@ -66,13 +68,13 @@ class _Shape:
     """Parameters of the input and output tables."""
 
 
-def _known(shape: ModelShape) -> _Shape:
+def _known(shape: ModelShape, *, as_in_files: bool = False) -> _Shape:
     full = complete(shape)
     heads, kv_heads = full.attention_heads or 1, full.key_value_heads or 1
     head = full.head_size or 1
     hidden, vocabulary = full.hidden_size or 1, full.vocabulary_size or 1
     tables = 1 if full.ties_embeddings else 2
-    return _Shape(
+    found = _Shape(
         parameters=full.parameters,
         layers=full.layers or 1,
         hidden=hidden,
@@ -83,6 +85,16 @@ def _known(shape: ModelShape) -> _Shape:
         vocabulary=vocabulary,
         embeddings=min(tables * vocabulary * hidden, full.parameters),
     )
+    if full.ties_embeddings and is_known(shape) and not as_in_files:
+        return replace(found, parameters=found.parameters - _second_table(found))
+    return found
+
+
+def _second_table(s: _Shape) -> int:
+    """Some models use one word table twice and have it twice in their files too, such as Qwen3
+    with 0.6 and 1.7 billion parameters. PyTorch and MLX load it once."""
+    layers = s.layers * s.hidden * (2 * (s.query_width + s.kv_width) + 3 * s.intermediate)
+    return s.embeddings if s.parameters > layers + 1.5 * s.embeddings else 0
 
 
 def text(size: int) -> str:
@@ -176,7 +188,10 @@ def _step_on_a_mac(
     # Full tuning calculates with 32 bits, and the rest mostly with 16.
     width = 1.9 if is_whole else 1.1 if is_dora and not work.gradient_checkpointing else 1.0
     kept, inside = tokens * kept * width, tokens * layer * width
-    ahead = 0.0 if on_processor else min(7 * inside, MAC_AHEAD_BYTES)
+    ahead = 0.0
+    if not on_processor:
+        ahead = min(7 * inside, MAC_AHEAD_BYTES)
+        inside *= MAC_GPU_SHARE
     if is_dora and work.gradient_checkpointing:
         # The whole changed weight of each layer in 32 bits, to see how large it is.
         ahead = max(ahead, 4 * s.parameters)
@@ -398,8 +413,9 @@ def _activations(work: Workload, s: _Shape, small_scores: bool, sides: int) -> E
 
 
 def chat(shape: ModelShape, *, tokens: int = CHAT_TOKENS) -> list[EstimatePart]:
-    """The memory of the model server with a 4-bit build."""
-    s = _known(shape)
+    """The memory of the model server with a 4-bit build. A GGUF file has the word table as often
+    as the files that it is made from."""
+    s = _known(shape, as_in_files=True)
     cache = _cache(s, tokens)
     parts = [
         EstimatePart(
