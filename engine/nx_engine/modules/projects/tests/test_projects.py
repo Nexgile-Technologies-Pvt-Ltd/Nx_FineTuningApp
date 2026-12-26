@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from nx_engine.contracts.projects import (
 from nx_engine.contracts.security import Audit
 from nx_engine.core import registry
 from nx_engine.core.db import Database
+from nx_engine.core.settings import Settings
 from nx_engine.core.types import PageRequest
 from nx_engine.fakes.security import FakeAudit
 from nx_engine.modules.projects import names
@@ -40,6 +42,12 @@ from nx_engine.modules.projects.service import (
 from .support import Keeper, a_line, a_project
 
 ALL = PageRequest(limit=200)
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """`training` is off here, also when the app has it."""
+    return replace(settings, disable_modules=settings.disable_modules | {"training", "distill"})
 
 
 @pytest.fixture

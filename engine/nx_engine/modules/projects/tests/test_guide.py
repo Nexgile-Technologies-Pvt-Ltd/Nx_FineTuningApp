@@ -19,6 +19,7 @@ from nx_engine.contracts.projects import Projects, Stage, StageState, StageStatu
 from nx_engine.contracts.security import Audit
 from nx_engine.core import db, registry
 from nx_engine.core.db import Database
+from nx_engine.core.settings import Settings
 from nx_engine.fakes.compute import FakeCompute, laptop, workstation
 from nx_engine.fakes.fit import FakeFit
 from nx_engine.fakes.security import FakeAudit
@@ -132,6 +133,12 @@ class World:
         assert answer.status_code == 200, answer.text
         guide: dict[str, Any] = answer.json()
         return guide
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """`training` is off here, also when the app has it."""
+    return replace(settings, disable_modules=settings.disable_modules | {"training", "distill"})
 
 
 @pytest.fixture
