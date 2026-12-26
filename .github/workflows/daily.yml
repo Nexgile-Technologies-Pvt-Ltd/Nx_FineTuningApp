@@ -54,12 +54,18 @@ jobs:
           sudo apt-get update --quiet
           sudo apt-get install --yes --no-install-recommends rpm xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu's rules for this program count in containers too, where they stop an AppImage from mounting itself.
+          rules=/etc/apparmor.d/fusermount3
+          if [ -f "$rules" ]; then sudo apparmor_parser --remove "$rules"; fi
       - run: uv run nx setup --ci
       - name: The pnpm of this repository, which the next step looks for
         run: npm install --global "$(node -p "require('./package.json').packageManager")"
       - run: uv run python apps/desktop/build/package.py
       - name: Install, use, update and remove it (scenario 12)
         run: uv run python tests/acceptance/scenario_12/on_this_computer.py
+      - name: What the rules of Ubuntu forbade
+        if: failure() && runner.os == 'Linux'
+        run: sudo dmesg | grep 'apparmor="DENIED"' | tail -20 || true
       - name: Make a workspace for the other systems
         if: always()
         run: >-
