@@ -1,12 +1,20 @@
 /// <reference lib="dom" />
 /** Jobs of the real engine, with the real screens: what is left after a power cut, a sleep and a normal stop. */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { Page } from '@playwright/test';
 
-import { answerQuestions, appFolder, expect, isRunning, readLines, test } from './app';
+import {
+  answerQuestions,
+  appFolder,
+  expect,
+  isRunning,
+  readLines,
+  removeAfterwards,
+  test,
+} from './app';
 
 const venv = path.join(appFolder, '..', '..', '.venv');
 const python = path.join(
@@ -15,9 +23,8 @@ const python = path.join(
 );
 let place: string;
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx jobs '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx jobs ')));
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 const options = () => ({
   dataFolder: path.join(place, 'data'),

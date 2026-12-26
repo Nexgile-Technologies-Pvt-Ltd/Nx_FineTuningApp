@@ -15,7 +15,16 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 
 import { type Made, Publisher, write } from '../updates/publisher';
-import { answerQuestions, appFolder, chooseNext, createFirst, expect, python, test } from './app';
+import {
+  answerQuestions,
+  appFolder,
+  chooseNext,
+  createFirst,
+  expect,
+  python,
+  removeAfterwards,
+  test,
+} from './app';
 
 const NAME = 'app 9.9.9.test-installer';
 const PROGRAM = Buffer.alloc(3_000_000, 'the new program. ');
@@ -26,11 +35,10 @@ let place: string;
 let installed: string;
 
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx update '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx update ')));
   installed = path.join(place, 'installed');
   mkdirSync(installed);
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 const realApp = () => ({
   env: {
