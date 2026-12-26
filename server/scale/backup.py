@@ -12,6 +12,7 @@ import argparse
 import os
 import resource
 import shutil
+import sys
 import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -72,6 +73,8 @@ def main() -> None:
     arguments.add_argument("--storage", required=True, help="the address of an S3 server")
     arguments.add_argument("--move", action="store_true", help="delete the filled server first")
     given = arguments.parse_args()
+    if sys.platform != "linux":
+        raise SystemExit("This tool runs on Linux, as the server does.")
     if not (given.keep / "database").exists():
         raise SystemExit(f"{given.keep} holds no filled server.")
     storage = Storage(

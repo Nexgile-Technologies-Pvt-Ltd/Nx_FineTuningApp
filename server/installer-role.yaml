@@ -23,10 +23,10 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get, list, create, update, patch, delete]
-  # `helm test` makes one pod. The rest is for looking at what the server says.
+  # `helm test` makes one pod, and Helm 4 needs `patch` for it. The rest is for looking at what the server says.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [""]
     resources: [pods/log, events]
     verbs: [get, list, watch]
