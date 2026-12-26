@@ -236,13 +236,14 @@ class Packs:
                 )
 
             def install(work: Work) -> str:
-                signed = read_bundle(from_file, self.store.downloads, self._lists.keys, work)
-                if signed.manifest.kind is not kind:
-                    raise PackError(
-                        f"This file holds the pack “{NAMES[signed.manifest.kind]}”.",
-                        next_step=f"Choose a file with the pack “{NAMES[kind]}”.",
-                    )
-                return self.store.install(signed, work).version
+                with self.store.alone():
+                    signed = read_bundle(from_file, self.store.downloads, self._lists.keys, work)
+                    if signed.manifest.kind is not kind:
+                        raise PackError(
+                            f"This file holds the pack “{NAMES[signed.manifest.kind]}”.",
+                            next_step=f"Choose a file with the pack “{NAMES[kind]}”.",
+                        )
+                    return self.store.install(signed, work).version
 
             return self._start(kind, "installed", {"source": "file"}, install)
 
@@ -284,7 +285,8 @@ class Packs:
         allow_hosts(self._security(), offered)
 
         def write(work: Work) -> str:
-            write_bundle(offered, self.store.downloads, target, work)
+            with self.store.alone():
+                write_bundle(offered, self.store.downloads, target, work)
             return offered.manifest.version
 
         return self._start(kind, "saved", {"version": offered.manifest.version}, write)
