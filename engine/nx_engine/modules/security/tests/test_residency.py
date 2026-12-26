@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import pickle
 import socket
 import threading
@@ -10,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,10 +25,18 @@ from nx_engine.contracts.security import (
     EgressRefusedError,
     OutsideRegionError,
 )
-from nx_engine.core import artifacts, jobs
+from nx_engine.core import artifacts, host, jobs
 from nx_engine.core.api import create_app
 from nx_engine.core.jobs import JobState
-from nx_engine.core.settings import BackupSettings, Bucket, ServerSettings, Settings
+from nx_engine.core.settings import (
+    BackupSettings,
+    Bucket,
+    DatabaseServer,
+    GatewaySettings,
+    ServerSettings,
+    Settings,
+    TelemetrySettings,
+)
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress.network import NO_PROXY
 from nx_engine.modules.security.egress.service import EgressService
@@ -44,7 +54,8 @@ from nx_engine.modules.security.tests import locked_jobs  # noqa: F401 - it name
 from nx_engine.modules.security.tests.internet import PUBLIC, Internet
 from nx_engine.modules.security.tests.team_server import TeamServer
 from nx_engine.modules.security.tests.test_server_key import NEW, write
-from nx_engine.modules.security.transport.scan import LinkState, Scan
+from nx_engine.modules.security.transport import scan
+from nx_engine.modules.security.transport.scan import Link, LinkState, Scan
 
 API = "/api/v1/security/protection"
 FRANKFURT, VIRGINIA = "eu-central-1", "us-east-1"
@@ -115,8 +126,8 @@ def guard(sessions: Sessions) -> Guard:
 
 def test_a_route_outside_the_region_is_refused(guard: Guard) -> None:
     here, there = (f"bedrock-runtime.{it}.amazonaws.com" for it in (FRANKFURT, VIRGINIA))
-    for host in (here, there):
-        guard.egress.allow(host, 443, EgressPurpose.MODEL_CALL)
+    for name in (here, there):
+        guard.egress.allow(name, 443, EgressPurpose.MODEL_CALL)
     assert guard.egress.check(f"https://{here}/model", EgressPurpose.MODEL_CALL)
     guard.asked.clear()
     assert (
@@ -366,7 +377,6 @@ def plain() -> Iterator[int]:
 def test_the_scan_finds_what_is_not_encrypted(
     guard: Guard, internet: Internet, plain: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from nx_engine.core import host
 
     class Desktop:
         server = None
@@ -404,6 +414,51 @@ def test_the_scan_finds_what_is_not_encrypted(
     assert "TLSv1.3" in found["encrypted.example.com:443"].says
     (entry,) = guard.audit.search(AuditFilter(action="security.connections_scanned")).entries
     assert dict(entry.details) == {"encrypted": 2, "not_encrypted": 1, "not_seen": 3}
+
+
+def test_the_scan_looks_at_every_port_and_at_the_gateway(
+    guard: Guard, internet: Internet, plain: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also at a port that nobody has told it about. Here `localhost` plays the pod of the gateway."""
+    guard.regions = ()
+    guard.egress.set_certificate_file(str(internet.certificate_file))
+    server = ServerSettings(
+        installation="tests/scan",
+        database=DatabaseServer(host="db.example.com", name="nx", user="nx", password="made-up"),
+        bucket=Bucket(name="files"),
+        port=internet.port,
+        gateways=GatewaySettings("localhost", "made-up", port=plain),
+        telemetry=TelemetrySettings(traces_to="http://collector.example.com:4318"),
+    )
+    monkeypatch.setattr(host, "current", lambda: SimpleNamespace(server=server))
+    fine = Link(title="The database", address="", state=LinkState.ENCRYPTED, says="")
+    monkeypatch.setattr(Scan, "_database", lambda _self, _server: fine)
+    monkeypatch.setattr(scan, "CONTROL_PORT", internet.port)
+    monkeypatch.setattr(scan, "HEALTH_PORT", 1)
+
+    def answer(listener: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(100)
+                connection.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+    with socket.create_server(("0.0.0.0", 0)) as forgotten:
+        port = forgotten.getsockname()[1]
+        threading.Thread(target=answer, args=(forgotten,), daemon=True).start()
+        found = {(it.title, it.address): it.state for it in Scan(guard.egress, guard.audit).run()}
+    others = {it for it in found if it[0] == "Another open port of this server"}
+    assert found[("Another open port of this server", f"127.0.0.1:{port}")] is LinkState.PLAIN
+    assert {it: state for it, state in found.items() if it not in others} == {
+        ("The database", ""): LinkState.ENCRYPTED,
+        ("The storage", "files"): LinkState.ENCRYPTED,
+        ("The collector of traces", "collector.example.com:4318"): LinkState.PLAIN,
+        ("From the entrance of the cluster to this server", f"127.0.0.1:{internet.port}"):
+            LinkState.ENCRYPTED,
+        ("From the entrance of the cluster to the gateway", f"localhost:{plain}"): LinkState.PLAIN,
+        ("From this server to the gateway", f"localhost:{internet.port}"): LinkState.ENCRYPTED,
+        ("From Kubernetes to the gateway, if it is ready", "localhost:1"): LinkState.NOT_SEEN,
+    }  # fmt: skip
 
 
 def test_the_scan_of_a_real_server_says_what_is_plain(

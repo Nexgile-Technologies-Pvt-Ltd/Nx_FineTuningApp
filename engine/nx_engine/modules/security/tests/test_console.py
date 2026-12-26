@@ -368,6 +368,21 @@ def test_a_change_of_a_part_is_in_the_activity_log(
     ]
 
 
+def test_the_end_of_the_app_is_no_alert(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The jobs end before the console does, and it may ask in between."""
+    states(client)
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "_runner", None)
+        console().watch.ask()
+        (part,) = (it for it in console().watch.parts() if it.check.id == "jobs")
+        assert part.answer and part.answer.says == "The app is closing."
+    assert "could not be found out" not in caplog.text
+    actions = {entry.action for entry in for_workspace().audit.all()}
+    assert "security.part_stopped_working" not in actions
+
+
 def test_no_content_is_visible(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "Kündigung-Meier"
     job = jobs.submit(tasks.CHECK_LOG, {"by": "Admin"}, title=f"Read {secret}.pdf")
