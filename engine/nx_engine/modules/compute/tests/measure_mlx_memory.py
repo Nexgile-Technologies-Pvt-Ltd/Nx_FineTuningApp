@@ -64,10 +64,15 @@ CASES: list[dict[str, Any]] = [
     {"model": SMOL, "rows": 2, "tokens": 1024},
     {"model": SMOL, "rows": 1, "tokens": 512, "saves": False},
     {"model": SMOL, "rows": 4, "tokens": 512, "saves": False},
+    {"model": SMOL, "rows": 8, "tokens": 256},
+    {"model": SMOL, "rows": 1, "tokens": 2048},
+    {"model": SMOL, "rows": 1, "tokens": 2048, "saves": False},
     {"model": SMOL, "rows": 4, "tokens": 512, "rank": 64},
+    {"model": SMOL, "rows": 4, "tokens": 512, "rank": 64, "saves": False},
     {"model": SMOL, "rows": 4, "tokens": 512, "bits": 4},
     {"model": SMOL, "rows": 4, "tokens": 512, "bits": 8},
     {"model": SMOL, "rows": 4, "tokens": 512, "type": "dora"},
+    {"model": SMOL, "rows": 4, "tokens": 512, "type": "dora", "saves": False},
     {"model": SMOL, "rows": 4, "tokens": 512, "type": "none"},
     {"model": SMALL, "rows": 1, "tokens": 512},
     {"model": SMALL, "rows": 2, "tokens": 1024},
@@ -77,6 +82,8 @@ CASES: list[dict[str, Any]] = [
     {"model": WIDE, "rows": 1, "tokens": 512},
     {"model": WIDE, "rows": 1, "tokens": 1024},
     {"model": WIDE, "rows": 1, "tokens": 1024, "saves": False},
+    {"model": WIDE, "rows": 2, "tokens": 512, "saves": False},
+    {"model": WIDE, "rows": 1, "tokens": 512, "bits": 4},
 ]
 
 
