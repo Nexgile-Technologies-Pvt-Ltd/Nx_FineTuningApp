@@ -12,6 +12,7 @@ the installer for management tools, needs administrator rights. For Linux there 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -156,6 +157,7 @@ def main() -> None:
         computer.check_signature()
     run(str(computer.python), "-I", "-c", ENCRYPTION)
     use(computer, options.picture)
+    make_workspace()
     say("Installing it again while it runs ...")
     if isinstance(computer, WindowsForAll | MacForAll):
         computer.check_refusal()
@@ -181,6 +183,15 @@ def use(computer: Windows | Mac, picture: Path | None) -> None:
     )
     check = ["node", str(BUILD / "check_installed.mjs"), PORT]
     say(run(*check, *([str(picture)] if picture else [])).strip())
+
+
+def make_workspace() -> None:
+    """The app makes none by itself: a new user gives the first one a name."""
+    body = json.dumps(
+        {"method": "POST", "path": "/api/v1/core/workspaces", "json": {"name": "Claims"}}
+    )
+    code = f"return (await nx.api.request({body})).ok;"
+    run("node", str(BUILD / "in_page.mjs"), PORT, code)
 
 
 def stop(program: Path) -> None:
