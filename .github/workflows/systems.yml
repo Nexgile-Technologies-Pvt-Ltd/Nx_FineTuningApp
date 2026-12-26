@@ -137,6 +137,14 @@ jobs:
           done
           NX_GPU_TESTS=1 uv run --no-sync pytest -q -x tests/on_mlx/test_scores.py
           NX_GPU_TESTS=1 uv run --no-sync pytest -q
+      - name: What only a GPU can show
+        if: always() && matrix.it.part == 'compute' && runner.os == 'macOS'
+        env:
+          NX_GPU_TESTS: "1"
+          NX_TRAINER_PYTHON: ${{ github.workspace }}/workers/mlx/.venv/bin/python
+        run: |
+          (cd workers/mlx && uv sync --locked)
+          uv run pytest engine/nx_engine/modules/compute/tests/test_real_gpu.py -s -rA -p no:xdist
       - name: One file of serving after the other, with a limit
         if: matrix.it.part == 'files'
         timeout-minutes: 70
