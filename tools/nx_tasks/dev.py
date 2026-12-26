@@ -163,11 +163,13 @@ def e2e(
         }
         env["NX_CHROMIUM"] = browser
         suites = [start([*pnpm(), "--dir", DESKTOP, "exec", "playwright", "test", *tests], env=env)]
-        if window and not tests:
-            # The tests of the desktop app itself bring a made-up engine, so they must not see this one.
-            shell = ["exec", "playwright", "test", "-c", "src/main/e2e"]
-            suites.append(start([*pnpm(), "--dir", DESKTOP, *shell]))
         try:
+            if os.environ.get("CI"):
+                suites[0].wait()  # The computers of GitHub are too slow for both groups at once.
+            if window and not tests:
+                # The tests of the desktop app itself bring a made-up engine, so they must not see this one.
+                shell = ["exec", "playwright", "test", "-c", "src/main/e2e"]
+                suites.append(start([*pnpm(), "--dir", DESKTOP, *shell]))
             return max(suite.wait() for suite in suites)
         finally:
             for suite in suites:

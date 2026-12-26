@@ -252,6 +252,9 @@ class Host:
             jobs.use(None)
             self._runner = None
             _stop(self._started)
+            # A test may have put a stand-in in the place of a part. The part itself then still runs.
+            replaced = registry.current().put_back()
+            _stop([module for module in self._started if module.name in replaced])
             gateways.close_door()
             use_log(None)
             self._started = []

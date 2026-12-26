@@ -36,6 +36,8 @@ MAC_SCORE_BYTES = 32
 """For each token and word of a part, on the way there and back."""
 MAC_ALL_SCORES_BYTES, MAC_ALL_SCORES_AHEAD = 12, 5
 """The same for all tokens at once, and what the GPU begins in advance."""
+MAC_GPU_SHARE = 0.65
+"""How much of the inside of a layer the GPU needs, beside a processor (measured)."""
 MAC_AHEAD_BYTES = GB
 """MLX gives the GPU the next steps before the last ones have ended, and keeps the memory of all of
 them. When less is free, it waits instead. MLX 0.33.0 has at most 11 pieces of work under way, with
@@ -176,7 +178,10 @@ def _step_on_a_mac(
     # Full tuning calculates with 32 bits, and the rest mostly with 16.
     width = 1.9 if is_whole else 1.1 if is_dora and not work.gradient_checkpointing else 1.0
     kept, inside = tokens * kept * width, tokens * layer * width
-    ahead = 0.0 if on_processor else min(7 * inside, MAC_AHEAD_BYTES)
+    ahead = 0.0
+    if not on_processor:
+        ahead = min(7 * inside, MAC_AHEAD_BYTES)
+        inside *= MAC_GPU_SHARE
     if is_dora and work.gradient_checkpointing:
         # The whole changed weight of each layer in 32 bits, to see how large it is.
         ahead = max(ahead, 4 * s.parameters)
