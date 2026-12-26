@@ -39,6 +39,7 @@ def run(
     env: dict[str, str] | None = None,
     text: str | None = None,
     folder: Path | None = None,
+    seconds: float = 300,
 ) -> str:
     """Run a program and return what it printed."""
     done = subprocess.run(
@@ -47,7 +48,7 @@ def run(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=300,
+        timeout=seconds,
         env={**os.environ, **(env or {})},
         cwd=folder,
         check=False,
@@ -148,6 +149,8 @@ class Installation:
         self.image = [f"image.repository={IMAGE}", "image.tag=dev", "image.pullPolicy=Never"]
         self.files: list[Path] = []
         self.scheme = "http"
+        self.authority = ""
+        """Who signed the certificate of the server, once `encrypt` gave it one."""
         self.database = f"{namespace}_{name}".replace("-", "_")
         self.token = f"made-up-token-of-{namespace}-{name}-0123456789"
         self.account = Cluster(_account(site.cluster, namespace, folder))
@@ -188,7 +191,9 @@ class Installation:
 
     def encrypt(self) -> str:
         """Give the pods a certificate of their own. Returns the setting that uses it."""
-        _, certificate, key = _certificates([self.object, f"{self.object}-gateway"])
+        both = (self.object, f"{self.object}-gateway")
+        names = [*both, *(f"{it}.{self.namespace}.svc" for it in both)]
+        self.authority, certificate, key = _certificates(names)
         own = secret(f"{self.name}-own-tls", {"tls.crt": certificate, "tls.key": key})
         self.account.apply(self.namespace, {**own, "type": "kubernetes.io/tls"})
         self.scheme = "https"

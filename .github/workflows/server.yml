@@ -9,6 +9,8 @@ on:
       - "engine/nx_engine/core/**"
       - "engine/nx_engine/__main__.py"
       - "engine/pyproject.toml"
+      - "engine/nx_engine/modules/compute/packs/lists/**"
+      - "workers/trainer/nx_trainer/**"
       - ".dockerignore"
       - ".github/workflows/server.yml"
   schedule:
@@ -59,7 +61,7 @@ jobs:
   closed-network:
     name: Team server without internet
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

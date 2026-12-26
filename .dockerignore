@@ -6,5 +6,6 @@
 !tools
 !engine
 !gateway
+!workers/trainer/nx_trainer
 **/tests
 **/__pycache__
