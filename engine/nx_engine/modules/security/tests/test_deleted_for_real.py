@@ -128,6 +128,8 @@ def where_is(word: str) -> set[str]:
             if word.encode() in file.read():
                 found.add(f"file of the kind {artifacts.get(digest).kind}")
     for path in host.workspace().folder.rglob("*"):
+        if path.name.endswith("-shm"):
+            continue  # SQLite's index of the `-wal` file has no text, and Windows keeps it locked
         if path.is_file() and (word.encode() in path.read_bytes() or word in str(path)):
             found.add(f"readable file {path.name}")
     return found

@@ -38,7 +38,7 @@ def packages(tmp_path: Path) -> Path:
     (info / "METADATA").write_text(
         "Metadata-Version: 2.4\nName: sample_part\nVersion: 1.2\nLicense-Expression: MIT\n", "utf-8"
     )
-    (info / "licenses" / "LICENSE").write_text("Sample text\r\nof the part\n", "utf-8")
+    (info / "licenses" / "LICENSE").write_bytes(b"Sample text\r\nof the part\n")
     (info / "licenses" / "vendored" / "terms.txt").write_text("Sample text inside it", "utf-8")
     listed = ["METADATA", "licenses/LICENSE", "licenses/vendored/terms.txt", "RECORD"]
     (info / "RECORD").write_text("".join(f"{info.name}/{it},,\n" for it in listed), "utf-8")
