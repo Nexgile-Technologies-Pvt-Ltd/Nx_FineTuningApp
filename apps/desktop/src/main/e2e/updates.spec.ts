@@ -143,7 +143,10 @@ test('a changed byte is refused, and the app goes on as before', async ({ launch
   await card(page).getByRole('button', { name: 'Update from a file' }).click();
   await expect(card(page).getByText('does not carry the signature of the maker')).toBeVisible();
 
-  await page.getByRole('link', { name: 'Workspaces', exact: true }).click();
+  await page
+    .getByRole('list', { name: 'System' })
+    .getByRole('link', { name: 'Workspaces' })
+    .click();
   await expect(page.getByRole('heading', { name: 'Workspaces', level: 1 })).toBeVisible();
   await app.close();
   expect(existsSync(path.join(installed, NAME))).toBe(false);

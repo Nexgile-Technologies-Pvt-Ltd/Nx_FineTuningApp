@@ -105,12 +105,16 @@ test('a crashed screen comes back at the same place while the engine keeps runni
       const contents = BrowserWindow.getAllWindows()[0]!.webContents;
       return contents.isLoading() || contents.isCrashed() ? 'loading' : contents.getURL();
     });
+  // The answer of a page that goes away at this moment never comes, so each try has a time of its own.
   const heading = (): Promise<unknown> =>
     app
       .evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
-          '[document.querySelector("h1"), document.querySelector("#route")].map((e) => e?.textContent).join(" ")',
-        ),
+        Promise.race([
+          BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
+            '[document.querySelector("h1"), document.querySelector("#route")].map((e) => e?.textContent).join(" ")',
+          ),
+          new Promise((resolve) => setTimeout(resolve, 1000, 'no answer')),
+        ]),
       )
       .catch(() => 'not loaded yet');
   for (let time = 0; time < 3; time += 1) {

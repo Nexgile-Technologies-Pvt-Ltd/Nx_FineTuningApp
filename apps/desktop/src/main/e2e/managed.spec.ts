@@ -89,7 +89,10 @@ test('what the organisation has set is locked, and the own values come back with
   await expect(card(page)).toContainText('The app cannot use the value for UpdateDelayDays');
   const updates = page.getByRole('region', { name: 'Updates' });
   await expect(updates.getByText('development build')).toBeVisible();
-  await page.getByRole('link', { name: 'Workspaces', exact: true }).click();
+  await page
+    .getByRole('list', { name: 'System' })
+    .getByRole('link', { name: 'Workspaces' })
+    .click();
   const servers = page.getByRole('region', { name: 'Team servers' });
   await expect(servers.getByText('https://ai.example.com')).toBeVisible();
   await expect(servers.getByText('Set by your organisation')).toBeVisible();
@@ -130,7 +133,10 @@ test('what the organisation has set is locked, and the own values come back with
   const third = await launch(managedApp());
   await expect(third.page.getByRole('link', { name: 'This computer: Mine' })).toBeVisible();
   expect(await updateSettings(third.page)).toEqual({ ...MINE, stayOn: '9.9.9' });
-  await third.page.getByRole('link', { name: 'Workspaces', exact: true }).click();
+  await third.page
+    .getByRole('list', { name: 'System' })
+    .getByRole('link', { name: 'Workspaces' })
+    .click();
   await expect(third.page.getByRole('button', { name: 'Add a team server' })).toBeVisible();
 });
 
