@@ -40,6 +40,8 @@ ENGINES = DESKTOP / "dist" / "engine"
 RESULTS = ROOT / ".nx" / "acceptance"
 SYSTEMS = {"linux": "Linux", "win32": "Windows", "darwin": "macOS"}
 """As Python and Node.js call them, and as people do."""
+SLOW = ("--timeout", "120000")
+"""A Mac of GitHub needs more than the usual 40 seconds for a backup and for a restore."""
 SCREEN_TESTS = (
     "exec",
     "playwright",
@@ -194,7 +196,10 @@ MADE = "Make a workspace for the other systems"
 def make_workspace(folder: Path) -> list[str]:
     """The test of the backup (#41) makes one on the screens, and leaves its encrypted file here."""
     build_window()
-    _run([*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup"], NX_BACKUP_OUT=str(folder))
+    only = ("-g", "a workspace goes to a new computer", *SLOW)
+    _run(
+        [*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup", *only], NX_BACKUP_OUT=str(folder)
+    )
     if not (folder / "facts.json").is_file():
         raise NotRun("the test made no backup")
     return []
@@ -217,7 +222,7 @@ def open_workspace(folder: Path | None) -> list[str]:
     """The test compares the projects, the lines, every row of a dataset, and the digest of each file."""
     if folder is None:
         raise NotRun("no workspace came from there")
-    only = ("-g", "a backup from another system")
+    only = ("-g", "a backup from another system", *SLOW)
     said = _run(
         [*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup", *only], NX_BACKUP_IN=str(folder)
     )
