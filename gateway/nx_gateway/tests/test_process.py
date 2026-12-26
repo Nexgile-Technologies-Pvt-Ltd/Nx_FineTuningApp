@@ -188,11 +188,13 @@ def test_it_goes_on_without_the_engine_and_after_its_own_restart(
 
 
 def test_a_request_right_after_a_restart_waits_for_the_keys(
-    start: Callable[[], Process],
+    start: Callable[[], Process], two_models: list[tuple[StandIn, str]]
 ) -> None:
     """Else it would go to the next model, perhaps outside the company, without a reason."""
     gateway, port = start(), free_port()
-    gateway.control.put("/control/settings", json=bundle(port, revision=7))
+    settings = bundle(port, revision=7)
+    settings["settings"]["targets"][0]["base_url"] = two_models[0][1]
+    gateway.control.put("/control/settings", json=settings)
     gateway.until("running")
     gateway.process.kill()
     gateway.process.wait()
@@ -203,8 +205,9 @@ def test_a_request_right_after_a_restart_waits_for_the_keys(
         early = pool.submit(ask, port)
         time.sleep(0.5)
         assert not early.done()
-        again.control.put("/control/settings", json=bundle(port, revision=7))
-        assert early.result(timeout=4).json()["error"]["code"] != "router.model_key_missing"
+        again.control.put("/control/settings", json=settings)
+        # Sooner than after the five seconds that it waits at most.
+        assert early.result(timeout=4).status_code == 200
 
 
 def test_settings_changed_by_hand_are_not_used(start: Callable[[], Process]) -> None:
