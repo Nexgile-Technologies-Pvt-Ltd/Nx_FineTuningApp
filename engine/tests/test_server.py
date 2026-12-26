@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from argparse import Namespace
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -24,6 +25,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from nx_engine import __main__ as program
 from nx_engine import __version__
 from nx_engine.contracts.security import ServerKeyLockedError
 from nx_engine.core import artifacts, db, host, jobs, outside, server, server_settings
@@ -492,6 +494,21 @@ def test_a_certificate_that_cannot_be_used_is_named(
 
 
 # --- As a program ---------------------------------------------------------------------------------------------------
+
+
+def test_the_first_person_does_not_wait_for_the_description_of_the_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in environment(tmp_path / "s", NX_SIGN_IN="1").items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("NX_DATA_DIR", str(tmp_path / "data"))
+    ready: list[Any] = []
+    monkeypatch.setattr(program._QuietServer, "run", lambda self: ready.append(self.config.app))
+    given = dict.fromkeys(
+        ("list_backups", "restore", "bring_bundle", "start_work", "check", "migrate")
+    )
+    assert program._server(Namespace(**given)) == 0
+    assert ready[0].openapi_schema["paths"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="not run: a server runs on Linux only")

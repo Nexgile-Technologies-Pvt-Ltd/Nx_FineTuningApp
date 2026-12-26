@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import pickle
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -26,6 +27,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from fastapi import FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 
 from nx_engine.core import bridge, db, jobs, registry
@@ -152,6 +155,39 @@ def _postgres_templates() -> Iterator[Callable[[Settings], str]]:
 
         made: dict[frozenset[str], str] = {}
         yield template
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _one_description_of_the_routes() -> Iterator[None]:
+    """Apps with the same routes share the description of their API, which takes three seconds to make.
+
+    A team server with sign-in reads it, and hundreds of tests start one. Each app still gets its own copy.
+    """
+    made: dict[tuple[object, ...], bytes] = {}
+    describe = FastAPI.openapi
+
+    def of_the_same_routes(self: FastAPI) -> dict[str, Any]:
+        if self.openapi_schema is None:
+            key = (
+                self.title,
+                *(
+                    (
+                        route.original_route.endpoint,
+                        route.path_format,
+                        str((route.methods, route.openapi_extra)),
+                    )
+                    for route in iter_route_contexts(self.routes)
+                    if isinstance(route.original_route, APIRoute) and route.include_in_schema
+                ),
+            )
+            if key not in made:
+                made[key] = pickle.dumps(describe(self))
+            self.openapi_schema = pickle.loads(made[key])  # noqa: S301 - from the line above
+        return self.openapi_schema
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FastAPI, "openapi", of_the_same_routes)
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
