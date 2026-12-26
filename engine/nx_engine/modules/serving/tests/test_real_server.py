@@ -147,7 +147,8 @@ def test_tokens_are_counted_and_words_arrive_one_by_one(world: World) -> None:
         f"{endpoint.base_url}/../tokenize", json={"content": QUESTION}, headers=headers
     )
     assert len(counted.json()["tokens"]) > 5
-    body = {"messages": [{"role": "user", "content": QUESTION}], "max_tokens": 8, "stream": True}
+    # The model is random. A sign can take several of its words, and then they arrive together.
+    body = {"messages": [{"role": "user", "content": QUESTION}], "max_tokens": 60, "stream": True}
     with world.http.stream(
         "POST", f"{endpoint.base_url}/chat/completions", json=body, headers=headers
     ) as answer:
@@ -181,15 +182,16 @@ def test_a_chat_has_the_same_tokens_as_in_training(
     turns it into tokens with `tokenizer.json`, without anything before or after it."""
     folder = tmp_path / "base"
     shutil.copytree(models / "base", folder)
-    config = json.loads((folder / "tokenizer_config.json").read_text())
+    config = json.loads((folder / "tokenizer_config.json").read_text("utf-8"))
     template = folder / "chat_template.jinja"
     assert "add_bos_token" not in config and "add_prefix_space" not in config
     if case == "a start that the template lacks":
         config["add_bos_token"] = True
     if case == "a start":
-        template.write_text(template.read_text().replace(FIRST, FIRST + BEGIN))
+        begins = template.read_text("utf-8").replace(FIRST, FIRST + BEGIN)
+        template.write_text(begins, "utf-8", newline="\n")
     if case == "an older one":
-        words = json.loads((folder / "tokenizer.json").read_text())
+        words = json.loads((folder / "tokenizer.json").read_text("utf-8"))
         prepend = {"type": "Prepend", "prepend": "\u2581"}
         words["normalizer"] = {"type": "Sequence", "normalizers": [prepend, words["normalizer"]]}
         (folder / "tokenizer.json").write_text(json.dumps(words))
@@ -199,7 +201,7 @@ def test_a_chat_has_the_same_tokens_as_in_training(
 
     environment = jinja2.Environment()
     messages = [{"role": "user", "content": QUESTION}]
-    text = environment.from_string(template.read_text()).render(
+    text = environment.from_string(template.read_text("utf-8")).render(
         messages=messages, add_generation_prompt=True
     )
     known = Tokenizer.from_file(str(folder / "tokenizer.json"))
