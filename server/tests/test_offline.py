@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import random
 import shutil
@@ -20,6 +21,7 @@ from nx_engine.modules.security.supply import release, signing
 from server.offline import make as maker
 from server.offline.nx_bundle import bundle, parts, registry, signature
 
+from . import wall
 from .a_registry import SIGN_IN, ARegistry
 
 PASSWORD = "a made-up password for the key"
@@ -429,3 +431,28 @@ def test_the_tool_works_with_the_oldest_python(
 def test_the_public_keys_of_the_tool_are_those_of_the_app() -> None:
     for key in signing.trusted(signing.read_keys()).values():
         assert len(base64.b64decode(key)) == 32
+
+
+# --- The wall at the end of the closed network ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("to", "headers", "seen"),
+    [
+        ("ff02::2", (58,), False),  # the system asks for a router
+        ("ff02::1:ff70:64f9", (58,), False),  # and whether its own address is free
+        ("ff02::16", (0, 58), False),  # and says which groups it belongs to
+        ("ff02::fb", (17,), True),  # a program looks for others in the same network
+        ("ff05::2", (58,), True),  # may leave the network
+        ("2001:db8::1", (58,), True),
+        ("2001:db8::1", (6,), True),
+    ],
+)
+def test_the_wall_leaves_out_only_the_search_for_neighbours(
+    to: str, headers: tuple[int, ...], seen: bool
+) -> None:
+    first, *rest = headers
+    address = ipaddress.IPv6Address(to).packed
+    packet = bytes([0x60, 0, 0, 0, 0, 40, first, 1]) + bytes(16) + address
+    found = wall.read(bytes(12) + b"\x86\xdd" + packet + bytes([*rest, 0]) + bytes(40))
+    assert found == ({"to": to, "protocol": "IPv6"} if seen else None)

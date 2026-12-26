@@ -21,6 +21,10 @@ COREDNS = "CoreDNS"
 - https://coredns.io/plugins/forward/ asks for the name servers of "." to see whether anybody answers.
 - https://coredns.io/plugins/loop/ asks for HINFO of a random number, to see whether its question comes back.
 """
+OPTIONS, ICMPV6, SAME_NETWORK = 0, 58, bytes.fromhex("ff02")
+"""With ICMPv6 the system itself looks for neighbours and routers as soon as a network card has IPv6, sometimes with
+options in front (https://www.rfc-editor.org/rfc/rfc3810#section-5). No router passes on what goes to ff02::/16
+(https://www.rfc-editor.org/rfc/rfc4291#section-2.7)."""
 PROTOCOLS = {1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP"}
 
 
@@ -30,6 +34,9 @@ def read(frame: bytes) -> dict[str, object] | None:
     if kind == ARP:
         return None
     if kind == IPV6:
+        after = frame[54] if frame[20] == OPTIONS else frame[20]
+        if after == ICMPV6 and frame[38:40] == SAME_NETWORK:
+            return None
         return {"to": socket.inet_ntop(socket.AF_INET6, frame[38:54]), "protocol": "IPv6"}
     if kind != IPV4:
         return {"to": frame[:6].hex(":"), "protocol": hex(kind)}
