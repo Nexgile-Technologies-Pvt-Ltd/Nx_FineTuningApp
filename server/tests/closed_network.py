@@ -40,6 +40,8 @@ OF_KUBERNETES = (  # The list of this version: https://github.com/k3s-io/k3s/rel
 OF_THE_CUSTOMER = ("postgres:17-alpine", "chrislusf/seaweedfs:latest")
 REGISTRY_IMAGE = "registry:3"
 PYTHON = "python:3.12-slim"
+PASSED_ON = ("KUBECONFIG", "NX_API_URL", "NX_API_KEY", "PYTHONPATH", "SSL_CERT_FILE")
+"""The programs on the desk get these variables, when they are set. The others are for the SDK."""
 HOST = "registry.closed:5000"
 """The address of the private registry."""
 
@@ -148,10 +150,11 @@ def _desk(folder: Path, shared: Path, inside: tuple[str, ...]) -> dict[str, str]
     )
     bin_folder = folder / "bin"
     bin_folder.mkdir(exist_ok=True)
+    given = " ".join(f"-e {name}" for name in PASSED_ON)
     for name in (*programs, "python3"):
         file = bin_folder / name
         file.write_text(
-            f'#!/bin/sh\nexec docker exec -i -e KUBECONFIG -w "$PWD" {DESK} {name} "$@"\n',
+            f'#!/bin/sh\nexec docker exec -i {given} -w "$PWD" {DESK} {name} "$@"\n',
             encoding="utf-8",
         )
         file.chmod(0o755)
@@ -159,6 +162,12 @@ def _desk(folder: Path, shared: Path, inside: tuple[str, ...]) -> dict[str, str]
         "PATH": f"{bin_folder}{os.pathsep}{os.environ['PATH']}",
         "KUBECONFIG": str(folder / "kubeconfig"),
     }
+
+
+def give_name(address: str, *names: str) -> None:
+    """Let the desk and the node find something under these names, as the name server of a company does."""
+    line = f"{address} {' '.join(names)}"
+    docker("exec", NODE, "sh", "-c", f"echo '{line}' >> /etc/hosts")
 
 
 def down() -> None:
