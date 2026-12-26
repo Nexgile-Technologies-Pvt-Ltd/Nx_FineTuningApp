@@ -20,7 +20,8 @@ test.afterEach(() => {
 });
 
 test('the desktop window opens and shows the hello screen', async () => {
-  const folder = fileURLToPath(new URL('..', import.meta.url));
+  // `resolve` takes the slash at the end away. On Windows, Playwright puts quotes around it, and `\"` ends no quote.
+  const folder = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
   const app = await test.step(
     'the app starts',
     () => _electron.launch({ args: [folder, `--data-dir=${data}`] }),
