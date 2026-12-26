@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from nx_engine.contracts.compute import Estimate, FitResult, Workload
-from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin, Split
+from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin, RowPurpose, Split
 from nx_engine.contracts.training import (
     Adapter,
     AdapterType,
@@ -286,6 +286,21 @@ def test_a_conversation_is_a_good_answer_for_kto() -> None:
     )
     lengths = question.stages[0].lengths
     assert lengths is not None and lengths.rows == 25
+
+
+def test_a_row_that_is_only_a_question_is_not_counted() -> None:
+    desk = Methods(card(100, 100))
+    question = _new(
+        kind=RowKind.CHAT,
+        purpose=RowPurpose.QUESTION,
+        messages=(Message(role="user", content=_text(700, "Sample ")),),
+    )
+    written = {Method.GRPO: Reinforcement(max_answer_tokens=100)}
+    for method in (Method.SFT, Method.KTO, Method.GRPO):
+        run = desk.run(method, *chats(10, 100, 400), question, written=written.get(method))
+        lengths = desk.question(run).stages[0].lengths
+        assert lengths is not None and lengths.rows == 10, method
+        assert lengths.longest < 700
 
 
 def test_a_long_text_becomes_several_rows() -> None:
