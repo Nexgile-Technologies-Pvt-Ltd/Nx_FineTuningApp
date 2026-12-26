@@ -48,6 +48,8 @@ T = TypeVar("T")
 
 HIDDEN = 0.5
 """The share of the test rows that nobody sees, not even the script (proposed)."""
+_UNTIL_THERE_IS_A_VERSION = 900.0
+"""Seconds (proposed). The app reads every byte of the result for it, and stores it in a safe place."""
 
 TRIES = 5
 """How often one file is sent, or a dataset is frozen, before this gives up (proposed)."""
@@ -317,7 +319,18 @@ class Training(_Group):
             [started] = start()
         self._nx.say(f"Training {started['model_name']}")
         self.wait(started["id"])
-        [version] = Versions(self._nx).list(run_id=started["id"])
+        return self._version_of(started["id"])
+
+    def _version_of(self, run_id: str) -> VersionSummary:
+        """The app makes the version from the files of the run. That takes a while after the end of the run."""
+        end = time.monotonic() + _UNTIL_THERE_IS_A_VERSION
+        while (version := next(Versions(self._nx).list(run_id=run_id), None)) is None:
+            if time.monotonic() > end:
+                raise NxError(
+                    "The run ended well, but the app has made no version of it yet.",
+                    next_step="Open the run in the app and look what it says.",
+                )
+            time.sleep(1)
         return version
 
 

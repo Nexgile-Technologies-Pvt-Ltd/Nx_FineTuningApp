@@ -373,6 +373,26 @@ def test_a_run_waits_for_the_decision_of_a_person(app: App, nx: Client, said: li
     assert app.called("GET /registry/gates/g2") == [], "another question is not waited for"
 
 
+def test_the_version_comes_a_moment_after_the_end_of_the_run(
+    app: App, nx: Client, clock: Clock
+) -> None:
+    training(app, "approved")
+    there = app.answers["GET /registry/versions"]
+    app.answers["GET /registry/versions"] = [
+        *[Answer(200, {"items": [], "next_cursor": None})] * 3,
+        Answer(200, there),
+    ]
+    assert nx.training.run("l1", "d1")["id"] == "v1"
+    assert len(app.called("GET /registry/versions")) == 4
+
+
+def test_a_run_that_never_gets_a_version_says_so(app: App, nx: Client, clock: Clock) -> None:
+    training(app, "approved")
+    app.answers["GET /registry/versions"] = {"items": [], "next_cursor": None}
+    with pytest.raises(NxError, match="has made no version of it yet"):
+        nx.training.run("l1", "d1")
+
+
 @pytest.mark.parametrize("route", ["GET /training/options", "POST /training/plan"])
 def test_each_step_may_need_the_decision(app: App, nx: Client, route: str) -> None:
     training(app, "approved")
