@@ -97,7 +97,7 @@ def measure(client: Callable[[], httpx.Client], endpoint: Endpoint) -> float | N
                 if usage := part.get("usage"):
                     tokens = int(usage["completion_tokens"])
                 if any(choice.get("delta", {}).get("content") for choice in part["choices"]):
-                    last = time.monotonic()
+                    last = time.perf_counter()  # On Windows the other clock has steps of 16 ms.
                     first = first or last
     except (httpx.HTTPError, ValueError, LookupError, TypeError, AttributeError):
         return None

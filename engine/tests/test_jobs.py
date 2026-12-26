@@ -85,7 +85,7 @@ def test_a_job_runs_in_its_own_process_and_ends(running: ModuleType) -> None:
 
 def test_a_job_can_use_the_core_but_not_the_database(running: ModuleType, tmp_path: Path) -> None:
     file = tmp_path / "a.txt"
-    file.write_text("Grüße")
+    file.write_text("Grüße", encoding="utf-8")
     digest = artifacts.put_file(file, "documents")
     job = jobs.wait(jobs.submit("test.core", {"digest": digest}, files=[digest]))
     assert job.state is JobState.SUCCEEDED, job.reason

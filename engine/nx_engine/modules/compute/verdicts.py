@@ -153,6 +153,8 @@ def _training(
 
     def need(tokens: int, weight_bits: int = bits) -> int:
         work = Workload(model=shape, method=method, weight_bits=weight_bits, longest_tokens=tokens)
+        if gpu and gpu.vendor is GpuVendor.APPLE:
+            return memory.total(memory.training_on_a_mac(work))
         small_scores = machine.os is OperatingSystem.LINUX
         return memory.total(memory.training(work, small_scores=small_scores))
 

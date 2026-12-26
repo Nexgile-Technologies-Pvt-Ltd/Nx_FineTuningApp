@@ -88,7 +88,7 @@ export function ModelsScreen(props: ScreenProps) {
                   header: 'Change',
                   cell: (row) =>
                     row.base_url === null ? (
-                      'Runs in the app'
+                      <RunsIn model={row} />
                     ) : (
                       <span className="nx-card-actions">
                         <Button size="small" onClick={() => setEditing(row)}>
@@ -158,6 +158,12 @@ function ModelState({ model }: { model: Model }) {
       </p>
     </>
   );
+}
+
+/** `serving` starts and stops these: on this computer, or a copy at another place. */
+function RunsIn({ model: { target } }: { model: Model }) {
+  if (target.price_path === null) return 'Runs in the app';
+  return <Link to="/serving/outside">See “Other places”</Link>;
 }
 
 /** It may be used, but its terms say something that a person should know. */

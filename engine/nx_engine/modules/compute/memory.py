@@ -28,6 +28,23 @@ UNKNOWN_SHARE = 0.25
 """Added for a type of model that the formulas were not checked with (proposed)."""
 SCORE_TOKENS, SCORE_WORDS = 4096, 32_768
 """The size of a block in trl/kernels/chunked_logprob.py (TRL 1.20)."""
+MAC_SCORES_IN_PARTS = False
+"""True as soon as the worker for a Mac has `nx_mlx/scores.py` (#127), which takes the scores of
+`MAC_SCORE_TOKENS` tokens at a time. Until then, it takes the scores of all tokens at once."""
+MAC_SCORE_TOKENS = 256
+MAC_SCORE_BYTES = 32
+"""For each token and word of a part, on the way there and back."""
+MAC_ALL_SCORES_BYTES, MAC_ALL_SCORES_AHEAD = 12, 5
+"""The same for all tokens at once, and what the GPU begins in advance."""
+MAC_AHEAD_BYTES = GB
+"""MLX gives the GPU the next steps before the last ones have ended, and keeps the memory of all of
+them. When less is free, it waits instead. MLX 0.33.0 has at most 11 pieces of work under way, with
+40 steps or 40 MB each (scheduler.cpp, metal/device.cpp)."""
+MAC_SOFTWARE_BYTES = GB // 4
+"""What the memory of MLX does not hold. Python with MLX took 0.15 GB, and the rest is for the rows
+and the tokenizer (proposed)."""
+MAC_SLOW_HEADS = (192, 256, 512)
+"""Sizes for which MLX 0.33.0 trains without its fast program (scaled_dot_product_attention.cpp)."""
 CHAT_BITS = 4.89
 """Q4_K_M, from the table in llama.cpp's tools/quantize/README.md."""
 CHAT_TOKENS = 4096
@@ -40,6 +57,7 @@ class _Shape:
     parameters: int
     layers: int
     hidden: int
+    heads: int
     kv_width: int
     query_width: int
     intermediate: int
@@ -58,6 +76,7 @@ def _known(shape: ModelShape) -> _Shape:
         parameters=full.parameters,
         layers=full.layers or 1,
         hidden=hidden,
+        heads=heads,
         kv_width=kv_heads * head,
         query_width=heads * head,
         intermediate=full.intermediate_size or 1,
@@ -73,13 +92,22 @@ def text(size: int) -> str:
     return f"{size / 1024**2:.0f} MB"
 
 
-def weights(shape: ModelShape, bits: int, *, name: str = "weights", label: str) -> EstimatePart:
-    """Parameters × bits ÷ 8. In 8 and 4 bits the word tables stay in 16 bits."""
+def weights(
+    shape: ModelShape,
+    bits: int,
+    *,
+    name: str = "weights",
+    label: str,
+    on_a_mac: bool = False,
+) -> EstimatePart:
+    """Parameters × bits ÷ 8. In 8 and 4 bits the word tables stay in 16 bits, but not with MLX."""
     known = _known(shape)
     billions = known.parameters / 1e9
-    if bits >= 16:
-        size = known.parameters * bits // 8
-        formula = f"{billions:.2f} billion parameters × {bits} bits ÷ 8"
+    if bits >= 16 or on_a_mac:
+        # In 8 and 4 bits, MLX stores two 16-bit numbers for each group of 64 weights.
+        stored = bits if bits >= 16 else bits + 0.5
+        size = int(known.parameters * stored / 8)
+        formula = f"{billions:.2f} billion parameters × {stored:g} bits ÷ 8"
     else:
         # In 4 bits, bitsandbytes stores one 8-bit scale for each block of 64 weights,
         # because the worker switches double quantisation on.
@@ -101,10 +129,78 @@ def adapter_parameters(shape: ModelShape, rank: int) -> int:
     return s.layers * rank * (attention + feed_forward)
 
 
-def adapter_width(bits: int) -> int:
+def adapter_width(bits: int, *, on_a_mac: bool = False) -> int:
     """Bytes for each value of the adapter. TRL keeps it in 16 bits when the model is stored
-    in 8 or 4 bits."""
-    return 4 if bits >= 16 else 2
+    in 8 or 4 bits. MLX-LM never does."""
+    return 4 if bits >= 16 or on_a_mac else 2
+
+
+def training_on_a_mac(
+    work: Workload,
+    *,
+    is_known: bool = True,
+    trains: AdapterType = AdapterType.LORA,
+    on_processor: bool = False,
+    scores_in_parts: bool = MAC_SCORES_IN_PARTS,
+) -> list[EstimatePart]:
+    """The same for the worker with MLX, which stores and calculates in another way.
+    docs/decisions/E15.4.md has the steps that this was compared with. Some of them ran on a
+    processor, and `on_processor` is for these."""
+    s = _known(work.model)
+    is_whole = trains is AdapterType.NONE
+    parts = _all_weights(s) if is_whole else _adapter(work, copy=False, on_a_mac=True)
+    parts.append(_step_on_a_mac(work, s, trains, on_processor, scores_in_parts))
+    parts.append(_overhead(parts, fixed=MAC_SOFTWARE_BYTES, is_software=True, is_known=is_known))
+    return parts
+
+
+def _step_on_a_mac(
+    work: Workload, s: _Shape, trains: AdapterType, on_processor: bool, scores_in_parts: bool
+) -> EstimatePart:
+    rows, length = work.batch_size, work.longest_tokens
+    tokens = rows * length
+    is_whole, is_dora = trains is AdapterType.NONE, trains is AdapterType.DORA
+    # The GPU has a program that needs no value for each pair of tokens, but not for these heads.
+    has_pairs = on_processor or s.query_width // s.heads in MAC_SLOW_HEADS
+    pairs = s.heads * length if has_pairs else 0
+    if work.gradient_checkpointing:
+        kept: float = 2 * s.layers * s.hidden
+        layer = (
+            45 * s.hidden + 30 * s.intermediate + 29 * (s.query_width + s.kv_width) + 11.4 * pairs
+        )
+        how = f"{s.layers} saved layer inputs"
+    else:
+        kept = s.layers * (15 * s.hidden + 12 * s.intermediate + 10 * s.kv_width + 6 * pairs)
+        layer = 40 * s.hidden + 10 * s.intermediate + 43 * s.query_width + 3 * pairs
+        how = f"the inside of all {s.layers} layers"
+    # Full tuning calculates with 32 bits, and the rest mostly with 16.
+    width = 1.9 if is_whole else 1.1 if is_dora and not work.gradient_checkpointing else 1.0
+    kept, inside = tokens * kept * width, tokens * layer * width
+    ahead = 0.0 if on_processor else min(7 * inside, MAC_AHEAD_BYTES)
+    if is_dora and work.gradient_checkpointing:
+        # The whole changed weight of each layer in 32 bits, to see how large it is.
+        ahead = max(ahead, 4 * s.parameters)
+    if scores_in_parts:
+        scores = min(tokens, MAC_SCORE_TOKENS) * s.vocabulary * MAC_SCORE_BYTES
+    else:
+        each = tokens * s.vocabulary
+        begun = 0 if on_processor else min(each * MAC_ALL_SCORES_AHEAD, MAC_AHEAD_BYTES)
+        scores = each * MAC_ALL_SCORES_BYTES + begun
+    highest, what = max(
+        (inside + ahead, "the work inside one layer and what the GPU has begun after it"),
+        (scores, "the scores for the words"),
+    )
+    size = int(kept + highest)
+    formula = (
+        f"{rows} {'row' if rows == 1 else 'rows'} × {length} tokens: {how} "
+        f"({text(int(kept))}), and {what} ({text(int(highest))})"
+    )
+    if is_whole:
+        # New weights and new numbers of AdamW are made beside the old ones.
+        begun = 0 if on_processor else min(4 * s.parameters, MAC_AHEAD_BYTES)
+        if (new := 12 * s.parameters + begun) > size:
+            size, formula = new, "new weights and new numbers of AdamW beside the old ones"
+    return EstimatePart(name="activations", label="Activations", bytes=size, formula=formula)
 
 
 def training(
@@ -146,17 +242,18 @@ def training(
         parts.append(
             weights(work.teacher, work.teacher_bits, name="teacher", label="Teacher weights")
         )
-    parts.append(_overhead(parts, on_processor=on_processor, is_known=is_known))
+    fixed = SOFTWARE_BYTES if on_processor else CONTEXT_BYTES
+    parts.append(_overhead(parts, fixed=fixed, is_software=on_processor, is_known=is_known))
     return parts
 
 
-def _adapter(work: Workload, *, copy: bool) -> list[EstimatePart]:
+def _adapter(work: Workload, *, copy: bool, on_a_mac: bool = False) -> list[EstimatePart]:
     """The model as it is, and what trains beside it."""
     rank = work.adapter_rank
     adapter = adapter_parameters(work.model, rank)
-    width = adapter_width(work.weight_bits)
+    width = adapter_width(work.weight_bits, on_a_mac=on_a_mac)
     parts = [
-        weights(work.model, work.weight_bits, label="Model weights"),
+        weights(work.model, work.weight_bits, label="Model weights", on_a_mac=on_a_mac),
         EstimatePart(
             name="adapters",
             label="Adapters",
@@ -325,16 +422,19 @@ def chat(shape: ModelShape, *, tokens: int = CHAT_TOKENS) -> list[EstimatePart]:
 
 
 def _overhead(
-    parts: list[EstimatePart], *, on_processor: bool = False, is_known: bool = True
+    parts: list[EstimatePart],
+    *,
+    fixed: int = CONTEXT_BYTES,
+    is_software: bool = False,
+    is_known: bool = True,
 ) -> EstimatePart:
-    fixed = SOFTWARE_BYTES if on_processor else CONTEXT_BYTES
     share = SPARE_SHARE if is_known else SPARE_SHARE + UNKNOWN_SHARE
-    formula = f"{text(fixed)} for the {'software' if on_processor else 'driver'}, plus "
+    formula = f"{text(fixed)} for the {'software' if is_software else 'driver'}, plus "
     if not is_known:
         formula += f"{UNKNOWN_SHARE:.0%} because the type of model is not known, and "
     return EstimatePart(
         name="overhead",
-        label="Software and spare space" if on_processor else "Driver and spare space",
+        label="Software and spare space" if is_software else "Driver and spare space",
         bytes=fixed + int(sum(p.bytes for p in parts) * share),
         formula=f"{formula}{SPARE_SHARE:.0%} of the rest",
     )

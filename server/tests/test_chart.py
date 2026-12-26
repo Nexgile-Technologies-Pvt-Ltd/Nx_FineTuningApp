@@ -320,14 +320,17 @@ def test_the_pods_encrypt_when_they_have_a_certificate() -> None:
         return {
             container[probe]["httpGet"].get("scheme", "")
             for container in containers(objects)
-            if container["name"] == "engine"
+            if container["name"] in ("engine", "gateway")
             for probe in ("startupProbe", "livenessProbe", "readinessProbe")
+            if probe in container
         }
 
     assert probes(render()) == {"HTTP"}
     assert "NX_TLS_DIR" not in str(render())
-    objects = render(tls__secretName="nx-own-tls")
+    objects = render(tls__secretName="nx-own-tls", telemetry__metrics__enabled="true")
     assert probes(objects) == {"HTTPS"}
+    [metrics] = [it for it in objects if it["metadata"]["name"] == "nx-nx-server-metrics"]
+    assert metrics["metadata"]["annotations"]["prometheus.io/scheme"] == "https"
     assert engine_env(objects)["NX_GATEWAY_ADDRESS"].startswith("https://nx-nx-server-gateway.")
     # The check before the installation looks at the certificate too.
     ours = {"check", "migrate", "engine", "gateway"}

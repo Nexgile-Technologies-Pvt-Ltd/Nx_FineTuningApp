@@ -293,7 +293,11 @@ def test_what_a_server_can_lack(desk: Desk) -> None:
     assert found.problem and "accepts no SSH connection" in found.problem
 
 
-def test_a_server_that_ends_programs_at_the_sign_out(desk: Desk) -> None:
+def test_a_server_that_ends_programs_at_the_sign_out(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The computer that plays the server can have allowed it for its user.
+    monkeypatch.setattr(ServerSystem, "exists", lambda self, path: False)
     desk.server.program("busctl", "echo b true")
     server_id = desk.ready()
     checked = desk.servers.get(server_id).checked

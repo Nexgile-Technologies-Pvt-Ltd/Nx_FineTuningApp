@@ -204,13 +204,15 @@ class TestRetention(RetentionSuite):
 
 
 def counts() -> dict[str, int]:
+    """In one question, because PostgreSQL needs a moment for each."""
+    each = [
+        sa.select(sa.literal(name), sa.func.count()).select_from(TABLES[name]) for name in SEPARATED
+    ]
     with db.read_session() as session:
-        return {
-            name: session.scalar(sa.select(sa.func.count()).select_from(TABLES[name])) or 0
-            for name in SEPARATED
-        }
+        return {name: number for name, number in session.execute(sa.union_all(*each))}
 
 
+@pytest.mark.timeout(400)  # hundreds of routes, and GitHub is slow with PostgreSQL
 def test_no_route_deletes_anything_of_a_project_under_a_hold(
     client: TestClient, filled: Filler
 ) -> None:
@@ -218,13 +220,12 @@ def test_no_route_deletes_anything_of_a_project_under_a_hold(
     hold(PROJECT, PAYMENTS, PAYMENTS)
     ids = ids_of(filled.rows)
     app: Any = client.app
-    problems, stopped = [], 0
+    problems, stopped, before = [], 0, counts()
     for path, methods in app.openapi()["paths"].items():
         for method in {"delete", "post", "put", "patch"} & set(methods):
             if path.startswith((f"{API}core/", f"{API}security/")):
                 continue
             asked = re.sub(r"\{(\w+)\}", lambda name: ids.get(name[1], PAYMENTS), path)
-            before = counts()
             answer = client.request(method, asked, json={} if method != "delete" else None)
             after = counts()
             gone = {
@@ -235,5 +236,6 @@ def test_no_route_deletes_anything_of_a_project_under_a_hold(
             if gone:
                 problems.append(f"{answer.status_code} {method} {path}: {gone}")
             stopped += "security.under_hold_so_not_allowed" in answer.text
+            before = after
     assert not problems, "\n".join(problems)
     assert stopped

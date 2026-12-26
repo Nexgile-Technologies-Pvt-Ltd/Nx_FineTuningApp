@@ -244,7 +244,7 @@ def test_a_screen_that_reconnects_misses_and_repeats_nothing(server: str) -> Non
         last = part[-1][0]
         got += [data["number"] for _, _, data in part]  # type: ignore[index]
     assert got == list(range(3000))
-    assert writer_done.is_set()
+    assert writer_done.wait(10)
 
 
 def events_connected() -> str:

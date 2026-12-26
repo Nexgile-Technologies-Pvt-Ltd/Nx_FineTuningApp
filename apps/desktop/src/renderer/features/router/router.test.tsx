@@ -259,6 +259,27 @@ it('says in words why a model gets no requests', async () => {
   screen.getByText('Not known');
 });
 
+it('says where a copy of a version runs, and leaves changes to the screen for that', async () => {
+  const its = { kind: 'tuned' as const, line_id: 'l1', version_id: 'v3', ready: true };
+  const version = { ...model.target, ...its, id: 'v3', name: 'Sample: v3', region: 'local' };
+  const copy = {
+    ...version,
+    id: 'copy:c1',
+    name: 'Sample: v3 at “Frankfurt”',
+    region: 'eu-central-1',
+    price_path: 'own_gpu:aws-sagemaker:eu-central-1',
+  };
+  const rows = [version, copy].map((target) => ({ ...model, target, base_url: null }));
+  playEngine({ 'GET /targets': () => [200, rows] });
+  open(ModelsScreen);
+  await screen.findByText('Runs in the app');
+  screen.getByText('This computer');
+  screen.getByText('eu-central-1');
+  const link = screen.getByRole('link', { name: 'See “Other places”' });
+  expect(link.getAttribute('href')).toBe('/serving/outside');
+  expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+});
+
 it('shows what to know about the terms beside a model that goes on', async () => {
   const warning = 'Sample: The terms changed on 2026-12-01. This was there before, so it goes on.';
   const ready = { ...model, target: { ...model.target, ready: true }, warnings: [warning] };

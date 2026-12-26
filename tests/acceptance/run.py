@@ -3,7 +3,7 @@
 uv run python tests/acceptance/run.py                 all of them, in a browser
 uv run python tests/acceptance/run.py 9 2             scenarios 9 and 2
 uv run python tests/acceptance/run.py 9 --window      in the desktop window
-uv run python tests/acceptance/run.py 9 --enable fit  with a module that is still hidden
+uv run python tests/acceptance/run.py 9 --enable training  with a module that is still hidden
 uv run python tests/acceptance/run.py 2 --python <..> with the engine of an installed app
 uv run python tests/acceptance/run.py setup           only the test of this set-up
 """

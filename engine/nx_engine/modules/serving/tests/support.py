@@ -24,7 +24,7 @@ from nx_engine.contracts.registry import (
     VersionFile,
 )
 from nx_engine.contracts.security import UnderHoldError
-from nx_engine.contracts.serving import Endpoint, Engine
+from nx_engine.contracts.serving import Endpoint, Engine, StartFailedError
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
@@ -242,7 +242,13 @@ class World:
     # --- what it does ---
 
     def ready(self, endpoint: Endpoint) -> Endpoint:
-        return self.controller.wait_until_ready(endpoint.id, self.patience)
+        try:
+            return self.controller.wait_until_ready(endpoint.id, self.patience)
+        except StartFailedError:
+            print(f"It was at: {self.controller.get(endpoint.id).step}")
+            for log in sorted((self.folder / "logs").glob("*.log"))[-3:]:
+                print(f"{log.name}:\n{log.read_text(encoding='utf-8', errors='replace')[-3000:]}")
+            raise
 
     def ask(self, endpoint: Endpoint, text: str = "Hello") -> httpx.Response:
         now = self.controller.get(endpoint.id)

@@ -79,6 +79,9 @@ _FROM_STAGE = {
 _NOT_BEGUN = (StageState.NOT_STARTED, StageState.WAITING, StageState.NOT_AVAILABLE)
 _FINISHED = (GuideState.DONE, GuideState.NOT_NEEDED)
 _FROM_DOCUMENTS = (Stage.CONNECT, Stage.CURATE)
+_NOT_FOR_PRACTICE = (Stage.APPROVE, Stage.SERVE, Stage.MONITOR)
+"""A practice version is not for real questions, so nobody has to release it."""
+_HAS_A_RESULT = (StageState.NEEDS_ATTENTION, StageState.FAILED, StageState.OUT_OF_DATE)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -105,6 +108,8 @@ class Facts:
     """May a training start? From the fit check."""
     computer: Computer
     starts_from: GuideStart | None = None
+    is_sample: bool = False
+    """The line of the practice project."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -120,9 +125,11 @@ class GuideStep:
     screen_path: str | None = None
     changed_at: datetime | None = None
     asks_user: bool = False
-    """The app cannot see whether this step is done, so the user says it."""
+    """The user says here that this step is done, or skips it."""
+    can_skip: bool = False
+    """With `asks_user`: the step is skipped, and not done."""
     said_at: datetime | None = None
-    """When the user said that it is done."""
+    """When the user said so."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -234,7 +241,8 @@ def _of_stage(
     report: StageReport, facts: Facts, starts_from: GuideStart, trained: bool
 ) -> GuideStep:
     status = report.status
-    asks_user = report.answer is not Answer.MODULE
+    is_practised = _is_practised(report, facts, trained)
+    asks_user = report.answer is not Answer.MODULE or is_practised
     said_at = facts.said.get(status.stage) if asks_user else None
     step = GuideStep(
         id=GuideStepId(status.stage.value),
@@ -245,8 +253,18 @@ def _of_stage(
         screen_path=status.screen_path,
         changed_at=status.changed_at,
         asks_user=asks_user,
+        can_skip=report.answer is Answer.ABSENT or is_practised,
         said_at=said_at,
     )
+    if is_practised:
+        if said_at is None:
+            return step
+        return replace(
+            step,
+            state=GuideState.NOT_NEEDED,
+            reason="You have skipped this step. A practice version is not for real questions.",
+            next_step=None,
+        )
     if status.stage in _FROM_DOCUMENTS and starts_from is GuideStart.EXAMPLES:
         if report.reported in _NOT_BEGUN and said_at is None:
             return replace(
@@ -278,6 +296,20 @@ def _of_stage(
             asks_user=False,
         )
     return step
+
+
+def _is_practised(report: StageReport, facts: Facts, trained: bool) -> bool:
+    """Whether the practice line may leave this step as it is. Its version was made to learn from.
+    It would need a paid model to compare with, and a release by a person who answers for it."""
+    if not facts.is_sample or not trained or report.answer is not Answer.MODULE:
+        return False
+    state = report.status.state
+    if report.status.stage is Stage.EVALUATE:
+        return state in _HAS_A_RESULT
+    return report.status.stage in _NOT_FOR_PRACTICE and state not in (
+        StageState.RUNNING,
+        StageState.DONE,
+    )
 
 
 def _current(steps: Sequence[GuideStep], facts: Facts, trained: bool) -> GuideStep | None:

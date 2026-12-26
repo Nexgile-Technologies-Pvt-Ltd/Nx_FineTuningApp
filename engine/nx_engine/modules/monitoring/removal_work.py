@@ -85,6 +85,8 @@ class Wait:
     at_once: bool = False
     """The next round comes right after this one."""
     again_in: timedelta = LOOK_AGAIN
+    state: RemovalState = RemovalState.WORKING
+    """Another one when a person has to decide first."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -480,11 +482,11 @@ class RemovalWork:
                 if it.outcome == RemovalOutcome.LEFT
             ]
         if any(it.kind == TouchedKind.VERSION and it.line_id not in row.lines for it in new):
-            return self._ask_again(
-                row.id,
-                RemovalState.TO_DECIDE,
-                "The app found more affected versions since the plan was made.",
-                "Look at the plan again, and decide.",
+            return Wait(
+                text="The app found more affected versions since the plan was made.",
+                next_step="Look at the plan again, and decide.",
+                needs_somebody=True,
+                state=RemovalState.TO_DECIDE,
             )
         if new:
             return Wait(text="The app found more to delete.", next_step=BY_ITSELF, at_once=True)
@@ -510,22 +512,17 @@ class RemovalWork:
         with self._session() as session:
             stored = load(session, row.id)
             stored.suggested = [SPELLING.dump_python(it, mode="json") for it in found]
-        return self._ask_again(
-            row.id,
-            RemovalState.TO_CONFIRM,
-            "New documents name this person, too.",
-            "Confirm which of them go.",
+        return Wait(
+            text="New documents name this person, too.",
+            next_step="Confirm which of them go.",
+            needs_somebody=True,
+            state=RemovalState.TO_CONFIRM,
         )
 
     def _answers(self, row: RemovalRow) -> None:
         """Only at the end. Before, a test or a judge could still ask with one of the texts, and
         each round of a removal that waits would clear the answers again."""
         self.forget_answers()
-
-    def _ask_again(self, removal_id: str, state: RemovalState, text: str, next_step: str) -> Wait:
-        with self._session() as session:
-            load(session, removal_id).state = state
-        return Wait(text=text, next_step=next_step, needs_somebody=True)
 
     def _passages(self, row: RemovalRow) -> Mapping[str, int]:
         """How many passages `curation` still has of each document."""

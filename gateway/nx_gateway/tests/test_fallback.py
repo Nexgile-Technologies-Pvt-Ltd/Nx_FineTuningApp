@@ -8,10 +8,11 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 
+import httpx2
 import openai
 import pytest
 
-from nx_gateway import proxy
+from nx_gateway import attempt, proxy
 from nx_gateway.fallback import (
     RULES,
     Breaker,
@@ -98,6 +99,31 @@ async def test_the_second_model_answers_while_the_first_is_off(
     assert reasons[-1] == "router.model_paused"
     # The same words for the same failure, so that the log keeps them only once.
     assert len({json.dumps(e["decision"]) for e in entries}) <= 3
+
+
+async def test_windows_does_not_wait_long_for_a_closed_port_on_this_computer(
+    gateway: Gateway, second: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The way there needs more time, so an address elsewhere keeps the limit of the settings."""
+    monkeypatch.setattr(attempt, "LOCAL_CONNECT_SECONDS", 1.0)
+    limits: dict[str, set[float]] = {}
+    send = httpx2.AsyncClient.send
+
+    async def look(
+        client: httpx2.AsyncClient, asked: httpx2.Request, **options: Any
+    ) -> httpx2.Response:
+        if asked.url.port != gateway.port:  # not the question of the test itself
+            limits.setdefault(asked.url.host, set()).add(asked.extensions["timeout"]["connect"])
+        if asked.url.host != "127.0.0.1":
+            raise httpx2.ConnectError("made-up")
+        return await send(client, asked, **options)
+
+    monkeypatch.setattr(httpx2.AsyncClient, "send", look)
+    gateway.document["targets"][0]["base_url"] = "https://models.example/v1"
+    gateway.apply()
+    assert (await ask(gateway)).status_code == 200
+    assert len(second.requests) == 1
+    assert limits == {"models.example": {5}, "127.0.0.1": {1.0}}
 
 
 @pytest.mark.parametrize(

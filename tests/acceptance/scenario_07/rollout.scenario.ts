@@ -29,6 +29,8 @@ const test = withEngine(new URL('engine.py', import.meta.url), {
 test.describe.configure({ mode: 'serial', timeout: 180_000 });
 
 const REASON = 'Made-up reason';
+/** An open model of the made-up catalogue. The provider of the test offers it. */
+const LARGE_MODEL = 'sample-open-teacher';
 /** Answers that are still on their way while something changes. */
 const ON_THEIR_WAY = 16;
 
@@ -85,17 +87,25 @@ test('traffic moves from 10% to 50%, and the shares fit the plan', async ({ engi
     min_requests,
     min_minutes: 0,
   });
-  const started = await unwrap(
-    engine.POST('/api/v1/router/rollouts', {
-      body: {
-        task: TASK,
-        to_target_id: version.new,
-        reason: REASON,
-        steps: [step(10, 200), step(50, 200), step(100, 0)],
-      },
-    }),
+  const start = () =>
+    unwrap(
+      engine.POST('/api/v1/router/rollouts', {
+        body: {
+          task: TASK,
+          to_target_id: version.new,
+          reason: REASON,
+          steps: [step(10, 200), step(50, 200), step(100, 0)],
+        },
+      }),
+    );
+  // A person approves the move first. Nothing changes for the callers until then.
+  const refused = await start().then(
+    () => undefined,
+    (error) => error,
   );
-  rolloutId = started.id;
+  expect(refused?.code).toBe('registry.gate_open');
+  await approveAll(engine);
+  rolloutId = (await start()).id;
   await until(async () => !(await rollout(engine)).is_starting);
 
   const first = await measure('at-10', 10);
@@ -122,20 +132,25 @@ test('traffic moves from 10% to 50%, and the shares fit the plan', async ({ engi
 
 test('a restart of the gateway keeps the shares and the conversations', async ({ engine, own }) => {
   const before = await measure('before-restart', 50);
-  // The gateway counts requests that are open now as errors of the new version, see #19. So the
-  // last entries of its log get a moment to end.
-  await new Promise((done) => setTimeout(done, 2000));
+  // Callers wait for answers when it ends. They get none, but that is no mistake of the new version.
+  const traffic = new SteadyTraffic(agent, 'killed');
+  await traffic.more(100);
   await own.order('kill gateway');
-  // Until the engine has handed over the keys again, only the fallback can answer. A conversation
-  // that begins then stays with it, so each question is a new one. See #19.
-  let asked = 0;
+  // The gateway is away for a moment. The first answer after that comes from the model line already,
+  // because the gateway waits for the keys of its models.
+  let first: string | null = null;
   await until(async () => {
-    asked += 1;
-    return ['v1', 'v2'].includes((await ask(agent, `is it back? ${asked}`)).model ?? '');
+    first = (await ask(agent, 'is it back?')).model;
+    return first !== null;
   });
+  expect(['v1', 'v2']).toContain(first);
+  await traffic.more(100);
+  expect(count(await traffic.stop()).frontier ?? 0).toBe(0);
   await sameAsBefore(before.versions);
   await measure('after-restart', 50);
-  expect((await rollout(engine)).percent).toBe(50);
+  const { percent, state, steps } = await rollout(engine);
+  expect({ percent, state }).toEqual({ percent: 50, state: 'running' });
+  expect(steps[1]?.errors).toBe(0);
 });
 
 test('after the last step, the new version is live', async ({ engine }) => {
@@ -160,7 +175,10 @@ test('during a failure, callers get answers from the fallback', async ({ own, ev
   await traffic.more(100);
   await own.order('break v2');
   await traffic.more(ON_THEIR_WAY);
-  expect(count(await traffic.more(300))).toEqual({ frontier: 300 });
+  const during = await traffic.more(300);
+  expect(count(during), [...new Set(during.map((it) => it.error))].join(', ')).toEqual({
+    frontier: 300,
+  });
 
   // Data that may not leave the company: the fallback is skipped, and the caller is told so.
   const { received } = provider;
@@ -218,13 +236,14 @@ test('one action brings the previous version back, and no request is lost', asyn
   await own.order('fast');
   expect((await long).model).toBe('v2');
 
-  // The gateway asks for changes every five seconds, see #19.
   let asked = 0;
   await until(async () => {
     asked += 1;
     return (await ask(agent, `is it v1? ${asked}`)).model === 'v1';
   });
   const seconds = ((Date.now() - began) / 1000).toFixed(1);
+  // The engine tells the gateway at once. By itself, the gateway asks only every five seconds.
+  expect(Number(seconds)).toBeLessThan(4);
   await traffic.more(ON_THEIR_WAY);
   expect(count(await traffic.more(300))).toEqual({ v1: 300 });
   all.push(...(await traffic.stop()), await long);
@@ -261,6 +280,14 @@ async function sameAsBefore(versions: ReadonlyMap<string, string | null>): Promi
   expect(now.map((it) => [it.conversation, it.model])).toEqual(some);
 }
 
+/** Approves everything that waits for a decision in the project of the line. */
+async function approveAll(engine: EngineClient): Promise<void> {
+  const query = { project_id: line.projectId, state: ['open' as const] };
+  const { items } = await unwrap(engine.GET('/api/v1/registry/gates', { params: { query } }));
+  expect(items.length).toBeGreaterThan(0);
+  for (const gate of items) await approve(engine, gate.id, REASON);
+}
+
 const rollout = async (engine: EngineClient) => {
   const found = await unwrap(engine.GET('/api/v1/router/rollouts'));
   const move = found.find((it) => it.id === rolloutId);
@@ -281,12 +308,13 @@ async function live(engine: EngineClient): Promise<string | undefined> {
 
 /** Adds the model of the provider, tested for this task, and returns the ID for the policy. */
 async function addProvider(engine: EngineClient, test_set_id: string): Promise<string> {
-  const path = { params: { path: { line_id: line.id } } };
-  const { models } = await unwrap(engine.GET('/api/v1/evaluation/lines/{line_id}', path));
-  const model_id = models[0]?.model_id ?? '';
   const { id: run_id } = await unwrap(
     engine.POST('/api/v1/evaluation/runs', {
-      body: { test_set_id, subject: { model_id } as Schemas['SubjectBody'], include_blind: true },
+      body: {
+        test_set_id,
+        subject: { model_id: LARGE_MODEL } as Schemas['SubjectBody'],
+        include_blind: true,
+      },
     }),
   );
   await until(async () => {
@@ -312,7 +340,7 @@ async function addProvider(engine: EngineClient, test_set_id: string): Promise<s
       body: {
         name: 'Made-up large model',
         kind: 'open',
-        model_id,
+        model_id: LARGE_MODEL,
         base_url: provider.url,
         upstream_model: 'frontier',
         session_only: false,

@@ -14,6 +14,7 @@ from nx_engine.contracts.projects import Projects, ProjectsError
 from nx_engine.contracts.registry import TOPIC_GATE_OPENED, Gate, Gates, GateState
 from nx_engine.contracts.router import TOPIC_ROLLOUT_CHANGED, TOPIC_SHARE_ALERT
 from nx_engine.contracts.serving import SCALING_TOPIC
+from nx_engine.contracts.traces import TOPIC_GRADER_DOUBTED
 from nx_engine.core import jobs, registry
 from nx_engine.core.events import Event
 from nx_engine.core.types import PageRequest
@@ -251,6 +252,20 @@ def _from_retest(event: Event) -> Happening | None:
     )
 
 
+def _from_doubt(event: Event) -> Happening:
+    project_id = str(event.data["project_id"])
+    return Happening(
+        # Each answer that somebody doubts gives an event.
+        key=f"doubt:{project_id}:{event.at:%Y-%m-%d}",
+        about=About.APPROVAL,
+        title=what.GRADER_DOUBTED.title,
+        reason=what.GRADER_DOUBTED.reason,
+        path=_with_project("/traces/doubts", project_id),
+        at=event.at,
+        project_id=project_id,
+    )
+
+
 def _project_of(line_id: str | None) -> str | None:
     if line_id is None:
         return None
@@ -277,5 +292,6 @@ _READ: dict[str, Callable[[Event], Happening | None]] = {
     TOPIC_TERMS_CHANGED: _from_terms,
     TOPIC_RETEST: _from_retest,
     SCALING_TOPIC: _from_scaling,
+    TOPIC_GRADER_DOUBTED: _from_doubt,
 }
 TOPICS = tuple(_READ)

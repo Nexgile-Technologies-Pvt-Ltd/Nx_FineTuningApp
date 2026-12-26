@@ -27,6 +27,7 @@ from nx_engine.contracts.registry import (
     TOPIC_VERSION_DAMAGED,
     Registry,
 )
+from nx_engine.contracts.router import Router, RouterError
 from nx_engine.contracts.security import THE_APP, Actor, EgressPurpose, Security
 from nx_engine.contracts.serving import (
     Endpoint,
@@ -44,6 +45,7 @@ from nx_engine.contracts.serving import (
     Switch,
 )
 from nx_engine.core import artifacts, db, events, host, registry
+from nx_engine.core.registry import ModuleNotAvailableError
 from nx_engine.core.types import utc_now
 from nx_engine.modules.serving import build_job, health
 from nx_engine.modules.serving.builds import Builds
@@ -53,7 +55,7 @@ from nx_engine.modules.serving.conversion import Converter, Precision, Sessions
 from nx_engine.modules.serving.copies import CopiesView
 from nx_engine.modules.serving.door import Door
 from nx_engine.modules.serving.engines import Launcher, ServerEngine
-from nx_engine.modules.serving.figures import Figures, percentiles
+from nx_engine.modules.serving.figures import HERE, Figures, percentiles
 from nx_engine.modules.serving.forms import Forms
 from nx_engine.modules.serving.gpu_time import Meter
 from nx_engine.modules.serving.guard.asking import SmallModels
@@ -231,6 +233,7 @@ def create() -> ServingService:
         pricing=lambda: registry.get(Pricing),
         cost=lambda: registry.get(Cost),
         guardrails=lambda: made[0].guardrails,
+        gets_questions=_gets_questions,
         served=figures.served,
         submit=outside_job.submit,
         publish=events.publish,
@@ -605,13 +608,28 @@ class ServingService:
         tokens = (record.input_tokens or 0) + (record.output_tokens or 0)
         self._meter.used(record.endpoint_id, tokens)
 
-    def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
+    def stats(
+        self, version_id: str, since: datetime, until: datetime, *, by: str | None = None
+    ) -> ServingStats:
+        """`by` as in `Figures.stats`. The guardrails work here for the copies too, and note only
+        the version. So one copy alone has no times of the guardrails."""
+        found = self.figures.stats(version_id, since, until, by=by)
+        if by not in (None, HERE):
+            return found
         first, total = self.guardrails.saved.times(version_id, since, until)
         return replace(
-            self.figures.stats(version_id, since, until),
+            found,
             guardrails_first=percentiles(first),
             guardrails_total=percentiles(total),
         )
+
+
+def _gets_questions(copy_id: str) -> bool:
+    """Whether an agent or a policy of the router uses this copy now."""
+    try:
+        return not registry.get(Router).target_use(f"copy:{copy_id}").can_stop
+    except (RouterError, ModuleNotAvailableError):
+        return False  # It does not know this copy, so nobody can use it.
 
 
 def service() -> ServingService:

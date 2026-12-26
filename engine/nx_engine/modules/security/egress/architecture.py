@@ -76,7 +76,7 @@ class Finding:
 
     def __str__(self) -> str:
         return (
-            f"{self.path}:{self.line}: {self.what} can connect without the check. "
+            f"{self.path.as_posix()}:{self.line}: {self.what} can connect without the check. "
             "Use security.egress.client(...), or egress.connection(...) and say so with "
             f"“{EXCEPTION_MARK} <why>” on this line."
         )

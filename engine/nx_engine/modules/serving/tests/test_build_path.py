@@ -232,6 +232,7 @@ def shop(client: TestClient, tmp_path: Path) -> Iterator[Shop]:
     registry.current().provide(Compute, real)  # So that it can stop with the app.
 
 
+@pytest.mark.timeout(400)  # With some hundred questions, 120 s were not enough on Windows.
 def test_a_build_goes_through_its_own_gate_before_it_serves(shop: Shop) -> None:
     original = shop.tuned()
     tests = shop.add_tests()

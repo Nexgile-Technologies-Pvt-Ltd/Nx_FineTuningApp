@@ -21,6 +21,10 @@ It has no GPU (gpu.enabled is false), so it cannot train or serve models inside 
 
 WARNING: the connection to the database is not encrypted (database.tls is off).
 {{- end }}
+{{- if not .Values.tls.secretName }}
+
+WARNING: the last step from the ingress to the pods is not encrypted (tls.secretName is empty).
+{{- end }}
 {{- if not .Values.backup.enabled }}
 
 WARNING: there are no backups (backup.enabled is false). When the database or the bucket is lost, everything is lost.

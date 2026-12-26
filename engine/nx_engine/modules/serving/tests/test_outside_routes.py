@@ -127,6 +127,12 @@ def test_a_copy_from_the_forecast_to_its_end(office: Office) -> None:
         trust_env=False,
     )
     assert answer.json()["choices"][0]["message"]["content"] == "I am tuned"
+    shown = office.call("GET", f"/lines/{SAMPLE_LINE_ID}/figures")
+    assert shown["versions"] == []  # Nobody asked it on this computer.
+    [there] = shown["copies"]
+    assert (there["copy_id"], there["version_id"]) == (copy["id"], version.id)
+    assert (there["place_name"], there["region"]) == (place["name"], place["region"])
+    assert not there["is_live"] and there["gpu_use_percent"] is None
     assert office.copies(f"?version_id={version.id}&project_id={SAMPLE_PROJECT_ID}") == [copy]
     assert office.copies(f"?version_id={UNKNOWN}") == []
     office.call("DELETE", f"/places/{place['id']}", 409)  # A copy is there.

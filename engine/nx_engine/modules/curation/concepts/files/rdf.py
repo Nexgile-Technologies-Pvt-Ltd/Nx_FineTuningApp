@@ -10,8 +10,12 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from typing import Any
+from xml.sax.handler import ContentHandler
 
 from rdflib import DCTERMS, OWL, RDF, RDFS, SKOS, BNode, Graph, Literal, Namespace, URIRef
+from rdflib.parser import create_input_source
+from rdflib.plugins.parsers.rdfxml import create_parser
 from rdflib.term import Node
 
 from ..terms import OWN, FileLink, FileMap, FileTerm, LinkKind, Name, NameRole
@@ -115,7 +119,10 @@ def _parse(data: bytes, name: str) -> Graph:
         how = "nt" if ending == "nt" else "turtle"
     graph = Graph(bind_namespaces="none")
     try:
-        graph.parse(data=data, format=how, publicID=_BASE)
+        if how == "xml":
+            _read_xml(data, graph)
+        else:
+            graph.parse(data=data, format=how, publicID=_BASE)
     except (Exception, RecursionError) as error:
         first = " ".join(str(error).split())[:200] or type(error).__name__
         raise MapFileError(
@@ -123,6 +130,60 @@ def _parse(data: bytes, name: str) -> Graph:
             next_step="Open it in the program that it comes from, and save it again.",
         ) from error
     return graph
+
+
+def _read_xml(data: bytes, graph: Graph) -> None:
+    source = create_input_source(data=data, publicID=_BASE)
+    parser = create_parser(source, graph)
+    parser.setContentHandler(_WholeTexts(parser.getContentHandler()))
+    parser.parse(source)
+
+
+class _WholeTexts(ContentHandler):
+    """Hands on each text in one piece.
+
+    The XML parser gives a new piece for each line and each entity, and `rdflib` adds each one to a string that
+    grows. So a small file with a million pieces would keep the engine busy for minutes.
+    """
+
+    def __init__(self, to: Any) -> None:
+        super().__init__()
+        self._to = to
+        self._pieces: list[str] = []
+
+    def characters(self, content: str) -> None:
+        self._pieces.append(content)
+
+    def _hand_on(self) -> None:
+        if self._pieces:
+            self._to.characters("".join(self._pieces))
+            self._pieces.clear()
+
+    def startElementNS(self, name: Any, qname: Any, attrs: Any) -> None:
+        self._hand_on()
+        self._to.startElementNS(name, qname, attrs)
+
+    def endElementNS(self, name: Any, qname: Any) -> None:
+        self._hand_on()
+        self._to.endElementNS(name, qname)
+
+    def setDocumentLocator(self, locator: Any) -> None:
+        self._to.setDocumentLocator(locator)
+
+    def startDocument(self) -> None:
+        self._to.startDocument()
+
+    def endDocument(self) -> None:
+        self._to.endDocument()
+
+    def startPrefixMapping(self, prefix: str | None, uri: str) -> None:
+        self._to.startPrefixMapping(prefix, uri)
+
+    def endPrefixMapping(self, prefix: str | None) -> None:
+        self._to.endPrefixMapping(prefix)
+
+    def processingInstruction(self, target: str, data: str) -> None:
+        self._to.processingInstruction(target, data)
 
 
 def _languages(graph: Graph, nodes: Sequence[URIRef], wished: str | None) -> list[str]:

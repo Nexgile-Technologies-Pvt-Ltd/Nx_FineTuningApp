@@ -68,7 +68,7 @@ export function StepNow({ step }: { step: Step }) {
   );
 }
 
-/** The practice file, and "I have done this" where the app cannot see it. */
+/** The practice file, "I have done this" where the app cannot see it, and "Skip this step". */
 export function StepActions(props: { guide: Guide; step: Step; onChanged: () => void }) {
   const { guide, step, onChanged } = props;
   const { busy, problem, run } = useAction();
@@ -94,7 +94,7 @@ export function StepActions(props: { guide: Guide; step: Step; onChanged: () => 
       )}
       {asks && !isSaid && (
         <Button size="small" busy={busy === 'say'} onClick={() => say(true)}>
-          {step.state === 'not_here' ? 'Skip this step' : 'This step is done'}
+          {step.can_skip ? 'Skip this step' : 'This step is done'}
         </Button>
       )}
       {asks && isSaid && (

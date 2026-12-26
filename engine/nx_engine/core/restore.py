@@ -14,7 +14,7 @@ import json
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,6 +22,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
 
 from . import artifacts, db, disks
 from .backup import (
@@ -145,6 +146,31 @@ def _time(seconds: float) -> str:
     return f"{hours} h {rest // 60} min {rest % 60} s"
 
 
+@dataclass(frozen=True, slots=True)
+class FilesKey:
+    """How to encrypt the files as the server did that made the backup. `security` knows that, see `restored_files.py`.
+
+    The key of a server lies locked in its database, so `open` looks into a copy that holds only these `tables`.
+    """
+
+    tables: frozenset[str]
+    open: Callable[[Copy, Path], artifacts.Cipher | None]
+    """Gets that copy and an empty folder. It raises when the secret of this server does not open the key."""
+
+
+class Copy:
+    """Some tables of a backup, for a moment. Whatever is written here is taken back."""
+
+    def __init__(self, connection: sa.Connection) -> None:
+        self._sessions = sessionmaker(connection, join_transaction_mode="create_savepoint")
+
+    def session(self) -> AbstractContextManager[Session]:
+        """The same as in `Database`."""
+        return self._sessions.begin()
+
+    read_session = session
+
+
 # --- Into an empty installation ---------------------------------------------------------------------------------
 
 
@@ -156,6 +182,7 @@ def restore(
     prefix: str | None = None,
     failed_at: datetime | None = None,
     progress: Progress = silent,
+    key: FilesKey | None = None,
 ) -> Report | None:
     """Bring a backup back. Returns None when an earlier call has done it already.
 
@@ -184,7 +211,7 @@ def restore(
             head = place.find(which)
             index = _index(place, head)
             store = storage_of(server)
-            with store.explained():
+            with _encrypted(connection, place, index, key, Path(folder)), store.explained():
                 _files(place, index, _Bring(store, Path(folder)), progress)
             rows = _fill_for_good(connection, database, modules, place, index, progress)
             report = Report(
@@ -219,6 +246,31 @@ def _look(connection: sa.Connection) -> str | None:
             if done:
                 return str(done)
     raise DatabaseNotEmptyError
+
+
+@contextmanager
+def _encrypted(
+    connection: sa.Connection,
+    place: Place,
+    index: dict[str, Any],
+    key: FilesKey | None,
+    folder: Path,
+) -> Iterator[None]:
+    """Inside, files are written as the server of the backup did it, because this one will read them like that."""
+    if key is None:
+        yield
+        return
+    connection.begin()
+    cursor, there, _ = _empty_tables(connection, index)
+    saved = [table for table in index["tables"] if table["name"] in key.tables]
+    _fill_tables(cursor, there, saved, place, silent)
+    cipher = key.open(Copy(connection), folder / "private")
+    connection.rollback()  # The tables go away. The lock on the installation stays.
+    artifacts.use_cipher(cipher)
+    try:
+        yield
+    finally:
+        artifacts.use_cipher(None)
 
 
 def _fill_for_good(
@@ -361,22 +413,8 @@ def _fill(
     connection: sa.Connection, place: Place, index: dict[str, Any], progress: Progress
 ) -> dict[str, int]:
     """Make the tables, fill them, and compare. Returns the number of rows by part of the app."""
-    db.make_tables(index["revisions"], connection)
-    cursor = connection.connection.cursor()
-    for statement in PLAIN_TEXT:
-        cursor.execute(statement)
-    there = {table.name: table for table in tables(cursor)}
-    links = _drop_links(cursor)
-    for name in there:
-        cursor.execute(f"ALTER TABLE {quoted(name)} DISABLE TRIGGER USER")
-    if there:  # A migration may have written the first rows.
-        cursor.execute(f"TRUNCATE {', '.join(map(quoted, there))}")
-    rows: Counter[str] = Counter()
-    with Conveyor() as conveyor:
-        for number, saved in enumerate(index["tables"]):
-            progress(number, len(index["tables"]), "Filling the database")
-            _fill_table(cursor, there.get(saved["name"]), saved, conveyor, place.get)
-            rows[saved["name"].partition("_")[0]] += saved["rows"]
+    cursor, there, links = _empty_tables(connection, index)
+    rows = _fill_tables(cursor, there, index["tables"], place, progress)
     for table, name, definition in links:
         try:
             cursor.execute(f"ALTER TABLE {table} ADD CONSTRAINT {quoted(name)} {definition}")
@@ -388,6 +426,39 @@ def _fill(
         cursor.execute(f"ALTER TABLE {quoted(name)} ENABLE TRIGGER USER")
     for name, last in index["sequences"].items():
         cursor.execute("SELECT setval(%s::regclass, %s)", (quoted(name), last))
+    return rows
+
+
+def _empty_tables(
+    connection: sa.Connection, index: dict[str, Any]
+) -> tuple[Any, dict[str, Table], list[tuple[str, str, str]]]:
+    """Make the tables as they were, without a row, a trigger or a link between them. Returns the links."""
+    db.make_tables(index["revisions"], connection)
+    cursor = connection.connection.cursor()
+    for statement in PLAIN_TEXT:
+        cursor.execute(statement)
+    there = {table.name: table for table in tables(cursor)}
+    links = _drop_links(cursor)
+    for name in there:
+        cursor.execute(f"ALTER TABLE {quoted(name)} DISABLE TRIGGER USER")
+    if there:  # A migration may have written the first rows.
+        cursor.execute(f"TRUNCATE {', '.join(map(quoted, there))}")
+    return cursor, there, links
+
+
+def _fill_tables(
+    cursor: Any,
+    there: dict[str, Table],
+    wanted: Sequence[dict[str, Any]],
+    place: Place,
+    progress: Progress,
+) -> dict[str, int]:
+    rows: Counter[str] = Counter()
+    with Conveyor() as conveyor:
+        for number, saved in enumerate(wanted):
+            progress(number, len(wanted), "Filling the database")
+            _fill_table(cursor, there.get(saved["name"]), saved, conveyor, place.get)
+            rows[saved["name"].partition("_")[0]] += saved["rows"]
     return dict(rows)
 
 

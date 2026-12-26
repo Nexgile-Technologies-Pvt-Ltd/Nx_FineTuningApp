@@ -168,7 +168,13 @@ class EncryptedReader(io.RawIOBase):
 
 
 def open_file(source: BinaryIO, *, key: bytes, name: str, still: Still | None = None) -> BinaryIO:
-    return io.BufferedReader(EncryptedReader(source, key=key, name=name, still=still))
+    """Closing it closes `source` too, and so does an error here: Windows neither replaces nor deletes a file that
+    is still open."""
+    try:
+        return io.BufferedReader(EncryptedReader(source, key=key, name=name, still=still))
+    except BaseException:
+        source.close()
+        raise
 
 
 def is_encrypted(start: bytes) -> bool:

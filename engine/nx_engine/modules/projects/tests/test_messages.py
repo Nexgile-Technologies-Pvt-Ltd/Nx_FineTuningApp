@@ -51,6 +51,7 @@ from nx_engine.contracts.security import (
     Security,
 )
 from nx_engine.contracts.serving import SCALING_TOPIC
+from nx_engine.contracts.traces import TOPIC_GRADER_DOUBTED
 from nx_engine.core import db, events, jobs, registry
 from nx_engine.core.api import create_app
 from nx_engine.core.db import Database
@@ -313,6 +314,9 @@ def _every_kind(world: World) -> list[tuple[About, Event, str]]:
                                                     "line_id": world.line_id,
                                                     "project_id": world.project_id}),
          f"/catalogue/retests/{world.line_id}?project={world.project_id}"),
+        (About.APPROVAL, world.event(TOPIC_GRADER_DOUBTED, {"project_id": world.project_id,
+                                                            "count": 2}),
+         f"/traces/doubts?project={world.project_id}"),
         (About.FAILURE, world.event(TOPIC_ROLLOUT_CHANGED, {"rollout_id": "m1", "task": "Sample",
                                                             "alert": "taken_back"}),
          "/router/moves"),
@@ -336,6 +340,19 @@ def _every_kind(world: World) -> list[tuple[About, Event, str]]:
 )  # fmt: skip
 def test_news_that_need_nobody(server: World, topic: str, data: dict[str, object]) -> None:
     assert collect.from_event(server.event(topic, data)) is None
+
+
+def test_many_doubts_about_a_grader_are_one_message_a_day(server: World) -> None:
+    server.rule(server.channel(ChannelKind.SLACK))
+    data = {"project_id": server.project_id, "count": 1}
+    for _ in range(3):
+        server.happen(server.event(TOPIC_GRADER_DOUBTED, data))
+        server.later(minutes=11)
+    assert len(server.sent) == 1
+    server.later(days=1)
+    server.happen(server.event(TOPIC_GRADER_DOUBTED, data))
+    server.later(minutes=11)
+    assert len(server.sent) == 2
 
 
 @pytest.mark.parametrize("kind", [ChannelKind.SLACK, ChannelKind.TEAMS, ChannelKind.WEBHOOK])
@@ -855,8 +872,11 @@ def test_a_slow_service_never_slows_down_the_work(played: FakeSecurity, client: 
 
 
 def test_an_address_that_nobody_allowed_is_refused_until_the_user_says_yes(
-    client: TestClient, workspace: Database
+    client: TestClient, workspace: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # With a proxy nobody asks for the address of the name, and without one nobody knows it.
+    egress = registry.get(Security).egress
+    monkeypatch.setattr(egress, "_look_up", lambda host, port: ["93.184.215.14"])
     body = {"kind": "webhook", "name": "Our program", "url": "https://program.example.com/in"}
     refused = client.post(f"{API}/channels", json=body)
     assert (refused.status_code, refused.json()["code"]) == (

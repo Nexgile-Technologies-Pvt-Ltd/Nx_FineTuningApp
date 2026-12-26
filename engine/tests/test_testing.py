@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import socket
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier
 
@@ -61,3 +63,14 @@ def test_a_copied_workspace_is_the_same_as_a_migrated_one(
         assert all(_rows(workspace, it) == _rows(migrated, it) == 1 for it in filled)
     finally:
         migrated.close()
+
+
+def test_a_small_server_opens_without_looking_for_its_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def slow(_name: str = "") -> str:
+        raise AssertionError("on a Mac this can take 35 seconds")
+
+    monkeypatch.setattr(socket, "getfqdn", slow)
+    with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        assert (server.server_name, server.server_port) == ("localhost", server.server_address[1])

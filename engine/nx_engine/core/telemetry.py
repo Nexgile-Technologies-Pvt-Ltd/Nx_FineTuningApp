@@ -8,6 +8,9 @@ None of them holds a word of a prompt, an answer or a document. A trace and a me
 requests of agents are told from the log entries of the gateways, after the answer, so telemetry never slows a request.
 When the address of the traces does not answer, at most `MAX_WAITING` spans wait, and later ones take the place of the
 oldest.
+
+The desktop app does not have the packages that this file needs, so whatever also runs there imports it only when a
+team server starts.
 """
 
 from __future__ import annotations
@@ -19,18 +22,22 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
+from wsgiref.simple_server import WSGIRequestHandler, make_server
 
-from prometheus_client import CollectorRegistry, Counter, Histogram, start_http_server
+from prometheus_client import CollectorRegistry, Counter, Histogram, make_wsgi_app
 from prometheus_client.core import GaugeMetricFamily
+from prometheus_client.exposition import ThreadingWSGIServer
 
 from . import outside
+from .own_certificate import OwnCertificate
 from .pipes import EVERYWHERE
+from .server_log import current_trace
 from .web import route_of
 
 if TYPE_CHECKING:
@@ -53,9 +60,6 @@ FAILED = ("failed", "interrupted")
 """What counts against us. A refused request was answered as the customer's rules want it, and a caller who hangs up
 is not an error either."""
 
-current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None)
-"""The trace of the request that this code works for."""
-
 _TRACEPARENT = re.compile(r"[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(?:-.*)?")
 
 
@@ -77,6 +81,22 @@ def read_traceparent(text: str | None) -> tuple[str, str] | None:
     return found[1], found[2]
 
 
+class _Door(ThreadingWSGIServer):
+    """The port for Prometheus. The library has one too, but it would read a certificate only once."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Such as somebody who does not know the certificate, or who speaks HTTP to a port with HTTPS.
+        log.debug("A connection to the port for Prometheus ended early", exc_info=True)
+
+
+class _Asked(WSGIRequestHandler):
+    timeout = 10
+    """Seconds. Whoever connects and says nothing keeps no thread for longer."""
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Say nothing. Prometheus asks every few seconds."""
+
+
 class Telemetry:
     """Everything that leaves this server about its own work."""
 
@@ -87,8 +107,12 @@ class Telemetry:
         installation: str,
         version: str,
         address: str = EVERYWHERE,
+        certificate: Path | None = None,
     ) -> None:
+        """With the folder of a certificate, Prometheus has to ask with HTTPS."""
         self._settings, self._address = settings, address
+        self._folder = certificate
+        self._certificate: OwnCertificate | None = None
         self._traces = _Traces(settings, installation, version) if settings.traces_to else None
         self._gauges: list[Gauge] = []
         self._told: dict[str, int] = {}
@@ -148,15 +172,29 @@ class Telemetry:
     def start(self) -> None:
         """Open the port for Prometheus, if the customer wants it."""
         if self._settings.metrics_port:
-            self._door, _ = start_http_server(
-                self._settings.metrics_port, addr=self._address, registry=self.registry
+            self._door = make_server(
+                self._address,
+                self._settings.metrics_port,
+                make_wsgi_app(self.registry),
+                _Door,
+                handler_class=_Asked,
             )
+            if self._folder:
+                self._certificate = OwnCertificate(self._folder)
+                self._certificate.keep_looking()
+                # The thread of each request says hello by itself, so that nobody can keep the others waiting.
+                self._door.socket = self._certificate.context.wrap_socket(
+                    self._door.socket, server_side=True, do_handshake_on_connect=False
+                )
+            threading.Thread(target=self._door.serve_forever, name="metrics", daemon=True).start()
 
     def stop(self) -> None:
         """Send what waits, for a few seconds at most."""
         if self._door:
             self._door.shutdown()
             self._door.server_close()
+        if self._certificate:
+            self._certificate.stop()
         if self._traces:
             self._traces.stop()
 

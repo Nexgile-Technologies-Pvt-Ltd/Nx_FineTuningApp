@@ -42,6 +42,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
 @pytest.fixture
 def engine(settings: Settings, store: MemoryStore) -> Iterator[Engine]:
     """Starts the engine. A second call stops the first engine and starts a new one."""
+    if settings.database_url:
+        pytest.skip("The app encrypts SQLite only. On PostgreSQL the provider does")
     running: list[TestClient] = []
 
     def stop() -> None:
@@ -55,8 +57,9 @@ def engine(settings: Settings, store: MemoryStore) -> Iterator[Engine]:
         client = TestClient(
             create_app(settings), BASE_URL, headers=headers, raise_server_exceptions=False
         )
+        client.__enter__()
         running.append(client)
-        return client.__enter__()
+        return client
 
     yield start
     stop()
