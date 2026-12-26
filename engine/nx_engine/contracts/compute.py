@@ -647,13 +647,11 @@ class Compute(Protocol):
         run_id: str,
         run_dir: Path,
         model_dir: Path,
-        teacher_dirs: Sequence[Path] = (),
         override: Override | None = None,
     ) -> ComputeRun:
         """Queue a run. `run_dir` is the prepared folder of `training.RunFolder`, and
-        `model_dir` holds the base model. `teacher_dirs` holds each teacher of on-policy
-        distillation, in the order of `RunSpec.teachers`. For a server, all are copied there,
-        and what the worker writes comes back into `run_dir`.
+        `model_dir` holds the base model. For a server, both are copied there, and
+        what the worker writes comes back into `run_dir`.
 
         The same `run_id` twice returns the first run. Raises DoesNotFitError without
         an override, RunSpecError, TargetNotFoundError and PackMissingError."""

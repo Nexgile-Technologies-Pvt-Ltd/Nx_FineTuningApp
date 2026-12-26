@@ -37,7 +37,6 @@ from nx_engine.contracts.training import (
     StageInputs,
     Target,
     TargetKind,
-    Teacher,
     ToolAnswer,
     ToolSet,
     ToolsFile,
@@ -334,7 +333,7 @@ def make_tokenizer(texts: Sequence[str], vocabulary: int = 400, template: str = 
     )
 
 
-def _stage(number: int, method: Method, chosen: dict[str, Any], teacher: Teacher | None) -> Stage:
+def _stage(number: int, method: Method, chosen: dict[str, Any]) -> Stage:
     """`chosen` are the settings. For reinforcement tuning they can hold `reinforcement` too, and
     `tools` with the tool set and `max_turns`."""
     chosen = dict(chosen)
@@ -354,7 +353,6 @@ def _stage(number: int, method: Method, chosen: dict[str, Any], teacher: Teacher
         method=method,
         dataset=DatasetRef(version_id=f"sample-{number}", digest="0" * 64),
         settings=Settings(**chosen),
-        teacher=teacher if method is Method.DISTIL_ON_POLICY else None,
         **graders,
     )
 
@@ -389,12 +387,10 @@ def make_run_folder(
     checks: dict[str, Any] | None = None,
     stages: Sequence[tuple[Method, Any, Any, dict[str, Any]]] | None = None,
     inputs: dict[str, Any] | None = None,
-    teacher: Teacher | None = None,
     **spec: Any,
 ) -> RunFolder:
     """Prepares a run folder as the engine does. Each stage is (method, rows, validation rows,
-    settings). `checks` is the part `validation` of the run file. `teacher` is for the stages of
-    on-policy distillation. A test puts the files of its adapter into the folder `teacher`."""
+    settings). `checks` is the part `validation` of the run file."""
     folder = RunFolder(place / name)
     rows = sample_rows() if rows is None else rows
     validation = rows if validation is None else validation
@@ -413,7 +409,7 @@ def make_run_folder(
             "target": Target(kind=TargetKind.LOCAL_CPU),
             "validation": Validation(**(checks or {})),
             "stages": tuple(
-                _stage(i, method, defaults | chosen, teacher)
+                _stage(i, method, defaults | chosen)
                 for i, (method, _, _, chosen) in enumerate(plan)
             ),
         }
@@ -424,9 +420,8 @@ def make_run_folder(
             train=_write(folder, f"stage-{i}/train.jsonl", train),
             validation=_write(folder, f"stage-{i}/validation.jsonl", check) if check else None,
             tools=_write_tools(folder, i, chosen["tools"]["set"]) if "tools" in chosen else None,
-            teacher_adapter="teacher" if stage.teacher and stage.teacher.adapter else None,
         )
-        for i, ((_, train, check, chosen), stage) in enumerate(zip(plan, made.stages, strict=True))
+        for i, (_, train, check, chosen) in enumerate(plan)
     )
     write_atomic(folder.run_file, dump_run_file(made))
     prepared = RunInputs(

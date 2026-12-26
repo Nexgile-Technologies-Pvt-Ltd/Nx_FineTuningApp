@@ -47,13 +47,7 @@ def environment(
     )
 
 
-def compute_estimate(
-    parameters: int,
-    tokens: int,
-    forward_tokens: int,
-    teacher_parameters: int = 0,
-    teacher_tokens: int = 0,
-) -> ComputeEstimate | None:
+def compute_estimate(parameters: int, tokens: int, forward_tokens: int) -> ComputeEstimate | None:
     """An upper estimate of the calculations, from the number of parameters and tokens.
 
     One pass forward takes about 2 calculations for each parameter and token, and the pass
@@ -64,14 +58,10 @@ def compute_estimate(
     if parameters <= 0:
         return None
     flops = 6 * parameters * tokens + 2 * parameters * forward_tokens
-    method = (
-        f"Upper estimate: 6 x {parameters} parameters x {tokens} trained tokens "
-        f"+ 2 x {parameters} parameters x {forward_tokens} tokens that were only read"
+    return ComputeEstimate(
+        flops=flops,
+        method=(
+            f"Upper estimate: 6 x {parameters} parameters x {tokens} trained tokens "
+            f"+ 2 x {parameters} parameters x {forward_tokens} tokens that were only read"
+        ),
     )
-    if teacher_tokens:
-        flops += 2 * teacher_parameters * teacher_tokens
-        method += (
-            f" + 2 x {teacher_parameters} parameters of the teacher x {teacher_tokens} tokens that "
-            "it read"
-        )
-    return ComputeEstimate(flops=flops, method=method)

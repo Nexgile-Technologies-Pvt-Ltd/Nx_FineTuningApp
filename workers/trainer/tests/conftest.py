@@ -10,7 +10,7 @@ tests that use it say nothing about the quality of any real model.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -81,10 +81,8 @@ def train(mini: Path) -> Callable[..., tuple[int, list[Event]]]:
     from nx_trainer.session import run_worker
     from nx_trainer.torch_backend import TorchBackend
 
-    def run(
-        folder: RunFolder, model: Path | None = None, teachers: Sequence[Path] = ()
-    ) -> tuple[int, list[Event]]:
-        code = run_worker(folder.path, model or mini, TorchBackend, teacher_dirs=teachers)
+    def run(folder: RunFolder, model: Path | None = None) -> tuple[int, list[Event]]:
+        code = run_worker(folder.path, model or mini, TorchBackend)
         return code, EventReader(folder.events).read()
 
     return run

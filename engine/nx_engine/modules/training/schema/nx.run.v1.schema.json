@@ -153,16 +153,6 @@
       "title": "DatasetRef",
       "type": "object"
     },
-    "Divergence": {
-      "description": "How the difference between two models is measured, word by word.",
-      "enum": [
-        "reverse_kl",
-        "forward_kl",
-        "jensen_shannon"
-      ],
-      "title": "Divergence",
-      "type": "string"
-    },
     "GraderRef": {
       "additionalProperties": false,
       "description": "The graders of a test set of `evaluation` (E16.2), which score each answer of reinforcement\ntuning. A run may start only after they passed their own test (TRN-13).",
@@ -200,8 +190,7 @@
         "kto",
         "orpo",
         "continued_pretraining",
-        "grpo",
-        "distil_on_policy"
+        "grpo"
       ],
       "title": "Method",
       "type": "string"
@@ -465,17 +454,6 @@
             }
           ],
           "default": null
-        },
-        "teacher": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Teacher"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         }
       },
       "required": [
@@ -544,59 +522,6 @@
       ],
       "title": "TargetKind",
       "type": "string"
-    },
-    "Teacher": {
-      "additionalProperties": false,
-      "description": "The model that `distil_on_policy` learns from. It has to have the same vocabulary as the\nbase model, and it is on the same device for the whole stage.",
-      "properties": {
-        "model": {
-          "$ref": "#/$defs/BaseModelRef"
-        },
-        "adapter": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StartFrom"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "weights_bits": {
-          "default": 16,
-          "enum": [
-            16,
-            8,
-            4
-          ],
-          "title": "Weights Bits",
-          "type": "integer"
-        },
-        "divergence": {
-          "$ref": "#/$defs/Divergence",
-          "default": "reverse_kl"
-        },
-        "temperature": {
-          "default": 1.0,
-          "gt": 0,
-          "le": 2,
-          "title": "Temperature",
-          "type": "number"
-        },
-        "longest_answer": {
-          "default": 512,
-          "maximum": 32768,
-          "minimum": 8,
-          "title": "Longest Answer",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "model"
-      ],
-      "title": "Teacher",
-      "type": "object"
     },
     "ToolsRef": {
       "additionalProperties": false,

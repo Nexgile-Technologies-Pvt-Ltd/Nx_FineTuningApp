@@ -8,7 +8,6 @@ longer answers, and writes the state into the workspace.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import threading
@@ -269,7 +268,6 @@ class Runs:
         target_id: str,
         run_dir: Path,
         model_dir: Path,
-        teacher_dirs: Sequence[Path] = (),
         pack: InstalledPack,
         override: Override | None = None,
         unit: str | None = None,
@@ -288,7 +286,6 @@ class Runs:
                     pack_version=pack.version,
                     run_dir=str(run_dir),
                     model_dir=str(model_dir),
-                    teacher_dirs=json.dumps([str(folder) for folder in teacher_dirs]),
                     override_reason=override.reason if override else None,
                     override_actor=override.actor if override else None,
                     unit=unit,
@@ -618,13 +615,18 @@ class Runs:
         silence = _Silence(self._limits, self._clock)
         told_at: float | None = None
         key, waiting = running.key, None
+        is_shown_waiting = self._row(run_id).waits
         while True:
             is_running = running.is_running()
             events = file.read_new()
             self._listen(followed, events)
-            if is_running and running.waiting != waiting:
+            # A pod can be at work before the first look, so nobody has seen the run wait. Then it
+            # still has to leave the queue on the screen.
+            is_wrong = is_shown_waiting != (running.waiting is not None)
+            if is_running and (is_wrong or running.waiting != waiting):
                 waits_again = waiting is None and running.waiting is not None
                 waiting = running.waiting
+                is_shown_waiting = waiting is not None
                 if running.key != key or waits_again:
                     # In the cluster, another worker goes on. What the last one has said about
                     # its end is not the end of the run.
@@ -755,7 +757,6 @@ def _job(row: RunRow) -> Job:
         run_id=row.id,
         run_dir=Path(row.run_dir),
         model_dir=Path(row.model_dir),
-        teacher_dirs=tuple(Path(folder) for folder in json.loads(row.teacher_dirs)),
         pack_kind=PackKind(row.pack_kind),
         pack_version=row.pack_version,
         process=row.process,

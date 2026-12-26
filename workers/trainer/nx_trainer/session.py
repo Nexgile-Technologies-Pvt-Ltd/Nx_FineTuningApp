@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -104,11 +104,6 @@ class Session:
         self.tokens = tokens
         """Tokens that were trained on, in the whole run."""
         self.forward_tokens = 0
-        self.teacher_dirs: tuple[Path, ...] = ()
-        self.teacher_seconds = 0.0
-        """The part of the working time in which a teacher read answers, in the whole run."""
-        self.teacher_tokens = 0
-        self.teacher_parameters = 0
         self.parameters = 0
         """Of the base model. The backend sets it after loading."""
         self.stage = 0
@@ -166,20 +161,6 @@ class Session:
 
     def stage_checkpoints(self, stage: int) -> Path:
         return stage_folder(self.folder.checkpoints, stage)
-
-    def teacher_folder(self, stage: int) -> Path:
-        """The files of the teacher of a stage."""
-        named = self.spec.teachers
-        teacher = self.spec.stages[stage].teacher
-        assert teacher is not None
-        if len(named) != len(self.teacher_dirs):
-            raise WorkerFailure(
-                "teacher_missing",
-                f"The run file names {len(named)} teachers, and the files of "
-                f"{len(self.teacher_dirs)} are here.",
-                "Start the run again, so that it is prepared again.",
-            )
-        return self.teacher_dirs[named.index(teacher.model)]
 
     def adapter_folder(self, stage: int) -> Path:
         return self.folder.adapter / f"stage-{stage}"
@@ -301,7 +282,6 @@ def run_worker(
     model_dir: Path,
     make_backend: Callable[[], Backend],
     *,
-    teacher_dirs: Sequence[Path] = (),
     clock: Callable[[], float] = time.monotonic,
     make_script_backend: Callable[[RunSpec], Backend] | None = None,
 ) -> int:
@@ -333,10 +313,6 @@ def run_worker(
         now = environment(inputs.code_version, inputs.container_digest, devices)
         tokens = max((e.tokens for e in before if isinstance(e, StepEvent)), default=0)
         session = Session(spec, inputs, folder, model_dir, writer, compute, now, tokens)
-        session.teacher_dirs = tuple(teacher_dirs)
-        session.teacher_seconds = max(
-            (e.teacher_seconds or 0.0 for e in before if isinstance(e, StepEvent)), default=0.0
-        )
         session.outcomes = {
             event.stage: StageOutcome.model_validate(event.model_dump())
             for event in before
@@ -505,9 +481,6 @@ def _record(
     gpus = sum(device.kind != "cpu" for device in session.environment.devices)
     old = read_record(session.folder)
     changes = old.environment_changes if old else ()
-    teachers = tuple(
-        dict.fromkeys(stage.teacher.model for stage in spec.stages if stage.teacher is not None)
-    )
     if environment_then:
         changes = (*changes, *compare_environments(environment_then, session.environment))
     return RunRecord(
@@ -528,14 +501,8 @@ def _record(
         working_seconds=round(seconds, 3),
         gpu_hours=round(seconds * gpus / 3600, 6),
         tokens=session.tokens,
-        teacher_seconds=round(session.teacher_seconds, 3) if teachers else None,
-        teachers=teachers,
         compute_estimate=compute_estimate(
-            session.parameters,
-            session.tokens,
-            session.forward_tokens,
-            session.teacher_parameters,
-            session.teacher_tokens,
+            session.parameters, session.tokens, session.forward_tokens
         ),
         state=state,
         code=code,

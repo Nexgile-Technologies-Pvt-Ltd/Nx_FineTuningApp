@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Any, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from nx_engine.contracts.catalogue import ModelEntry
 from nx_engine.contracts.datasets import DatasetVersion, Split
@@ -47,19 +47,8 @@ class Choices(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-def _starts_here(method: Method | None) -> Method | None:
-    if method is Method.DISTIL_ON_POLICY:
-        raise ValueError(
-            "on-policy distillation needs a teacher. Start it as a distillation, or from a run file"
-        )
-    return method
-
-
-type Chosen = Annotated[Method, AfterValidator(_starts_here)]
-
-
 class StageChoice(Choices):
-    method: Chosen = Method.SFT
+    method: Method = Method.SFT
     dataset_version_id: str
     settings: Settings | None = None
     """What is left out comes from the recommendation for this data, also a single setting."""
@@ -91,9 +80,9 @@ class Wish(Choices):
     """Conversations or plain text, for the first part."""
     preference_version_id: str | None = None
     """Pairs of answers, for the second part. Without a first part they are the only part."""
-    method: Chosen | None = None
+    method: Method | None = None
     """Of the first part. None: answers when the data has any, and else plain text."""
-    preference_method: Chosen | None = None
+    preference_method: Method | None = None
     """Of the pairs. None: DPO after a first part or an adapter, and ORPO alone."""
     adapter_type: AdapterType | None = None
     """What is trained. None: a LoRA adapter."""

@@ -44,17 +44,16 @@ REINFORCEMENT = Limit(
     reason="MLX-LM, which trains on a Mac, has no reinforcement tuning. It needs a computer with an "
     "NVIDIA GPU.",
 )
-ON_POLICY = Limit(
-    choice="on_policy_distillation",
-    name="On-policy distillation",
-    reason="The teacher scores each token while the student answers, and the software for that "
-    "is made for NVIDIA GPUs. It needs a GPU server.",
-)
 
 ON_A_MAC = (
     DPO,
     REINFORCEMENT,
-    ON_POLICY,
+    Limit(
+        choice="on_policy_distillation",
+        name="On-policy distillation",
+        reason="The teacher scores each token while the student answers, and the software for that "
+        "is made for NVIDIA GPUs. It needs a GPU server.",
+    ),
     Limit(
         choice="bitsandbytes",
         name="Loading weights with bitsandbytes",

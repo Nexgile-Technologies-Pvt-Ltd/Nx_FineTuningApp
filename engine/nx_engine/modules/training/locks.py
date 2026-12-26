@@ -37,19 +37,22 @@ from nx_engine.contracts.training import (
 LOCKED = ".locked"
 START = "start"
 """The copy of the adapter of an earlier run, that this one goes on from."""
-TEACHER = "teacher"
-"""The copies of the adapters of teachers, one folder for each stage."""
 CHECKPOINT_SCHEMA = "nx.checkpoint/v1"
 
 
 def parts_of(folder: RunFolder) -> tuple[Path, ...]:
     """What a worker leaves that holds the customer's documents or was trained on them."""
-    copies = (folder.path / START, folder.path / TEACHER)
     # What a custom script wrote: its checkpoints and its output.
     work = folder.path / SCRIPT_WORK
     # Reinforcement tuning: the answers of the model and the questions they answer.
-    rewards = folder.rewards
-    return folder.data, folder.checkpoints, folder.adapter, *copies, work, rewards
+    return (
+        folder.data,
+        folder.checkpoints,
+        folder.adapter,
+        folder.path / START,
+        work,
+        folder.rewards,
+    )
 
 
 def lock_run(files: WorkspaceFiles, folder: RunFolder) -> None:

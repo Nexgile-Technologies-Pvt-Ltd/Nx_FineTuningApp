@@ -131,7 +131,7 @@ class Calculator:
         speed = self._speed(question, device)
         if speed is None:
             place = room.name if room.on_processor else f"the {device}"
-            what = f"run with {question.stages[0].learns.short_name}" if question.writes else "run"
+            what = "run that writes its own answers" if question.writes else "run"
             return TimeEstimate(
                 basis=f"Unknown. No {what} was measured on {place} yet. After the first run, "
                 "also a short one, the app knows its speed."
@@ -291,17 +291,8 @@ def _disk(question: Question) -> list[EstimatePart]:
             "parameters"
         )
         kept = f"the trained adapter ({text(adapter)})"
-    teachers = [
-        EstimatePart(
-            name="teacher",
-            label="Teacher",
-            bytes=question.teacher_download_bytes,
-            formula="the size of its files, which are not on this computer yet",
-        )
-    ]
     return [
         EstimatePart(name="model", label="Base model", bytes=model, formula=how),
-        *(teachers if question.teacher_download_bytes else ()),
         EstimatePart(
             name="checkpoints",
             label="Checkpoints",

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -111,7 +110,6 @@ class WorkerCompute(FakeCompute):
         run_id: str,
         run_dir: Path,
         model_dir: Path,
-        teacher_dirs: Sequence[Path] = (),
         override: Override | None = None,
     ) -> ComputeRun:
         estimate = self.estimate(run_spec, target_id)
@@ -123,13 +121,11 @@ class WorkerCompute(FakeCompute):
             run_id=run_id,
             run_dir=run_dir,
             model_dir=model_dir,
-            teacher_dirs=teacher_dirs,
             override=override or Override(reason="checked above", actor="test"),
         )
         if override is None:
             del self.overrides[run_id]
         arguments = ["--run-dir", str(run_dir), "--model-dir", str(model_dir)]
-        arguments += [word for folder in teacher_dirs for word in ("--teacher-dir", str(folder))]
         if "nx_engine.fakes.training" in self.command:
             scenario = self.scenarios.get(self._model(run_spec), "healthy")
             arguments += ["--scenario", scenario, "--speed", str(self.speed)]

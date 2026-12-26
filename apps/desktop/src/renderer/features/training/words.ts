@@ -26,7 +26,6 @@ export const METHOD: Record<string, string> = {
   orpo: 'Learn answers and preferences together (ORPO)',
   continued_pretraining: 'Continue the pretraining',
   grpo: 'Learn from a grader (reinforcement, GRPO)',
-  distil_on_policy: 'Learn from a teacher while answering',
 };
 
 const share = (value: number | null | undefined) =>

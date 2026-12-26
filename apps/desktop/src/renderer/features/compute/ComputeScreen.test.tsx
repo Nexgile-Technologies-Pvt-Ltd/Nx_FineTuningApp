@@ -451,7 +451,6 @@ it('says how a run learned', () => {
   expect(howItLearned('lora+full')).toBe('all weights');
   expect(howItLearned('orpo')).toBe('ORPO with LoRA');
   expect(howItLearned('grpo+dora')).toBe('GRPO with DoRA');
-  expect(howItLearned('distil_on_policy')).toBe('On-policy distillation with LoRA');
 });
 
 it('writes an error in words', () => {

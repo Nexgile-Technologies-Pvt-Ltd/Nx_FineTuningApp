@@ -33,7 +33,6 @@ class Job:
     run_id: str
     run_dir: Path
     model_dir: Path
-    teacher_dirs: Sequence[Path] = ()
     pack_kind: PackKind
     pack_version: str
     process: str | None = None
@@ -190,17 +189,10 @@ class ThisComputer:
 
 
 def _command(pack: InstalledPack, job: Job) -> Sequence[str]:
-    python, code = str(pack.programs["python"]), str(job.run_dir / CODE)
-    teachers = [str(folder) for folder in job.teacher_dirs]
-    return command_line(python, code, str(job.run_dir), str(job.model_dir), teachers)
-
-
-def command_line(
-    python: str, code: str, run: str, model: str, teachers: Sequence[str]
-) -> Sequence[str]:
-    """How a worker is started, here and on a server."""
     return [
-        *(python, "-I", "-X", "utf8", "-u", code),
-        *("--run-dir", run, "--model-dir", model),
-        *(word for folder in teachers for word in ("--teacher-dir", folder)),
+        str(pack.programs["python"]),
+        *("-I", "-X", "utf8", "-u"),
+        str(job.run_dir / CODE),
+        *("--run-dir", str(job.run_dir)),
+        *("--model-dir", str(job.model_dir)),
     ]

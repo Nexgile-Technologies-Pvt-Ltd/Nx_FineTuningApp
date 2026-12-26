@@ -41,8 +41,6 @@ def out_of_memory(stage: Stage, weights_bits: int, device: str) -> WorkerFailure
         )
     elif not settings.gradient_checkpointing:
         change = "Turn gradient checkpointing on. It needs less memory and more time."
-    elif stage.teacher is not None and stage.teacher.weights_bits != 4:
-        change = "Load the teacher in 4 bits. Its answers change a little."
     elif weights_bits == 16:
         change = "Load the base weights in 8 or 4 bits instead of 16."
     elif weights_bits == 8:

@@ -80,7 +80,6 @@ from nx_engine.contracts.training import (
     StepEvent,
     Target,
     TargetKind,
-    Teacher,
     TrainingError,
     ValidationEvent,
     WarningEvent,
@@ -134,11 +133,8 @@ SAMPLE_GRADER = GraderRef(
 
 def sample_stage(method: Method, dataset: DatasetRef, settings: Settings | None = None) -> Stage:
     """A stage with what its method needs: `beta` for those that compare, and made-up graders
-    for reinforcement tuning, or a made-up teacher."""
+    for reinforcement tuning."""
     settings = settings or Settings(beta=0.1 if method.compares else None)
-    if method is Method.DISTIL_ON_POLICY:
-        teacher = Teacher(model=BaseModelRef(id="sample/teacher", commit="0" * 40))
-        return Stage(method=method, dataset=dataset, settings=settings, teacher=teacher)
     if method is not Method.GRPO:
         return Stage(method=method, dataset=dataset, settings=settings)
     return Stage(
@@ -183,11 +179,10 @@ def sample_events(
     seed: int = 0,
     worse_by: float = 0.0,
     compares: bool = False,
-    has_teacher: bool = False,
 ) -> list[Event]:
     """All events of a made-up run. The same arguments always give the same events. `worse_by`
     is added to each validation loss of the first stage. `compares` says that the first stage
-    learns from good and bad answers, and `has_teacher` that a teacher scores its answers."""
+    learns from good and bad answers."""
     noise = random.Random(seed)
     events: list[Event] = []
     elapsed = 0.0
@@ -272,13 +267,6 @@ def sample_events(
             margin = 1.2 * part + noise.gauss(0, 0.05) if preference else None
             if preference:
                 loss = 0.7 - 0.35 * part + noise.gauss(0, 0.02)
-            scored: dict[str, float] = {}
-            if has_teacher:
-                loss = 0.1 + 0.5 * math.exp(-3 * part) + noise.gauss(0, 0.01)
-                scored = {
-                    "same_token_share": round(0.85 - 0.3 * math.exp(-3 * part), 4),
-                    "repeats": 0.0,
-                }
             add(
                 StepEvent,
                 stage=stage,
@@ -292,8 +280,6 @@ def sample_events(
                 margin=None if margin is None else round(margin, 4),
                 reward_chosen=None if margin is None else round(margin * 0.4, 4),
                 reward_rejected=None if margin is None else round(-margin * 0.6, 4),
-                **scored,
-                **({"teacher_seconds": round(0.2 * step * seconds_per_step, 1)} if scored else {}),
                 tokens=tokens,
                 tokens_per_second=round(2500 / seconds_per_step * noise.uniform(0.95, 1.05), 1),
                 gpus=(
@@ -321,8 +307,7 @@ def sample_events(
                     optimizer_bytes=_GIB // 2,
                     activations_bytes=6 * _GIB,
                     cache_bytes=_GIB,
-                    teacher_bytes=5 * _GIB if has_teacher else 0,
-                    total_bytes=(22 if has_teacher else 17) * _GIB,
+                    total_bytes=17 * _GIB,
                     limit_bytes=24 * _GIB,
                 )
             if broken:
@@ -354,7 +339,6 @@ def sample_events(
                     step=step,
                     loss=round(value, 4),
                     margin=None if margin is None else round(margin * 0.9, 4),
-                    **scored,
                     best=better,
                     checks_without_improvement=without,
                 )
@@ -430,7 +414,6 @@ def sample_record(spec: RunSpec, run_id: str, events: Sequence[Event]) -> RunRec
         ended_at=last.at,
         working_seconds=last.elapsed_s,
         gpu_hours=round(last.elapsed_s / 3600, 6),
-        teacher_seconds=steps[-1].teacher_seconds if steps else None,
         tokens=tokens,
         compute_estimate=ComputeEstimate(flops=6 * 10**9 * tokens, method="Sample: made up"),
         state=last.state,
@@ -492,12 +475,7 @@ class FakeTraining:
         if scenario is Scenario.HEALTHY and len(run_spec.stages) > 1:
             scenario = Scenario.WITH_PREFERENCES
         self._runs[run.id] = run
-        self._events[run.id] = sample_events(
-            scenario,
-            run_id=run.id,
-            seed=len(self._runs),
-            has_teacher=run_spec.stages[0].teacher is not None,
-        )
+        self._events[run.id] = sample_events(scenario, run_id=run.id, seed=len(self._runs))
         self._worked[run.id] = 0.0
         self._since[run.id] = self._clock()
         return run
@@ -848,7 +826,6 @@ def _made_up_result(folder: RunFolder) -> dict[str, Any]:
         "steps": max(10, round(20 * settings.epochs)),
         "worse_by": worse,
         "compares": spec.stages[0].method.compares,
-        "has_teacher": spec.stages[0].teacher is not None,
     }
 
 
@@ -859,7 +836,6 @@ def main(arguments: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, help="Accepted like the real worker, not used.")
-    parser.add_argument("--teacher-dir", type=Path, action="append", help="Not used either.")
     parser.add_argument("--scenario", type=Scenario, default=Scenario.HEALTHY, choices=Scenario)
     parser.add_argument("--events", type=Path, help="Replay this event file, not a scenario.")
     parser.add_argument(

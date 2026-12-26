@@ -12,14 +12,7 @@ from typing import Any
 
 import pytest
 from nx_engine.contracts.compute import Estimate, FitResult, Workload
-from nx_engine.contracts.datasets import (
-    Message,
-    NewRow,
-    RowKind,
-    RowOrigin,
-    RowPurpose,
-    Split,
-)
+from nx_engine.contracts.datasets import Message, NewRow, RowKind, RowOrigin, RowPurpose, Split
 from nx_engine.contracts.training import (
     Adapter,
     AdapterType,
@@ -33,7 +26,6 @@ from nx_engine.contracts.training import (
 )
 from nx_engine.modules.compute import memory, shapes
 from nx_engine.modules.compute.estimates.measured import Speed
-from nx_engine.modules.compute.estimates.texts import texts_for
 
 from .test_estimates import Desk, _apply, card, part
 
@@ -296,6 +288,21 @@ def test_a_conversation_is_a_good_answer_for_kto() -> None:
     assert lengths is not None and lengths.rows == 25
 
 
+def test_a_row_that_is_only_a_question_is_not_counted() -> None:
+    desk = Methods(card(100, 100))
+    question = _new(
+        kind=RowKind.CHAT,
+        purpose=RowPurpose.QUESTION,
+        messages=(Message(role="user", content=_text(700, "Sample ")),),
+    )
+    written = {Method.GRPO: Reinforcement(max_answer_tokens=100)}
+    for method in (Method.SFT, Method.KTO, Method.GRPO):
+        run = desk.run(method, *chats(10, 100, 400), question, written=written.get(method))
+        lengths = desk.question(run).stages[0].lengths
+        assert lengths is not None and lengths.rows == 10, method
+        assert lengths.longest < 700
+
+
 def test_a_long_text_becomes_several_rows() -> None:
     desk = Methods(card(100, 100))
     short = desk.seconds(Method.CONTINUED_PRETRAINING, *plain(*[1012] * 100))
@@ -312,10 +319,6 @@ def test_a_long_text_becomes_several_rows() -> None:
 def test_reinforcement_learns_from_what_it_writes() -> None:
     desk = Methods(card(100, 100))
     desk.speed = Speed(low=1000, high=1000, basis="Sample speed")
-    speed, desk.speed = desk.speed, None
-    asked = desk.answer(desk.run(Method.GRPO, *chats(50, 100, 100), batch_size=8))
-    assert "No run with GRPO was measured" in asked.time.basis
-    desk.speed = speed
     file = desk.run(
         Method.GRPO,
         *chats(50, 100, 3000),
@@ -329,23 +332,6 @@ def test_reinforcement_learns_from_what_it_writes() -> None:
     # 8 rows in a step are 2 questions, so there are 25 steps.
     time = desk.answer(_apply(file, {"stages.0.settings.max_steps": 5})).time
     assert time.high_seconds == START + 200 / 5
-
-
-def test_a_question_without_an_answer_is_only_for_a_method_that_writes() -> None:
-    desk = Methods(card(100, 100))
-    question = _new(
-        kind=RowKind.CHAT,
-        purpose=RowPurpose.QUESTION,
-        messages=(Message(role="user", content=_text(700, "Sample ")),),
-    )
-    rows = [*chats(10, 100, 400), question]
-    for method in (Method.SFT, Method.KTO):
-        lengths = desk.question(desk.run(method, *rows)).stages[0].lengths
-        assert lengths is not None and lengths.rows == 10, method
-    # On-policy distillation takes both, and its answers are not those of the dataset.
-    version = desk.datasets.get_version(desk.version(*rows))
-    found = [texts_for(Method.DISTIL_ON_POLICY, row) for row in desk.datasets.iter_rows(version.id)]
-    assert [one[0][1] for one in found] == [112] * 10 + [712]
 
 
 # --- the smallest change ---------------------------------------------------

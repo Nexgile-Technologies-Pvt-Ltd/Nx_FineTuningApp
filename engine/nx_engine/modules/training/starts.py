@@ -20,7 +20,6 @@ from nx_engine.contracts.training import (
     RunSpec,
     StartFrom,
     TargetKind,
-    Teacher,
     TrainingError,
     file_digest,
 )
@@ -130,30 +129,10 @@ def _shape(adapter: Adapter) -> tuple[object, ...]:
     return adapter.type, adapter.rank, adapter.alpha, adapter.target_modules
 
 
-def check_teacher(teacher: Teacher, start: StartAdapter, project_id: str) -> None:
-    """Raises when this adapter cannot be put on the model that scores answers."""
-    result = require_adapter(start).result
-    if start.project_id != project_id:
-        raise TrainingError(
-            "The adapter of the teacher belongs to another project.",
-            code="training.adapter_of_another_project",
-            next_step="Choose a teacher of this project.",
-        )
-    if result.base_model != teacher.model or result.format is not AdapterFormat.PEFT:
-        raise TrainingError(
-            f"The adapter of “{start.run_name}” does not fit {teacher.model.id}, so it cannot be "
-            "the teacher.",
-            code="training.adapter_of_another_model",
-            next_step="Name the base model of the adapter as the teacher.",
-        )
-
-
-def bring(
-    start: StartAdapter, folder: RunFolder, files: WorkspaceFiles, place: str = FOLDER
-) -> str:
+def bring(start: StartAdapter, folder: RunFolder, files: WorkspaceFiles) -> str:
     """Copies the adapter into the folder of the new run, and gives its place there. The copy
     is readable for the worker, also when the earlier run has locked its own."""
-    target = folder.path / place
+    target = folder.path / FOLDER
     weights = WEIGHTS[start.result.format]
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
@@ -166,7 +145,7 @@ def bring(
         raise _damaged(start.run_name) from None
     if file_digest(target / weights) != start.result.digest:
         raise _damaged(start.run_name)
-    return place
+    return FOLDER
 
 
 def _damaged(name: str) -> TrainingError:

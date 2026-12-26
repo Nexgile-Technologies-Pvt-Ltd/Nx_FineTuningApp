@@ -26,7 +26,6 @@ SAME = 1.25
 """How far the speed of the same model may be from its last runs (proposed)."""
 OTHER = 2.5
 """The same for another model or method, converted (proposed)."""
-_WRITE = {Method.GRPO.value, Method.DISTIL_ON_POLICY.value}
 _METHODS = {Method.DPO.value: 1.25, Method.KTO.value: 1.9}
 """Learning from a token takes about as long as reading it four times. DPO reads each one once
 more, and KTO three times more."""
@@ -170,14 +169,14 @@ class Measurements:
     def speed(self, question: Question, device: str) -> Speed | None:
         """From the last runs on this device. Runs of the same kind count alone if there are
         any, because the size of a model says only roughly how fast it is."""
-        work, way = question.stages[0].work, question.stages[0].way
         query = (
             sa.select(EstimateRow)
             .where(EstimateRow.device == device, EstimateRow.tokens_per_second.is_not(None))
             .order_by(EstimateRow.created_at.desc())
         )
         with self._read_session() as session:
-            rows = [row for row in session.scalars(query) if _alike(row.method, way)]
+            rows = [row for row in session.scalars(query) if _writes(row.method) == question.writes]
+        work, way = question.stages[0].work, question.stages[0].way
         same = [
             row.tokens_per_second or 0.0
             for row in rows
@@ -214,11 +213,8 @@ class Measurements:
             return [_compare(row) for row in session.scalars(query)]
 
 
-def _alike(one: str, other: str) -> bool:
-    """A run that writes its answers itself takes far longer for each token. So it is compared
-    only with runs of the same method."""
-    methods = {way.partition("+")[0] for way in (one, other)}
-    return len(methods) == 1 or methods.isdisjoint(_WRITE)
+def _writes(way: str) -> bool:
+    return way.startswith(Method.GRPO.value)
 
 
 def _work_for_a_token(way: str) -> float:
@@ -268,7 +264,7 @@ def _own_parts(event: Mapping[str, Any], used_before: int | None) -> dict[str, i
         "optimiser": event["optimizer_bytes"],
         "activations": event["activations_bytes"],
         "overhead": event["cache_bytes"] + driver,
-    } | ({"teacher": event["teacher_bytes"]} if event.get("teacher_bytes") else {})
+    }
 
 
 def _compare(row: EstimateRow) -> Comparison:

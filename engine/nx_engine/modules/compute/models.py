@@ -46,8 +46,6 @@ class RunRow(Base):
     """Fixed at the start, so that a run goes on with the same software."""
     run_dir: Mapped[str]
     model_dir: Mapped[str]
-    teacher_dirs: Mapped[str] = mapped_column(default="[]")
-    """The folder of each teacher of on-policy distillation, as JSON."""
     process: Mapped[str | None]
     """Finds the worker again after a restart of the app."""
     is_there: Mapped[bool] = mapped_column(default=False)

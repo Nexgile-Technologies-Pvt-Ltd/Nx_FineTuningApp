@@ -17,10 +17,6 @@ from nx_engine.core.types import BigInt
 
 LOADING = "downloading"
 """The code of a run that waits for its base model."""
-LOADING_TEACHER_REASON = (
-    "The base model and its teacher are being downloaded. The run starts by itself when both are "
-    "here."
-)
 LOADING_REASON = "The base model is being downloaded. The run starts by itself when it is here."
 SPEED_AFTER_S = 5.0
 """How long a download has to go before its time left means something (proposed)."""
@@ -52,10 +48,6 @@ class Download:
         if self._first is None:
             self._first = (self._now, done)
         self._seen = (done, total)
-
-    def next_model(self) -> None:
-        """The speed of one download says nothing about the one after it."""
-        self._seen = self._first = None
 
     def view(self) -> ModelLoading:
         if self._seen is None or self._first is None:

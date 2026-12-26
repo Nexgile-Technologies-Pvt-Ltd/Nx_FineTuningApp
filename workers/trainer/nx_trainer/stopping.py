@@ -1,10 +1,8 @@
-"""Finds the best step, decides when to stop, and watches what a method can do wrong."""
+"""Finds the best step, decides when to stop, and watches the rewards of preference tuning."""
 
 from __future__ import annotations
 
 import math
-from collections import deque
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -127,46 +125,3 @@ class RewardWatch:
         )
         self._told = fell and last[-1][0] < -self.beta * math.log(2)
         return self._told
-
-
-LOOP_TOKENS = 32
-LOOP_TIMES = 4
-"""An answer ends in a loop when its last 32 tokens, or half of a shorter limit, only say the same
-again, and the piece that comes again is there at least 4 times (proposed)."""
-
-
-def ends_in_a_loop(answer: Sequence[int], longest: int) -> bool:
-    """Only for an answer that reached its limit of `longest` tokens. One that ended by itself is
-    no loop, whatever it repeats."""
-    needed = min(LOOP_TOKENS, max(LOOP_TIMES, longest // 2))
-    for piece in range(1, len(answer) // LOOP_TIMES + 1):
-        length = max(needed, piece * LOOP_TIMES)
-        if length > len(answer):
-            return False
-        tail = answer[-length:]
-        if all(tail[at] == tail[at - piece] for at in range(length - 1, piece - 1, -1)):
-            return True
-    return False
-
-
-@dataclass(slots=True)
-class LoopWatch:
-    """Notices when the answers of the model turn into loops.
-
-    On-policy distillation does not repair it. A teacher that reads the same words four times also
-    expects them a fifth time, so the difference between both models is small there.
-    """
-
-    ANSWERS: ClassVar[int] = 32
-    SHARE: ClassVar[float] = 0.5
-    """More than half of the last 32 answers (proposed)."""
-
-    _last: deque[bool] = field(default_factory=lambda: deque(maxlen=LoopWatch.ANSWERS))
-
-    def add(self, answers: Sequence[bool]) -> bool:
-        self._last.extend(answers)
-        return len(self._last) == self.ANSWERS and self.is_too_many(sum(self._last) / self.ANSWERS)
-
-    @classmethod
-    def is_too_many(cls, share: float | None) -> bool:
-        return share is not None and share > cls.SHARE
