@@ -10,12 +10,16 @@ the browser's own driver with the WebDriver protocol, https://www.w3.org/TR/webd
 from __future__ import annotations
 
 import base64
+import functools
+import http.server
 import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -29,6 +33,7 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 NOBODY = "127.0.0.1:9"  # Nothing listens there, so a page that needs a network fails.
 EXE = ".exe" if os.name == "nt" else ""
 PORT = 4680
+SERVED = 4670
 
 
 def driver(variable: str, name: str) -> list[str]:
@@ -68,6 +73,7 @@ class Browser:
         made = self.ask("POST", "/session", {"capabilities": {"alwaysMatch": wants}})
         self.here = f"/session/{made['sessionId']}"
         self.about = made["capabilities"]
+        self.served: Path | None = None
 
     def ask(self, method: str, path: str, body: Any = None) -> Any:
         data = json.dumps(body if body is not None else {}).encode() if method == "POST" else None
@@ -85,7 +91,10 @@ class Browser:
             raise RuntimeError(f"{method} {path}: {error.read().decode()[:900]}") from None
 
     def open(self, file: Path) -> None:
-        self.ask("POST", "/url", {"url": file.as_uri()})
+        address = file.as_uri()
+        if self.served:
+            address = f"http://localhost:{SERVED}/{file.relative_to(self.served).as_posix()}"
+        self.ask("POST", "/url", {"url": address})
 
     def find(self, css: str) -> str:
         return str(self.ask("POST", "/element", {"using": "css selector", "value": css})[ELEMENT])
@@ -130,9 +139,39 @@ def one(name: str, port: int) -> str:
         program.terminate()
 
 
+STATE = """return {url: location.href, title: document.title, ready: document.readyState,
+ secure: isSecureContext, subtle: Boolean(globalThis.crypto && crypto.subtle), length: document.documentElement.outerHTML.length}"""
+
+
+def safari_from_disk() -> None:
+    """Open both pages the way a person does, with `open`, and take a picture of the screen."""
+    with zipfile.ZipFile(HERE / "sample-evidence-pack.zip") as pack:
+        pack.extractall(OUT / "unpacked")
+    for number, file in enumerate([HERE / "check_evidence.html", OUT / "unpacked/evidence.html"]):
+        subprocess.run(["/usr/bin/open", "-a", "Safari", str(file)], check=False)
+        time.sleep(12)
+        subprocess.run(["/usr/sbin/screencapture", "-x", str(OUT / f"safari-disk-{number}.png")], check=False)
+
+
 def look(browser: Browser, name: str) -> str:
     about = f"{browser.about['browserName']} {browser.about['browserVersion']}"
     page = HERE / "check_evidence.html"
+    if name == "safari":
+        browser.open(page)
+        time.sleep(3)
+        state = browser.run(STATE)
+        print(f"   safari from the disk: {state}")
+        browser.picture(OUT / "safari-0-file.png")
+        if "Check" not in state["title"]:
+            shutil.copytree(HERE, OUT / "evidence-check", dirs_exist_ok=True)
+            page = OUT / "evidence-check/check_evidence.html"
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(OUT))
+            server = http.server.ThreadingHTTPServer(("localhost", SERVED), handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            browser.served = OUT
+            browser.open(page)
+            time.sleep(3)
+            print(f"   safari from a server on this computer: {browser.run(STATE)}")
 
     browser.open(page)
     browser.type("#file", str(HERE / "sample-evidence-pack.zip"))
@@ -182,6 +221,8 @@ def main() -> int:
         except (AssertionError, RuntimeError, OSError) as error:
             failed += 1
             print(f"FAILED {name}: {error}")
+    if sys.platform == "darwin":
+        safari_from_disk()
     return 1 if failed else 0
 
 
