@@ -125,7 +125,9 @@ def test_an_upgrade_that_works_and_one_that_fails(new: Callable[..., Installatio
 def test_two_installations_beside_each_other(new: Callable[..., Installation], site: Site) -> None:
     one, two = new("one"), new("two")
     one.install()
-    two.install()
+    # With a certificate of its own, Kubernetes asks the engine and the gateway with HTTPS whether they are ready.
+    encrypted = two.encrypt()
+    two.install(encrypted)
     one.call(GREETINGS, {"name": "One"})
     two.call(GREETINGS, {"name": "Two"})
     for nx, other, name in ((one, two, "One"), (two, one, "Two")):
@@ -135,7 +137,7 @@ def test_two_installations_beside_each_other(new: Callable[..., Installation], s
         nx.token = own
     # The database of another installation is refused before anything in it changes.
     with pytest.raises(Failed, match="pre-upgrade hooks failed"):
-        two.install(f"database.name={one.database}", "database.user=postgres")
+        two.install(encrypted, f"database.name={one.database}", "database.user=postgres")
     one.uninstall()
     assert two.call("/health/ready")[0] == 200
 
