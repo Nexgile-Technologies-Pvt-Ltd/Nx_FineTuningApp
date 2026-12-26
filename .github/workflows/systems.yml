@@ -123,3 +123,11 @@ jobs:
         if: always() && matrix.it.part == 'ssh'
         shell: pwsh
         run: wsl -d server -u root -- tail -60 /var/log/sshd.log
+      - name: The memory of a training step with MLX
+        if: matrix.it.part == 'mlx'
+        working-directory: workers/mlx
+        run: |
+          uv sync --locked
+          export PYTHONPATH=$PWD:$PWD/../trainer:$PWD/../../engine
+          uv run --no-sync python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py result.json
+          cat result.json
