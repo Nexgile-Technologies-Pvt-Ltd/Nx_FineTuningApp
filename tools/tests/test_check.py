@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
-from nx_tasks import check, cli
+from nx_tasks import check, ci, cli
 from nx_tasks.changed import everything
 from nx_tasks.check import _python_types
 from nx_tasks.shell import ROOT, python_module, run
@@ -63,8 +64,15 @@ def test_a_part_is_written_like_two_of_four(wrong: str) -> None:
 
 @pytest.mark.parametrize(("failures", "again"), [(1, 1), (20, 1), (21, 0)])
 def test_only_a_few_failures_run_a_second_time_and_all_are_named_first(
-    failures: int, again: int, capsys: pytest.CaptureFixture[str]
+    failures: int,
+    again: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # Otherwise GitHub would open an issue for these made-up tests.
+    monkeypatch.setattr(ci, "UNSTABLE", tmp_path / "unstable.json")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     runs: list[str] = []
 
     def second() -> str:
