@@ -34,6 +34,8 @@ SUPPLY_CHECK = python_module("nx_engine.modules.security.supply", "check")
 """Asks public databases about known holes, licences and the age of packages. Made by dev200 in #189."""
 NO_TESTS = 5
 """The exit code of pytest when a folder has no tests."""
+SHARED = ("--dist", "worksteal")
+"""A process without work takes tests from another one, so none waits while the last one goes through a slow file."""
 TESTS_END_AFTER = 30 * 60
 """Seconds. The workflows give a computer 40 minutes and more."""
 UNSTABLE_AT_MOST = 20
@@ -184,7 +186,8 @@ def _python_tests(
     return Step(
         "Python tests",
         _command(
-            python_module("pytest", "-q", "-n", workers, *limit, *paths), passing=(0, NO_TESTS)
+            python_module("pytest", "-q", "-n", workers, *SHARED, *limit, *paths),
+            passing=(0, NO_TESTS),
         ),
         _command(python_module("pytest", "-q", "--last-failed", *paths)),
     )
