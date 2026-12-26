@@ -100,7 +100,11 @@ class QuickCompute(FakeCompute):
         command = [sys.executable, "-m", "nx_engine.fakes.training", "--run-dir", str(run_dir)]
         there = str(Path(nx_engine.__file__).parent.parent)
         done = subprocess.run(
-            [*command, "--speed", "100000"], env=os.environ | {"PYTHONPATH": there}, check=False
+            [*command, "--speed", "100000"],
+            # A scenario waits for orders on its input. On Windows, a program that shares it would hang.
+            stdin=subprocess.DEVNULL,
+            env=os.environ | {"PYTHONPATH": there},
+            check=False,
         )
         if done.returncode == 0:
             _leave_adapter(RunFolder(run_dir), run_id)
