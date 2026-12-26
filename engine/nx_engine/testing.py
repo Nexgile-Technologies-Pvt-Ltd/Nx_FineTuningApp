@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastapi.testclient import TestClient
 
 from nx_engine.core import bridge, db, jobs, registry
@@ -37,10 +37,17 @@ from nx_engine.core.settings import Settings
 # Tests never touch the secret store of the computer, except those of `security` that say so.
 os.environ.setdefault("NX_TEST_SECRET_STORE", "memory")
 
-PLAYED = frozenset({"projects", "registry", "monitoring"})
+PLAYED = frozenset({"projects", "registry", "monitoring", "serving"})
 """Modules that only their own tests use for real. All other tests need the sample data of the stand-in."""
 BASE_URL = "http://127.0.0.1:8000"
 """The engine answers only to this name, so give it to every `TestClient`."""
+
+
+only_on_sqlite = pytest.mark.skipif(
+    os.environ.get("NX_TEST_DATABASE") == "postgres",
+    reason="It is about the database file on one computer. PostgreSQL has none",
+)
+"""For tests of what only the desktop has. Each other test also has to pass with `NX_TEST_DATABASE=postgres`."""
 
 
 class JobInTest:
@@ -257,12 +264,15 @@ def write_certificate(
     key, now = ec.generate_private_key(ec.SECP256R1()), datetime.now(UTC)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Made-up company")])
     alternatives = x509.SubjectAlternativeName([x509.IPAddress(ip_address(it)) for it in addresses])
+    # macOS asks for the use: https://support.apple.com/en-us/103769
+    use = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH])
     certificate = (
         x509.CertificateBuilder(name, name, key.public_key(), x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(alternatives, critical=False)
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(use, critical=False)
         .sign(key, hashes.SHA256())
     )
     pem = serialization.Encoding.PEM

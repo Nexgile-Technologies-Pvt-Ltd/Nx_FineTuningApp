@@ -188,10 +188,16 @@ type _Outcome = Go | Busy | Wait | End | FromTheBase
 
 
 class _StepFailedError(Exception):
-    def __init__(self, detail: str, next_step: str | None = None) -> None:
+    """`forget` has the new values of the row without the work that failed. They are stored in one
+    go with the try that they cost, so that a stop in between starts nothing for free."""
+
+    def __init__(
+        self, detail: str, next_step: str | None = None, **forget: Mapping[str, str] | None
+    ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.next_step = next_step
+        self.forget = forget
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -266,12 +272,15 @@ class Refreshes:
             if row.next_at is not None and row.next_at > self._now() and not row.may_go_on:
                 return
             step = RefreshStep(row.step)
+            forget: Mapping[str, object] | None = None
             try:
                 with self._parts.as_the_app():
                     outcome = self._do[step](row)
             except Exception as error:
                 outcome = self._after(error, row)
-            self._settle(refresh_id, step, outcome)
+                if isinstance(error, _StepFailedError):
+                    forget = error.forget
+            self._settle(refresh_id, step, outcome, forget)
             if not isinstance(outcome, Go | FromTheBase):
                 return
 
@@ -319,10 +328,18 @@ class Refreshes:
             is_try=True,
         )
 
-    def _settle(self, refresh_id: str, step: RefreshStep, outcome: _Outcome) -> None:
+    def _settle(
+        self,
+        refresh_id: str,
+        step: RefreshStep,
+        outcome: _Outcome,
+        forget: Mapping[str, object] | None = None,
+    ) -> None:
         now = self._now()
         with self._session() as session:
             row = session.get_one(RefreshRow, refresh_id)
+            for name, value in (forget or {}).items():
+                setattr(row, name, value)
             before = (row.state, row.step, row.reason)
             row.may_go_on = False if not isinstance(outcome, Busy) else row.may_go_on
             row.state, row.next_at, row.can_go_on = RefreshState.RUNNING, None, False
@@ -352,8 +369,10 @@ class Refreshes:
                 self._note(session, row, step, outcome.reason)
             if (row.state, row.step, row.reason) != before:
                 self._tell(row)
+            if isinstance(outcome, End):  # all at once: nobody looks at it again after its end
+                self._alert(row)
         if isinstance(outcome, End):
-            self._after_the_end(refresh_id)
+            self._log_the_end(row)
 
     # Automatic starts
 
@@ -699,8 +718,9 @@ class Refreshes:
                 can_go_on=True,
                 again_in=PERSON_AGAIN,
             )
-        self._keep(row.id, work_id=None)
-        raise _StepFailedError(work.problem or "The job did not end well.", work.next_step)
+        raise _StepFailedError(
+            work.problem or "The job did not end well.", work.next_step, work_id=None
+        )
 
     def _dataset(self, row: RefreshRow) -> _Outcome:
         datasets = self._parts.data.datasets
@@ -816,8 +836,9 @@ class Refreshes:
                 reason = "Somebody stopped the training."
                 return End(state=RefreshState.CANCELLED, reason=reason, path=path)
             case RunState.FAILED:
-                self._keep(row.id, run_id=None)
-                raise _StepFailedError(run.reason or "The training failed.", run.next_step)
+                raise _StepFailedError(
+                    run.reason or "The training failed.", run.next_step, run_id=None
+                )
         version = self._parts.registry.find_by_run(run.id)
         if version is None:
             if run.ended_at is None or self._now() - run.ended_at < REGISTERED_WITHIN:
@@ -1035,9 +1056,10 @@ class Refreshes:
             case TestState.CANCELLED:
                 reason = "Somebody stopped the test of the candidate."
                 return End(state=RefreshState.CANCELLED, reason=reason, path=path)
-        self._keep(row.id, exams={it: id for it, id in row.exams.items() if it != key})
         raise _StepFailedError(
-            run.failure_reason or "The test of the candidate failed.", "Look at the test run."
+            run.failure_reason or "The test of the candidate failed.",
+            "Look at the test run.",
+            exams={it: id for it, id in row.exams.items() if it != key},
         )
 
     def _release(self, row: RefreshRow) -> _Outcome:
@@ -1106,8 +1128,7 @@ class Refreshes:
             AuditResult.FAILED if failed else AuditResult.SUCCEEDED,
         )
 
-    def _after_the_end(self, refresh_id: str) -> None:
-        row = self._row(refresh_id)
+    def _alert(self, row: RefreshRow) -> None:
         state = RefreshState(row.state)
         name = self._line_name(row.line_id)
         if state in (RefreshState.FAILED, RefreshState.WORSE):
@@ -1124,6 +1145,9 @@ class Refreshes:
             )
         elif state in _ENDED_WELL:
             self._alerts.end(row.line_id, [AlertKind.REFRESH_FAILED], "A later refresh ended well.")
+
+    def _log_the_end(self, row: RefreshRow) -> None:
+        state = RefreshState(row.state)
         said = {
             RefreshState.CANDIDATE: "has a candidate",
             RefreshState.LIVE: "went live",

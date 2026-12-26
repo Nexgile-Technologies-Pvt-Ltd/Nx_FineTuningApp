@@ -469,5 +469,5 @@ class Serving(Protocol):
     def stats(self, version_id: str, since: datetime, until: datetime) -> ServingStats:
         """Speed, errors and use of one version, for screens, alerts and costs. `since` is
         included and `until` is not, so two periods side by side never count a request twice.
-        The figures are kept for 90 days."""
+        The figures are kept for 90 days. The copies of the version at other places count too."""
         ...

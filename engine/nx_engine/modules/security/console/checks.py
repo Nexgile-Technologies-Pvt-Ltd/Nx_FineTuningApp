@@ -231,7 +231,13 @@ def _connections(security: SecurityService) -> Answer:
 
 
 def _jobs() -> Answer:
-    if waiting := jobs.runner().not_saved():
+    try:
+        runner = jobs.runner()
+    except (
+        AssertionError
+    ):  # The app is closing: the jobs have ended already, and this part has not.
+        return Answer(OFF, "The app is closing.")
+    if waiting := runner.not_saved():
         return Answer(
             BROKEN,
             count(len(waiting), "finished job is", "finished jobs are") + " not saved yet.",

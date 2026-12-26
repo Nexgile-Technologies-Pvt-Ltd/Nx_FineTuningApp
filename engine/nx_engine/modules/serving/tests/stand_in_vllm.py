@@ -13,6 +13,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 
 class BreaksError(Exception):
@@ -128,6 +129,10 @@ def main() -> int:
     class Server(ThreadingHTTPServer):
         request_queue_size = 256
         daemon_threads = True
+
+        def server_bind(self) -> None:
+            """Without the name of this computer, which a Mac can look for half a minute."""
+            TCPServer.server_bind(self)
 
     with Server((options.host, options.port), Handler) as server:
         server.serve_forever()

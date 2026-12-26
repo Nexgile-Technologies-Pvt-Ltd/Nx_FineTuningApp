@@ -34,13 +34,21 @@ from nx_engine.core.server_settings import SettingsMissingError
 from nx_engine.core.settings import DatabaseServer, Settings
 from nx_engine.modules.security.service import SecurityService
 from nx_engine.testing import write_certificate
+from pg8000.exceptions import DatabaseError
 
 TOKEN = "a made-up token with more than 32 characters"
 SIGNED_IN = {"Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture
-def settings(server_settings: Settings) -> Settings:
+def settings(server_settings: Settings, with_tables: Callable[..., None]) -> Settings:
+    with_tables(server_settings)
+    return server_settings
+
+
+@pytest.fixture
+def not_installed(server_settings: Settings) -> Settings:
+    """The same with an empty database."""
     return server_settings
 
 
@@ -160,7 +168,10 @@ def test_sign_in_without_the_module_that_checks_it_does_not_start(settings: Sett
         create_app(without)
 
 
-def test_a_server_waits_for_the_migration_and_then_starts_by_itself(settings: Settings) -> None:
+def test_a_server_waits_for_the_migration_and_then_starts_by_itself(
+    not_installed: Settings,
+) -> None:
+    settings = not_installed
     with running(settings) as client:
         assert ready(client) == "core.database_not_upgraded"
         assert client.get("/health/live").status_code == 200
@@ -330,7 +341,8 @@ def _later_version(module: ModuleInfo, folder: Path, step: str) -> ModuleInfo:
     return replace(module, path=versions.parent)
 
 
-def test_two_migrations_at_once_do_the_work_once(settings: Settings) -> None:
+def test_two_migrations_at_once_do_the_work_once(not_installed: Settings) -> None:
+    settings = not_installed
     problems: list[BaseException] = []
 
     def run() -> None:
@@ -350,8 +362,9 @@ def test_two_migrations_at_once_do_the_work_once(settings: Settings) -> None:
 
 
 def test_the_check_names_each_thing_that_is_missing(
-    settings: Settings, doors: dict[str, Any]
+    not_installed: Settings, doors: dict[str, Any]
 ) -> None:
+    settings = not_installed
     found = server.check(settings)
     assert [finding.problem for finding in found] == [None, None, None]
     assert settings.server
@@ -374,13 +387,34 @@ def test_the_check_names_each_thing_that_is_missing(
     assert "no answer from 127.0.0.1 (EndpointConnectionError)" in str(storage.problem)
 
 
+def test_the_check_asks_for_enough_locks(
+    not_installed: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "LOCKS", 10**9)
+    [database, *_] = server.check(not_installed)
+    assert "and this app needs 1,000,000,000" in str(database.problem)
+    assert "Set `max_locks_per_transaction` to " in str(database.problem)
+
+
+def test_too_few_locks_are_explained() -> None:
+    # What PostgreSQL 16 answers, see https://www.postgresql.org/docs/current/errcodes-appendix.html
+    answer = {
+        "C": "53200",
+        "M": "out of shared memory",
+        "H": "You might need to increase max_locks_per_transaction.",
+    }
+    refused = pytest.raises(server.DatabaseUnreachableError, match="Raise `max_locks_per_trans")
+    with refused, server.explained():
+        raise DatabaseError(answer)
+
+
 # --- The settings --------------------------------------------------------------------------------------------------
 
 
 def environment(folder: Path, **more: str) -> dict[str, str]:
     folder.mkdir(exist_ok=True)
     (folder / "token").write_text(TOKEN + "\n")
-    (folder / "database-password").write_text("p@ss/wörd")
+    (folder / "database-password").write_text("p@ss/wörd", encoding="utf-8")
     return {
         "NX_SECRETS_DIR": str(folder),
         "NX_INSTALLATION": "team-ai/nx",
@@ -462,8 +496,9 @@ def test_a_certificate_that_cannot_be_used_is_named(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="not run: a server runs on Linux only")
 def test_the_program_migrates_starts_and_stops_on_a_signal(
-    settings: Settings, tmp_path: Path
+    not_installed: Settings, tmp_path: Path
 ) -> None:
+    settings = not_installed
     given = settings.server
     assert given
     with socket.create_server(("127.0.0.1", 0)) as free:

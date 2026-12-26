@@ -1,8 +1,9 @@
 name: checks
 
 # The fast checks: what changed on Linux since the last run that passed. One run at a time, and the newest push
-# waits: GitHub cancels the ones in between, and the run after them covers their commits too. Four computers share
-# the Python tests. The same checks run on your computer with `uv run nx check`.
+# waits: GitHub cancels the ones in between, and the run after them covers their commits too. Its page lists them, so
+# every commit has a result. Six computers share the Python tests. The same checks run on your computer with
+# `uv run nx check`.
 #
 # When the hosted minutes of the account run out, GitHub does not start this job and says so on the run's page.
 # Then run `uv run nx check --all` on your computer.
@@ -25,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["1/4", "2/4", "3/4", "4/4"] # the first one also does the types, the rules and the screens
+        part: ["0/6", "1/6", "2/6", "3/6", "4/6", "5/6", "6/6"] # 0 is the types, the rules and the screens
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -60,6 +61,13 @@ jobs:
             if git merge-base --is-ancestor "$commit" HEAD; then echo "BASE=$commit" >> "$GITHUB_ENV"; break; fi
           done < passed.txt
           rm passed.txt
+      - name: The commits that this run speaks for
+        if: matrix.part == '0/6'
+        run: |
+          {
+            echo "### Commits in this run"
+            if [ -n "$BASE" ]; then git log --format='- %h %s' "$BASE..HEAD"; else echo "All of them, because no run has passed yet."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: uv run nx check --ci --part ${{ matrix.part }} --base "$BASE"
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''

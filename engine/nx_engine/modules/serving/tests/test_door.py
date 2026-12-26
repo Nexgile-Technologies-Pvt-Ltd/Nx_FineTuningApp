@@ -34,7 +34,7 @@ def start_server(tmp_path: Path) -> Iterator[StartServer]:
         for name, text in adapters.items():
             (tmp_path / f"{name}.gguf").write_text(f"made up, says: {text}")
         scaled = ",".join(f"{name}.gguf:0.0" for name in adapters)
-        while True:  # Another test can take the same free port.
+        for _ in range(5):  # Another test can take the same free port.
             port = free_port()
             process = subprocess.Popen(
                 [
@@ -47,9 +47,10 @@ def start_server(tmp_path: Path) -> Iterator[StartServer]:
             )
             running.append(process)
             assert process.stdout is not None
-            if process.stdout.readline() == b"ready\n":
+            if process.stdout.readline().strip() == b"ready":
                 url = f"http://127.0.0.1:{port}"
                 return Upstream(url, SERVER_KEY, slots, prepare(tuple(adapters)))
+        raise AssertionError("The stand-in for a model server does not start.")
 
     yield start
     for process in running:

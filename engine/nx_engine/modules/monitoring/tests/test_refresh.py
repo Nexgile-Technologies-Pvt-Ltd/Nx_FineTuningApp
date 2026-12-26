@@ -64,7 +64,7 @@ from nx_engine.fakes.projects import CLAIMS_LINE_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, sample_new_version
 
 from .road import Road
-from .support import Part, World
+from .support import Part, World, lose_first_alert
 
 S = RefreshState
 NEW_TEXT = "The limit is 40 days now."
@@ -638,6 +638,25 @@ def test_it_stops_after_three_failures_and_says_so(bench: Bench) -> None:
     assert alert.title == "The refresh of Sample: Claims triage failed"
     bench.wait(days=30)
     assert len(bench.school.started) == 3
+
+
+def test_a_crash_before_the_alert(bench: Bench) -> None:
+    """Nobody looks at a refresh again after its end, so the alert is stored together with it."""
+    bench.change_and_write()
+    bench.start()
+    for minutes in (11, 61):
+        bench.school.fail()
+        bench.tick()
+        bench.wait(minutes=minutes)
+    bench.school.fail()
+    lose_first_alert(bench.world.service.alert_book, AlertKind.REFRESH_FAILED)
+    with pytest.raises(OSError, match="stopped"):
+        bench.tick()
+    assert bench.now().state is not S.FAILED
+    bench.tick()
+    assert bench.now().state is S.FAILED
+    assert len(bench.school.started) == 3, "a stop gives no training for free"
+    assert len(bench.world.alerts(AlertKind.REFRESH_FAILED)) == 1
 
 
 def test_a_worse_candidate_leaves_the_old_version_live(bench: Bench) -> None:

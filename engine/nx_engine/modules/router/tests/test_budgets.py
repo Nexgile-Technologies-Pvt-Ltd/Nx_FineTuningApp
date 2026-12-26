@@ -182,8 +182,9 @@ def test_a_budget_holds_while_the_engine_is_away(
     assert len(models[0].asked) == 3
 
 
-def test_a_budget_of_the_real_ledger(client: TestClient) -> None:
+def test_a_budget_of_the_real_ledger(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     egress = registry.get(Security).egress
+    monkeypatch.setattr(egress, "_look_up", lambda host, port: ["93.184.215.14"])
     egress.allow("models.example", 443, EgressPurpose.MODEL_CALL)
     price = {
         "item": "claude-haiku-5-5",

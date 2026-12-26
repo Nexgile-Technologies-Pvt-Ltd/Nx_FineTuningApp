@@ -86,9 +86,18 @@ async function run() {
     show(false, "This browser cannot check it", ["Nothing was checked. Open this page in a current Edge, Chrome, Firefox or Safari."]);
     return;
   }
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    show(false, "The browser could not read the file", [
+      "Nothing was checked. Copy the file to a folder on this computer, for example Downloads, and choose it again.",
+    ]);
+    return;
+  }
   let found;
   try {
-    found = await check(new Uint8Array(await file.arrayBuffer()));
+    found = await check(bytes);
   } catch (error) {
     const cannot = error?.name === "NotSupportedError";
     show(false, cannot ? "This browser cannot check it" : "The file could not be checked", [

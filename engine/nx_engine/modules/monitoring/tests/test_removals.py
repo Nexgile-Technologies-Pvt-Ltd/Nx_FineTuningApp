@@ -48,7 +48,7 @@ from nx_engine.modules.monitoring.removals import RemovalParts, Removals
 from . import keepers
 from .estate import LETTER_LINES, PERSON, Estate
 from .keepers import Keeper
-from .support import FakeClock, World
+from .support import FakeClock, World, lose_first_alert
 from .test_refresh import Bench as Line
 
 TAKE_OUT, KEEP, REPLACE = LineChoice.TAKE_OUT, LineChoice.KEEP, LineChoice.REPLACE
@@ -637,6 +637,36 @@ def test_an_app_without_distillation_can_remove(office: Office) -> None:
 
 
 # Kept answers of models
+
+
+def test_a_crash_before_the_alert(office: Office) -> None:
+    """What a removal waits for is said once. A stop at that moment must not hide it."""
+    office.estate.security.retention.holds[office.estate.letter.id] = CLAIMS_PROJECT_ID
+    office.withdraw("letter")
+    office.tick()
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    lost = lose_first_alert(office.alerts, AlertKind.REMOVAL_WAITS)
+    with pytest.raises(OSError, match="stopped"):
+        office.tick()
+    assert office.open_alerts() == []
+    now = office.tick()
+    assert "A legal hold protects this" in (now.about.waits_for or "")
+    assert office.open_alerts() == lost
+
+
+def test_a_crash_before_it_asks_again(office: Office) -> None:
+    office.forget(PERSON)
+    office.tick()
+    office.confirm("Anna Müller")
+    office.tick()
+    office.decide(claims=TAKE_OUT, fraud=TAKE_OUT)
+    office.add("Second letter.pdf", "Anna Müller writes again.")
+    lost = lose_first_alert(office.alerts, AlertKind.REMOVAL_WAITS)
+    with pytest.raises(OSError, match="stopped"):
+        office.tick()
+    assert office.now().about.state is S.WORKING
+    assert office.tick().about.state is S.TO_CONFIRM
+    assert office.open_alerts() == lost
 
 
 def test_kept_answers_go_at_the_end(office: Office) -> None:

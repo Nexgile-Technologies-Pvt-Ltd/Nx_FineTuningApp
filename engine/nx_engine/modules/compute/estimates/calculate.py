@@ -32,6 +32,10 @@ NEAR = 0.9
 """Above this share of the limit, a run "may not fit" (proposed in the issue)."""
 START_LOW, START_HIGH = 10, 600
 """Seconds to start the software and load the model, from a small one to one of 60 GB (proposed)."""
+ONLY_SMALL_MODELS = (
+    "The memory for a run on a Mac was measured with small models. With a large one, the estimate "
+    "can be further off."
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -44,6 +48,8 @@ class Room:
     gpu: Gpu | None = None
     on_processor: bool = False
     small_scores: bool = False
+    is_mac: bool = False
+    """MLX trains there, which needs other amounts of memory."""
     problem: str | None = None
     """Why nothing can be compared."""
 
@@ -78,7 +84,7 @@ class Calculator:
         parts = needed(question, room)
         size = memory.total(parts)
         fit = _fit(size, room.free)
-        disk = [] if question.is_chat else _disk(question)
+        disk = [] if question.is_chat else _disk(question, room)
         disk_size = sum(part.bytes for part in disk)
         disk_free = computer.machine.disk_free_bytes
         suggestion = None
@@ -183,6 +189,12 @@ def needed(question: Question, room: Room) -> list[EstimatePart]:
     if question.is_chat:
         work = question.stages[0].work
         return memory.chat(work.model, tokens=max(work.longest_tokens, memory.CHAT_TOKENS))
+    if room.is_mac:
+        sizes = [
+            memory.training_on_a_mac(stage.work, is_known=question.is_known, trains=stage.trains)
+            for stage in question.stages
+        ]
+        return max(sizes, key=memory.total)
     sizes = [
         memory.training(
             stage.work,
@@ -221,17 +233,14 @@ def _room(question: Question, computer: Computer) -> Room:
             free=None,
             problem=problem or "No GPU that can train was found, so nothing can be compared.",
         )
+    is_mac = gpu.vendor is GpuVendor.APPLE
     return Room(
         name="the GPU",
         free=gpu.memory_free_bytes,
         gpu=gpu,
         small_scores=gpu.vendor is GpuVendor.NVIDIA and machine.os is OperatingSystem.LINUX,
-        problem=(
-            "No run on a Mac was measured yet, so the numbers come from the formulas for "
-            "NVIDIA GPUs."
-            if gpu.vendor is GpuVendor.APPLE
-            else None
-        ),
+        is_mac=is_mac,
+        problem=ONLY_SMALL_MODELS if is_mac else None,
     )
 
 
@@ -263,10 +272,10 @@ def _headline(question: Question, size: int, room: Room, fit: FitResult) -> str:
 # --- disk -------------------------------------------------------------------------------
 
 
-def _disk(question: Question) -> list[EstimatePart]:
+def _disk(question: Question, room: Room) -> list[EstimatePart]:
     first: StageLoad = question.stages[0]
     bits, rank = first.work.weight_bits, first.work.adapter_rank
-    width = memory.adapter_width(bits)
+    width = memory.adapter_width(bits, on_a_mac=room.is_mac)
     adapter = memory.adapter_parameters(question.shape, rank) * width
     whole = question.download_bytes or question.shape.parameters * 2
     if question.model_is_here:

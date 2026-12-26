@@ -20,6 +20,7 @@ const step = (id: StepId, more: Partial<Step> = {}): Step => ({
   screen_path: null,
   changed_at: null,
   asks_user: false,
+  can_skip: false,
   said_at: null,
   ...more,
 });
@@ -235,6 +236,25 @@ it('lets the user say what the app cannot see', async () => {
       body: { is_done: true },
     }),
   );
+});
+
+it('lets someone who practises skip a step, and says at the end that this was practice', async () => {
+  projects = [project('p1', 'Practice', true)];
+  guide = withStep(guideWith('evaluate', { is_sample: true }), 'evaluate', {
+    state: 'needs_attention',
+    asks_user: true,
+    can_skip: true,
+  });
+  open('/projects/all');
+  expect(within(await bar()).queryByRole('button', { name: 'This step is done' })).toBeNull();
+  fireEvent.click(within(await bar()).getByRole('button', { name: 'Skip this step' }));
+  await waitFor(() =>
+    expect(sent.at(-1)?.path).toBe('/api/v1/projects/lines/l1/guide/steps/evaluate'),
+  );
+  cleanup();
+  guide = guideWith(null, { is_sample: true });
+  open('/projects/lines/l1/guide');
+  expect(await screen.findByText('You have seen the whole way')).toBeTruthy();
 });
 
 it('can be made short, and stays so', async () => {

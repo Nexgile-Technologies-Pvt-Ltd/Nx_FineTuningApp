@@ -167,11 +167,13 @@ def test_it_cannot_be_trained(app: App, dataset_id: str) -> None:
     app.block()
     plan = app.ok("POST", "/training/plan", choices)
     assert WHY in json.dumps(plan["blocked"]) + json.dumps(plan["candidates"])
-    # Such a plan has no number that somebody could confirm, and the start wants the right one.
-    assert plan["candidates"][0]["digest"] is None
-    start = {"choices": choices, "confirmed": ["0" * 64]}
+    # The plan has a number to confirm only where the model could run, such as on a Mac. The start
+    # refuses it there too.
+    digest = plan["candidates"][0]["digest"]
+    start = {"choices": choices, "confirmed": [digest or "0" * 64]}
     status, found = app.ask("POST", "/training/launches", start)
-    assert (status, found["code"]) == (409, "training.plan_conflict")
+    refusal = (422, "training.nothing_to_start") if digest else (409, "training.plan_conflict")
+    assert (status, found["code"]) == refusal
     search = {"launch": choices, "hours": 1}
     search["ranges"] = [{"field": "learning_rate", "low": 0.0001, "high": 0.001}]
     found = app.ok("POST", "/training/searches/plan", search)

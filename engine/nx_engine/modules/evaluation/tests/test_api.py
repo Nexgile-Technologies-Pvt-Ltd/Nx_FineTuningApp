@@ -6,7 +6,6 @@ import base64
 import io
 import json
 import logging
-import time
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -30,7 +29,7 @@ from nx_engine.fakes.catalogue import (
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
 from nx_engine.fakes.projects import ARCHIVED_LINE_ID, CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.fakes.registry import PASSED_VERSION_ID, sample_base, sample_new_version
-from nx_engine.modules.evaluation.tests.helpers import MARKER
+from nx_engine.modules.evaluation.tests.helpers import MARKER, eventually
 
 BASE = "/api/v1/evaluation"
 UNKNOWN = "01900000-0000-7000-8000-0000000fffff"
@@ -75,12 +74,9 @@ def finished_run(client: TestClient, test_set_id: str, **changes: Any) -> dict[s
 
 def wait_for(client: TestClient, run_id: str) -> dict[str, Any]:
     path = f"{BASE}/runs/{run_id}"
-    for _ in range(400):
-        report: dict[str, Any] = client.get(path).json()
-        if report["run"]["state"] not in ("queued", "running"):
-            return report
-        time.sleep(0.02)
-    raise AssertionError("The run did not end.")
+    eventually(lambda: client.get(path).json()["run"]["state"] not in ("queued", "running"))
+    report: dict[str, Any] = client.get(path).json()
+    return report
 
 
 def make(client: TestClient, **changes: Any) -> dict[str, Any]:
@@ -456,11 +452,12 @@ def test_a_judge_is_labelled_and_compared(client: TestClient) -> None:
     assert len(client.get(f"{path}/labelling/judge/done").json()["items"]) == 1
     started = client.post(f"{path}/judges/judge/compare")
     assert started.status_code == 202, started.text
-    for _ in range(400):
-        report = client.get(f"{path}/judges").json()["items"][0]
-        if report["work"]["state"] not in ("queued", "running"):
-            break
-        time.sleep(0.02)
+
+    def newest() -> dict[str, Any]:
+        return cast(dict[str, Any], client.get(f"{path}/judges").json()["items"][0])
+
+    eventually(lambda: newest()["work"]["state"] not in ("queued", "running"))
+    report = newest()
     assert report["work"]["state"] == "succeeded", report["work"]
     assert (report["labelled"], report["compared"]) == (1, 1)
     assert report["status"] in ("not_enough", "failed")
@@ -479,12 +476,8 @@ def test_a_label_reaches_a_finished_run(client: TestClient) -> None:
         client.put(f"{BASE}/labels/{waiting['next']['id']}", json={"passed": True})
         waiting = client.get(f"{path}/labelling/person").json()
     assert run["score"]["errors"] == len(OPEN)
-    for _ in range(400):
-        score = client.get(f"{BASE}/runs/{run['id']}").json()["run"]["score"]
-        if score["errors"] == 0:
-            break
-        time.sleep(0.02)
-    assert score["errors"] == 0
+    address = f"{BASE}/runs/{run['id']}"
+    eventually(lambda: client.get(address).json()["run"]["score"]["errors"] == 0)
     assert "evaluation.answer_labelled" in entries()
 
 

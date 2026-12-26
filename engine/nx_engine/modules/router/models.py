@@ -48,6 +48,8 @@ class GatewayRow(Base):
     """Older entries are summarised. None keeps every entry for good."""
     ledger_position: Mapped[int] = mapped_column(server_default="0")
     """The last entry of the log that the ledger of `cost` knows."""
+    summed_position: Mapped[int] = mapped_column(server_default="0")
+    """The last entry of the log that is in the running sums, see ``log_sums``."""
     ledger_cursor: Mapped[str | None]
     """The page of the ledger that was read last, to find corrections."""
     ledger_sequence: Mapped[int] = mapped_column(server_default="0")
@@ -242,10 +244,8 @@ class DecisionRow(Base):
     )
 
 
-class LogHourRow(Base):
-    """The sum of old entries that were alike in one hour. The entries are gone then."""
-
-    __tablename__ = "router_log_hours"
+class _HourSum:
+    """Requests that were alike in one hour."""
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     at: Mapped[datetime] = mapped_column(index=True)
@@ -274,6 +274,22 @@ class LogHourRow(Base):
     output_tokens: Mapped[int]
     cost_micros: Mapped[int]
     cost_picos: Mapped[int]
+
+
+class LogHourRow(_HourSum, Base):
+    """The sum of old entries that were alike in one hour. The entries are gone then."""
+
+    __tablename__ = "router_log_hours"
+
+
+class LogSumRow(_HourSum, Base):
+    """A running sum, see ``log_sums``. Its entries are still there. Several rows can be about the
+    same hour, and a row with negative numbers takes entries out again."""
+
+    __tablename__ = "router_log_sums"
+
+    position: Mapped[int]
+    """How far the sums went after this one."""
 
 
 class GpuPlanRow(Base):

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -68,6 +69,15 @@ def session_factory(engine: object) -> SessionFactory:
             yield db
 
     return session
+
+
+def eventually(is_so: Callable[[], object], seconds: float = 120) -> None:
+    """Waits for work in another thread. It is patient, because a shared computer of GitHub can need
+    more than 20 seconds for what takes 5 here."""
+    end = time.monotonic() + seconds
+    while not is_so():
+        assert time.monotonic() < end, "It did not happen in time."
+        time.sleep(0.02)
 
 
 class Clock:

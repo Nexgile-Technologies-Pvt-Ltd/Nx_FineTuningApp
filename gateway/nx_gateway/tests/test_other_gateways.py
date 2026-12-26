@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import signal
+import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -21,6 +22,9 @@ import httpx2
 import pytest
 import yaml
 from openai import APIStatusError, AsyncOpenAI
+
+if sys.platform == "win32":
+    pytest.skip("try_them.py needs Linux", allow_module_level=True)
 
 from .conftest import OTHER_KEY, Gateway, free_port, until
 from .standin import ANSWER, StandIn

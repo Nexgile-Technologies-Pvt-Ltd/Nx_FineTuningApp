@@ -45,11 +45,17 @@ function Steps({ guide, onChanged }: { guide: Guide; onChanged: () => void }) {
     <>
       <Begin guide={guide} onChanged={onChanged} />
       {current && guide.stop && <Stop guide={guide} step={current} />}
-      {!current && (
-        <Notice tone="good" title="Every step is done">
-          The live checks go on. Come back here when something has to be done again.
-        </Notice>
-      )}
+      {!current &&
+        (guide.is_sample ? (
+          <Notice tone="good" title="You have seen the whole way">
+            This was practice. For your own work, create a project with a model line, and start the
+            guide there.
+          </Notice>
+        ) : (
+          <Notice tone="good" title="Every step is done">
+            The live checks go on. Come back here when something has to be done again.
+          </Notice>
+        ))}
       <ol className="projects-guide-steps" aria-label="Steps of the guide">
         {guide.steps.map((step) => (
           <li key={step.id} aria-current={step.id === guide.current ? 'step' : undefined}>

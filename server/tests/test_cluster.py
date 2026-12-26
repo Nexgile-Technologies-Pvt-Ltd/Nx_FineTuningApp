@@ -174,7 +174,9 @@ def test_a_backup_comes_back_in_an_empty_cluster(
     eventually(lambda: state_of(old, job["job_id"]), lambda it: it == "succeeded")
     documents = f"/api/v1/sources/documents?project_id={project['id']}"
     [document] = old.call(documents)[1]["items"]
-    _, before = old.call(f"/api/v1/sources/documents/{document['id']}/text")
+    read = f"/api/v1/sources/documents/{document['id']}/text"
+    eventually(lambda: old.call(read)[0], lambda status: status == 200)  # a job of its own reads it
+    before = old.call(read)
 
     _, job = old.call(BACKUPS, method="POST")
     eventually(lambda: state_of(old, job["id"]), lambda it: it == "succeeded")
@@ -190,7 +192,7 @@ def test_a_backup_comes_back_in_an_empty_cluster(
         report = fresh.log(f"job/{fresh.object}-migrate", "-c", "migrate")
         assert "The target of 4 h (NFR-9, proposed) is met." in report
         assert [it["name"] for it in fresh.call(GREETINGS)[1]["items"]] == ["Zoë"]
-        assert fresh.call(f"/api/v1/sources/documents/{document['id']}/text") == (200, before)
+        assert fresh.call(read) == before
 
         # It waits until somebody says that the old server is off.
         problems = {it["code"] for it in fresh.call(BACKUPS)[1]["problems"]}

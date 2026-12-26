@@ -21,6 +21,10 @@ on:
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      tests:
+        description: "Only these tests, for example `engine/tests`. Empty: everything"
+        type: string
 
 permissions:
   contents: read
@@ -28,7 +32,7 @@ permissions:
 
 # One run at a time, and the newest push waits. A push in between is covered by the run after it.
 concurrency:
-  group: systems-${{ github.ref }}
+  group: systems-${{ github.ref }}${{ inputs.tests && github.run_id }}
 
 jobs:
   check:
@@ -40,7 +44,8 @@ jobs:
           - { name: Ubuntu, os: ubuntu-latest }
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
-        part: ["1/4", "2/4", "3/4", "4/4"] # the first one also does the types, the rules, the screens and the window
+        # 0 is the types, the rules, the screens and the window.
+        part: ${{ fromJSON(inputs.tests && '["some"]' || '["0/4", "1/4", "2/4", "3/4", "4/4"]') }}
     runs-on: ${{ matrix.system.os }}
     timeout-minutes: 45
     env:
@@ -67,8 +72,14 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
       - run: uv run nx check --all --ci --part ${{ matrix.part }}
+        if: matrix.part != 'some'
+      - name: Only some tests
+        if: matrix.part == 'some'
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: uv run pytest -n auto --dist worksteal --durations 10 $TESTS # several, with spaces in between
       - name: Start the app and test its screens
-        if: matrix.part == '1/4'
+        if: matrix.part == '0/4'
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run nx e2e --window
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''
@@ -76,6 +87,7 @@ jobs:
 
   postgres:
     name: Every engine test on PostgreSQL (${{ matrix.part }})
+    if: ${{ !inputs.tests }}
     # Prepares the team server (#29). Modules may still use SQLite only, so this does not turn the run red.
     continue-on-error: true
     strategy:
@@ -104,4 +116,4 @@ jobs:
         with:
           enable-cache: true
       - run: uv run nx setup --ci
-      - run: uv run pytest engine -q -n 4 -m "not slow" --part ${{ matrix.part }}
+      - run: uv run pytest engine -q -n 4 --dist worksteal -m "not slow" --part ${{ matrix.part }}

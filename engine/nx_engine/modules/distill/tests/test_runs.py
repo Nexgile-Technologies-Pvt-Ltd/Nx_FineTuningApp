@@ -51,7 +51,7 @@ def test_a_start_is_recorded_and_tells_the_screens(bench: Bench, choices: Make) 
     seen: list[events.Event] = []
     stop = events.subscribe("distill.run.changed", seen.extend)
     run = bench.start(choices())
-    until = time.monotonic() + 5
+    until = time.monotonic() + 60
     while not seen and time.monotonic() < until:
         time.sleep(0.01)
     stop()

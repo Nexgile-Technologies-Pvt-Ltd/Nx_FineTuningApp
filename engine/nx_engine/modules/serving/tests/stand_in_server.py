@@ -11,6 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 
 def main() -> int:
@@ -132,6 +133,10 @@ def main() -> int:
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = False
+
+        def server_bind(self) -> None:
+            """Without the name of this computer, which a Mac can look for half a minute."""
+            TCPServer.server_bind(self)
 
     try:
         server = Server((options.host, options.port), Handler)

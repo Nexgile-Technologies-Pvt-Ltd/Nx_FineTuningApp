@@ -66,6 +66,7 @@ const NONE = {
   until: '2026-12-25T10:00:00Z',
   kept_days: 90,
   versions: [],
+  copies: [],
 };
 
 const GUARDRAILS = {

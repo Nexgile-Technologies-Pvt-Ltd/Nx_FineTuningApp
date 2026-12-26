@@ -77,7 +77,29 @@ def install(refuse: Refuse) -> None:
     _refuse = refuse
     if not _installed:
         sys.addaudithook(_hook)
+        if sys.platform == "win32":
+            from asyncio.windows_events import IocpProactor
+
+            tell_about(IocpProactor)
         _installed = True
+
+
+def tell_about(proactor: Any) -> None:
+    """On Windows, `asyncio` calls the system itself (`ConnectEx`, `WSASendTo`), and no hook hears of it. So a
+    library could reach an address there that it knows by its number. This tells the hook first."""
+    connect, sendto = proactor.connect, proactor.sendto
+
+    def told_connect(self: Any, conn: socket.socket, address: Any) -> Any:
+        sys.audit("socket.connect", conn, address)
+        return connect(self, conn, address)
+
+    def told_sendto(
+        self: Any, conn: socket.socket, buf: Any, flags: int = 0, addr: Any = None
+    ) -> Any:
+        sys.audit("socket.sendto", conn, addr)
+        return sendto(self, conn, buf, flags, addr)
+
+    proactor.connect, proactor.sendto = told_connect, told_sendto
 
 
 def _hook(event: str, args: tuple[Any, ...]) -> None:

@@ -17,6 +17,13 @@ import { engine } from '../../app/engine';
 
 type Figures = Schemas['LineFigures'];
 type VersionFigures = Schemas['VersionFigures'];
+type CopyFigures = Schemas['CopyFigures'];
+/** One computer that answers: the model server here, or a copy at another place. */
+type Row = VersionFigures | CopyFigures;
+
+const rowId = (it: Row) => ('copy_id' in it ? it.copy_id : it.version_id);
+const placeOf = (it: Row) =>
+  'copy_id' in it && `At “${it.place_name}”${it.region ? `, ${it.region}` : ''}`;
 
 const HOUR = 3_600_000;
 export const PERIODS = [
@@ -67,13 +74,13 @@ export function LineFigures({ lineId }: { lineId: string }) {
 }
 
 function Tables({ figures }: { figures: Figures }) {
-  const { versions } = figures;
-  const uses = versions.flatMap((version) =>
-    version.agents.map((agent) => ({ ...agent, version: version.name, of: version.version_id })),
+  const rows: Row[] = [...figures.versions, ...figures.copies];
+  const uses = rows.flatMap((row) =>
+    row.agents.map((agent) => ({ ...agent, version: row.name, at: placeOf(row), of: rowId(row) })),
   );
-  const isChecked = versions.some((it) => it.guardrails_total);
-  const isRefused = versions.some((it) => it.refused > 0);
-  const isSmall = versions.some((it) => it.total && it.total.requests < 20);
+  const isChecked = rows.some((it) => it.guardrails_total);
+  const isRefused = rows.some((it) => it.refused > 0);
+  const isSmall = rows.some((it) => it.total && it.total.requests < 20);
   return (
     <div className="nx-stack">
       <p>
@@ -82,8 +89,8 @@ function Tables({ figures }: { figures: Figures }) {
       <DataTable
         label="Speed and errors of each version"
         layout="fit"
-        rows={versions}
-        rowId={(it) => it.version_id}
+        rows={rows}
+        rowId={rowId}
         whenEmpty={
           <EmptyState title="No requests in this period">
             The figures begin with the first request that an agent sends to this model line.
@@ -97,7 +104,7 @@ function Tables({ figures }: { figures: Figures }) {
             cell: (it) => (
               <Lines
                 first={it.name}
-                second={it.is_live && <StatusLabel tone="good">Live</StatusLabel>}
+                second={it.is_live ? <StatusLabel tone="good">Live</StatusLabel> : placeOf(it)}
               />
             ),
           },
@@ -189,7 +196,11 @@ function Tables({ figures }: { figures: Figures }) {
           rowId={(it) => `${it.of} ${it.agent_id}`}
           columns={[
             { id: 'agent', header: 'Agent', cell: (it) => it.name, grow: 2 },
-            { id: 'version', header: 'Version', cell: (it) => it.version },
+            {
+              id: 'version',
+              header: 'Version',
+              cell: (it) => <Lines first={it.version} second={it.at} />,
+            },
             { id: 'requests', header: 'Requests', cell: (it) => formatNumber(it.requests) },
             { id: 'errors', header: 'Errors', cell: (it) => <Part of={it.errors} in={it} /> },
             { id: 'left', header: 'Cancelled', cell: (it) => <Part of={it.cancelled} in={it} /> },
@@ -202,7 +213,10 @@ function Tables({ figures }: { figures: Figures }) {
           The gateway measures from the arrival of a request to the last word, with the time in the
           queue and in the guardrails. The app measures the time of the guardrails on its own, so
           that you can tell it from the time of the model. The speed counts complete answers only,
-          and p50 and p95 come from the single values of the period. A caller who hangs up is not an
+          and p50 and p95 come from the single values of the period. A copy at another place has a
+          row of its own, because it is another computer: its times include the way there and back,
+          and the app does not see its GPU. The time of the guardrails is measured for the whole
+          version, so it stands only in the row of the version. A caller who hangs up is not an
           error, and neither is a request that was refused, because it was wrong or a guardrail
           stopped it. Per minute and per second mean the whole period, also the quiet hours. The GPU
           use is that of all programs on the GPU, and only NVIDIA GPUs report it. The app keeps the

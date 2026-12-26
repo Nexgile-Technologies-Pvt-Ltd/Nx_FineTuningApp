@@ -1,12 +1,15 @@
 """Looks at every connection of a team server, and says which ones are not encrypted.
 
-It does not believe the settings: it asks the database how the connections of the app are, and tries TLS at
-every other place. A place that speaks TLS could still answer without it as well. The app never asks it to,
-because the network guard of a server refuses every address without encryption.
+It does not believe the settings: it asks the database how the connections of the app are, asks the system which
+ports the server has open, and tries TLS at every place. A place that speaks TLS could still answer without it as
+well. The app never asks it to, because the network guard of a server refuses every address without encryption.
 """
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import ipaddress
 import logging
 import socket  # egress: only inside a permit
 import ssl
@@ -17,11 +20,14 @@ from enum import StrEnum
 from typing import Final
 from urllib.parse import urlsplit
 
+import psutil
 import sqlalchemy as sa
 
-from nx_engine.contracts.security import EgressPurpose, EgressRefusedError, EgressRule
+from nx_engine.contracts.security import EgressRefusedError, EgressRule
 from nx_engine.core import db, host, outside
-from nx_engine.core.settings import Bucket, ServerSettings
+from nx_engine.core.gateway_pod import HEALTH_PORT
+from nx_engine.core.gateways import CONTROL_PORT, MODEL_PORT
+from nx_engine.core.settings import Bucket, GatewaySettings, ServerSettings
 from nx_engine.modules.security.audit.service import AuditService
 from nx_engine.modules.security.egress import network
 from nx_engine.modules.security.egress.addresses import CLOUD_HOST, LOOPBACK_HOSTS
@@ -53,6 +59,21 @@ class Link:
     says: str
 
 
+def _open_ports() -> dict[int, str]:
+    """The ports of this program and its children that other computers can reach, with an address for each."""
+    found = {}
+    me = psutil.Process()
+    for program in (me, *me.children(recursive=True)):
+        with contextlib.suppress(psutil.Error):  # It may have ended.
+            for it in program.net_connections("tcp"):
+                if it.status != psutil.CONN_LISTEN:
+                    continue
+                address = ipaddress.ip_address(it.laddr.ip)
+                if not address.is_loopback:
+                    found[it.laddr.port] = "127.0.0.1" if address.is_unspecified else str(address)
+    return found
+
+
 class Scan:
     def __init__(self, egress: EgressService, audit: AuditService) -> None:
         self._egress = egress
@@ -79,7 +100,11 @@ class Scan:
         yield self._bucket("The storage", server.bucket)
         if server.backup:
             yield self._bucket("The backups", server.backup.bucket)
-        yield self._door(server.port)
+        if server.telemetry.traces_to:
+            yield self._address("The collector of traces", server.telemetry.traces_to)
+        yield from self._doors(server)
+        if server.gateways:
+            yield from self._gateway(server.gateways)
 
     @staticmethod
     def _database(server: ServerSettings) -> Link:
@@ -106,22 +131,41 @@ class Scan:
         if bucket.endpoint is None:
             says = "Amazon S3, which the app reaches only with https."
             return Link(title=title, address=bucket.name, state=LinkState.ENCRYPTED, says=says)
-        parts = urlsplit(bucket.endpoint)
+        return self._address(title, bucket.endpoint)
+
+    def _address(self, title: str, url: str) -> Link:
+        parts = urlsplit(url)
         name, port = parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
         if parts.scheme != "https":
             says = "Its address begins with http://."
             return Link(title=title, address=f"{name}:{port}", state=LinkState.PLAIN, says=says)
         return self._look(title, name, port, [name], lambda: outside.connecting(name))
 
-    def _door(self, port: int) -> Link:
+    def _doors(self, server: ServerSettings) -> Iterator[Link]:
         """What stands in front of the server, such as an ingress, speaks TLS with the people. This looks at the
-        way from there to here."""
-        title = "From the entrance of the cluster to this server"
-        return self._look(
-            title, "127.0.0.1", port, ["127.0.0.1"],
-            lambda: self._egress.connection(f"tls://127.0.0.1:{port}", EgressPurpose.LOCAL_PROCESS),
-            verify=False,
-        )  # fmt: skip
+        way from there to here, and at every other port that is open to the cluster."""
+        titles = {
+            server.port: "From the entrance of the cluster to this server",
+            MODEL_PORT: "From the gateway to this server",
+            server.telemetry.metrics_port: "From Prometheus to this server",
+        }
+        for port, address in sorted({server.port: "127.0.0.1", **_open_ports()}.items()):
+            yield self._look(
+                titles.get(port, "Another open port of this server"), address, port, [address],
+                functools.partial(outside.connecting, address), verify=False,
+            )  # fmt: skip
+
+    def _gateway(self, gateway: GatewaySettings) -> Iterator[Link]:
+        """Its pods are all alike, so this looks at one of them."""
+        for title, port in (
+            ("From the entrance of the cluster to the gateway", gateway.port),
+            ("From this server to the gateway", CONTROL_PORT),
+            ("From Kubernetes to the gateway, if it is ready", HEALTH_PORT),
+        ):
+            yield self._look(
+                title, gateway.host, port, [gateway.host],
+                lambda: outside.connecting(gateway.host), verify=False,
+            )  # fmt: skip
 
     # -- every address that somebody has allowed ---------------------------------------------------------- #
 

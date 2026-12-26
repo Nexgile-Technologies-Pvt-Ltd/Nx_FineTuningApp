@@ -22,6 +22,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 PUBLIC = "93.184.216.34"
 NAMES = [
@@ -32,6 +33,16 @@ NAMES = [
     "secretmanager.googleapis.com", "oauth2.googleapis.com",
     "kms.eu-central-1.amazonaws.com", "cloudkms.googleapis.com",
 ]  # fmt: skip
+
+
+class LocalServer(ThreadingHTTPServer):
+    """Without a look for the name of this computer, which takes 35 seconds on the Macs of GitHub (#24)."""
+
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", int(self.server_address[1])
 
 
 def _ok(request: httpx.Request) -> httpx.Response:
@@ -100,9 +111,7 @@ class Internet:
             def log_message(self, *_: object) -> None:
                 pass
 
-        class Server(ThreadingHTTPServer):
-            daemon_threads = True
-
+        class Server(LocalServer):
             def handle_error(self, *_: object) -> None:
                 pass
 
@@ -144,12 +153,12 @@ def _certificates(folder: Path, authority_file: Path) -> Path:
     now = datetime.now(UTC)
 
     def certificate(
-        name: str, key: Any, issuer: str, issuer_key: Any, extension: Any, authority: bool
+        name: str, key: Any, issuer: str, issuer_key: Any, extensions: Sequence[Any]
     ) -> x509.Certificate:
         def named(text: str) -> x509.Name:
             return x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, text)])
 
-        return (
+        made = (
             x509.CertificateBuilder()
             .subject_name(named(name))
             .issuer_name(named(issuer))
@@ -157,14 +166,15 @@ def _certificates(folder: Path, authority_file: Path) -> Path:
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(days=1))
             .not_valid_after(now + timedelta(days=1))
-            .add_extension(x509.BasicConstraints(authority, None), critical=True)
-            .add_extension(extension, critical=False)
+            .add_extension(x509.BasicConstraints(name == issuer, None), critical=True)
             .add_extension(
                 x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
                 critical=False,
             )
-            .sign(issuer_key, hashes.SHA256())
         )
+        for extension in extensions:
+            made = made.add_extension(extension, critical=False)
+        return made.sign(issuer_key, hashes.SHA256())
 
     root_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
     company = "Sample company (made up)"
@@ -173,11 +183,12 @@ def _certificates(folder: Path, authority_file: Path) -> Path:
         root_key,
         company,
         root_key,
-        x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()),
-        True,
+        [x509.SubjectKeyIdentifier.from_public_key(root_key.public_key())],
     )
     names = x509.SubjectAlternativeName([x509.DNSName(name) for name in NAMES])
-    leaf = certificate("example.com", key, company, root_key, names, False)
+    # macOS refuses a server without this: https://support.apple.com/en-us/103769
+    for_servers = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH])
+    leaf = certificate("example.com", key, company, root_key, [names, for_servers])
     pem = serialization.Encoding.PEM
     authority_file.write_bytes(root.public_bytes(pem))
     server_file = folder / "server.pem"

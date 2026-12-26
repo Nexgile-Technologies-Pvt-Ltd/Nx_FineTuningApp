@@ -62,6 +62,10 @@ NEW_BASE_MODELS = Sentence(
     "There are new base models to test",
     "The app asks before it tests them, because a test can cost money.",
 )
+GRADER_DOUBTED = Sentence(
+    "Somebody says that a grader is wrong",
+    "A person who may set the rules has to say who is right.",
+)
 
 _DRIFT = {
     AlertKind.WORSE: Sentence(
@@ -107,7 +111,7 @@ _ALERTS: dict[str, Sentence] = {
         "The refresh of a model gave no better version",
         "It failed, or its new version did worse in the tests. The live version stays.",
     ),
-    "removal_waits": Sentence(
+    AlertKind.REMOVAL_WAITS: Sentence(
         "The removal of a document or a person waits for somebody",
         "It cannot go on alone, or the time of an accepted risk is over.",
     ),

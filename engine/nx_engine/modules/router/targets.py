@@ -34,9 +34,10 @@ from nx_engine.contracts.security import (
     SecretNotFoundError,
     SecurityError,
 )
-from nx_engine.contracts.serving import Endpoint, EndpointState, Purpose
+from nx_engine.contracts.serving import Endpoint, EndpointState, OutsideCopy, Purpose
 from nx_engine.core.ids import new_id
 from nx_engine.core.registry import ModuleNotAvailableError
+from nx_engine.modules.router.elsewhere import COPY, copies, region_of
 from nx_engine.modules.router.models import TargetRow
 from nx_engine.modules.router.own_gpus import (
     THIS_COMPUTERS_GPUS,
@@ -45,6 +46,7 @@ from nx_engine.modules.router.own_gpus import (
     is_own_gpu,
 )
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.policy_checks import STARTING
 from nx_engine.modules.router.profiles import Profiles
 
 log = logging.getLogger(__name__)
@@ -57,7 +59,6 @@ VERSION = "version:"
 """``version:<ID>`` names one version, live or not. Only a move in steps uses it."""
 
 #: The version loads, so a move waits for it. Any other refusal is a problem.
-STARTING = "router.starting"
 NOT_RUNNING = "router.not_running"
 
 #: How long an answer about a licence, an address or a key counts (proposed). A change on
@@ -93,6 +94,7 @@ class Targets:
 
     def register(self, spec: TargetSpec, target_id: str | None = None) -> Target:
         spec = checked_spec(spec)
+        self._check_kind(spec)
         now = self._parts.clock()
         with self._parts.session() as session:
             if target_id is None:
@@ -108,6 +110,21 @@ class Targets:
             self._record(session, action, row)
         self.forget_checks()
         return self._outside_target(row)
+
+    def _check_kind(self, spec: TargetSpec) -> None:
+        """The licence gate would refuse each request to it, and nobody would see that before the
+        first failure of the others."""
+        if spec.kind is not ModelKind.OPEN:
+            return
+        try:
+            entry = self._parts.catalogue.get_model(spec.model_id)
+        except (catalogue.CatalogueError, ModuleNotAvailableError):
+            return  # The gate says what is wrong, and the list of models shows it.
+        if entry.kind is catalogue.ModelKind.HOSTED:
+            raise TargetNotAllowedError(
+                f"“{entry.name}” runs only at its provider, so it is not a general open model.",
+                next_step="Choose “Frontier” as the kind of model.",
+            )
 
     def remove(self, target_id: str) -> None:
         with self._parts.session() as session:
@@ -168,6 +185,10 @@ class Targets:
             for endpoint in self._production_endpoints()
             if line_id in (None, endpoint.line_id)
         ]
+        tuned += [
+            _as_target(self._copy(name, copy).target, copy.price_path)
+            for name, copy in copies(self._parts, line_id).items()
+        ]
         if line_id is not None:
             return tuned
         return [self._outside_target(row) for row in self.rows()] + tuned
@@ -207,6 +228,8 @@ class Targets:
             return self._live_version(model.removeprefix(LINE))
         if model.startswith(VERSION):
             return self.version(model.removeprefix(VERSION))
+        if model.startswith(COPY):
+            return self._copy_named(model)
         with self._parts.read_session() as session:
             row = session.get(TargetRow, model)
         if row is None or row.removed_at is not None:
@@ -218,6 +241,9 @@ class Targets:
         """Raises when there is no such model or model line. It may be stopped."""
         if model.startswith(LINE):
             self._parts.projects.get_line(model.removeprefix(LINE))
+        elif model.startswith(COPY):
+            if not self.has_copy(model):
+                raise RouterNotFoundError("This copy of a version is not there any more.")
         else:
             with self._parts.read_session() as session:
                 self._row(session, model)
@@ -290,6 +316,48 @@ class Targets:
         )
         return Resolved(target, SecretStr(endpoint.api_key))
 
+    def has_copy(self, name: str) -> bool:
+        return name in copies(self._parts)
+
+    def _copy_named(self, name: str) -> Resolved:
+        try:
+            copy = copies(self._parts).get(name)
+        except Exception:
+            log.exception("The copies of versions at other places are not known")
+            code, reason = NOT_RUNNING, "The app could not ask whether this copy is there."
+        else:
+            if copy is not None:
+                return self._copy(name, copy)
+            code, reason = "router.model_removed", "This copy of a version was removed."
+        return _absent(name, "A copy at another place", code, reason, kind=ModelKind.TUNED)
+
+    def _copy(self, name: str, copy: OutsideCopy) -> Resolved:
+        """It answers like our own model servers, and `serving` checks and guards it. But it is
+        not on this computer."""
+        endpoint, version_id = copy.endpoint, copy.endpoint.model.version_id
+        assert version_id is not None
+        version, line_id, model_id = self._version_name(version_id)
+        secret = f"serving/{endpoint.id}"
+        target = gateway.Target(
+            id=name,
+            name=f"{version} at “{copy.place_name}”",
+            kind=gateway.ModelKind.TUNED,
+            base_url=endpoint.base_url,
+            upstream_model=endpoint.model_name,
+            model_id=model_id,
+            line_id=endpoint.line_id or line_id,
+            version_id=version_id,
+            endpoint_id=endpoint.id,
+            region=region_of(copy),
+            paid_by_the_hour=True,
+            prices=self._own_gpu_prices(name, copy.price_path) or (),
+            refusal=self._no_release(version_id) or _not_ready(endpoint),
+            secret=secret,
+            context_tokens=endpoint.context_tokens,
+            familiar=self.profiles.of(version_id),
+        )
+        return Resolved(target, SecretStr(endpoint.api_key))
+
     def _version_name(self, version_id: str) -> tuple[str, str | None, str | None]:
         def look_up() -> tuple[str, str | None, str | None]:
             try:
@@ -306,6 +374,8 @@ class Targets:
         """The name of a model line or a model, also of one that was removed."""
         if model.startswith(LINE):
             return self.line_name(model.removeprefix(LINE))
+        if model.startswith(COPY):
+            return self._copy_named(model).target.name
         with self._parts.read_session() as session:
             row = session.get(TargetRow, model)
         return row.name if row is not None else model
@@ -398,7 +468,8 @@ class Targets:
             else catalogue.Purpose.BASE
         )
         try:
-            decision = self._parts.catalogue.licence_check(row.model_id, purpose)
+            # A model that was here before its terms changed goes on, and a new one does not.
+            decision = self._parts.catalogue.licence_check(row.model_id, purpose, route_id=row.id)
         except Exception:
             log.exception("The licence check could not run")
             reason = "The licence of this model could not be checked, so it is not used."

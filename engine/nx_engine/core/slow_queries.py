@@ -87,7 +87,7 @@ class SlowQueries:
             return sorted(self._found.values(), key=lambda it: -it.total_seconds)
 
     def _before(self, connection: sa.Connection, *_: object) -> None:
-        connection.info[_BEGAN] = time.monotonic()
+        connection.info[_BEGAN] = time.perf_counter()
 
     def _after(
         self,
@@ -98,7 +98,7 @@ class SlowQueries:
         _context: object,
         is_many: bool,
     ) -> None:
-        seconds = time.monotonic() - connection.info.pop(_BEGAN, time.monotonic())
+        seconds = time.perf_counter() - connection.info.pop(_BEGAN, time.perf_counter())
         if seconds < SLOW_SECONDS:
             return
         text = _SPACE.sub(" ", statement).strip()[:LONGEST_TEXT]

@@ -135,6 +135,16 @@ class CopyNotFoundError(ServingError):
     next_step = "Go back to the list of copies and choose one that is there."
 
 
+class CopyUsedError(PlaceError):
+    """The router sends it questions, and nobody has said that this may end."""
+
+    code = "serving.copy_used"
+    next_step = (
+        "Change the policy or the agents that use it first. If you remove it anyway, their "
+        "questions go to the next model that the policy allows, or fail."
+    )
+
+
 class CostUnknownError(ServingError):
     """Nobody knows what it costs there, and nobody has said that this is fine."""
 
@@ -228,6 +238,7 @@ class OutsideCopies:
         pricing: Callable[[], Pricing],
         cost: Callable[[], Cost],
         guardrails: Callable[[], Guardrails],
+        gets_questions: Callable[[str], bool],
         served: Callable[[Endpoint], None],
         submit: Submit,
         publish: Callable[[str, dict[str, object]], None],
@@ -249,6 +260,7 @@ class OutsideCopies:
         self._pricing = pricing
         self._cost = cost
         self._guardrails = guardrails
+        self._gets_questions = gets_questions
         self._served = served
         self._submit = submit
         self._publish = publish
@@ -510,7 +522,7 @@ class OutsideCopies:
             )
         return self._start(row, What.CHECK, OutsideState.READY)
 
-    def remove(self, copy_id: str) -> str:
+    def remove(self, copy_id: str, *, even_if_used: bool = False) -> str:
         """Start a job that takes everything away there. It answers nobody from now on."""
         row = self._row(copy_id)
         if row.state in (OutsideState.SENDING, OutsideState.REMOVING):
@@ -519,6 +531,10 @@ class OutsideCopies:
             raise PlaceError(
                 "This copy was removed already.", next_step="Load the page again to see it."
             )
+        with self._lock:
+            is_open = copy_id in self._opened
+        if is_open and not even_if_used and self._gets_questions(copy_id):
+            raise CopyUsedError("Agents still use this copy.")
         return self._start(row, What.REMOVE, OutsideState.REMOVING)
 
     def dismiss(self, copy_id: str) -> OutsideRow:

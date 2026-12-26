@@ -19,6 +19,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from typing import Any
 
 FOLDER = Path(os.environ.get("NX_FILES", "/files"))
@@ -82,6 +83,11 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.folder, self.key, self.takes = folder, key, takes
         self.looking = Looking(folder)
+
+    def server_bind(self) -> None:
+        """Without the name of this pod. Nobody needs it, and where the rules of the cluster allow
+        no question to its name service, Python would wait for an answer."""
+        TCPServer.server_bind(self)
 
 
 class Handler(BaseHTTPRequestHandler):

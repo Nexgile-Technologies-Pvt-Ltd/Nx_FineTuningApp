@@ -4,9 +4,10 @@ The engine of Nx FineTuningApp on a Kubernetes cluster of your own. One installa
 
 ## What you need
 
-- Kubernetes 1.33 or newer, and Helm 3.
-- PostgreSQL 14 or newer, with an empty database and a user who may make tables in it. Connect to it directly, or through a pooler in session mode. A pooler in transaction mode does not work, because the engine holds a lock for as long as it runs.
+- Kubernetes 1.33 or newer, and Helm 3 or 4.
+- PostgreSQL 16 or newer, with an empty database and a user who may make tables in it. Leave `max_connections` at 100, its default, or raise [`max_locks_per_transaction`](https://www.postgresql.org/docs/current/runtime-config-locks.html), because a restore makes all tables at once. The check before the installation says when it is too low. Connect to it directly, or through a pooler in session mode. A pooler in transaction mode does not work, because the engine holds a lock for as long as it runs.
 - A bucket in a storage that speaks the S3 protocol (Amazon, Google, or a server of your own), or a container in Azure Blob Storage. And keys that may read, write, list and delete in it.
+- Room for all of it: [docs/sizing.md](../docs/sizing.md) says how much memory and disk, from measurements with 50,000 documents and 10 million requests.
 - The image of the server in a registry that the cluster can read. There is no public one yet, so build it: `docker build -f server/Dockerfile -t registry.example.com/nx-server:0.1.0 .`
 
 ## Install
@@ -61,7 +62,7 @@ kubectl -n nx logs job/nx-nx-server-migrate --all-containers
 | Way | How it is encrypted |
 | --- | --- |
 | People and agents to the ingress | `ingress.tlsSecretName` names the certificate |
-| The ingress to the server and its gateway | `tls.secretName` names a certificate for the pods themselves, see below |
+| The ingress to the server and its gateway, Prometheus to the metrics, and Kubernetes to its questions whether a pod is ready | `tls.secretName` names a certificate for the pods themselves, see below |
 | The server to the database and the storage | On by default, and their certificates are checked. `ca.configMap` adds the authority of your company |
 | Between the server, its gateway and training runs | Always, with keys that they make themselves |
 
@@ -132,7 +133,7 @@ The server tells nobody anything until you say where. None of this holds a word 
 | Setting | What you get |
 | --- | --- |
 | `telemetry.traces.endpoint=http://collector.monitoring.svc:4318` | Traces for your OpenTelemetry collector, over OTLP/HTTP. One trace shows a request of an agent from its caller to the model. When the collector wants a key, put it into the secret as `traces-headers`, with one `name: value` on each line |
-| `telemetry.metrics.enabled=true` | `/metrics` for Prometheus, at port 17864 of the service `nx-nx-server-metrics`. The ingress does not lead there |
+| `telemetry.metrics.enabled=true` | `/metrics` for Prometheus, at port 17864 of the service `nx-nx-server-metrics`. The ingress does not lead there. With `tls.secretName` it speaks HTTPS, which the annotation `prometheus.io/scheme` says |
 | always | Logs at the output of the pods, one JSON object on each line. `logs.content=true` adds the text of unexpected errors, which can hold a part of a document |
 
 - **Find a request:** each answer of the gateway carries `x-nx-request-id`, and each answer of the API `x-trace-id`. A caller that sends `traceparent` gets its own trace continued.

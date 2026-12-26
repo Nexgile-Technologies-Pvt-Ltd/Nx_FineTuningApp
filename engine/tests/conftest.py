@@ -3,22 +3,34 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import socket
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 import sqlalchemy as sa
+from nx_engine.core import db, server
+from nx_engine.core.models import ServerRow
+from nx_engine.core.modules import enabled_modules
 from nx_engine.core.settings import Bucket, DatabaseServer, ServerSettings, Settings
+from nx_engine.modules.security.identity import separation
 from nx_engine.modules.security.tests.team_server import with_a_user_of_its_own
-from nx_engine.testing import PLAYED
+from nx_engine.testing import PLAYED, new_postgres
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 SERVER_TOKEN = "a made-up token with more than 32 characters"
+
+
+class WithTables(Protocol):
+    """See the fixture `with_tables`."""
+
+    def __call__(self, settings: Settings, *, separated: bool = False) -> None: ...
 
 
 class Door:
@@ -130,6 +142,46 @@ def server_settings(empty_postgres: str, doors: dict[str, Door], tmp_path: Path)
             installation=installation, name="Made-up team", database=database, bucket=bucket
         ),
     )
+
+
+@pytest.fixture(scope="session")
+def with_tables() -> Iterator[WithTables]:
+    """Gives the empty database of a server all tables, as a copy of one that was made for this choice of modules.
+
+    It still belongs to nobody, so the test calls `server.migrate` as an installation does. With `separated` the
+    database also hides the rows of a project, as it does since the first start with sign-in.
+    """
+    made: dict[tuple[frozenset[str], bool], str] = {}
+
+    def fill(settings: Settings, *, separated: bool = False) -> None:
+        assert settings.server
+        modules = list(enabled_modules(settings.enable_modules, settings.disable_modules))
+        wanted = (frozenset(module.name for module in modules), separated)
+        if wanted not in made:
+            address = sa.make_url(with_a_user_of_its_own(open_ones.enter_context(new_postgres())))
+            database = replace(settings.server.database, name=address.database or "")
+            server.migrate(
+                replace(settings, server=replace(settings.server, database=database)), modules
+            )
+            tables = db.Database(sa.make_url(address))
+            if separated:
+                separation.set_up(tables, modules)
+            with tables.engine.begin() as connection:
+                connection.execute(sa.delete(ServerRow))  # it belongs to no installation yet
+            tables.close()
+            made[wanted] = database.name
+        own, name = settings.server.database, settings.server.database.name
+        everything = sa.create_engine(
+            os.environ["NX_TEST_POSTGRES_URL"], isolation_level="AUTOCOMMIT", poolclass=sa.NullPool
+        )
+        with everything.connect() as connection:
+            connection.exec_driver_sql(f'DROP DATABASE "{name}"')
+            connection.exec_driver_sql(
+                f'CREATE DATABASE "{name}" TEMPLATE "{made[wanted]}" OWNER "{own.user}"'
+            )
+
+    with contextlib.ExitStack() as open_ones:
+        yield fill
 
 
 class Collector:

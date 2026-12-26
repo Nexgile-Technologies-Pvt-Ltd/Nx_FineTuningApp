@@ -35,11 +35,24 @@ const quiet: Version = {
   agents: [],
 };
 
+const abroad: Schemas['CopyFigures'] = {
+  ...version,
+  copy_id: 'copy-1',
+  place_name: 'Our cluster',
+  region: 'own-data-centre',
+  is_live: false,
+  total: { p50_ms: 3100, p95_ms: 4200, requests: 1197 },
+  gpu_use_percent: null,
+  agents: [{ agent_id: 'a', name: 'Sample desk', requests: 77, errors: 0, cancelled: 0 }],
+};
+
 let versions: Version[];
+let copies: Schemas['CopyFigures'][];
 let asked: URLSearchParams[];
 
 beforeEach(() => {
   asked = [];
+  copies = [];
   window.nx = {
     request: async ({ path }: { path: string }) => {
       const query = new URLSearchParams(path.split('?')[1]);
@@ -50,6 +63,7 @@ beforeEach(() => {
         until: query.get('until'),
         kept_days: 90,
         versions,
+        copies,
       };
       return { status: 200, contentType: 'application/json', body: JSON.stringify(body) };
     },
@@ -79,6 +93,22 @@ it('shows each figure with the number of requests behind it, and the period', as
   expect(screen.getByText(/^From .* to .*\.$/)).toBeTruthy();
   expect(table('Agents that called').getByText('Sample desk')).toBeTruthy();
   expect(screen.queryByText(/fewer than 20 answers/)).toBeNull();
+});
+
+it('shows a copy at another place in a row of its own', async () => {
+  versions = [version];
+  copies = [abroad];
+  render(<LineFigures lineId="line" />);
+  await screen.findByText('p95 4.2 s');
+  const speed = table('Speed and errors of each version');
+  expect(speed.getAllByText('v2')).toHaveLength(2);
+  expect(speed.getAllByText('Live')).toHaveLength(1);
+  expect(speed.getByText('At “Our cluster”, own-data-centre')).toBeTruthy();
+  expect(speed.getByText('p95 12.4 s')).toBeTruthy();
+  expect(speed.getByText('not available')).toBeTruthy();
+  const agents = table('Agents that called');
+  expect(agents.getByText('77')).toBeTruthy();
+  expect(agents.getByText('At “Our cluster”, own-data-centre')).toBeTruthy();
 });
 
 it('says "no requests" and "not available", never zero', async () => {

@@ -557,8 +557,8 @@ class StepBacks:
             action = "started" if problem is None else "impossible"
             self._record(session, f"monitoring.step_back_{action}", step, line.project_id)
             self._tell(row)
+            self._alert(line)  # all at once, because the next look says nothing about this step
         self._write_run_log(step)
-        self._alert(line)
         return step
 
     def _only_alert(
@@ -637,8 +637,8 @@ class StepBacks:
             session.flush()
             self._record(session, "monitoring.step_back_ended", kept, line.project_id)
             self._tell(row)
+            self._alert(line)
         self._write_run_log(kept)
-        self._alert(line)
         return BackStepState(kept.state)
 
     # What a person decides
@@ -718,9 +718,9 @@ class StepBacks:
                 session=session,
             )
             self._tell(kept)
-        for alert in self._alerts.list_alerts(line_id=row.line_id, only_open=True, limit=500):
-            if alert.kind is AlertKind.STEPPED_BACK:
-                self._alerts.close(alert.id, reason=reason, actor=actor)
+            for alert in self._alerts.list_alerts(line_id=row.line_id, only_open=True, limit=500):
+                if alert.kind is AlertKind.STEPPED_BACK:
+                    self._alerts.close(alert.id, reason=reason, actor=actor)
         self._log_event(
             row.line_id,
             LineEvent(
