@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 import psutil
 from nx_engine.contracts.compute import Compute, ProbeReport
-from nx_engine.core import registry
+from nx_engine.core import own_input, registry
 from nx_engine.fakes.catalogue import FakeCatalogue
 from nx_engine.modules.router import service as router
 
@@ -123,6 +123,7 @@ def follow(order: str, wishes: Path) -> None:
 
 
 def main() -> None:
+    orders = own_input.take()
     with tempfile.TemporaryDirectory(prefix="nx é ", ignore_cleanup_errors=True) as name:
         folder = Path(name)
         wishes = folder / "wishes"
@@ -140,8 +141,8 @@ def main() -> None:
             live.running(folder, real={"serving", "router"}) as engine,
         ):
             print(json.dumps({"url": engine.url, "token": engine.token}), flush=True)
-            for order in sys.stdin:
-                follow(order.strip(), wishes)
+            for order in orders:
+                follow(order.decode().strip(), wishes)
                 print("done", flush=True)
 
 
