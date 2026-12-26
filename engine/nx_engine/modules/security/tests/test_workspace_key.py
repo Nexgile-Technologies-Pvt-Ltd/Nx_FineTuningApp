@@ -57,8 +57,9 @@ def engine(settings: Settings, store: MemoryStore) -> Iterator[Engine]:
         client = TestClient(
             create_app(settings), BASE_URL, headers=headers, raise_server_exceptions=False
         )
+        client.__enter__()
         running.append(client)
-        return client.__enter__()
+        return client
 
     yield start
     stop()
@@ -103,8 +104,7 @@ def files_with(word: str, folder: Path) -> list[str]:
     return [
         str(path)
         for path in folder.rglob("*")
-        # Windows lets nobody read `workspace.lock` while the app runs. It holds one byte.
-        if path.is_file() and path.suffix != ".lock" and word.encode() in path.read_bytes()
+        if path.is_file() and word.encode() in path.read_bytes()
     ]
 
 

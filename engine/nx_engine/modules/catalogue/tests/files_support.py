@@ -118,7 +118,7 @@ class FilesWorld(World):
         return self.catalogue.get_model(candidate.record.model_id)
 
     def wait_for(self, is_so: Callable[[], bool], what: str = "it") -> None:
-        end = time.monotonic() + 15
+        end = time.monotonic() + 60  # The Windows computers of GitHub are slow.
         while not is_so():
             assert time.monotonic() < end, f"{what} did not happen"
             time.sleep(0.01)

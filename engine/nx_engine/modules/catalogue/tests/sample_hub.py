@@ -14,6 +14,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -111,6 +112,12 @@ class Request:
     token: str | None
 
 
+class QuickServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """Without the name of this computer, which a Mac can look for half a minute."""
+        TCPServer.server_bind(self)
+
+
 class SampleHub:
     """`repositories` holds what it offers. The other fields make it behave badly."""
 
@@ -141,7 +148,7 @@ class SampleHub:
         """Files wait for this, so that a test can look at a running download."""
         self.gate.set()
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self._server = QuickServer(("127.0.0.1", 0), self._handler())
         self._server.daemon_threads = True
         if certificate:
             self._server.socket = certificate.wrap_socket(self._server.socket, server_side=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -14,6 +15,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import psutil
 import pytest
 
 from nx_engine.contracts.security import (
@@ -363,6 +365,54 @@ def test_a_variable_of_the_user_cannot_choose_a_weaker_store(variable: str) -> N
 # -- the real store of this computer ------------------------------------------- #
 
 
+def use_everywhere(setup: Setup, masker: Masker, folder: Path) -> None:
+    """Save the marker, and let the app write its log, its list and its entries into the folder."""
+    log = logging.getLogger("nx.test")
+    handler = logging.FileHandler(folder / "engine.log")
+    log.addHandler(handler)
+    service = SecretService(
+        workspace_id=setup.service._workspace_id,
+        store=setup.store,
+        listed=setup.listed,
+        audit=setup.audit,
+        masker=masker,
+    )
+    service.put(NAME, MARKER)
+    log.error("could not sign in with %s", service.get(NAME).reveal())
+    (folder / "workspace.txt").write_text(repr(setup.listed.rows) + repr(setup.audit.entries))
+    handler.close()
+    log.removeHandler(handler)
+    assert MASK in (folder / "engine.log").read_text()
+
+
+def files_with(word: str, folder: Path) -> list[Path]:
+    """Windows writes some texts with two bytes for each letter."""
+    forms, found = (word.encode(), word.encode("utf-16-le")), []
+    for path in folder.rglob("*"):
+        with contextlib.suppress(OSError):  # not ours to read
+            if path.is_file() and any(form in path.read_bytes() for form in forms):
+                found.append(path)
+    return found
+
+
+def processes_with(word: str) -> list[str]:
+    """Command lines and environments of all processes that we may read."""
+    found = []
+    for process in psutil.process_iter():
+        for read in (process.cmdline, process.environ):
+            with contextlib.suppress(psutil.Error, OSError):  # a process of another person
+                if word in repr(read()):
+                    found.append(process.name())
+    return found
+
+
+def files_of_the_store() -> Path:
+    """Where the system keeps the secrets that `choose_store` saves only for this computer."""
+    if sys.platform == "win32":
+        return Path(os.environ["LOCALAPPDATA"], "Microsoft", "Credentials")
+    return Path.home() / "Library" / "Keychains"
+
+
 @pytest.mark.skipif(sys.platform not in {"win32", "darwin"}, reason="Linux has its own tests")
 class TestStoreOfThisComputer(SecretsSuite):
     @pytest.fixture
@@ -399,6 +449,17 @@ class TestStoreOfThisComputer(SecretsSuite):
         secrets.put(NAME, BIG)
         assert secrets.get(NAME).reveal() == BIG
 
+    def test_a_search_for_the_secret_finds_nothing(
+        self, setup: Setup, masker: Masker, tmp_path: Path
+    ) -> None:
+        """Files of the app and of the store, log, command lines and environments."""
+        use_everywhere(setup, masker, tmp_path)
+        assert any(files_of_the_store().iterdir()), "the system keeps its files somewhere else"
+        assert files_with(MARKER, files_of_the_store()) == []
+        assert files_with(MARKER, tmp_path) == []
+        assert files_with(NAME, tmp_path) != [], "the search itself has to work"
+        assert processes_with(MARKER) == []
+
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="this is about Linux")
 needs_keyring = pytest.mark.skipif(
@@ -429,9 +490,6 @@ class Desktop:
         (folder / "login.keyring").write_text(
             "[keyring]\ndisplay-name=Login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n"
         )
-
-    def files_with(self, word: str) -> list[Path]:
-        return [p for p in self.home.rglob("*") if p.is_file() and word.encode() in p.read_bytes()]
 
 
 @pytest.fixture
@@ -496,30 +554,10 @@ class TestGnomeKeyring(SecretsSuite):
         self, setup: Setup, desktop: Desktop, masker: Masker, tmp_path: Path
     ) -> None:
         """Files, log, command lines and environments of all processes that we may read."""
-        log = logging.getLogger("nx.test")
-        handler = logging.FileHandler(tmp_path / "engine.log")
-        log.addHandler(handler)
-        service = SecretService(
-            workspace_id="ws-1",
-            store=setup.store,
-            listed=setup.listed,
-            audit=setup.audit,
-            masker=masker,
-        )
-        service.put(NAME, MARKER)
-        log.error("could not sign in with %s", service.get(NAME).reveal())
-        (tmp_path / "workspace.txt").write_text(repr(setup.listed.rows) + repr(setup.audit.entries))
-        handler.close()
-        log.removeHandler(handler)
-        assert MASK in (tmp_path / "engine.log").read_text()
-        assert desktop.files_with(MARKER) == []
-        assert desktop.files_with(NAME) != [], "the search itself has to work"
-        for place in ("cmdline", "environ"):
-            for path in Path("/proc").glob(f"[0-9]*/{place}"):
-                try:
-                    assert MARKER.encode() not in path.read_bytes(), path
-                except OSError:
-                    continue
+        use_everywhere(setup, masker, tmp_path)
+        assert files_with(MARKER, desktop.home) == []
+        assert files_with(NAME, desktop.home) != [], "the search itself has to work"
+        assert processes_with(MARKER) == []
 
 
 @linux_only
@@ -538,7 +576,7 @@ def test_a_keyring_without_a_password_is_refused(desktop: Desktop) -> None:
         service.put(NAME, MARKER)
     assert "readable text" in error.value.detail
     assert "this session only" in error.value.next_step
-    assert desktop.files_with(MARKER) == []
+    assert files_with(MARKER, desktop.home) == []
 
 
 @linux_only

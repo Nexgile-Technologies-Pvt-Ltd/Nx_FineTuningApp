@@ -11,6 +11,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from typing import Any
 
 import httpx
@@ -53,6 +54,12 @@ class Reply:
 type Answering = Callable[[Request], Reply]
 
 
+class QuickServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """Without the name of this computer, which a Mac can look for half a minute."""
+        TCPServer.server_bind(self)
+
+
 class StandIn:
     def __init__(self, *replies: Reply, answer: Answering | None = None) -> None:
         self.replies = list(replies)
@@ -66,7 +73,7 @@ class StandIn:
 
         self._lock = threading.Lock()
         self._going = threading.Event()
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self._server = QuickServer(("127.0.0.1", 0), self._handler())
         self._server.daemon_threads = True
         self.port = self._server.server_address[1]
         threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True).start()

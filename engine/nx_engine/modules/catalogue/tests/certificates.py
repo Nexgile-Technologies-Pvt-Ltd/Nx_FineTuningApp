@@ -57,6 +57,11 @@ def certificate_for(folder: Path, address: str) -> tuple[Path, Path, Path]:
             server_key.public_key(),
         )
         .add_extension(names, critical=False)
+        # macOS takes the certificate of a server only when it names this use:
+        # https://support.apple.com/en-us/103769
+        .add_extension(
+            x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+        )
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(authority_id),
             critical=False,

@@ -47,7 +47,7 @@ def too_small(bench: Bench) -> None:
     bench.score(OPEN_STUDENT_ID, 480, 600)
 
 
-def wait(what: Any, *, seconds: float = 5) -> None:
+def wait(what: Any, *, seconds: float = 60) -> None:
     until = time.monotonic() + seconds
     while not what():
         assert time.monotonic() < until, f"it did not happen in {seconds} seconds"

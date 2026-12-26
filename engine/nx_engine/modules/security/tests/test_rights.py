@@ -148,11 +148,11 @@ def behind_the_gate(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> Iter
         yield server
 
 
-def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) -> None:
+@pytest.mark.parametrize("role", Role)
+def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths, role: Role) -> None:
     server = behind_the_gate
-    for role in Role:
-        server.add(role.value, (role, CLAIMS))
-        server.everywhere(f"{role.value}-of-all", role)
+    server.add("one", (role, CLAIMS))
+    server.everywhere("all", role)
     tried = 0
     for method, path, need in needs(paths, written_down()):
         assert need is not None
@@ -161,24 +161,23 @@ def test_every_route_with_every_role(behind_the_gate: TeamServer, paths: Paths) 
         if path in OPEN_PAGES:
             assert server.ask("nobody", method, path).headers["x-reach"] == "none"
             continue
-        for role in Role:
-            may = need.right is None or need.right.value in MAY[role]
-            for name, reach in ((role.value, CLAIMS), (f"{role.value}-of-all", "every")):
-                answer = server.ask(name, method, filled(path))
-                tried += 1
-                if need.desktop_only:
-                    wanted: object = (403, "security.desktop_only_not_allowed")
-                elif need.login_service:
-                    assert answer.json()["schemas"] == [ERROR]
-                    assert answer.status_code == 403, f"{name}: {method} {path}"
-                    continue
-                elif not may or (need.everywhere and reach != "every"):
-                    wanted = (403, "security.right_required")
-                else:
-                    wanted = (204, reach)
-                got = answer.headers.get("x-reach") or answer.json()["code"]
-                assert (answer.status_code, got) == wanted, f"{name}: {method} {path}"
-    assert tried > 3000
+        may = need.right is None or need.right.value in MAY[role]
+        for name, reach in (("one", CLAIMS), ("all", "every")):
+            answer = server.ask(name, method, filled(path))
+            tried += 1
+            if need.desktop_only:
+                wanted: object = (403, "security.desktop_only_not_allowed")
+            elif need.login_service:
+                assert answer.json()["schemas"] == [ERROR]
+                assert answer.status_code == 403, f"{name}: {method} {path}"
+                continue
+            elif not may or (need.everywhere and reach != "every"):
+                wanted = (403, "security.right_required")
+            else:
+                wanted = (204, reach)
+            got = answer.headers.get("x-reach") or answer.json()["code"]
+            assert (answer.status_code, got) == wanted, f"{name}: {method} {path}"
+    assert tried > 750
 
 
 # -- a program approves nothing (#192, ADM-3) ------------------------------------------------------ #

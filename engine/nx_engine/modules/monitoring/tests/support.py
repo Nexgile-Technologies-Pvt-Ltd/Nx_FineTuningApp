@@ -47,6 +47,7 @@ from nx_engine.fakes.registry import (
     sample_new_version,
 )
 from nx_engine.fakes.security import FakeSecurity
+from nx_engine.modules.monitoring.alerts import Alerts, Problem
 from nx_engine.modules.monitoring.models import Base
 from nx_engine.modules.monitoring.ports import later
 from nx_engine.modules.monitoring.schedule import WallClock
@@ -356,3 +357,19 @@ class World:
 def _in_utc(moment: datetime) -> datetime:
     """A computer in UTC. A moment without a zone is in the zone of the computer."""
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
+def lose_first_alert(book: Alerts, kind: AlertKind) -> list[str]:
+    """The app stops once, right when it wants to tell people about this. What it says is in the
+    list from then on."""
+    lost: list[str] = []
+    really = book.raise_alert
+
+    def raise_alert(problem: Problem) -> WatchAlert:
+        if problem.kind is kind and not lost:
+            lost.append(problem.detail)
+            raise OSError("Sample: the app was stopped")
+        return really(problem)
+
+    book.raise_alert = raise_alert  # type: ignore[method-assign]
+    return lost
