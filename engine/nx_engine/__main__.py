@@ -119,6 +119,7 @@ def _stop_with_parent(server: uvicorn.Server) -> None:
 
 def _restore(settings: Settings, args: argparse.Namespace) -> None:
     """Fill an empty installation from a backup, then bring it to this version."""
+    from . import restored_files
     from .core import restore
 
     modules = enabled_modules(settings.enable_modules, settings.disable_modules)
@@ -137,6 +138,7 @@ def _restore(settings: Settings, args: argparse.Namespace) -> None:
         prefix=args.backup_prefix or None,
         failed_at=args.failed_at,
         progress=progress,
+        key=restored_files.KEY,
     )
     if report:
         sys.stdout.write(report.text() + "\n")
