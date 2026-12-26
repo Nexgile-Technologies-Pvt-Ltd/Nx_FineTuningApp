@@ -19,6 +19,10 @@ COPY . .
 RUN --mount=type=secret,id=ca,target=/run/ca.pem --mount=type=cache,target=/root/.cache/uv \
     if [ -s /run/ca.pem ]; then export SSL_CERT_FILE=/run/ca.pem; fi \
     && uv sync --frozen --no-dev --no-editable --package nx-engine --extra server
+# Our training code runs in the Python of a training pack or on a GPU server. It has to be of the same version as the
+# engine, so the engine carries it and gives each run a copy. The second line fails when the engine does not find it.
+RUN cp -r workers /app/lib/python3.12/site-packages/nx_engine/workers \
+    && /app/bin/python -I -c "from nx_engine.contracts.compute import PackKind; from nx_engine.modules.compute.runs.code import worker_code; worker_code(PackKind.TRAINER)"
 
 FROM ${PYTHON_IMAGE}
 COPY --from=build /app /app
