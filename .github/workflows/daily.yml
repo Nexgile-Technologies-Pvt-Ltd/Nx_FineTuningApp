@@ -78,7 +78,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: result-${{ runner.os }}-installer
-          path: .nx/acceptance/*.json
+          path: |
+            .nx/acceptance/*.json
+            .nx/acceptance/*.log
           include-hidden-files: true
           if-no-files-found: ignore
       - name: Keep what the window showed when a step failed
@@ -186,7 +188,9 @@ jobs:
         if: always()
         with:
           name: result-${{ runner.os }}-moved
-          path: .nx/acceptance/*.json
+          path: |
+            .nx/acceptance/*.json
+            .nx/acceptance/*.log
           include-hidden-files: true
           if-no-files-found: ignore
       - name: Keep what the window showed when a step failed

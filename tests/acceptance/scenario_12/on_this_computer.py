@@ -133,8 +133,19 @@ def try_step(name: str, step: Callable[[], list[str]]) -> Entry:
     except NotRun as why:
         outcome, reason = "not run", str(why)
     except subprocess.CalledProcessError as error:
-        outcome, reason = "failed", last_line(error.output)
+        # GitHub reads only one line of an error, so the scripts of the installers write "%0A" there.
+        said = str(error.output or "").replace("%0A", "\n")
+        outcome, reason = "failed", last_line(said)
+        keep(name, said)
     return Entry(name, outcome, round(time.monotonic() - began, 1), reason, notes=notes)
+
+
+def keep(name: str, output: str) -> None:
+    """Everything that a failed step said, as a file beside the result. Its end is on the screen too."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    file = RESULTS / f"scenario_12_{re.sub(r'[^a-z0-9]+', '_', name.lower())}.log"
+    file.write_text(output, encoding="utf-8")
+    print(f"--- {name}: the end of {file.name}", *output.splitlines()[-60:], "---", sep="\n")
 
 
 # --- The steps -----------------------------------------------------------------------------------------------
@@ -182,10 +193,21 @@ def update() -> list[str]:
         return ["From a file"]
     # `sudo` would forget where Node.js is.
     root = [] if os.geteuid() == 0 else ["sudo", "env", f"PATH={os.environ['PATH']}"]
-    _run([*root, sys.executable, str(BUILD / "check_update.py")])
+    try:
+        _run([*root, sys.executable, str(BUILD / "check_update.py")])
+    finally:
+        if root:
+            give_back()
     return [
         "The AppImage, from a file, also with a power cut, two faulty versions and the way back"
     ]
+
+
+def give_back() -> None:
+    """What `sudo` has built belongs to root. The next steps build in the same folders."""
+    owner = f"{os.getuid()}:{os.getgid()}"
+    folders = [str(folder) for folder in (ROOT / "apps", ROOT / "packages", ROOT / ".nx")]
+    _run(["sudo", "chown", "--recursive", "--no-dereference", "--from=0", owner, *folders])
 
 
 # --- A workspace that moves between the systems ----------------------------------------------------------------
