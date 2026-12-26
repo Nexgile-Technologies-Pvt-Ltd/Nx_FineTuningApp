@@ -13,6 +13,8 @@ uv run python tests/acceptance/run.py 9 --enable training   # with a module that
 
 Scenario 1 reads Word files, web pages, PDFs and scans only with the document reader, an add-on of about 1 GB. Name the folder of its environment in `NX_DOCUMENT_READER`. Without it, the scenario goes on with the text files, and its result says so.
 
+The workflow `daily` runs all of them in the desktop window on Linux, Windows and macOS, each night or by hand.
+
 Each scenario starts the real engine with an empty workspace, and the real screens as they are built for the app. The result goes to `.nx/acceptance/scenario_09.md` and `.json`: what passed, on which system and hardware, what was a stand-in, and what was not run. Paste the `.md` into the issue when you close it.
 
 ## Write
@@ -40,10 +42,10 @@ test('a cheaper model already passes', async ({ screens, goTo, engine, evidence 
 - A module that is not ready is played by its stand-in with made-up data. The set-up notices this itself, and the result is "passed with stand-ins". That does not count as a pass of the scenario.
 - Look for things by their role and their words, as a user does. If you cannot, the screen is missing a label: tell its owner.
 - Put made-up files in `fixtures/` or in your folder, and label them as made up.
+- An engine of your own that reads orders from its input gives `stdin=subprocess.DEVNULL` to each program it starts, or takes its orders as `own_input` in scenario 9 does. On Windows, a Python program [does not start](https://bugs.python.org/issue34780) while another one waits for the same input.
 
 `setup/setup.scenario.ts` tests this set-up, and is a small example that works.
 
 ## Not there yet
 
 - A run against the installed app of a release (`--app`). It needs the installers of E03.5 ([#39](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/39)).
-- The scheduled run on all three systems. It needs a workflow, which belongs to dev209.

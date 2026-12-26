@@ -205,6 +205,20 @@ def test_every_part_has_a_formula_with_numbers() -> None:
 # --- fits, may not fit, does not fit ---------------------------------------
 
 
+def test_a_word_table_that_is_twice_in_the_files_is_loaded_once() -> None:
+    """Found on a real Mac: Qwen3-0.6B took 1.1 GB, and the estimate said 1.4 GB."""
+    smallest, larger = shapes.REFERENCE_SHAPES[0], shapes.REFERENCE_SHAPES[2]
+    table = 151_936 * 1024
+    for bits in (16, 4):
+        twice = memory.weights(smallest, bits, label="Weights").bytes
+        once = replace(smallest, parameters=smallest.parameters - table)
+        assert twice == memory.weights(once, bits, label="Weights").bytes
+    # Qwen3-4B has one table too, and its files have it once.
+    assert memory.weights(larger, 16, label="Weights").bytes == larger.parameters * 2
+    # llama.cpp gets both, because the conversion copies them (conversion/qwen.py).
+    assert "0.75 billion" in memory.chat(smallest)[0].formula
+
+
 def test_within_ten_per_cent_of_the_limit_it_may_not_fit() -> None:
     work = Workload(model=shapes.REFERENCE_SHAPES[3], weight_bits=4)
     size = Desk().answer(work).memory_bytes

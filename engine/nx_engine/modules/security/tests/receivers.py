@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import ssl
 import struct
@@ -32,7 +33,8 @@ class SyslogReceiver:
 
     def close(self) -> None:
         # Without `shutdown` the thread that waits in `accept` keeps the port open.
-        self._server.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):  # Windows refuses it, and `close` is enough there.
+            self._server.shutdown(socket.SHUT_RDWR)
         self._server.close()
 
     def _serve(self) -> None:

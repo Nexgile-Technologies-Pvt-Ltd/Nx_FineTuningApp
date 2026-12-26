@@ -96,6 +96,7 @@ class Hub:
         self._recent: deque[Event] = deque(maxlen=5000)
         self._since_trim = 0
         self._open = True
+        self._has_ended = False
         self._thread = threading.Thread(target=self._run, name="events", daemon=True)
         self._thread.start()
 
@@ -115,6 +116,9 @@ class Hub:
         key = object()
         with self._lock:
             self._listeners[key] = _Listening(tuple(topics), listener, on_close)
+            too_late = self._has_ended
+        if too_late and on_close:
+            on_close()
 
         def stop() -> None:
             with self._lock:
@@ -125,6 +129,7 @@ class Hub:
     def end_listening(self) -> None:
         """Tell every listener that no more will come."""
         with self._lock:
+            self._has_ended = True
             listeners = list(self._listeners.values())
             self._listeners.clear()
         for one in listeners:

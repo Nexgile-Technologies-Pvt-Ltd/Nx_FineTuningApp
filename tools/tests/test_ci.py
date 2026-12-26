@@ -30,6 +30,8 @@ def test_the_owner_of_a_test_comes_from_its_module() -> None:
     assert ci.owner_of("engine/nx_engine/modules/cost/tests/test_cost.py::test_x") == "dev6"
     assert ci.owner_of("src/renderer/features/hello/Hello.test.tsx") == "dev209"
     assert ci.owner_of("gateway/tests/test_pass.py::test_x") == "dev149"
+    assert ci.owner_of("tests/api/test_tuning.py::test_x") == "dev18"
+    assert ci.owner_of("workers/trainer/tests/test_scripts.py::test_x") == "dev111"
 
 
 def test_a_test_that_passes_the_second_time_is_unstable_and_not_a_failure(

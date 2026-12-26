@@ -4,8 +4,8 @@
     uv run python tests/acceptance/scenario_12/update_windows.py
 
 It builds two versions of the app, which differ only in their database, and signs their records with a key that it makes
-for this run. Then it installs the older one, makes a workspace, updates the app and looks at the workspace again. Use a
-test computer. `apps/desktop/build/check_update.py` does more of this for the AppImage on Linux.
+for this run. Then it installs the older one, makes a workspace with a secret, updates the app and looks for both again.
+Use a test computer. `apps/desktop/build/check_update.py` does more of this for the AppImage on Linux.
 """
 
 from __future__ import annotations
@@ -43,6 +43,9 @@ def main() -> None:
     start(computer, OLD)
     request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
     request("POST", "/api/v1/hello/greetings", {"name": "Before"})
+    # The key goes into the Windows Credential Manager. Nothing uses it, so nothing connects to the service.
+    connection = {"name": "Made-up service", "kind": "anthropic", "key": "made-up"}
+    request("POST", "/api/v1/llm/connections", connection)
 
     check_here.say(f"Updating to {NEW} from a file ...")
     state = in_page(
@@ -65,6 +68,11 @@ def main() -> None:
     greetings = request("GET", "/api/v1/hello/greetings")["items"]
     names = [one["name"] for one in greetings]
     check_here.expect(names == ["Before"], f"The workspace holds {names}.")
+    (secret,) = request("GET", "/api/v1/security/secrets")["secrets"]
+    check_here.expect(secret["state"] == "saved", f"The secret is {secret['state']}.")
+    request("DELETE", f"/api/v1/security/secrets?name={secret['name']}")
+    left = request("GET", "/api/v1/security/secrets")["secrets"]
+    check_here.expect(left == [], f"These secrets are still there: {left}.")
 
     check_here.stop(computer.program)
     check_here.wait_for_the_end(computer)

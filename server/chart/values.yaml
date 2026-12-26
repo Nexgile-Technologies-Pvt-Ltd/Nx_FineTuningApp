@@ -44,7 +44,7 @@ serverName: ""
 signIn:
   enabled: false
 
-# PostgreSQL 14 or newer, with an empty database. The user has to be allowed to make tables in it.
+# PostgreSQL 16 or newer, with an empty database. The user has to be allowed to make tables in it.
 database:
   # Has to be set.
   host: ""

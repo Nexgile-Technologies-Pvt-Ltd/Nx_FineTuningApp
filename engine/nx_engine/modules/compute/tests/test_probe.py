@@ -294,3 +294,31 @@ def test_the_copy_for_support_holds_no_personal_data() -> None:
 )
 def test_how_busy_a_gpu_is(system: samples.SampleSystem, percent: float | None) -> None:
     assert nvidia_use(system, "GPU-aaaa") == percent
+
+
+GIB = 1024**3
+
+
+@pytest.mark.parametrize("place", ["v2", "v1"])
+def test_the_limit_of_a_container_counts_and_not_the_whole_computer(place: str) -> None:
+    folder = "/sys/fs/cgroup/" + ("" if place == "v2" else "memory/")
+    limit, used = ("max", "current") if place == "v2" else ("limit_in_bytes", "usage_in_bytes")
+    files = samples.linux_files(total=64, free=48) | {
+        f"{folder}memory.{limit}": f"{4 * GIB}\n",
+        f"{folder}memory.{used}": f"{3 * GIB}\n",
+        f"{folder}memory.stat": f"anon {GIB}\ninactive_file {GIB}\nactive_file {GIB}\n",
+    }
+    in_a_pod = samples.SampleSystem(OperatingSystem.LINUX, files=files)
+    machine = check(lambda: in_a_pod).machine
+    assert (machine.memory_total_bytes, machine.memory_free_bytes) == (4 * GIB, 2 * GIB)
+
+
+@pytest.mark.parametrize("limit", ["max\n", f"{0x7FFFFFFFFFFFF000}\n", ""])
+def test_a_container_without_a_limit_may_use_the_whole_computer(limit: str) -> None:
+    files = samples.linux_files(total=64, free=48) | {
+        "/sys/fs/cgroup/memory.max": limit,
+        "/sys/fs/cgroup/memory.current": f"{60 * GIB}\n",
+    }
+    in_a_pod = samples.SampleSystem(OperatingSystem.LINUX, files=files)
+    machine = check(lambda: in_a_pod).machine
+    assert (machine.memory_total_bytes, machine.memory_free_bytes) == (64 * GIB, 48 * GIB)

@@ -23,8 +23,9 @@ NEW = "ministral-3-3b"
 
 @pytest.fixture
 def settings(settings: Settings) -> Settings:
-    """The made-up test sets, also when the real `evaluation` is switched on."""
-    return replace(settings, disable_modules=settings.disable_modules | {"evaluation"})
+    """The made-up test sets and the made-up computer, also when the real modules are switched on.
+    What the computer of the test can train is not the question here."""
+    return replace(settings, disable_modules=settings.disable_modules | {"compute", "evaluation"})
 
 
 @pytest.fixture

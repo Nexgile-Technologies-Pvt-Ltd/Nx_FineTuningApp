@@ -73,7 +73,8 @@ def main(arguments: list[str] | None = None) -> int:
         "licences", help="write the licences for “About” into the engine folder of an installer"
     )
     one.add_argument("packages", type=Path, help="the folder `site-packages` of that engine")
-    one.set_defaults(run=lambda it: _licences(it.packages))
+    one.add_argument("--server", action="store_true", help="for the image of the team server")
+    one.set_defaults(run=lambda it: _licences(it.packages, it.server))
 
     one = commands.add_parser("sign-packs", help="sign the lists of the packs, before packaging")
     one.set_defaults(run=lambda _it: _sign_packs())
@@ -182,11 +183,11 @@ def _verify(folder: Path, test: bool) -> int:
     return 0
 
 
-def _licences(packages: Path) -> int:
+def _licences(packages: Path, server: bool) -> int:
     file = packages / licences.FILE.relative_to(Path(licences.__file__).parents[3])
     if not file.parent.is_dir():
         raise CollectError(f"The engine is not in {packages}. Install it there first.")
-    found = collect.notices(packages=packages)
+    found = collect.notices(packages=packages, window=not server)
     licences.write(found, file)
     _say(f"{file} names {len(found.parts)} parts with their licences.")
     return 0

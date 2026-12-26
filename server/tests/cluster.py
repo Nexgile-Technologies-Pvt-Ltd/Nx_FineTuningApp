@@ -39,6 +39,7 @@ def run(
     env: dict[str, str] | None = None,
     text: str | None = None,
     folder: Path | None = None,
+    seconds: float = 300,
 ) -> str:
     """Run a program and return what it printed."""
     done = subprocess.run(
@@ -47,7 +48,7 @@ def run(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=300,
+        timeout=seconds,
         env={**os.environ, **(env or {})},
         cwd=folder,
         check=False,
@@ -94,6 +95,9 @@ class Cluster:
 
     def remove_namespace(self, name: str) -> None:
         """Remove a namespace with everything in it."""
+        # The pods go first. Otherwise Kubernetes looks at the namespace again only after half of the time that a pod
+        # may take to end. For a gateway with its open answers these are five minutes.
+        self.kubectl("-n", name, "delete", "deployments,jobs,pods", "--all", "--wait")
         self.kubectl("delete", "namespace", name, "--ignore-not-found", "--wait")
 
 
@@ -147,6 +151,9 @@ class Installation:
         self.chart = CHART
         self.image = [f"image.repository={IMAGE}", "image.tag=dev", "image.pullPolicy=Never"]
         self.files: list[Path] = []
+        self.scheme = "http"
+        self.authority = ""
+        """Who signed the certificate of the server, once `encrypt` gave it one."""
         self.database = f"{namespace}_{name}".replace("-", "_")
         self.token = f"made-up-token-of-{namespace}-{name}-0123456789"
         self.account = Cluster(_account(site.cluster, namespace, folder))
@@ -184,6 +191,16 @@ class Installation:
         }
         values.update({name.replace("_", "-"): value for name, value in changed.items()})
         self.account.apply(self.namespace, secret(f"{self.name}-secrets", values))
+
+    def encrypt(self) -> str:
+        """Give the pods a certificate of their own. Returns the setting that uses it."""
+        both = (self.object, f"{self.object}-gateway")
+        names = [*both, *(f"{it}.{self.namespace}.svc" for it in both)]
+        self.authority, certificate, key = _certificates(names)
+        own = secret(f"{self.name}-own-tls", {"tls.crt": certificate, "tls.key": key})
+        self.account.apply(self.namespace, {**own, "type": "kubernetes.io/tls"})
+        self.scheme = "https"
+        return f"tls.secretName={self.name}-own-tls"
 
     def values(self, *more: str) -> list[str]:
         """The settings, all of them documented in `values.yaml`."""
@@ -227,20 +244,21 @@ class Installation:
     def call(self, path: str, body: Any = None, method: str | None = None) -> tuple[int, Any]:
         """Call the API of the server. Returns the status and the answer. A text is sent as a file."""
         code = (
-            "import json, sys, urllib.error, urllib.request as r\n"
-            "path, token, body, method = json.load(sys.stdin)\n"
+            "import json, ssl, sys, urllib.error, urllib.request as r\n"
+            "address, token, body, method = json.load(sys.stdin)\n"
             "kind = 'octet-stream' if isinstance(body, str) else 'json'\n"
             "head = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/' + kind}\n"
             "text = body if isinstance(body, str) else json.dumps(body)\n"
             "data = None if body is None else text.encode()\n"
-            "ask = r.Request('http://127.0.0.1:8000' + path, data, head, method=method)\n"
-            "try: answer = r.urlopen(ask, timeout=20)\n"
+            "ask = r.Request(address, data, head, method=method)\n"
+            # The certificate has no name for this way in, which only the tests take.
+            "try: answer = r.urlopen(ask, timeout=20, context=ssl._create_unverified_context())\n"
             "except urllib.error.HTTPError as error: answer = error\n"
             "print(json.dumps([answer.status, json.loads(answer.read() or 'null')]))\n"
         )
         # Calling from inside works in every cluster. The account that installs may not do this.
         python = ("exec", "-i", f"deploy/{self.object}", "--", "python", "-I", "-c", code)
-        text = json.dumps([path, self.token, body, method])
+        text = json.dumps([f"{self.scheme}://127.0.0.1:8000{path}", self.token, body, method])
         status, answer = json.loads(
             self.site.cluster.kubectl("-n", self.namespace, *python, text=text)
         )

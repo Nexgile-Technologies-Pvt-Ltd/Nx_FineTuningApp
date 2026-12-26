@@ -250,7 +250,7 @@ class Removals:
                 },
                 actor,
             )
-        self._end_alert(removal_id, "Somebody has confirmed the spellings.")
+            self._end_alert(removal_id, "Somebody has confirmed the spellings.")
         return self._changed(row)
 
     def search_again(self, removal_id: str, *, actor: Actor) -> Removal:
@@ -307,7 +307,7 @@ class Removals:
                 actor,
                 category=AuditCategory.APPROVAL,
             )
-        self._end_alert(removal_id, "Somebody has decided.")
+            self._end_alert(removal_id, "Somebody has decided.")
         return self._changed(row)
 
     def choose_again(
@@ -341,7 +341,7 @@ class Removals:
                     actor,
                     category=AuditCategory.APPROVAL,
                 )
-        self._end_alert(removal_id, "Somebody has decided again.")
+                self._end_alert(removal_id, "Somebody has decided again.")
         return self._changed(row)
 
     def accept_risk(
@@ -369,7 +369,7 @@ class Removals:
             session.flush()
             row.report = make_report(row, items_of(session, removal_id), self._eraser)
             row.state = RemovalState.ACCEPTED
-        self._end_alert(removal_id, "Somebody accepted the risk.")
+            self._end_alert(removal_id, "Somebody accepted the risk.")
         return self._changed(row)
 
     def try_again(self, removal_id: str, *, actor: Actor) -> Removal:
@@ -405,7 +405,7 @@ class Removals:
             with self._session() as session:
                 row = self._need(session, removal_id, RemovalState.WORKING)
                 self._finish(session, row, actor, reason.strip())
-        self._end_alert(removal_id, "Somebody ended the removal.")
+                self._end_alert(removal_id, "Somebody ended the removal.")
         return self._changed(row)
 
     def cancel(self, removal_id: str, *, reason: str, actor: Actor) -> Removal:
@@ -427,7 +427,7 @@ class Removals:
                 {"reason": one_line(reason) or None},
                 actor,
             )
-        self._end_alert(removal_id, "Somebody cancelled the removal.")
+            self._end_alert(removal_id, "Somebody cancelled the removal.")
         return self._changed(row)
 
     def _check(self, line: RemovalLine, decision: LineDecision | None) -> None:
@@ -563,15 +563,15 @@ class Removals:
                 if row.state != RemovalState.WORKING:
                     return
                 self._finish(session, row, THE_APP, None)
+                self._end_alert(removal_id, "The removal has ended.")
             else:
+                row.state = wait.state
                 is_new = row.waits_for != wait.text
                 row.waits_for, row.next_step = wait.text, wait.next_step
                 row.screen_path = wait.path
                 row.next_at = None if wait.at_once else self._now() + wait.again_in
-        if wait is None:
-            self._end_alert(removal_id, "The removal has ended.")
-        elif is_new:
-            self._say(row, wait)
+                if is_new:  # all at once, because it is said only the first time
+                    self._say(row, wait)
         if wait is None or is_new:
             tell(self._parts.publish, row)
         if wait is not None and wait.at_once:
@@ -594,7 +594,7 @@ class Removals:
             row.lines = {}
             row.waits_for, row.next_step = text, "Decide again what happens."
             self._record(session, "monitoring.removal_risk_ended", row, {}, THE_APP)
-        self._alert(row, text, "Decide again what happens.")
+            self._alert(row, text, "Decide again what happens.")
         tell(self._parts.publish, row)
 
     def _finish(self, session: Session, row: RemovalRow, actor: Actor, reason: str | None) -> None:

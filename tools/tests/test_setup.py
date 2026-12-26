@@ -1,7 +1,10 @@
 """`nx setup`: what it says when the computer is not ready, and that it can be run again."""
 
+import importlib
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,6 +58,25 @@ def test_long_paths_are_explained_only_on_a_windows_that_limits_them(
     assert "LongPathsEnabled" in (setup.long_path_warning() or "")
     monkeypatch.setattr(setup, "long_paths_enabled", lambda: True)
     assert setup.long_path_warning() is None
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or "CI" not in os.environ,
+    reason="changes a setting of Windows, so it runs on a computer of GitHub only",
+)
+def test_the_real_setting_of_windows_is_read() -> None:
+    winreg = importlib.import_module("winreg")
+    place, name = r"SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, place, 0, winreg.KEY_ALL_ACCESS) as key:
+        before, kind = winreg.QueryValueEx(key, name)
+        try:
+            winreg.SetValueEx(key, name, 0, kind, 0)
+            limited = setup.long_path_warning()
+            winreg.SetValueEx(key, name, 0, kind, 1)
+            free = setup.long_path_warning()
+        finally:
+            winreg.SetValueEx(key, name, 0, kind, before)
+    assert "260 characters" in (limited or "") and free is None
 
 
 @pytest.mark.parametrize(

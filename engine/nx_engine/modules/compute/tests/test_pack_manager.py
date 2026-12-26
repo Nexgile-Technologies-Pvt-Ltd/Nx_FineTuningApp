@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -251,6 +252,20 @@ def test_install_from_a_file_opens_no_connection(setup: Setup, bundle: Path) -> 
     setup.packs.install(TRAINER, from_file=bundle)
     assert setup.packs.wait(TRAINER, 30).state is PackState.READY
     assert setup.server.requests == []
+
+
+def test_another_pack_that_ends_first_does_not_take_the_parts_away(
+    setup: Setup, bundle: Path
+) -> None:
+    """Packs share parts such as Python. Each installation deletes its downloads at its end."""
+    setup.security.egress.offline = True
+    store = setup.packs.store
+    with store.alone():  # the other installation is at work
+        setup.packs.install(TRAINER, from_file=bundle)
+        time.sleep(0.3)
+        store.downloads.forget(sample.signed().manifest.parts)
+    status = setup.packs.wait(TRAINER, 30)
+    assert status.state is PackState.READY, status.reason
 
 
 def test_a_wrong_file_is_refused_with_a_reason(setup: Setup, bundle: Path, tmp_path: Path) -> None:

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import pickle
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -25,7 +26,9 @@ import sqlalchemy as sa
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from fastapi import FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 
 from nx_engine.core import bridge, db, jobs, registry
@@ -41,6 +44,13 @@ PLAYED = frozenset({"projects", "registry", "monitoring", "serving"})
 """Modules that only their own tests use for real. All other tests need the sample data of the stand-in."""
 BASE_URL = "http://127.0.0.1:8000"
 """The engine answers only to this name, so give it to every `TestClient`."""
+
+
+only_on_sqlite = pytest.mark.skipif(
+    os.environ.get("NX_TEST_DATABASE") == "postgres",
+    reason="It is about the database file on one computer. PostgreSQL has none",
+)
+"""For tests of what only the desktop has. Each other test also has to pass with `NX_TEST_DATABASE=postgres`."""
 
 
 class JobInTest:
@@ -145,6 +155,39 @@ def _postgres_templates() -> Iterator[Callable[[Settings], str]]:
 
         made: dict[frozenset[str], str] = {}
         yield template
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _one_description_of_the_routes() -> Iterator[None]:
+    """Apps with the same routes share the description of their API, which takes three seconds to make.
+
+    A team server with sign-in reads it, and hundreds of tests start one. Each app still gets its own copy.
+    """
+    made: dict[tuple[object, ...], bytes] = {}
+    describe = FastAPI.openapi
+
+    def of_the_same_routes(self: FastAPI) -> dict[str, Any]:
+        if self.openapi_schema is None:
+            key = (
+                self.title,
+                *(
+                    (
+                        route.original_route.endpoint,
+                        route.path_format,
+                        str((route.methods, route.openapi_extra)),
+                    )
+                    for route in iter_route_contexts(self.routes)
+                    if isinstance(route.original_route, APIRoute) and route.include_in_schema
+                ),
+            )
+            if key not in made:
+                made[key] = pickle.dumps(describe(self))
+            self.openapi_schema = pickle.loads(made[key])  # noqa: S301 - from the line above
+        return self.openapi_schema
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FastAPI, "openapi", of_the_same_routes)
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -257,12 +300,15 @@ def write_certificate(
     key, now = ec.generate_private_key(ec.SECP256R1()), datetime.now(UTC)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Made-up company")])
     alternatives = x509.SubjectAlternativeName([x509.IPAddress(ip_address(it)) for it in addresses])
+    # macOS asks for the use: https://support.apple.com/en-us/103769
+    use = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH])
     certificate = (
         x509.CertificateBuilder(name, name, key.public_key(), x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(alternatives, critical=False)
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(use, critical=False)
         .sign(key, hashes.SHA256())
     )
     pem = serialization.Encoding.PEM

@@ -9,6 +9,8 @@ on:
       - "engine/nx_engine/core/**"
       - "engine/nx_engine/__main__.py"
       - "engine/pyproject.toml"
+      - "engine/nx_engine/modules/compute/packs/lists/**"
+      - "workers/trainer/nx_trainer/**"
       - ".dockerignore"
       - ".github/workflows/server.yml"
   schedule:
@@ -18,13 +20,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
+concurrency: # A run that has begun always ends. Of the pushes that wait, only the newest one stays.
   group: server-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   cluster:
-    name: Team server in a cluster
+    name: Team server in a cluster (${{ matrix.tests }})
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [test_cluster, test_upgrade] # `checks` runs the others
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -34,6 +39,7 @@ jobs:
           enable-cache: true
       - run: uv sync --all-packages --all-groups --locked
       - name: Azure Blob Storage, on the test server of Microsoft
+        if: matrix.tests == 'test_cluster'
         run: |
           docker run -d -p 10000:10000 mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
           uv run pytest -q engine/tests/test_azure_storage.py
@@ -43,7 +49,7 @@ jobs:
       - run: python3 server/tests/build.py
       - run: kind create cluster --wait 120s
       - run: kind load docker-image nx-server:dev nx-server:next nx-server:broken
-      - run: uv run pytest -q server/tests
+      - run: uv run pytest -v server/tests/${{ matrix.tests }}.py
         env:
           NX_TEST_CLUSTER: "1"
       - name: What the cluster says
@@ -55,7 +61,7 @@ jobs:
   closed-network:
     name: Team server without internet
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

@@ -244,7 +244,7 @@ def test_a_screen_that_reconnects_misses_and_repeats_nothing(server: str) -> Non
         last = part[-1][0]
         got += [data["number"] for _, _, data in part]  # type: ignore[index]
     assert got == list(range(3000))
-    assert writer_done.is_set()
+    assert writer_done.wait(10)
 
 
 def events_connected() -> str:
@@ -258,8 +258,23 @@ def test_a_screen_that_was_away_for_too_long_is_told(server: str) -> None:
 
 
 def test_closing_the_workspace_ends_the_streams(server: str) -> None:
-    threading.Timer(0.5, events.close_hub).start()
+    def close_when_the_screen_listens() -> None:
+        until(lambda: any(one.on_close for one in [*events.hub()._listeners.values()]))
+        events.close_hub()
+
+    threading.Thread(target=close_when_the_screen_listens, daemon=True).start()
     assert [topic for _, topic, _ in read(server, 5)] == [events_connected()]
+    events.open_hub()
+
+
+def test_a_screen_that_connects_while_the_workspace_closes_does_not_wait_for_ever(
+    workspace: db.Database,
+) -> None:
+    hub = events.hub()  # the question has arrived, and then the workspace closes
+    events.close_hub()
+    told: list[str] = []
+    hub.listen(["test"], lambda _group: None, lambda: told.append("no more will come"))
+    assert told == ["no more will come"]
     events.open_hub()
 
 

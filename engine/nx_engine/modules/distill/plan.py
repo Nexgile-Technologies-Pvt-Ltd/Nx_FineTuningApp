@@ -248,7 +248,8 @@ class DistilPlan(Answer):
     """Every teacher with its categories, when there are several. The first is `teacher`."""
     student: DistilModelOption
     alternatives: list[DistilModelOption]
-    """Teachers that are allowed and can answer now, when the chosen one cannot."""
+    """Teachers that are allowed and run here or have a connection, when the chosen one cannot
+    answer. `files_here` says which have to be downloaded first."""
     prompt_set_id: Id
     test_set_id: Id | None
     test_set_name: str | None
@@ -930,7 +931,7 @@ class Planner:
         project_id: str,
         line_id: str,
     ) -> list[DistilModelOption]:
-        """Teachers that could answer now, the largest first. Models of a provider do not say how
+        """Teachers that run here or have a connection, the largest first. Models of a provider do not say how
         large they are, and come before open ones that are smaller than the student."""
         size = student.parameters.value or 0
         able = [

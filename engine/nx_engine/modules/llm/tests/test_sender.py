@@ -117,16 +117,21 @@ def test_waits_get_longer_and_differ() -> None:
 def test_one_busy_answer_slows_down_all_calls() -> None:
     """The second call waits as well, instead of asking a service that just said no."""
     sender = Sender(StreamingEgress(), QUICK)
-    busy = refuses(429, retry_after="0.3")
-    with StandIn(busy, openai_says("Hello")) as server, ThreadPoolExecutor() as pool:
+    asked: list[float] = []
+
+    def busy_once(_: object) -> Reply:
+        asked.append(time.monotonic())
+        return refuses(429, retry_after="0.3") if len(asked) == 1 else openai_says("Hello")
+
+    with StandIn(answer=busy_once) as server, ThreadPoolExecutor() as pool:
         first = pool.submit(ask, sender, server)
-        while not server.requests:
-            time.sleep(0.005)
-        time.sleep(0.05)
-        started = time.monotonic()
+        while not any(line.closed_until for line in sender._lines.values()):
+            time.sleep(0.005)  # until the no has arrived
         assert ask(sender, server).text == "Hello"
-        assert time.monotonic() - started >= 0.15
         assert first.result().text == "Hello"
+    no, *others = asked
+    assert len(others) == 2
+    assert min(others) - no >= 0.3
 
 
 def test_no_more_calls_at_the_same_time_than_allowed(sender: Sender) -> None:

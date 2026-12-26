@@ -151,7 +151,11 @@ def test_large_sorting_leaves_no_temporary_file(folder: Path, store: MemoryStore
         assert connection.execute("PRAGMA temp_store").fetchone()[0] in (0, 2)
         connection.execute("PRAGMA cache_size = 10")
         connection.execute("CREATE TABLE t (a TEXT)")
+        connection.execute(
+            "BEGIN"
+        )  # not a transaction for each row, which takes too long on Windows
         connection.executemany("INSERT INTO t VALUES (?)", [(f"{MARKER}{n}",) for n in range(5000)])
+        connection.execute("COMMIT")
         cursor = connection.execute("SELECT a FROM t ORDER BY substr(a, -3), a DESC")
         cursor.fetchone()
         if sys.platform == "linux":
@@ -645,6 +649,16 @@ def test_pieces_of_any_size_give_the_same_file() -> None:
     assert unsealed(target.getvalue()) == content
     assert len(target.getvalue()) == 44 + 1000 + 16 * 16
     assert target.getvalue() != sealed(content), "each file has its own salt"
+
+
+def test_a_file_that_cannot_be_read_is_not_left_open(tmp_path: Path) -> None:
+    """Windows neither replaces nor deletes an open file, and a readable one of an early version is replaced."""
+    source = (tmp_path / "plain").open("wb+")
+    source.write(b"not encrypted" * 10)
+    source.seek(0)
+    with pytest.raises(FileDamagedError):
+        open_file(source, key=bytes(32), name="plain")
+    assert source.closed
 
 
 def test_every_changed_byte_is_found() -> None:

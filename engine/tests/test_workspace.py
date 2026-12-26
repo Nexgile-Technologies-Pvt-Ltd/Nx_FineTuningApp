@@ -21,7 +21,7 @@ from nx_engine.core.api import create_app
 from nx_engine.core.modules import ModuleInfo, all_modules
 from nx_engine.core.settings import Settings
 from nx_engine.core.types import utc_now
-from nx_engine.testing import BASE_URL
+from nx_engine.testing import BASE_URL, only_on_sqlite
 
 HELLO = next(module for module in all_modules() if module.name == "hello")
 
@@ -380,6 +380,44 @@ def test_a_file_that_antivirus_holds_for_a_moment_is_tried_again(
     assert len(attempts) == 4
 
 
+HOLD = """
+import ctypes, sys, time
+open_file = ctypes.windll.kernel32.CreateFileW
+open_file.restype = ctypes.c_void_p
+read, for_itself_alone, that_exists = 0x80000000, 0, 3
+handle = open_file(sys.argv[1], read, for_itself_alone, None, that_exists, 0, None)
+assert handle != ctypes.c_void_p(-1).value, ctypes.GetLastError()
+print("held", flush=True)
+time.sleep(0.8)
+"""
+"""What antivirus software does with a new file: it opens it so that nobody else can, and lets go a moment later."""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows lets a program lock out others")
+@pytest.mark.parametrize("what", ["open the database", "replace a file", "delete a file"])
+def test_a_file_that_another_program_really_holds_is_tried_again(
+    folder: Path, tmp_path: Path, what: str
+) -> None:
+    (tmp_path / "new").write_text("new")
+    (tmp_path / "old").write_text("old")
+    held = folder / "workspace.db" if what == "open the database" else tmp_path / "old"
+    with subprocess.Popen(
+        [sys.executable, "-c", HOLD, str(held)], stdout=subprocess.PIPE, text=True
+    ) as other:
+        assert other.stdout and other.stdout.readline().strip() == "held"
+        with pytest.raises(PermissionError):
+            held.open("rb")
+        if what == "open the database":
+            assert names(folder) == ["first"]
+        elif what == "replace a file":
+            disks.replace(tmp_path / "new", tmp_path / "old")
+            assert (tmp_path / "old").read_text() == "new"
+        else:
+            disks.remove(tmp_path / "old")
+            assert not (tmp_path / "old").exists()
+    assert other.returncode == 0
+
+
 # --- The engine ---
 
 
@@ -415,6 +453,7 @@ def test_the_first_start_makes_a_workspace_and_the_next_one_opens_it(start) -> N
     assert len(client.get("/api/v1/hello/greetings").json()["items"]) == 1
 
 
+@only_on_sqlite
 def test_workspaces_are_separate_and_can_be_switched(client: TestClient) -> None:
     [first] = client.get("/api/v1/core/workspaces").json()
     client.post("/api/v1/hello/greetings", json={"name": "Ada"})
@@ -431,6 +470,7 @@ def test_workspaces_are_separate_and_can_be_switched(client: TestClient) -> None
     ]
 
 
+@only_on_sqlite
 def test_a_damaged_workspace_is_explained_and_the_app_can_restore_it(start, settings) -> None:
     client = start()
     client.post("/api/v1/hello/greetings", json={"name": "Ada"})
@@ -544,3 +584,15 @@ def test_a_folder_is_checked_before_anything_is_created(
     assert not (tmp_path / "new").exists()
     relative = client.post("/api/v1/core/workspaces/check-folder", json={"folder": "somewhere"})
     assert relative.json()["code"] == "core.folder_not_absolute"
+
+
+def test_the_file_of_the_lock_can_be_read_while_it_is_held(tmp_path: Path) -> None:
+    """A backup program or a virus scanner reads every file. Windows would refuse a byte that is locked."""
+    file = tmp_path / "workspace.lock"
+    first, second = workspace.FolderLock(file), workspace.FolderLock(file)
+    assert first.take()
+    assert file.read_bytes() == b""
+    assert not second.take()
+    first.release()
+    assert second.take()
+    second.release()

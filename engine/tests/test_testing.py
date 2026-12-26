@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import re
+import socket
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier
 
 import pytest
 import sqlalchemy as sa
 from nx_engine.core import db
+from nx_engine.core.api import create_app
 from nx_engine.core.modules import CORE, enabled_modules
 from nx_engine.core.settings import Settings
 
@@ -61,3 +64,27 @@ def test_a_copied_workspace_is_the_same_as_a_migrated_one(
         assert all(_rows(workspace, it) == _rows(migrated, it) == 1 for it in filled)
     finally:
         migrated.close()
+
+
+def test_a_small_server_opens_without_looking_for_its_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def slow(_name: str = "") -> str:
+        raise AssertionError("on a Mac this can take 35 seconds")
+
+    monkeypatch.setattr(socket, "getfqdn", slow)
+    with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        assert (server.server_name, server.server_port) == ("localhost", server.server_address[1])
+
+
+def test_apps_share_the_description_of_the_same_routes_and_of_no_others(settings: Settings) -> None:
+    first, second = create_app(settings), create_app(settings)
+    paths = first.openapi()["paths"]
+    second.openapi()["paths"].clear()  # its own copy
+    assert first.openapi()["paths"] is paths and len(paths) > 100
+    third = create_app(settings)
+
+    @third.get("/api/v1/one-more", openapi_extra={"x-right": "look"})
+    def one_more() -> None: ...
+
+    assert {*third.openapi()["paths"]} - {*paths} == {"/api/v1/one-more"}

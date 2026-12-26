@@ -18,7 +18,8 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -85,6 +86,13 @@ class PackStore:
         self._keys = keys
         self._probe = probe
         self._lock = threading.RLock()
+
+    @contextmanager
+    def alone(self) -> Iterator[None]:
+        """Packs share some of their parts, and an installation deletes its downloads when it ends. So whoever puts
+        parts there and needs them afterwards does both in here."""
+        with self._lock:
+            yield
 
     # --- what is there ---
 

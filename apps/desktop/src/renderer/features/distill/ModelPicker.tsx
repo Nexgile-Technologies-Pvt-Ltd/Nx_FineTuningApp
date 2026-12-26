@@ -2,7 +2,7 @@
 import { RadioField, SearchField } from '@nexgile/ui';
 import { useState } from 'react';
 import type { ModelOption } from './data';
-import { aboutModel, whereItRuns } from './words';
+import { aboutModel, toLoad, whereItRuns } from './words';
 
 /** With more models than this, a search box helps (proposed). */
 const MANY = 8;
@@ -55,7 +55,7 @@ export function ModelPicker(props: {
             <span className="ds-model-facts">
               {aboutModel(model)}
               {whereItRuns(model)}
-              {!model.files_here && model.place !== 'connection' && 'Has to be downloaded first'}
+              {toLoad(model)}
             </span>
           ),
           ...(model.blocked_reason !== null && {

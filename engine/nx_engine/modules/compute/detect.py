@@ -285,18 +285,49 @@ def _linux(system: System) -> _Basics:
         is_virtual = False
     return _Basics(
         processor=name.group(1).strip() if name else None,
-        memory=_linux_memory(system.read("/proc/meminfo")),
+        memory=_linux_memory(system),
         is_virtual=is_virtual,
         is_remote=bool(system.variable("SSH_CONNECTION")),
         cards=tuple(_linux_cards(system)),
     )
 
 
-def _linux_memory(text: str | None) -> tuple[int | None, int | None] | None:
+_LIMITS = (
+    # https://docs.kernel.org/admin-guide/cgroup-v2.html
+    ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat"),
+    # https://docs.kernel.org/admin-guide/cgroup-v1/memory.html
+    (
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+        "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+        "/sys/fs/cgroup/memory/memory.stat",
+    ),
+)
+"""The limit of the container that the app runs in, what is used of it, and by what."""
+
+
+def _linux_memory(system: System) -> tuple[int | None, int | None] | None:
+    text = system.read("/proc/meminfo")
     if text is None:
         return None
     values = {m[1]: int(m[2]) * 1024 for m in re.finditer(r"^(\w+):\s+(\d+) kB", text, re.M)}
-    return values.get("MemTotal"), values.get("MemAvailable")
+    total, free = values.get("MemTotal"), values.get("MemAvailable")
+    # `/proc/meminfo` shows the whole computer in a container too. Whoever needs more than the limit there is ended.
+    for limit_file, used_file, stat_file in _LIMITS:
+        limit, used = (system.read(it) or "" for it in (limit_file, used_file))
+        if not limit.strip().isdigit():  # no such file, or "max"
+            continue
+        most = int(limit)
+        if total is not None and most >= total:
+            continue
+        total = most
+        if used.strip().isdigit():
+            # Files that nobody used for a while are given back at once.
+            idle = re.search(
+                r"^(?:total_)?inactive_file (\d+)$", system.read(stat_file) or "", re.M
+            )
+            left = max(most - int(used) + (int(idle[1]) if idle else 0), 0)
+            free = left if free is None else min(free, left)
+    return total, free
 
 
 def _linux_cards(system: System) -> list[Gpu]:

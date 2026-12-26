@@ -46,6 +46,7 @@ dev = [
     "mypy>=2.5",
     "opentelemetry-exporter-otlp-proto-http>=1.40", # what a team server tells the tools of its admin
     "opentelemetry-sdk>=1.40",
+    "packaging>=26", # which systems a package runs on, see tools/nx_tasks/older_systems.py
     "pg8000>=1.31", # tests on PostgreSQL
     "prometheus-client>=0.24",
     "pyjwt[crypto]>=2.15",
@@ -111,7 +112,8 @@ disallow_incomplete_defs = false
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
-module = ["botocore.*", "lxml.*", "moto.*", "pg8000.*"]
+# `nx_finetuning` is the SDK, a project of its own. A script of `server/tests` uses it from its folder.
+module = ["botocore.*", "lxml.*", "moto.*", "nx_finetuning.*", "pg8000.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -121,6 +123,9 @@ addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-r
 pythonpath = ["engine", "gateway", "workers/trainer", "workers/mlx", "tools"]
 timeout = 120
 cache_dir = ".nx/pytest"
+# A run of all tests makes 13,000 workspaces, 9 GB together. Those of tests that passed go away at once.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 markers = [
     "needs_gpu: needs an NVIDIA or Apple GPU. Skipped unless NX_GPU_TESTS=1.",
     "needs_postgres: needs PostgreSQL. Skipped unless NX_TEST_POSTGRES_URL is set.",

@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -39,6 +40,8 @@ ENGINES = DESKTOP / "dist" / "engine"
 RESULTS = ROOT / ".nx" / "acceptance"
 SYSTEMS = {"linux": "Linux", "win32": "Windows", "darwin": "macOS"}
 """As Python and Node.js call them, and as people do."""
+SLOW = ("--timeout", "120000")
+"""A Mac of GitHub needs more than the usual 40 seconds for a backup and for a restore."""
 SCREEN_TESTS = (
     "exec",
     "playwright",
@@ -130,8 +133,19 @@ def try_step(name: str, step: Callable[[], list[str]]) -> Entry:
     except NotRun as why:
         outcome, reason = "not run", str(why)
     except subprocess.CalledProcessError as error:
-        outcome, reason = "failed", last_line(error.output)
+        # GitHub reads only one line of an error, so the scripts of the installers write "%0A" there.
+        said = str(error.output or "").replace("%0A", "\n")
+        outcome, reason = "failed", last_line(said)
+        keep(name, said)
     return Entry(name, outcome, round(time.monotonic() - began, 1), reason, notes=notes)
+
+
+def keep(name: str, output: str) -> None:
+    """Everything that a failed step said, as a file beside the result. Its end is on the screen too."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    file = RESULTS / f"scenario_12_{re.sub(r'[^a-z0-9]+', '_', name.lower())}.log"
+    file.write_text(output, encoding="utf-8")
+    print(f"--- {name}: the end of {file.name}", *output.splitlines()[-60:], "---", sep="\n")
 
 
 # --- The steps -----------------------------------------------------------------------------------------------
@@ -179,10 +193,21 @@ def update() -> list[str]:
         return ["From a file"]
     # `sudo` would forget where Node.js is.
     root = [] if os.geteuid() == 0 else ["sudo", "env", f"PATH={os.environ['PATH']}"]
-    _run([*root, sys.executable, str(BUILD / "check_update.py")])
+    try:
+        _run([*root, sys.executable, str(BUILD / "check_update.py")])
+    finally:
+        if root:
+            give_back()
     return [
         "The AppImage, from a file, also with a power cut, two faulty versions and the way back"
     ]
+
+
+def give_back() -> None:
+    """What `sudo` has built belongs to root. The next steps build in the same folders."""
+    owner = f"{os.getuid()}:{os.getgid()}"
+    folders = [str(folder) for folder in (ROOT / "apps", ROOT / "packages", ROOT / ".nx")]
+    _run(["sudo", "chown", "--recursive", "--no-dereference", "--from=0", owner, *folders])
 
 
 # --- A workspace that moves between the systems ----------------------------------------------------------------
@@ -193,7 +218,10 @@ MADE = "Make a workspace for the other systems"
 def make_workspace(folder: Path) -> list[str]:
     """The test of the backup (#41) makes one on the screens, and leaves its encrypted file here."""
     build_window()
-    _run([*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup"], NX_BACKUP_OUT=str(folder))
+    only = ("-g", "a workspace goes to a new computer", *SLOW)
+    _run(
+        [*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup", *only], NX_BACKUP_OUT=str(folder)
+    )
     if not (folder / "facts.json").is_file():
         raise NotRun("the test made no backup")
     return []
@@ -216,7 +244,7 @@ def open_workspace(folder: Path | None) -> list[str]:
     """The test compares the projects, the lines, every row of a dataset, and the digest of each file."""
     if folder is None:
         raise NotRun("no workspace came from there")
-    only = ("-g", "a backup from another system")
+    only = ("-g", "a backup from another system", *SLOW)
     said = _run(
         [*pnpm(), "--dir", str(DESKTOP), *SCREEN_TESTS, "backup", *only], NX_BACKUP_IN=str(folder)
     )
@@ -295,8 +323,10 @@ def _output(*command: str) -> str:
 
 
 def last_line(output: str | None) -> str:
+    """Return the line that names the error. Node.js writes its version and more after it."""
     lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
-    return lines[-1] if lines else "it ended without a message"
+    named = [line for line in lines if re.match(r"(\w+\.)*\w*(Error|Exception)( \[\w+\])?: ", line)]
+    return (named or lines or ["it ended without a message"])[-1][:500]
 
 
 if __name__ == "__main__":

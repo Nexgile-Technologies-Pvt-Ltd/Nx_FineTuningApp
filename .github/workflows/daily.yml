@@ -8,12 +8,16 @@ on:
   schedule:
     - cron: "41 1 * * *"
   workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Only these scenarios, for example `5 7`. Empty: everything"
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: daily-${{ github.ref }}
+  group: daily-${{ github.ref }}${{ inputs.scenarios && github.run_id }}
 
 env:
   GH_TOKEN: ${{ github.token }}
@@ -21,6 +25,7 @@ env:
 jobs:
   installers:
     name: Installer (${{ matrix.name }})
+    if: ${{ !inputs.scenarios }}
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +55,8 @@ jobs:
           sudo apt-get install --yes --no-install-recommends rpm xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
+      - name: The pnpm of this repository, which the next step looks for
+        run: npm install --global "$(node -p "require('./package.json').packageManager")"
       - run: uv run python apps/desktop/build/package.py
       - name: Install, use, update and remove it (scenario 12)
         run: uv run python tests/acceptance/scenario_12/on_this_computer.py
@@ -71,8 +78,18 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: result-${{ runner.os }}-installer
-          path: .nx/acceptance/*.json
+          path: |
+            .nx/acceptance/*.json
+            .nx/acceptance/*.log
           include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Keep what the window showed when a step failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ runner.os }}-installer
+          path: apps/desktop/test-results
+          retention-days: 5
           if-no-files-found: ignore
       - name: Keep the installers, so that people can try the app
         if: always()
@@ -114,7 +131,9 @@ jobs:
           sudo apt-get install --yes --no-install-recommends xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
-      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run python tests/acceptance/run.py --window
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run python tests/acceptance/run.py $SCENARIOS --window
+        env:
+          SCENARIOS: ${{ inputs.scenarios }} # several, with spaces in between
       - name: Show the results
         if: always()
         run: cat .nx/acceptance/*.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -130,7 +149,7 @@ jobs:
   moved:
     name: Workspaces of the three systems (${{ matrix.name }})
     needs: installers
-    if: always()
+    if: ${{ always() && !inputs.scenarios }}
     strategy:
       fail-fast: false
       matrix:
@@ -169,14 +188,24 @@ jobs:
         if: always()
         with:
           name: result-${{ runner.os }}-moved
-          path: .nx/acceptance/*.json
+          path: |
+            .nx/acceptance/*.json
+            .nx/acceptance/*.log
           include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Keep what the window showed when a step failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ runner.os }}-moved
+          path: apps/desktop/test-results
+          retention-days: 5
           if-no-files-found: ignore
 
   side-by-side:
     name: The three systems side by side
     needs: [installers, scenarios, moved]
-    if: always()
+    if: ${{ always() && !inputs.scenarios }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -189,6 +218,7 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   packages:
+    if: ${{ !inputs.scenarios }}
     name: Known holes and licences of all packages
     runs-on: ubuntu-latest
     timeout-minutes: 15

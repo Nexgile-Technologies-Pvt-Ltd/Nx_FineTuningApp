@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, MutableMapping
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -38,6 +39,10 @@ def asked_way(target: Target, *, streamed: bool, has_tools: bool) -> tuple[objec
     """Whether a service gives the confidence can depend on all of this."""
     return target.id, target.base_url, target.upstream_model, streamed, has_tools
 
+
+#: Windows asks a closed port on this computer again and again, and says only after two seconds
+#: that nobody is there (docs/decisions/E19.5.md). A program that is there answers in a moment.
+LOCAL_CONNECT_SECONDS: float | None = 1.0 if sys.platform == "win32" else None
 
 #: For English text. Only used when the model does not count itself.
 CHARACTERS_PER_TOKEN = 4
@@ -207,6 +212,9 @@ class Attempt:
             )
         if self.key is not None:
             headers["authorization"] = f"Bearer {self.key}"
+        connect = self.settings.timeouts.connect_seconds
+        if LOCAL_CONNECT_SECONDS is not None and target.is_local:
+            connect = min(connect, LOCAL_CONNECT_SECONDS)
         # Built by hand, not by the client, so that no cookie of an earlier answer goes out.
         request = httpx2.Request(
             "POST",
@@ -214,9 +222,7 @@ class Attempt:
             headers=headers,
             content=json.dumps(payload, separators=(",", ":")).encode("ascii"),
             extensions={
-                "timeout": httpx2.Timeout(
-                    None, connect=self.settings.timeouts.connect_seconds, write=30
-                ).as_dict(),
+                "timeout": httpx2.Timeout(None, connect=connect, write=30).as_dict(),
                 "trace": self.watch.trace,
             },
         )

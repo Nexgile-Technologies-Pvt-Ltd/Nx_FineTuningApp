@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import artifacts, bridge, db, host, jobs, process_tree, registry
+from . import artifacts, bridge, db, host, jobs, own_input, process_tree, registry
 from .errors import NotAvailableError
 from .job_pipe import Message, Progress, Start, receive, send
 from .server import storage_of
@@ -256,11 +256,8 @@ def _prepare(start: Start, engine: Engine) -> None:
 
 def _take_pipes() -> tuple[BinaryIO, BinaryIO]:
     """Keep the pipes to the engine for this file alone. `print()` goes to standard error from now on."""
-    from_engine = os.fdopen(os.dup(0), "rb")
+    from_engine = own_input.take()
     to_engine = os.fdopen(os.dup(1), "wb")
-    nothing = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(nothing, 0)
-    os.close(nothing)
     os.dup2(2, 1)
     return to_engine, from_engine
 

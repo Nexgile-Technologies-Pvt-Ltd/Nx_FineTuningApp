@@ -24,7 +24,7 @@ import threading
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from unittest.mock import patch
 
 from nx_engine import fakes
@@ -135,8 +135,20 @@ def follow(order: str) -> None:
             raise ValueError(f"Unknown order: {order}")
 
 
+def own_input() -> TextIO:
+    """The orders. The programs that the engine starts get an empty input instead of this one: on
+    Windows, a Python program does not start while another one waits for a line of its input
+    (https://bugs.python.org/issue34780)."""
+    orders = os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8")
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, sys.stdin.fileno())
+    os.close(nothing)
+    return orders
+
+
 def main() -> None:
     with (
+        own_input() as orders,
         tempfile.TemporaryDirectory(prefix="nx é ", ignore_cleanup_errors=True) as folder,
         # A computer that runs tests may have no secret store.
         patch.dict(os.environ, NX_TEST_SECRET_STORE=f"file:{Path(folder) / 'secrets.json'}"),
@@ -148,7 +160,7 @@ def main() -> None:
         live.running(Path(folder), says=says) as engine,
     ):
         print(json.dumps({"url": engine.url, "token": engine.token}), flush=True)
-        for order in sys.stdin:
+        for order in orders:
             follow(order.strip())
             print("done", flush=True)
 
