@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from nx_engine.contracts.datasets import (
     OverlapOpenError,
     RowKind,
     RowOrigin,
+    RowPurpose,
     Split,
     VersionNotReadyError,
 )
@@ -202,10 +204,26 @@ def test_each_method_gets_the_rows_that_it_can_use(tmp_path: Path) -> None:
     assert first["row_id"] == second["row_id"]
     (asked,) = rows[Method.GRPO]
     assert len(asked["prompt"]) == 3 and asked["reference"] == "Good answer."
+    [asked] = rows[Method.DISTIL_ON_POLICY]
+    assert asked["prompt"] == talk["prompt"], "the model writes the last answer itself"
+    assert set(asked) == {"row_id", "prompt"}
     contents = contents_of(mixed, datasets)
     assert {method: contents.rows_for(method) for method in Method} == {
         method: len(lines) for method, lines in rows.items()
     }
+
+
+def test_a_row_that_only_asks_is_for_on_policy_distillation(tmp_path: Path) -> None:
+    datasets = FakeDatasets()
+    asks = replace(new_row(QUESTION), purpose=RowPurpose.QUESTION)
+    version = version_of(datasets, *[asks] * 3)
+    lines = lines_for(Method.DISTIL_ON_POLICY, version, datasets, tmp_path)
+    assert [line["prompt"] for line in lines] == [
+        [{"role": "user", "content": QUESTION.content}]
+    ] * 3
+    with pytest.raises(TrainingError) as caught:
+        lines_for(Method.SFT, version, datasets, tmp_path)
+    assert caught.value.code == "training.dataset_wrong_kind"
 
 
 def test_data_that_does_not_fit_a_method_is_refused(tmp_path: Path) -> None:
@@ -217,6 +235,7 @@ def test_data_that_does_not_fit_a_method_is_refused(tmp_path: Path) -> None:
         (Method.CONTINUED_PRETRAINING, only_good, "training.dataset_wrong_kind"),
         (Method.ORPO, only_good, "training.dataset_wrong_kind"),
         (Method.SFT, only_text, "training.dataset_wrong_kind"),
+        (Method.DISTIL_ON_POLICY, only_text, "training.dataset_wrong_kind"),
         (Method.ORPO, version_of(datasets, *[PAIR] * 9), "training.too_few_pairs"),
     ]
     for method, version, code in cases:

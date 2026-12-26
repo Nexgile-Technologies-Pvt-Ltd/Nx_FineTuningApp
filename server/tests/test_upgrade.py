@@ -99,13 +99,8 @@ def test_agents_notice_neither_an_upgrade_nor_the_way_back(
     new: Callable[..., Installation], site: Site, customer: Callable[..., None]
 ) -> None:
     nx = new()
-    # Both are still switched off in `module.toml`.
-    settings = (
-        "gateway.drainSeconds=60",
-        "env[0].name=NX_ENABLE_MODULES",
-        r"env[0].value=router\,serving",
-    )
-    nx.install(*settings)
+    drain = "gateway.drainSeconds=60"
+    nx.install(drain)
     customer("model", "model")
 
     def call(path: str, **body: Any) -> Any:
@@ -126,7 +121,7 @@ def test_agents_notice_neither_an_upgrade_nor_the_way_back(
 
     customer("agents", "agents", agent["address"], key, str(LONG))
     time.sleep(LONG)
-    nx.install(*settings, "image.tag=next")
+    nx.install(drain, "image.tag=next")
     eventually(lambda: gateways(nx), lambda it: len(it) == 1)
     time.sleep(LONG)
     nx.helm("rollback", nx.name, "1", "--wait", "--timeout", "150s")

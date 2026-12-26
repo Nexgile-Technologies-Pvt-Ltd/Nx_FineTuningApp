@@ -209,6 +209,7 @@ test('from the first question to the training, with rows of experts and a pause'
   const panel = page.getByRole('dialog', { name: 'Left out: refused' });
   await expect(panel.getByText("I'm sorry, but I can't help with that.").first()).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
 
   await page.getByRole('button', { name: 'Show these prompts' }).press('Enter');
   const file = page.waitForEvent('download');

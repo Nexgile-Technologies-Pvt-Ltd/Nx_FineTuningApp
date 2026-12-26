@@ -21,7 +21,7 @@ import { engine } from '../../app/engine';
 import { ChartsOfVersion } from '../../app/evidence';
 import { useLiveReload } from '../../app/live';
 import { useFirstOpenPath } from '../../app/open-paths';
-import { type AnswersView, type Run, type Scoring, useRefresh } from './data';
+import { type AnswersView, type Run, type Scoring, useNextStep, useRefresh } from './data';
 import { followsChart } from './follows';
 import { partInWords } from './words';
 import { WhatNow } from './WhatNow';
@@ -36,8 +36,9 @@ export function TrainingPart({ run, onChanged }: { run: Run; onChanged: () => vo
       ]);
       return { answers, scoring };
     },
-    [run.id, run.state, run.step],
+    [run.id],
   );
+  useNextStep(run, loaded.reload);
   useLiveReload(['distill.run', 'training.run'], loaded.reload);
   useRefresh(run.state === 'running' && run.step === 'training', loaded.reload);
   return (

@@ -77,6 +77,21 @@ export function useRefresh(active: boolean, reload: () => void): void {
   }, [active]);
 }
 
+/**
+ * Calls `reload` when the run goes on to its next step or state. Do not make these a dependency of
+ * the request: a new request takes the old answer off the screen, and with it an open panel and
+ * what a person has typed there.
+ */
+export function useNextStep(run: Run, reload: () => void): void {
+  const now = `${run.step} ${run.state}`;
+  const seen = useRef(now);
+  useEffect(() => {
+    if (seen.current === now) return;
+    seen.current = now;
+    reload();
+  }, [now, reload]);
+}
+
 /** A file as the engine takes it. */
 export async function toBase64(file: Blob): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());

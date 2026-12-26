@@ -1,5 +1,7 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
+import { AnswersPart } from './AnswersPart';
 import type { AnswerItem, AnswersView, Run } from './data';
 import { lengthsHeadline } from './lengths';
 import { type Answer, answers, open, playEngine, prepare, press, RUN, run, type } from './testing';
@@ -182,6 +184,29 @@ it('lists prompts that lost all their answers', async () => {
   press('Show these prompts');
   expect(await screen.findByText('How many days does it take?')).toBeTruthy();
   expect(screen.getByText('Refused: 1, Not supported: 1')).toBeTruthy();
+});
+
+it('leaves an open panel alone when the run goes on to its next step', async () => {
+  const asked = vi.fn(
+    (): Answer => [200, answers({ prompts_without_answer: asked.mock.calls.length })],
+  );
+  playEngine({
+    [`GET ${PATH}/answers`]: asked,
+    [`GET ${PATH}/answers/list`]: () => [200, { items: [], next_after: null }],
+  });
+  const part = (of: Run) => (
+    <MemoryRouter>
+      <AnswersPart run={of} onChanged={() => undefined} />
+    </MemoryRouter>
+  );
+  const { rerender } = render(part(run({ step: 'answers' })));
+  await screen.findByText('1 prompt without any answer');
+  press('Show: Refused');
+  const panel = await screen.findByRole('dialog', { name: 'Left out: refused' });
+  rerender(part(run({ step: 'training' })));
+  await screen.findByText('2 prompts without any answer');
+  expect(asked).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('dialog', { name: 'Left out: refused' })).toBe(panel);
 });
 
 it('says in words when the answers become longer and longer', () => {

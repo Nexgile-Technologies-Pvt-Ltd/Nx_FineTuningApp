@@ -223,7 +223,7 @@ def state_of(nx: Installation, job_id: str) -> str:
 
 def test_without_a_gpu_the_rest_works(new: Callable[..., Installation]) -> None:
     nx = new()
-    nx.install("env[0].name=NX_ENABLE_MODULES", "env[0].value=compute")
+    nx.install()
     status, computer = nx.call("/api/v1/compute/probe")
     assert (status, computer["machine"]["gpus"]) == (200, [])
     assert nx.call(GREETINGS, {"name": "Zoë"})[0] == 201

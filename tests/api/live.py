@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -87,6 +87,7 @@ class QuickCompute(FakeCompute):
         run_id: str,
         run_dir: Path,
         model_dir: Path,
+        teacher_dirs: Sequence[Path] = (),
         override: Override | None = None,
     ) -> ComputeRun:
         super().submit(
@@ -95,6 +96,7 @@ class QuickCompute(FakeCompute):
             run_id=run_id,
             run_dir=run_dir,
             model_dir=model_dir,
+            teacher_dirs=teacher_dirs,
             override=override,
         )
         command = [sys.executable, "-m", "nx_engine.fakes.training", "--run-dir", str(run_dir)]

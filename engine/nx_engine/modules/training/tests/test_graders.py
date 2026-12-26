@@ -11,11 +11,21 @@ import pytest
 from nx_engine.contracts.catalogue import Purpose
 from nx_engine.contracts.evaluation import AnswerGrade, AnswerToGrade, Evaluation
 from nx_engine.contracts.llm import CallContext
-from nx_engine.contracts.training import GraderRef, Method, Reinforcement, Stage, parse_run_spec
+from nx_engine.contracts.registry import GateKind, Gates
+from nx_engine.contracts.training import (
+    GraderRef,
+    Method,
+    Reinforcement,
+    Stage,
+    TrainingError,
+    parse_run_spec,
+)
 from nx_engine.core import registry
+from nx_engine.fakes.catalogue import OPEN_STUDENT_ID
 from nx_engine.fakes.datasets import CHAT_VERSION_ID
 from nx_engine.fakes.evaluation import CLAIMS_TEST_SET_ID, FakeEvaluation
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
+from nx_engine.fakes.registry import FakeGates
 from nx_engine.fakes.training import sample_spec
 
 from ..graders import (
@@ -203,6 +213,31 @@ def test_a_judge_model_is_named_so_that_its_cost_is_known(lab: Lab) -> None:
     assert test["judge_models"] == ["sample/judge"]
 
 
+def test_a_judge_that_shapes_a_model_waits_for_a_person(lab: Lab) -> None:
+    """Its grades say what the model learns, so a project can want a decision first (REG-4)."""
+    gates = FakeGates(on=True)
+    registry.current().provide(Gates, gates)
+    graders = use(Graders("exact", models=[OPEN_STUDENT_ID]))
+    waits = lab.client.post(lab.api + "/graders/tests", json=body_of())
+    assert (waits.status_code, waits.json()["code"]) == (409, "registry.gate_open")
+    assert graders.asked == [], "the judge has seen nothing"
+
+    gates.approve_all()
+    test = lab.post("/graders/tests", body_of(), status=201)
+    spec = grpo_spec(test["id"], test["test_set_version"])
+    assert "registry.gate_open" not in [one.code for one in problems_of(spec)]
+
+    [gate] = gates.list_gates(project_id=CLAIMS_PROJECT_ID).items
+    assert (gate.request.kind, gate.request.subjects[0].id) == (GateKind.TEACHER, OPEN_STUDENT_ID)
+    assert gate.decision is not None
+    gates.end_decision(gate.decision.id, reason="Sample: another judge is better.")
+    assert "registry.gate_open" in [one.code for one in problems_of(spec)], "no run after that"
+
+
+def problems_of(spec: Any) -> list[TrainingError]:
+    return service().check(spec, project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
+
+
 def test_a_judge_that_is_not_allowed_says_why(lab: Lab) -> None:
     graders = use(Graders("exact"))
     graders.grading_problem = "Sample: the licence of the judge does not allow training data."
@@ -222,8 +257,7 @@ def grpo_spec(test_id: str, version: int = 1) -> Any:
 
 
 def gate_codes(spec: Any) -> list[str]:
-    found = service().check(spec, project_id=CLAIMS_PROJECT_ID, line_id=CLAIMS_LINE_ID)
-    return [one.code for one in found if one.code.startswith("training.grader")]
+    return [one.code for one in problems_of(spec) if one.code.startswith("training.grader")]
 
 
 def test_reinforcement_waits_for_graders_that_passed_their_test(lab: Lab) -> None:

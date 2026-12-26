@@ -14,7 +14,7 @@ import logging
 import os
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,10 +79,8 @@ def main() -> int:
     with storage() as bucket, tempfile.TemporaryDirectory(prefix="nx-python-") as folder:
 
         @contextmanager
-        def running_engine(
-            data_dir: Path, *, enable: Sequence[str] = (), disable: Sequence[str] = ()
-        ) -> Iterator[SimpleNamespace]:
-            with running_server(bucket, enable) as server:
+        def running_engine(data_dir: Path, **_: object) -> Iterator[SimpleNamespace]:
+            with running_server(bucket) as server:  # with every module
                 env = {"NX_ENGINE_URL": server.address, "NX_ENGINE_TOKEN": server.token}
                 yield SimpleNamespace(env=env)
 

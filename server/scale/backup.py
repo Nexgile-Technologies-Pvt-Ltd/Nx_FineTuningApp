@@ -15,7 +15,6 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,14 +31,13 @@ from nx_engine.testing import new_postgres
 
 from server.tests.measure_restore import timed
 
-from .__main__ import MODULES
 from .a_server import Storage, environment, kept_database
 
 BACKUPS = "made-up-backups"
 
 
-def _settings(database: str, storage: Storage, modules: Sequence[str], folder: Path) -> Settings:
-    names = environment(database, storage, modules, folder, backups=BACKUPS)
+def _settings(database: str, storage: Storage, folder: Path) -> Settings:
+    names = environment(database, storage, folder, backups=BACKUPS)
     os.environ.update(names)  # The module `security` reads the key of the server by itself.
     return server_settings.read(names)
 
@@ -100,7 +98,7 @@ def main() -> None:
         secret=os.environ["AWS_SECRET_ACCESS_KEY"],
     )
     database = kept_database(given.keep)
-    old = _settings(database, storage, MODULES, given.keep)
+    old = _settings(database, storage, given.keep)
     modules = list(enabled_modules(old.enable_modules, old.disable_modules))
     there = old.server
     assert there
@@ -115,7 +113,7 @@ def main() -> None:
         new_postgres() as address,
         tempfile.TemporaryDirectory(prefix="nx-scale-") as folder,
     ):
-        fresh = _settings(address, storage, MODULES, Path(folder))
+        fresh = _settings(address, storage, Path(folder))
         report = timed(
             "The restore",
             lambda: restore(

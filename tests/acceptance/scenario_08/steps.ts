@@ -107,17 +107,6 @@ export function sampleCases(open: number, blind: number) {
 
 /** Trains one more version of the line on this computer, for real, and returns its ID. */
 export async function trainOn(engine: EngineClient, line: Line, model_id: string): Promise<string> {
-  const query = { project_id: line.projectId, line_id: line.id };
-  const options = () => unwrap(engine.GET('/api/v1/training/options', { params: { query } }));
-  await options().catch(async (problem) => {
-    // Before the first run, a person has to approve the dataset.
-    if (problem.code !== 'registry.gate_open') throw problem;
-    const open = { project_id: line.projectId, state: ['open' as const] };
-    const gates = await unwrap(engine.GET('/api/v1/registry/gates', { params: { query: open } }));
-    for (const gate of gates.items) {
-      await approve(engine, gate.id, 'Sample: I have read 20 of the rows');
-    }
-  });
   const settings = {
     epochs: 2,
     learning_rate: 0.01, // A model of random weights has to learn everything, and quickly.
@@ -127,12 +116,23 @@ export async function trainOn(engine: EngineClient, line: Line, model_id: string
     gradient_checkpointing: false,
   };
   const choices = {
-    ...query,
+    project_id: line.projectId,
+    line_id: line.id,
     name: line.name,
     candidates: [{ model_id }],
     stages: [{ method: 'sft', dataset_version_id: line.datasetId, settings }],
   } as unknown as Schemas['LaunchChoices'];
-  const plan = await unwrap(engine.POST('/api/v1/training/plan', { body: choices }));
+  const ask = () => unwrap(engine.POST('/api/v1/training/plan', { body: choices }));
+  const plan = await ask().catch(async (problem) => {
+    // Before the first run, a person has to approve the dataset.
+    if (problem.code !== 'registry.gate_open') throw problem;
+    const open = { project_id: line.projectId, state: ['open' as const] };
+    const gates = await unwrap(engine.GET('/api/v1/registry/gates', { params: { query: open } }));
+    for (const gate of gates.items) {
+      await approve(engine, gate.id, 'Sample: I have read 20 of the rows');
+    }
+    return ask();
+  });
   if (plan.blocked) throw new Error(plan.blocked.detail);
   const known = await versionsOf(engine, line);
   const launch = await unwrap(

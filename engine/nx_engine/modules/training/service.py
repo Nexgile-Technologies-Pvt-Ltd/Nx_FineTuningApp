@@ -16,6 +16,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -42,12 +43,13 @@ from nx_engine.contracts.compute import (
 from nx_engine.contracts.compute import RunState as ComputeRunState
 from nx_engine.contracts.cost import BudgetDecision, BudgetRefusedError, Cost
 from nx_engine.contracts.datasets import Datasets
+from nx_engine.contracts.distill import may_score
 from nx_engine.contracts.evaluation import Evaluation
 from nx_engine.contracts.fit import Fit, RunKind
 from nx_engine.contracts.pricing import Money, Pricing
 from nx_engine.contracts.projects import LineEvent, Outcome, Projects, Trigger, TriggerKind
 from nx_engine.contracts.projects import Stage as LineStage
-from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Registry
+from nx_engine.contracts.registry import TOPIC_FILES_DELETED, Gates, Registry
 from nx_engine.contracts.security import (
     LOCAL_USER,
     THE_APP,
@@ -60,6 +62,7 @@ from nx_engine.contracts.training import (
     CHECKPOINT_FILE,
     RUN_FINISHED,
     WHOLE_MODEL_FILES,
+    BaseModelRef,
     Difference,
     EndEvent,
     EndState,
@@ -93,7 +96,14 @@ from nx_engine.core.types import utc_now
 
 from . import money
 from .choices import LaunchChoices
-from .downloads import LOADING, LOADING_REASON, Download, Downloads, ModelLoading
+from .downloads import (
+    LOADING,
+    LOADING_REASON,
+    LOADING_TEACHER_REASON,
+    Download,
+    Downloads,
+    ModelLoading,
+)
 from .forks import (
     KeptCheckpoint,
     changed_fields,
@@ -107,7 +117,16 @@ from .forks import (
 from .graders import GraderTests
 from .keeper import CheckpointKeeper
 from .line import RUN_FILES, TrainingOfALine
-from .locks import checkpoint_state, find_all, find_file, lock_run, read_file, unlock_run
+from .locks import (
+    TEACHER,
+    checkpoint_state,
+    find_all,
+    find_file,
+    lock_run,
+    parts_of,
+    read_file,
+    unlock_run,
+)
 from .models import LaunchRow, RunRow, SearchRow, TrialRow
 from .plan import (
     Planner,
@@ -123,8 +142,7 @@ from .rewards import RewardDesk
 from .rules import require_confirmed, unusual
 from .scripts import Scripts
 from .searches import Searches
-from .starts import FOLDER as START_FOLDER
-from .starts import StartAdapter, bring, check_start, find, finished_adapters
+from .starts import StartAdapter, bring, check_start, check_teacher, find, finished_adapters
 from .tools import ToolSets
 
 log = logging.getLogger(__name__)
@@ -184,6 +202,12 @@ def stop() -> None:
 _stop_listening: list[Callable[[], None]] = []
 
 
+def _models_of(spec: RunSpec) -> list[tuple[BaseModelRef, Purpose]]:
+    """The base model, and then each teacher of on-policy distillation."""
+    teachers = [(teacher, Purpose.TEACHER) for teacher in spec.teachers]
+    return [(spec.base_model, Purpose.BASE), *teachers]
+
+
 def service() -> TrainingService:
     """The real service, for the routes of this module. They need more than the contract."""
     found = registry.get(Training)
@@ -208,7 +232,11 @@ class TrainingService:
         self.searches = Searches(self)
         self.scripts = Scripts(folder)
         self.graders = GraderTests(
-            lambda: registry.get(Evaluation), lambda: self._datasets, lambda: self._security
+            lambda: registry.get(Evaluation),
+            lambda: self._datasets,
+            lambda: self._security,
+            lambda: self._catalogue,
+            lambda: registry.get(Gates),
         )
         self.rewards = RewardDesk(self.folder, lambda: registry.get(Evaluation))
         self.tools = ToolSets(lambda: self._datasets, lambda: self._security)
@@ -316,7 +344,8 @@ class TrainingService:
 
     def check(self, run_spec: RunSpec, *, project_id: str, line_id: str) -> list[TrainingError]:
         """Everything that `launch` would refuse now, besides the dataset (#14, dev12). Nothing
-        is started, held or noted: the licence is asked with `only_look`."""
+        is started, held or noted: the licence is asked with `only_look`, and nobody is asked for
+        the decision about a teacher. `launch` does that, with GateOpenError."""
         problems: list[TrainingError] = []
 
         def ask(step: Callable[[], object]) -> bool:
@@ -344,11 +373,12 @@ class TrainingService:
         if run_spec.script is not None:
             ask(lambda: self.scripts.require_runnable(run_spec, project_id))
         ask(lambda: self.graders_passed(run_spec, project_id, line_id))
-        ask(lambda: self._may_use(run_spec, project_id, line_id))
+        for model, purpose in _models_of(run_spec):
+            ask(partial(self._may_use, model, purpose, project_id, line_id))
         entry: list[ModelEntry] = []
         if not ask(lambda: entry.append(self._catalogue.get_model(run_spec.base_model.id))):
             return problems
-        ask(lambda: check_target(run_spec, entry[0], self._folder_if_here(run_spec)))
+        ask(lambda: check_target(run_spec, entry[0], self._folder_if_here(run_spec.base_model.id)))
         if run_spec.start_from is not None:
             start_from = run_spec.start_from
             ask(
@@ -356,6 +386,7 @@ class TrainingService:
                     run_spec, self.start_adapter(start_from), entry[0].name, project_id
                 )
             )
+        ask(lambda: self._teacher_adapters(run_spec, project_id))
         ask(lambda: self._fits(run_spec, target_id))
         ask(lambda: self._budget_allows(run_spec, target_id, project_id, line_id))
         return problems
@@ -381,10 +412,12 @@ class TrainingService:
                     dataset_version_id=stage.dataset.version_id,
                 )
 
-    def _may_use(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+    def _may_use(
+        self, model: BaseModelRef, purpose: Purpose, project_id: str, line_id: str
+    ) -> None:
         decision = self._catalogue.licence_check(
-            spec.base_model.id,
-            Purpose.BASE,
+            model.id,
+            purpose,
             project_id=project_id,
             line_id=line_id,
             only_look=True,
@@ -396,10 +429,10 @@ class TrainingService:
                 next_step=decision.next_step,
             )
 
-    def _folder_if_here(self, spec: RunSpec) -> Path | None:
-        """The files of the base model, when they are on this computer. Some checks need them."""
+    def _folder_if_here(self, model_id: str) -> Path | None:
+        """The files of a model, when they are on this computer. Some checks need them."""
         try:
-            return self._catalogue.local_files(spec.base_model.id, to_train=True).folder
+            return self._catalogue.local_files(model_id, to_train=True).folder
         except ModelNotOnThisComputerError:
             return None
 
@@ -643,6 +676,7 @@ class TrainingService:
         # A team server whose licence has ended starts no new training (NFR-2). Runs that are
         # under way, and paused ones, go on.
         licence.need()
+        self._teachers_may_score(spec, project_id, line_id)
         run_id = new_id()
         of_search = trial(run_id) if trial else None
         self._started_here.add(run_id)
@@ -729,7 +763,7 @@ class TrainingService:
         row = self.row(run_id)
         spec = load_run_file(row.run_file)
         try:
-            self._check_licence(row, spec)
+            self._check_models(row, spec)
             if spec.script is not None:
                 self.scripts.require_runnable(spec, row.project_id)
             self.graders_passed(spec, row.project_id, row.line_id)
@@ -738,33 +772,40 @@ class TrainingService:
             if spec.start_from:
                 start = self.start_adapter(spec.start_from)
                 check_start(spec, start, entry.name, row.project_id)
+            self._teacher_adapters(spec, row.project_id)
             # Before a download, so that nobody waits for hours to hear that the budget is empty.
             self._hold_first(row, spec)
             try:
-                model = self._files_of(row, spec)
+                models = self._files_of(row, spec)
             except ModelNotOnThisComputerError:
-                self._change(run_id, code=LOADING, reason=LOADING_REASON)
+                reason = LOADING_TEACHER_REASON if spec.teachers else LOADING_REASON
+                self._change(run_id, code=LOADING, reason=reason)
                 self._downloads.begin(run_id, lambda download: self._load(row, spec, download))
             else:
-                self._hand_over(row, spec, model)
+                self._hand_over(row, spec, models)
         except Exception as error:
             self._could_not_start(run_id, error)
             return error
         return None
 
     def _load(self, row: RunRow, spec: RunSpec, download: Download) -> None:
-        """Brings the base model, and starts the run. Works in a thread of its own."""
+        """Brings the base model and its teachers, and starts the run. Works in a thread of its
+        own."""
         try:
             try:
-                self._catalogue.fetch(
-                    spec.base_model.id,
-                    project_id=row.project_id,
-                    line_id=row.line_id,
-                    job_id=row.id,
-                    to_train=True,
-                    on_progress=download.report,
-                    is_cancelled=download.stop.is_set,
-                )
+                for model_id in dict.fromkeys(model.id for model, _ in _models_of(spec)):
+                    if self._folder_if_here(model_id) is not None:
+                        continue
+                    download.next_model()
+                    self._catalogue.fetch(
+                        model_id,
+                        project_id=row.project_id,
+                        line_id=row.line_id,
+                        job_id=row.id,
+                        to_train=True,
+                        on_progress=download.report,
+                        is_cancelled=download.stop.is_set,
+                    )
             except Exception:
                 if not download.stop.is_set():
                     raise
@@ -774,13 +815,15 @@ class TrainingService:
                 return  # Without an end, the next engine goes on with it.
             # Hours have gone by, so everything is asked again.
             self.check_line(row.project_id, row.line_id)
-            self._check_licence(row, spec)
+            self._check_models(row, spec)
             self._hand_over(row, spec, self._files_of(row, spec))
         except Exception as error:
             self._could_not_start(row.id, error)
 
-    def _hand_over(self, row: RunRow, spec: RunSpec, model: LocalModel) -> None:
-        """Prepares the folder, and gives the run to `compute`."""
+    def _hand_over(self, row: RunRow, spec: RunSpec, models: Sequence[LocalModel]) -> None:
+        """Prepares the folder, and gives the run to `compute`. `models` has the base model and
+        then each teacher."""
+        model, *teachers = models
         check_target(spec, self._catalogue.get_model(spec.base_model.id), model.folder)
         how = _StartWith.model_validate(row.start_with or {})
         begin, folder = how.begin, self.folder(row.id)
@@ -804,6 +847,15 @@ class TrainingService:
             code_version=__version__,
             parent=begin.parent if begin else None,
             start_adapter=(self._bring(spec.start_from, folder) if spec.start_from else None),
+            teacher_adapters={
+                number: bring(
+                    adapter,
+                    folder,
+                    self.files_of_project(row.project_id),
+                    f"{TEACHER}/stage-{number}",
+                )
+                for number, adapter in self._teacher_adapters(spec, row.project_id).items()
+            },
             start_checkpoint=start,
             base_weights_digest=model.weights_digest,
             max_seconds=how.max_seconds,
@@ -829,6 +881,7 @@ class TrainingService:
             run_id=row.id,
             run_dir=folder.path,
             model_dir=model.folder,
+            teacher_dirs=[teacher.folder for teacher in teachers],
             override=how.override,
         )
         self._change(row.id, start_with=None)
@@ -836,6 +889,15 @@ class TrainingService:
     def _bring(self, start_from: StartFrom, folder: RunFolder) -> str:
         start = self.start_adapter(start_from)
         return bring(start, folder, self.files_of_project(start.project_id))
+
+    def _teacher_adapters(self, spec: RunSpec, project_id: str) -> dict[int, StartAdapter]:
+        """For each stage whose teacher is a model of this project with an adapter."""
+        found = {}
+        for number, stage in enumerate(spec.stages):
+            if stage.teacher is not None and stage.teacher.adapter is not None:
+                found[number] = self.start_adapter(stage.teacher.adapter)
+                check_teacher(stage.teacher, found[number], project_id)
+        return found
 
     def _could_not_start(self, run_id: str, error: Exception) -> None:
         problem = problem_of(error)
@@ -884,34 +946,56 @@ class TrainingService:
         """How far the download of its base model is. None when it waits for none."""
         return self._downloads.view(run_id)
 
-    def _check_licence(self, row: RunRow, spec: RunSpec) -> None:
-        decision = self._catalogue.licence_check(
-            spec.base_model.id,
-            Purpose.BASE,
-            project_id=row.project_id,
-            line_id=row.line_id,
-            job_id=row.id,
+    def _teachers_may_score(self, spec: RunSpec, project_id: str, line_id: str) -> None:
+        """Raises GateOpenError until a person has decided, in a project that wants it (REG-4)."""
+        for teacher in spec.teachers:  # Nobody is asked about one that its terms rule out.
+            self._may_use(teacher, Purpose.TEACHER, project_id, line_id)
+        question = may_score(
+            spec,
+            project_id=project_id,
+            line_id=line_id,
+            catalogue=self._catalogue,
+            versions=registry.get(Registry),
         )
-        if not decision.allowed:
-            raise TrainingError(
-                decision.reason,
-                code=f"catalogue.{decision.code.value}",
-                next_step=decision.next_step,
-            )
+        if question is not None:
+            registry.get(Gates).require(question)
 
-    def _files_of(self, row: RunRow, spec: RunSpec) -> LocalModel:
-        """The files on this computer, when they are those that the run file names."""
-        model = self._catalogue.local_files(spec.base_model.id, to_train=True)
-        if model.revision != spec.base_model.commit:
-            raise TrainingError(
-                f"The files of {row.model_name} on this computer are not of the commit that "
-                "the run file names.",
-                code="training.model_commit_conflict",
-                status=409,
-                next_step="Download this commit of the model, or start a new run with the "
-                "files that are here.",
+    def _check_models(self, row: RunRow, spec: RunSpec) -> None:
+        """Before each start, also after a pause or a download: a licence and a decision can end."""
+        for model, purpose in _models_of(spec):
+            decision = self._catalogue.licence_check(
+                model.id,
+                purpose,
+                project_id=row.project_id,
+                line_id=row.line_id,
+                job_id=row.id,
             )
-        return model
+            if not decision.allowed:
+                raise TrainingError(
+                    decision.reason,
+                    code=f"catalogue.{decision.code.value}",
+                    next_step=decision.next_step,
+                )
+        self._teachers_may_score(spec, row.project_id, row.line_id)
+
+    def _files_of(self, row: RunRow, spec: RunSpec) -> list[LocalModel]:
+        """The files of the base model and then of each teacher on this computer, when they are
+        those that the run file names."""
+        found = []
+        for wanted, purpose in _models_of(spec):
+            model = self._catalogue.local_files(wanted.id, to_train=True)
+            if model.revision != wanted.commit:
+                name = row.model_name if purpose is Purpose.BASE else wanted.id
+                raise TrainingError(
+                    f"The files of {name} on this computer are not of the commit that "
+                    "the run file names.",
+                    code="training.model_commit_conflict",
+                    status=409,
+                    next_step="Download this commit of the model, or start a new run with the "
+                    "files that are here.",
+                )
+            found.append(model)
+        return found
 
     # --- money ------------------------------------------------------------------------
 
@@ -1242,7 +1326,7 @@ class TrainingService:
                 "This run never began, so there is nothing to go on from.",
                 next_step="Start it again from its run file.",
             ) from None
-        self._check_licence(row, run.spec)
+        self._check_models(row, run.spec)
         self._files_of(row, run.spec)
         for number, stage in enumerate(run.spec.stages):
             check_dataset(stage, number, self._datasets)
@@ -1446,7 +1530,7 @@ class TrainingService:
         with db.session() as session:
             session.execute(sa.update(RunRow).where(RunRow.id == run_id).values(result_files=[]))
             artifacts.release(RUN_FILES, run_id)
-        for path in (folder.checkpoints, folder.adapter, folder.data, folder.path / START_FOLDER):
+        for path in parts_of(folder):
             shutil.rmtree(path, ignore_errors=True)
 
     def on_version_files_deleted(self, group: Sequence[EngineEvent]) -> None:

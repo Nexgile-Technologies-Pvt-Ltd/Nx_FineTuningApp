@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -82,6 +82,7 @@ class OneRun(FakeCompute):
         run_id: str,
         run_dir: Path,
         model_dir: Path,
+        teacher_dirs: Sequence[Path] = (),
         override: Override | None = None,
     ) -> ComputeRun:
         run = super().submit(
@@ -90,6 +91,7 @@ class OneRun(FakeCompute):
             run_id=run_id,
             run_dir=run_dir,
             model_dir=model_dir,
+            teacher_dirs=teacher_dirs,
             override=override,
         )
         worker = [sys.executable, "-m", "nx_engine.fakes.training", "--scenario", "healthy"]

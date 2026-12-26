@@ -27,6 +27,7 @@ import {
   type Run,
   toBase64,
   useAction,
+  useNextStep,
 } from './data';
 import { against, costOfAnswers, passed, ROLES, reportChart, timeOfAnswer } from './reportChart';
 import { EachTeacher } from './EachTeacher';
@@ -44,8 +45,9 @@ export function ReportPart({ run, onChanged }: { run: Run; onChanged: () => void
           signal,
         }),
       ),
-    [run.id, run.state, run.step],
+    [run.id],
   );
+  useNextStep(run, report.reload);
   useLiveReload(['distill.run', 'evaluation.run'], report.reload);
   const changed = () => {
     report.reload();

@@ -27,7 +27,15 @@ import { useLiveReload } from '../../app/live';
 import { useFirstOpenPath } from '../../app/open-paths';
 import { AnswersTable } from './AnswersTable';
 import { Contradictions } from './Contradictions';
-import { type AnswersView, big, type LostPrompt, type Run, useAction, type Why } from './data';
+import {
+  type AnswersView,
+  big,
+  type LostPrompt,
+  type Run,
+  useAction,
+  useNextStep,
+  type Why,
+} from './data';
 import { lengthsChart } from './lengths';
 import { promptsInWords, WHY } from './words';
 import { WhatNow } from './WhatNow';
@@ -41,8 +49,9 @@ export function AnswersPart({ run, onChanged }: { run: Run; onChanged: () => voi
           signal,
         }),
       ),
-    [run.id, run.state, run.step],
+    [run.id],
   );
+  useNextStep(run, answers.reload);
   useLiveReload(['distill.run', 'jobs.changed'], answers.reload);
   return (
     <Card title={run.teachers.length > 1 ? 'Answers of the teachers' : 'Answers of the teacher'}>
