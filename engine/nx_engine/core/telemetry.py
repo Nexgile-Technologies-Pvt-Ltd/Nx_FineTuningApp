@@ -8,6 +8,9 @@ None of them holds a word of a prompt, an answer or a document. A trace and a me
 requests of agents are told from the log entries of the gateways, after the answer, so telemetry never slows a request.
 When the address of the traces does not answer, at most `MAX_WAITING` spans wait, and later ones take the place of the
 oldest.
+
+The desktop app does not have the packages that this file needs, so whatever also runs there imports it only when a
+team server starts.
 """
 
 from __future__ import annotations
@@ -19,7 +22,6 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -31,6 +33,7 @@ from prometheus_client.core import GaugeMetricFamily
 
 from . import outside
 from .pipes import EVERYWHERE
+from .server_log import current_trace
 from .web import route_of
 
 if TYPE_CHECKING:
@@ -52,9 +55,6 @@ ANSWERED = ("answered", "answered_by_fallback")
 FAILED = ("failed", "interrupted")
 """What counts against us. A refused request was answered as the customer's rules want it, and a caller who hangs up
 is not an error either."""
-
-current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None)
-"""The trace of the request that this code works for."""
 
 _TRACEPARENT = re.compile(r"[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(?:-.*)?")
 

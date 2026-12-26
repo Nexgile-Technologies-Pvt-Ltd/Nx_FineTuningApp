@@ -11,15 +11,18 @@ import json
 import logging
 import sys
 import traceback
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
 from .errors import AppError
-from .telemetry import current_trace
 
 HERE = Path(__file__).parents[2]
+
+current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None)
+"""The trace of the request that this code works for. `telemetry.py` sets it, which the desktop app cannot import."""
 
 
 class JsonLines(logging.Formatter):
