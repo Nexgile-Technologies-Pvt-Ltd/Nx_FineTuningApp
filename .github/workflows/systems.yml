@@ -87,6 +87,7 @@ jobs:
 
   postgres:
     name: Every engine test on PostgreSQL (${{ matrix.part }})
+    if: ${{ !inputs.tests }}
     # Prepares the team server (#29). Modules may still use SQLite only, so this does not turn the run red.
     continue-on-error: true
     strategy:

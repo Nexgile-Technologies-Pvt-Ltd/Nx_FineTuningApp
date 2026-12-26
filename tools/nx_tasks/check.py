@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
-from . import architecture, ci, licences
+from . import architecture, ci, licences, older_systems
 from .changed import DEFAULT_BASE, ENGINE, Scope, changed_files, everything, scope_of
 from .client import build_client, module_names
 from .setup import ensure_installed
@@ -79,6 +79,7 @@ def check(
     steps.append(Step("architecture rules", architecture.check))
     if scope.packages_changed:
         steps.append(Step("licences", licences.check))
+        steps.append(Step("packages for older systems", older_systems.check))
         steps.append(Step("known holes", _command([*SUPPLY_CHECK, "--base", base or DEFAULT_BASE])))
     steps.append(Step("documents", architecture.check_documents))
     return _run_steps(steps, on_github=on_github)

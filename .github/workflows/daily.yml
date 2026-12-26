@@ -50,6 +50,8 @@ jobs:
           sudo apt-get install --yes --no-install-recommends rpm xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
+      - name: The pnpm of this repository, which the next step looks for
+        run: npm install --global "$(node -p "require('./package.json').packageManager")"
       - run: uv run python apps/desktop/build/package.py
       - name: Install, use, update and remove it (scenario 12)
         run: uv run python tests/acceptance/scenario_12/on_this_computer.py
@@ -73,6 +75,14 @@ jobs:
           name: result-${{ runner.os }}-installer
           path: .nx/acceptance/*.json
           include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Keep what the window showed when a step failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ runner.os }}-installer
+          path: apps/desktop/test-results
+          retention-days: 5
           if-no-files-found: ignore
       - name: Keep the installers, so that people can try the app
         if: always()
@@ -171,6 +181,14 @@ jobs:
           name: result-${{ runner.os }}-moved
           path: .nx/acceptance/*.json
           include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Keep what the window showed when a step failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ runner.os }}-moved
+          path: apps/desktop/test-results
+          retention-days: 5
           if-no-files-found: ignore
 
   side-by-side:
