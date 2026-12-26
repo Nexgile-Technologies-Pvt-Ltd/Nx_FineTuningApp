@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -406,6 +408,28 @@ def processes_with(word: str) -> list[str]:
     return found
 
 
+NEW_START = """
+import hashlib, pickle, sys
+from pathlib import Path
+from nx_engine.modules.security.secret_store.select import choose_store
+from nx_engine.modules.security.tests.test_secrets import NAME, build
+
+workspace, listed = pickle.loads(Path(sys.argv[1]).read_bytes())
+service = build(choose_store(environment={}), workspace, listed).service
+print(hashlib.sha256(service.get(NAME).reveal().encode()).hexdigest())
+"""
+
+
+def check_a_new_start(setup: Setup, folder: Path) -> None:
+    """A process of its own finds the secret with the list of the workspace, as the engine does."""
+    setup.service.put(NAME, BIG)
+    file = folder / "list"
+    file.write_bytes(pickle.dumps((setup.service._workspace_id, setup.listed)))
+    command = [sys.executable, "-c", NEW_START, str(file)]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=90)
+    assert done.stdout.strip() == hashlib.sha256(BIG.encode()).hexdigest(), done.stderr
+
+
 def files_of_the_store() -> Path:
     """Where the system keeps the secrets that `choose_store` saves only for this computer."""
     if sys.platform == "win32":
@@ -448,6 +472,9 @@ class TestStoreOfThisComputer(SecretsSuite):
     def test_a_long_value(self, secrets: SecretService) -> None:
         secrets.put(NAME, BIG)
         assert secrets.get(NAME).reveal() == BIG
+
+    def test_a_new_start_of_the_engine_finds_it(self, setup: Setup, tmp_path: Path) -> None:
+        check_a_new_start(setup, tmp_path)
 
     def test_a_search_for_the_secret_finds_nothing(
         self, setup: Setup, masker: Masker, tmp_path: Path
@@ -549,6 +576,9 @@ class TestGnomeKeyring(SecretsSuite):
             desktop.bus.wait(10)
 
         return remove
+
+    def test_a_new_start_of_the_engine_finds_it(self, setup: Setup, tmp_path: Path) -> None:
+        check_a_new_start(setup, tmp_path)
 
     def test_a_search_for_the_secret_finds_nothing(
         self, setup: Setup, desktop: Desktop, masker: Masker, tmp_path: Path
