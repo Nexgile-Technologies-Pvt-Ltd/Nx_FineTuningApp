@@ -192,6 +192,10 @@ def _choices(app: App, dataset: str) -> dict[str, Any]:
 
 def test_a_dataset_for_training(app: App, dataset: str) -> None:
     choices = _choices(app, dataset)
+    options = f"/training/options?project_id={app.project}&line_id={app.line}"
+    app.call("GET", options)
+    assert not any(gate["kind"] == "dataset" for gate in app.open()), "looking asks nobody"
+
     app.waits("POST", "/training/plan", choices, kind="dataset")
     launch = {"choices": choices, "confirmed": ["sample"]}
     app.waits("POST", "/training/launches", launch, kind="dataset")

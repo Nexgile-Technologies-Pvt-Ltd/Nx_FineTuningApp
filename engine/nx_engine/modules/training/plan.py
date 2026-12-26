@@ -486,7 +486,8 @@ class Planner:
             if version.line_id not in (None, line_id):
                 continue
             try:
-                self._datasets.require_trainable(version.id)
+                # The question for a person comes with the plan, and only for what was chosen.
+                self._datasets.require_trainable(version.id, ask=False)
             except DatasetsError as error:
                 datasets.append((version, error.detail))
             else:
