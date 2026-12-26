@@ -47,7 +47,7 @@ jobs:
         # 0 is the types, the rules, the screens and the window.
         part: ${{ fromJSON(inputs.tests && '["some"]' || '["0/4", "1/4", "2/4", "3/4", "4/4"]') }}
     runs-on: ${{ matrix.system.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
     defaults:
@@ -71,6 +71,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends gnome-keyring dbus xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
+        id: setup
       - run: uv run nx check --all --ci --part ${{ matrix.part }}
         if: matrix.part != 'some'
       - name: Only some tests
@@ -78,9 +79,23 @@ jobs:
         env:
           TESTS: ${{ inputs.tests }}
         run: uv run pytest -n auto --dist worksteal --durations 10 $TESTS # several, with spaces in between
-      - name: Start the app and test its screens
-        if: matrix.part == '0/4'
+      - name: Start the app from its source (`nx dev`)
+        # The window is tested even when a check before it failed. The two have nothing to do with each other.
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '0/4' }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} node tests/acceptance/scenario_12/from_source.mjs
+      - name: Test the screens in the window
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '0/4' }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run nx e2e --window
+      - name: Keep what the window showed
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '0/4' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ runner.os }}
+          path: |
+            .nx/acceptance/*.png
+            apps/desktop/test-results/**
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''
         run: uv run nx report-unstable
