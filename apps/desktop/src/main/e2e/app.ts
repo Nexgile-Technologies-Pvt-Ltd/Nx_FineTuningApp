@@ -80,6 +80,14 @@ export function launchEnvironment(options: LaunchOptions = {}): Record<string, s
   };
 }
 
+const afterwards: string[] = [];
+
+/** Removes this folder when the apps of the test are closed. Windows deletes no file that a program still uses. */
+export function removeAfterwards(folder: string): string {
+  afterwards.push(folder);
+  return folder;
+}
+
 export const test = base.extend<{ launch: (options?: LaunchOptions) => Promise<RunningApp> }>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names of the fixtures from this pattern.
   launch: async ({}, use) => {
@@ -108,7 +116,8 @@ export const test = base.extend<{ launch: (options?: LaunchOptions) => Promise<R
       await answerQuestions(app, 2).catch(() => {});
       await app.close().catch(() => {});
     }
-    for (const folder of folders) rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+    for (const folder of [...folders, ...afterwards.splice(0)])
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
   },
 });
 

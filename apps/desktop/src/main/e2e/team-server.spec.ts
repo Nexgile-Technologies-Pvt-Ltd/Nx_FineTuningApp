@@ -1,12 +1,20 @@
 /// <reference lib="dom" />
 /** The app on a team server (#44): the real screens, two real engines, and a login service that is played. */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { ElectronApplication, Page } from '@playwright/test';
 
-import { answerQuestions, appFolder, createFirst, expect, python, test } from './app';
+import {
+  answerQuestions,
+  appFolder,
+  createFirst,
+  expect,
+  python,
+  removeAfterwards,
+  test,
+} from './app';
 import { TeamServer } from './team-server';
 
 // Each of them starts the app with the real engine, and some start a second server.
@@ -21,12 +29,11 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => server?.stop());
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx server '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx server ')));
 });
 test.afterEach(async () => {
   await server.order('back');
   await server.order('version');
-  rmSync(place, { recursive: true, force: true, maxRetries: 10 });
 });
 
 const realApp = () => ({

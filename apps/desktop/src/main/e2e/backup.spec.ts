@@ -13,7 +13,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
   truncateSync,
   writeFileSync,
@@ -23,7 +22,7 @@ import path from 'node:path';
 
 import type { ElectronApplication, Page } from '@playwright/test';
 
-import { appFolder, chooseNext, createFirst, expect, python, test } from './app';
+import { appFolder, chooseNext, createFirst, expect, python, removeAfterwards, test } from './app';
 import { ask, fill } from './sample-work';
 
 const PASSWORD = 'vier Wörter und ein Punkt.';
@@ -32,11 +31,10 @@ const MARKER = 'Mueller-gegen-Schmidt';
 let place: string;
 let backup: string;
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx sicher '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx sicher ')));
   mkdirSync(path.join(place, 'usb'));
   backup = path.join(place, 'usb', 'Claims.nxbackup');
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 /** With the sample job of `engine/tests`, which counts to 600 in about a minute. */
 const computer = (name: string, withJob: boolean) => ({

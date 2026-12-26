@@ -6,14 +6,14 @@
  * the file, which is opened here with another program than the one that wrote it.
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import AxeBuilder from '@axe-core/playwright';
 import type { ElectronApplication, Page } from '@playwright/test';
 
-import { appFolder, chooseNext, createFirst, expect, python, test } from './app';
+import { appFolder, chooseNext, createFirst, expect, python, removeAfterwards, test } from './app';
 import { ask, fill } from './sample-work';
 
 const MARKER = 'Mueller-gegen-Schmidt';
@@ -24,10 +24,9 @@ const FROM_AN_ERROR = 'secret text';
 let place: string;
 let file: string;
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx support '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx support ')));
   file = path.join(place, 'facts.zip');
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 /** Opens the archive with Python, which also checks each part of it. */
 function unzip(): Record<string, string> {

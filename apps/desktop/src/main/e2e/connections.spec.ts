@@ -1,21 +1,28 @@
 /// <reference lib="dom" />
 /** What a user sees before the app connects, and after a connection broke (DSK-4), with the real screens and engine. */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
-import { answerQuestions, appFolder, createFirst, expect, python, test } from './app';
+import {
+  answerQuestions,
+  appFolder,
+  createFirst,
+  expect,
+  python,
+  removeAfterwards,
+  test,
+} from './app';
 import { Cable } from './cable';
 
 test.describe.configure({ timeout: 90_000 });
 
 let place: string;
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx connections '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx connections ')));
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 test('a download names its address before it connects, and goes on after the connection broke', async ({
   launch,

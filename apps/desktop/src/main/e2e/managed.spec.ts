@@ -7,7 +7,15 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 
 import type { ApiRequest } from '../../preload/contract';
-import { answerQuestions, appFolder, createFirst, expect, python, test } from './app';
+import {
+  answerQuestions,
+  appFolder,
+  createFirst,
+  expect,
+  python,
+  removeAfterwards,
+  test,
+} from './app';
 import { ownAddress, type SampleWiki, startWiki } from './sample-wiki';
 
 // Each of them starts the app with the real engine, some more than once.
@@ -15,9 +23,8 @@ test.describe.configure({ timeout: 90_000 });
 
 let place: string;
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx managed '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx managed ')));
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 const policyFile = (): string => path.join(place, 'policy.json');
 const organisationSets = (values: object): void =>

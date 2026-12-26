@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +15,7 @@ import path from 'node:path';
 
 import type { Page } from '@playwright/test';
 
-import { appFolder, chooseNext, createFirst, expect, python, test } from './app';
+import { appFolder, chooseNext, createFirst, expect, python, removeAfterwards, test } from './app';
 
 /** A folder of its own for each test. */
 let place: string;
@@ -32,9 +31,8 @@ const realApp = () => ({
 });
 
 test.beforeEach(() => {
-  place = mkdtempSync(path.join(tmpdir(), 'nx plätze '));
+  place = removeAfterwards(mkdtempSync(path.join(tmpdir(), 'nx plätze ')));
 });
-test.afterEach(() => rmSync(place, { recursive: true, force: true, maxRetries: 10 }));
 
 const openList = async (page: Page) => {
   await page.getByRole('link', { name: 'Workspaces', exact: true }).click();
