@@ -15,14 +15,18 @@ from fastapi.testclient import TestClient
 from nx_engine.contracts.registry import FileRole, VersionFile
 from nx_engine.fakes.compute import workstation
 
-from .real_pack import NEEDS_PACK, RealPack, make_models
+from .real_pack import FOLDER, NEEDS_PACK, RealPack, make_models
 from .support import eventually
 from .test_chats import BASE, SIDES, Desk, at_the_desk
 
 pytestmark = NEEDS_PACK
 
+TRAINED = FOLDER.parent / "trained"
+"""What `compute/tests/test_real_pack.py` trained on this computer: with MLX on a Mac, else with
+PEFT."""
 ROLES = {
     "adapter_model.safetensors": FileRole.ADAPTER,
+    "adapters.safetensors": FileRole.ADAPTER,
     "adapter_config.json": FileRole.ADAPTER_CONFIG,
 }
 
@@ -43,7 +47,9 @@ def desk(client: TestClient, tmp_path: Path, models: Path) -> Iterator[Desk]:
 
 def adapter(desk: Desk, folder: Path) -> tuple[VersionFile, ...]:
     return tuple(
-        desk.file(name, (folder / name).read_bytes(), role) for name, role in ROLES.items()
+        desk.file(name, (folder / name).read_bytes(), role)
+        for name, role in ROLES.items()
+        if (folder / name).is_file()
     )
 
 
@@ -71,6 +77,16 @@ def test_a_new_adapter_answers_beside_its_base_and_leaves_the_memory(
     desk.call("DELETE", f"/chats/{chat}", 204)
     print(f"The memory was free after {time.monotonic() - started:.1f} s")
     assert desk.running() == 0
+
+
+@pytest.mark.skipif(not TRAINED.is_dir(), reason="nothing was trained on this computer")
+def test_an_adapter_that_this_computer_trained_answers(desk: Desk) -> None:
+    desk.catalogue.put_local_files(BASE, TRAINED / "base")
+    chat = desk.open(desk.register("trained", adapter(desk, TRAINED / "adapter")))
+    turn = answers(desk, chat, "Sample form 1: which colour?", longest_answer=24)
+    print({side: turn[side]["text"] for side in SIDES})
+    assert {turn[side]["state"] for side in SIDES} <= {"complete", "cut"}, turn
+    assert turn["tuned"]["text"] != turn["base"]["text"]
 
 
 def test_a_long_answer_can_be_stopped(desk: Desk, models: Path) -> None:
