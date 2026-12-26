@@ -55,9 +55,10 @@ from .sample_server import free_port
 from .test_runs import ENGINE, LONG, PACK, wait_for
 from .test_server_runs import ROWS, count, steps
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="not run: the helper in a pod needs Linux"
-)
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="not run: the helper in a pod needs Linux"),
+    pytest.mark.timeout(2 * LONG),  # A single wait may take longer than the usual limit of a test.
+]
 CLAIMS, SALES = "Claims", "Sales"
 
 
@@ -265,6 +266,24 @@ def test_a_run_from_the_queue_to_its_end(bench: Bench) -> None:
     assert bench.there.tokens == {"Bearer sample-account"}
 
 
+def test_a_run_that_never_had_to_wait_is_not_shown_as_waiting(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its pod is at work before the app looks for the first time."""
+    runs = bench.start()
+    make = bench.cluster.make
+
+    def make_and_wait(job: Job, start: str) -> None:
+        make(job, start)
+        wait_for(lambda: bench.cluster.connected_pods(job.run_id))
+
+    monkeypatch.setattr(bench.cluster, "make", make_and_wait)
+    bench.submit(runs, "run-1", speed=SLOW)
+    wait_for(lambda: works(runs, "run-1"), 60)
+    assert ("run-1", "running") in bench.states
+    assert runs.get("run-1").started_at is not None
+
+
 def test_a_unit_gets_no_more_than_its_share_while_others_wait(bench: Bench) -> None:
     """The first acceptance criterion."""
     runs = bench.start()
@@ -305,10 +324,12 @@ def test_an_urgent_run_interrupts_and_the_other_goes_on_from_its_checkpoint(benc
     """The second acceptance criterion."""
     runs = bench.start()
     bench.cluster.give(CLAIMS, 4)
-    speeds = {"a": SLOW, "b": SLOW, "c": SLOW, "d": STEADY}
-    dirs = {name: bench.submit(runs, name, speed=speed) for name, speed in speeds.items()}
-    wait_for(lambda: works(runs, *dirs))
-    wait_for(lambda: count(dirs["d"], "checkpoint") >= 1)
+    for name in "abc":
+        bench.submit(runs, name, speed=SLOW)
+    wait_for(lambda: works(runs, *"abc"))
+    # This one is over after 19 seconds, so it starts only when the others are at work.
+    run_dir = bench.submit(runs, "d", speed=STEADY)
+    wait_for(lambda: count(run_dir, "checkpoint") >= 1)
     bench.submit(runs, "later")
     bench.submit(runs, "urgent", priority=RunPriority.URGENT)
     wait_for(lambda: runs.get("d").state is RunState.QUEUED)
@@ -322,7 +343,7 @@ def test_an_urgent_run_interrupts_and_the_other_goes_on_from_its_checkpoint(benc
     assert runs.join("urgent", LONG).state is RunState.SUCCEEDED
     run = runs.join("d", LONG)
     assert (run.state, run.interruptions) == (RunState.SUCCEEDED, 1)
-    starts = bench.events(dirs["d"], "start")
+    starts = bench.events(run_dir, "start")
     assert len(starts) == 2
     assert starts[1]["resumed_from_step"] > 0, starts[1]
     entries = [e for e in bench.security.audit.entries if e.action == "compute.run_interrupted"]

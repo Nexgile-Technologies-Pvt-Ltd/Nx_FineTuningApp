@@ -7,6 +7,7 @@ import {
   errorInWords,
   formatMemory,
   freeOf,
+  howItLearned,
   type Pack,
   type Report,
   summarise,
@@ -126,13 +127,13 @@ const pack: Pack = {
 type Answer = [status: number, body: unknown];
 
 /** Play the engine: answer each request with what `answers` returns for its method and path. */
-function playEngine(answers: Record<string, (body: unknown) => Answer>) {
+function playEngine(answers: Record<string, (body: unknown) => Answer>, more: object = {}) {
   const request = vi.fn<Bridge['request']>(async ({ method, path, body }) => {
     const answer = answers[`${method} ${path.replace('/api/v1/compute', '')}`];
     const [status, result] = answer?.(body ? JSON.parse(body) : null) ?? [404, {}];
     return { status, contentType: 'application/json', body: JSON.stringify(result) };
   });
-  window.nx = { request } as unknown as NonNullable<typeof window.nx>;
+  window.nx = { request, ...more } as unknown as NonNullable<typeof window.nx>;
   return request;
 }
 
@@ -289,6 +290,78 @@ it('keeps the file name when the engine refuses the file', async () => {
   expect(field.value).toBe('/tmp/a.nxpack');
 });
 
+it('installs a chosen file, and saves a pack into a chosen folder, without knowing the path', async () => {
+  const release = vi.fn(async () => undefined);
+  const choose = vi.fn(async ({ kind }: { kind: 'file' | 'folder' }) =>
+    kind === 'file'
+      ? [{ id: 'handle-1', name: 'training.nxpack', kind }]
+      : [{ id: 'handle-2', name: 'USB', kind }],
+  );
+  const asked = vi.fn<(body: unknown) => Answer>(() => [202, pack]);
+  playEngine(
+    {
+      'GET /packs': () => [200, { items: [pack] }],
+      'POST /packs/trainer/install-from-file': asked,
+      'POST /packs/trainer/save-to-file': asked,
+    },
+    { files: { choose, release } },
+  );
+  open('tab=packs');
+  const ask = async (question: string, button: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: question }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: button }));
+    const field = within(dialog).getByLabelText('File') as HTMLInputElement;
+    await waitFor(() => expect(field.value).not.toBe(''));
+    return { dialog, field };
+  };
+
+  const file = await ask('Install from a file', 'Choose the file');
+  expect(file.field.value).toBe('training.nxpack');
+  fireEvent.click(within(file.dialog).getByRole('button', { name: 'Install from this file' }));
+  await waitFor(() => expect(asked).toHaveBeenLastCalledWith({ path: { $handle: 'handle-1' } }));
+  await waitFor(() => expect(release).toHaveBeenLastCalledWith(['handle-1']));
+
+  const folder = await ask('Save as a file', 'Choose the folder');
+  expect(folder.field.value).toBe('Training on NVIDIA GPUs 2026.12.1.nxpack');
+  expect(folder.dialog.textContent).toContain('In the folder USB.');
+  fireEvent.change(folder.field, { target: { value: `${'x'.repeat(60)}.nxpack` } });
+  fireEvent.click(within(folder.dialog).getByRole('button', { name: 'Load and save' }));
+  await within(folder.dialog).findByText('Use a name of at most 60 letters.');
+  fireEvent.change(folder.field, { target: { value: 'training.nxpack' } });
+  fireEvent.click(within(folder.dialog).getByRole('button', { name: 'Load and save' }));
+  await waitFor(() =>
+    expect(asked).toHaveBeenLastCalledWith({
+      path: { $handle: 'handle-2', child: 'training.nxpack' },
+    }),
+  );
+});
+
+it('takes a typed place instead of the chosen file', async () => {
+  const asked = vi.fn<(body: unknown) => Answer>(() => [202, pack]);
+  playEngine(
+    {
+      'GET /packs': () => [200, { items: [pack] }],
+      'POST /packs/trainer/install-from-file': asked,
+    },
+    {
+      files: {
+        choose: async () => [{ id: 'handle-1', name: 'a.nxpack', kind: 'file' }],
+        release: async () => undefined,
+      },
+    },
+  );
+  open('tab=packs');
+  fireEvent.click(await screen.findByRole('button', { name: 'Install from a file' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Choose the file' }));
+  const field = within(dialog).getByLabelText('File') as HTMLInputElement;
+  await waitFor(() => expect(field.value).toBe('a.nxpack'));
+  fireEvent.change(field, { target: { value: '/tmp/b.nxpack' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Install from this file' }));
+  await waitFor(() => expect(asked).toHaveBeenLastCalledWith({ path: '/tmp/b.nxpack' }));
+});
+
 it('writes memory in the units that memory is sold in', () => {
   expect(formatMemory(24 * GIB)).toBe('24 GB');
   expect(formatMemory(null)).toBe('unknown');
@@ -338,6 +411,8 @@ it('shows each estimate beside its measurement, and the parts with their formula
     ...comparison,
     run_id: 'run-2',
     model_id: 'sample-4b',
+    method: 'kto+full',
+    weight_bits: 16,
     measured_bytes: null,
     error: null,
     low_seconds: null,
@@ -354,6 +429,7 @@ it('shows each estimate beside its measurement, and the parts with their formula
   expect(first?.textContent).toContain('10 % too low');
   expect(first?.textContent).toContain('10 min to 20 min');
   expect(second?.textContent).toContain('not measured');
+  expect(second?.textContent).toContain('sample-4b, KTO with all weights, 16 bits');
   expect(screen.getByText(/1 run was measured. The largest error is: 10 % too low/)).toBeTruthy();
   fireEvent.click(first as HTMLElement);
   const dialog = await screen.findByRole('dialog');
@@ -366,6 +442,15 @@ it('says what to do while there is no estimate', async () => {
   playEngine({ 'GET /estimates': () => [200, { items: [] }] });
   open('tab=estimates');
   expect(await screen.findByText('No run was estimated yet')).toBeTruthy();
+});
+
+it('says how a run learned', () => {
+  expect(howItLearned('lora')).toBe('LoRA');
+  expect(howItLearned('qlora_4bit')).toBe('LoRA');
+  expect(howItLearned('qlora_4bit+dora')).toBe('DoRA');
+  expect(howItLearned('lora+full')).toBe('all weights');
+  expect(howItLearned('orpo')).toBe('ORPO with LoRA');
+  expect(howItLearned('grpo+dora')).toBe('GRPO with DoRA');
 });
 
 it('writes an error in words', () => {

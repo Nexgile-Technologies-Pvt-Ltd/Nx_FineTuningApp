@@ -21,7 +21,7 @@ from nx_engine.contracts.compute import (
 )
 from nx_engine.contracts.cost import THIS_COMPUTER
 from nx_engine.contracts.pricing import GpuPrice, GpuUsage, PriceAnswer, Pricing, gpu_cost
-from nx_engine.contracts.training import TargetKind
+from nx_engine.contracts.training import AdapterType, TargetKind
 from nx_engine.modules.compute import memory
 from nx_engine.modules.compute.estimates.advice import smallest_change
 from nx_engine.modules.compute.estimates.measured import PROCESSOR, Speed
@@ -131,8 +131,9 @@ class Calculator:
         speed = self._speed(question, device)
         if speed is None:
             place = room.name if room.on_processor else f"the {device}"
+            what = "run that writes its own answers" if question.writes else "run"
             return TimeEstimate(
-                basis=f"Unknown. No run was measured on {place} yet. After the first run, "
+                basis=f"Unknown. No {what} was measured on {place} yet. After the first run, "
                 "also a short one, the app knows its speed."
             )
         low, high = (sum(count[side] for count in known) for side in (0, 1))
@@ -189,6 +190,9 @@ def needed(question: Question, room: Room) -> list[EstimatePart]:
             on_processor=room.on_processor,
             is_known=question.is_known,
             has_reference=stage.has_reference,
+            learns=stage.learns if question.kind else None,
+            trains=stage.trains,
+            written_rows=stage.written_rows,
         )
         for stage in question.stages
     ]
@@ -276,22 +280,30 @@ def _disk(question: Question) -> list[EstimatePart]:
         )
     # The newest ones, the best one, and the one that is being written.
     count = (question.checkpoints_kept + 2) * len(question.stages)
+    if first.trains is AdapterType.NONE:
+        each, result = question.shape.parameters * 12, question.shape.parameters * 2
+        what = f"{text(each)}: every weight and two values of the optimiser for it, in 32 bits"
+        kept = f"the whole model in 16 bits ({text(result)})"
+    else:
+        each, result = adapter * 3, adapter
+        what = (
+            f"3 × {text(adapter)}: the adapter and two values of the optimiser for each of its "
+            "parameters"
+        )
+        kept = f"the trained adapter ({text(adapter)})"
     return [
         EstimatePart(name="model", label="Base model", bytes=model, formula=how),
         EstimatePart(
             name="checkpoints",
             label="Checkpoints",
-            bytes=adapter * 3 * count,
-            formula=(
-                f"{count} checkpoints × 3 × {text(adapter)}: the adapter and two values of the "
-                "optimiser for each of its parameters"
-            ),
+            bytes=each * count,
+            formula=f"{count} checkpoints × {what}",
         ),
         EstimatePart(
             name="result",
             label="Result",
-            bytes=adapter * len(question.stages),
-            formula=f"the trained adapter ({text(adapter)}) of each stage",
+            bytes=result * len(question.stages),
+            formula=f"{kept} of each stage",
         ),
     ]
 

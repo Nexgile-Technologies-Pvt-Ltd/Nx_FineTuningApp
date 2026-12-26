@@ -615,13 +615,18 @@ class Runs:
         silence = _Silence(self._limits, self._clock)
         told_at: float | None = None
         key, waiting = running.key, None
+        is_shown_waiting = self._row(run_id).waits
         while True:
             is_running = running.is_running()
             events = file.read_new()
             self._listen(followed, events)
-            if is_running and running.waiting != waiting:
+            # A pod can be at work before the first look, so nobody has seen the run wait. Then it
+            # still has to leave the queue on the screen.
+            is_wrong = is_shown_waiting != (running.waiting is not None)
+            if is_running and (is_wrong or running.waiting != waiting):
                 waits_again = waiting is None and running.waiting is not None
                 waiting = running.waiting
+                is_shown_waiting = waiting is not None
                 if running.key != key or waits_again:
                     # In the cluster, another worker goes on. What the last one has said about
                     # its end is not the end of the run.

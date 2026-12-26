@@ -16,6 +16,8 @@ from nx_engine.modules.router.policy import RoutingMatch, RoutingPolicy, Routing
 from nx_engine.modules.router.policy_words import Names
 
 MODEL_GONE = "router.policy_model_removed"
+#: A model that needs some minutes to load.
+STARTING = "router.starting"
 
 
 class FindingLevel(StrEnum):
@@ -62,6 +64,7 @@ def warnings(
         *_tasks_without_tests(policy),
         *_rules_without_effect(policy, models),
         *_hard_cases_without_effect(policy, models),
+        *_models_that_cannot_answer(policy, models),
     ]
 
 
@@ -254,6 +257,24 @@ def _without_proof(
                     f"“{rule.name}” sends it none of these requests."
                 )
                 yield _warning("router.not_passed", text, rule.id)
+
+
+def _models_that_cannot_answer(
+    policy: RoutingPolicy, models: Mapping[str, Target]
+) -> Iterable[PolicyFinding]:
+    """Somebody who names a model for the end believes that there is a way out, and would only
+    learn in a failure that there is none."""
+    parts = [(rule.id, f"The rule “{rule.name}”", rule.models) for rule in policy.rules]
+    parts += [
+        (hard.id, f"The rule for hard cases “{hard.name}”", (hard.model,))
+        for hard in policy.hard_cases
+    ]
+    for part_id, where, names in parts:
+        for target in (models[name] for name in dict.fromkeys(names) if name in models):
+            if target.refusal is not None and target.refusal.code != STARTING:
+                text = f"{where} names “{target.name}”, which cannot answer now. "
+                text += target.refusal.reason
+                yield _warning("router.policy_model_cannot_answer", text, part_id)
 
 
 def _covers(earlier: RoutingMatch, later: RoutingMatch) -> bool:

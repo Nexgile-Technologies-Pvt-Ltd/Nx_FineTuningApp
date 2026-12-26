@@ -18,7 +18,7 @@ from nx_engine.fakes.registry import SAMPLE_LINE_ID as LINE
 from nx_engine.modules.serving.conversion import Precision
 from nx_engine.modules.serving.forms import Form
 
-from .real_pack import NEEDS_PACK, RealPack, make_models
+from .real_pack import NEEDS_PACK, PATIENCE, RealPack, make_models
 from .support import BASE, eventually
 from .test_lines import Town
 from .test_real_server import merged, tuned
@@ -36,6 +36,7 @@ def town(workspace: Database, tmp_path: Path, models: Path) -> Iterator[Town]:
     pack = RealPack()
     pack.machine = replace(workstation(), gpus=())
     made = Town(workspace, tmp_path, pack)
+    made.patience = PATIENCE
     made.catalogue.put_local_files(BASE, models / "base")
     yield made
     made.serving.lines.close()

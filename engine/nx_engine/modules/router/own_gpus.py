@@ -23,6 +23,7 @@ from nx_engine.contracts.pricing import (
 )
 from nx_engine.contracts.router import RouterError, RouterNotFoundError
 from nx_engine.core.sql import epoch, larger
+from nx_engine.modules.router.elsewhere import COPY, copies
 from nx_engine.modules.router.log_queries import total
 from nx_engine.modules.router.models import DecisionRow, GpuPlanRow, TargetRow
 from nx_engine.modules.router.parts import Parts
@@ -116,9 +117,8 @@ class OwnGpus:
             return _as_plan(row) if row is not None else None
 
     def save(self, plan_id: str, plan: GpuPlan) -> None:
-        plan = _checked(plan)
+        plan, path = _checked(plan), self._path_of(plan_id)
         with self._parts.session() as session:
-            path = self._path_of(session.get(TargetRow, plan_id), plan_id)
             row = session.get(GpuPlanRow, plan_id)
             if row is None:
                 row = GpuPlanRow(id=plan_id, **asdict(plan))
@@ -143,9 +143,13 @@ class OwnGpus:
                 "router.own_gpus_removed", "own_gpus", plan_id, {}, session=session
             )
 
-    def _path_of(self, target: TargetRow | None, plan_id: str) -> str:
+    def _path_of(self, plan_id: str) -> str:
         if plan_id == THIS_COMPUTERS_GPUS:
             return THIS_COMPUTER
+        if (copy := copies(self._parts).get(plan_id)) is not None:
+            return copy.price_path
+        with self._parts.read_session() as session:
+            target = session.get(TargetRow, plan_id)
         if target is None or target.removed_at is not None:
             raise RouterNotFoundError(f"There is no model with the ID {plan_id}.")
         if not is_own_gpu(target.price_path) or target.price_path == THIS_COMPUTER:
@@ -259,7 +263,8 @@ class OwnGpus:
         if plan_id != THIS_COMPUTERS_GPUS:
             return DecisionRow.target_id == plan_id
         on_this_computer = select(TargetRow.id).where(TargetRow.price_path == THIS_COMPUTER)
-        return or_(DecisionRow.version_id.is_not(None), DecisionRow.target_id.in_(on_this_computer))
+        is_ours = DecisionRow.version_id.is_not(None) & ~DecisionRow.target_id.startswith(COPY)
+        return or_(is_ours, DecisionRow.target_id.in_(on_this_computer))
 
 
 def is_own_gpu(path: str | None) -> bool:

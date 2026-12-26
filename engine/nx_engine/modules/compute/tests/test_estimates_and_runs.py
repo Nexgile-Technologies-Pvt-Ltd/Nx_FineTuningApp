@@ -165,7 +165,7 @@ def test_after_the_first_run_the_time_is_a_range(app: ComputeService, start: Sta
     file["base_model"]["id"] = "sample-other"
     second = app.estimate(file).time
     assert second.low_seconds is not None and second.high_seconds is not None
-    assert "other models" in second.basis
+    assert "other runs" in second.basis
     assert second.low_seconds < first.low_seconds
     assert second.high_seconds > first.high_seconds
 

@@ -5,7 +5,8 @@ metadata:
   labels:
     {{- include "nx.labels" . | nindent 4 }}
 spec:
-  # One database has one engine. A second one would wait until the first has ended.
+  # One database has one engine. A second one would wait until the first has ended. Agents do not notice, because the
+  # gateway has pods of its own, see gateway.yaml.
   replicas: 1
   strategy:
     type: Recreate
@@ -26,7 +27,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      {{- include "nx.pod" . | nindent 6 }}
+      {{- include "nx.pod" (merge (dict "callsKubernetes" .Values.cluster.enabled) .) | nindent 6 }}
       # Kubernetes then cleans up behind jobs that were ended by force.
       shareProcessNamespace: true
       terminationGracePeriodSeconds: 60
@@ -47,19 +48,27 @@ spec:
           ports:
             - name: api
               containerPort: 8000
-            - name: gateway
-              containerPort: {{ .Values.service.gatewayPort }}
+            - name: models
+              containerPort: 17863
+            {{- if .Values.cluster.enabled }}
+            - name: runs
+              containerPort: 8443
+            {{- end }}
+            {{- if .Values.telemetry.metrics.enabled }}
+            - name: metrics
+              containerPort: 17864
+            {{- end }}
           startupProbe:
-            httpGet: {path: /health/live, port: api}
+            httpGet: {path: /health/live, port: api, scheme: {{ include "nx.scheme" . }}}
             periodSeconds: 2
             failureThreshold: 60
           livenessProbe:
-            httpGet: {path: /health/live, port: api}
+            httpGet: {path: /health/live, port: api, scheme: {{ include "nx.scheme" . }}}
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6
           readinessProbe:
-            httpGet: {path: /health/ready, port: api}
+            httpGet: {path: /health/ready, port: api, scheme: {{ include "nx.scheme" . }}}
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 2

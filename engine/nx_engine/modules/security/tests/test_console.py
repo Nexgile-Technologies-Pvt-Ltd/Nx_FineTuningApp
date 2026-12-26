@@ -349,8 +349,9 @@ def test_the_console_answers_without_a_workspace(settings: Settings) -> None:
 
 
 def test_a_change_of_a_part_is_in_the_activity_log(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    on_sqlite: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    client = on_sqlite
     states(client)
     with monkeypatch.context() as patch:
         _jobs(patch)
@@ -366,6 +367,21 @@ def test_a_change_of_a_part_is_in_the_activity_log(
         ("security.part_stopped_working", "jobs", "Nx FineTuningApp"),
         ("security.part_works_again", "jobs", "Nx FineTuningApp"),
     ]
+
+
+def test_the_end_of_the_app_is_no_alert(
+    on_sqlite: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The jobs end before the console does, and it may ask in between."""
+    states(on_sqlite)
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "_runner", None)
+        console().watch.ask()
+        (part,) = (it for it in console().watch.parts() if it.check.id == "jobs")
+        assert part.answer and part.answer.says == "The app is closing."
+    assert "could not be found out" not in caplog.text
+    actions = {entry.action for entry in for_workspace().audit.all()}
+    assert "security.part_stopped_working" not in actions
 
 
 def test_no_content_is_visible(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,7 +439,7 @@ def test_nothing_starts_without_the_activity_log(
 @pytest.fixture
 def on_sqlite(client: TestClient) -> TestClient:
     if db.current().file is None:
-        pytest.skip("PostgreSQL has no copies that the app makes")
+        pytest.skip("The desktop app encrypts SQLite only, and here it runs on PostgreSQL")
     return client
 
 
@@ -492,9 +508,9 @@ def test_everybody_else_is_signed_out(server: TeamServer) -> None:
 
 
 def test_the_command_gives_the_same_information(
-    client: TestClient, settings: Settings, capsys: pytest.CaptureFixture[str]
+    on_sqlite: TestClient, settings: Settings, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    shown = states(client)
+    shown = states(on_sqlite)
     assert command.main(["--data-dir", str(settings.data_dir)]) == 0, capsys.readouterr().out
     text = capsys.readouterr().out
     for part in shown.values():
@@ -504,8 +520,9 @@ def test_the_command_gives_the_same_information(
     assert "Backups" in text
 
 
+@pytest.mark.usefixtures("on_sqlite")
 def test_two_screens_ask_at_the_same_time(
-    client: TestClient, settings: Settings, caplog: pytest.LogCaptureFixture
+    settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
     threads = [threading.Thread(target=console().watch.ask) for _ in range(8)]
     for thread in threads:

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from io import BytesIO
@@ -34,7 +33,7 @@ from nx_engine.fakes.registry import sample_new_version
 from nx_engine.fakes.serving import FakeServing
 from nx_engine.modules.evaluation.plan import LineSettings
 from nx_engine.modules.evaluation.service import EvaluationService
-from nx_engine.modules.evaluation.tests.helpers import blind_case, open_case
+from nx_engine.modules.evaluation.tests.helpers import blind_case, eventually, open_case
 from nx_engine.modules.evaluation.tests.world import FRONTIER, SafetyModels, ScriptedLlm
 
 LINE = CLAIMS_LINE_ID
@@ -114,15 +113,15 @@ class App:
 
     def test(self) -> None:
         for test_set, blind in ((self.quality, True), (self.safe, False)):
-            run = self.evaluation.run(
+            started = self.evaluation.run(
                 test_set.id, Subject.version(self.version.id), include_blind=blind
             )
-            for _ in range(1000):
-                run = self.evaluation.get_run(run.id)
-                if run.is_finished:
-                    break
-                time.sleep(0.02)
-            assert run.state is RunState.SUCCEEDED, run.failure_reason
+            self.finish(started.id)
+
+    def finish(self, run_id: str) -> None:
+        eventually(lambda: self.evaluation.get_run(run_id).is_finished)
+        run = self.evaluation.get_run(run_id)
+        assert run.state is RunState.SUCCEEDED, run.failure_reason
 
     def release(self) -> str | None:
         """Ask for the release and approve it. Returns the code of the refusal."""

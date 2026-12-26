@@ -39,6 +39,10 @@ rules:
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Only when `cluster.enabled` is true.
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
   # Only when `ingress.enabled` is true.
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]

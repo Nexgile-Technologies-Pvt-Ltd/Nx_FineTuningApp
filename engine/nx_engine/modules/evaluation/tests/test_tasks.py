@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -23,7 +22,7 @@ from nx_engine.fakes.llm import FakeLlm
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID
 from nx_engine.modules.evaluation import tasks
 from nx_engine.modules.evaluation.service import EvaluationService
-from nx_engine.modules.evaluation.tests.helpers import open_case
+from nx_engine.modules.evaluation.tests.helpers import eventually, open_case
 from nx_engine.testing import BASE_URL
 
 
@@ -73,13 +72,6 @@ def app(client: TestClient) -> Any:
     made = App()
     yield made
     made.go.set()
-
-
-def eventually(is_so: Callable[[], object], seconds: float = 20) -> None:
-    end = time.monotonic() + seconds
-    while not is_so():
-        assert time.monotonic() < end, "It did not happen in time."
-        time.sleep(0.05)
 
 
 def test_a_run_is_a_job_that_names_the_model_and_the_page(app: App) -> None:

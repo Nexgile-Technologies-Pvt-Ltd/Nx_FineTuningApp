@@ -194,6 +194,25 @@ it('removes a copy only after a question, and checks one at once', async () => {
   ]);
 });
 
+it('says that agents still use a copy, and removes it when the user stays with it', async () => {
+  const remove = `${API}/outside/copy-1/remove`;
+  answers[`POST ${remove}`] = {
+    code: 'serving.copy_used',
+    detail: 'Agents still use this copy.',
+    next_step: 'Change the policy first.',
+  };
+  open();
+  await row('v1');
+  press('Remove v1 at “Our cluster”');
+  const question = await screen.findByRole('alertdialog');
+  fireEvent.click(within(question).getByRole('button', { name: 'Remove it there' }));
+  expect(await within(question).findByText('Agents still use this copy.')).toBeTruthy();
+  answers[`POST ${remove}`] = { job_id: 'job-1' };
+  fireEvent.click(within(question).getByRole('button', { name: 'Remove it anyway' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(sent.map((it) => it.path)).toEqual([remove, `${remove}?even_if_used=true`]);
+});
+
 const choose = async (label: string, value: string) => {
   const field = await screen.findByLabelText<HTMLSelectElement>(label);
   await waitFor(() => expect([...field.options].map((it) => it.value)).toContain(value));

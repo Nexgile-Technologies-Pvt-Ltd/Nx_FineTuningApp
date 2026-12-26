@@ -149,11 +149,11 @@ def verify(folder: Path, trusted: Mapping[str, str], *, allow_test: bool = False
 
 def _files(folder: Path) -> list[tuple[str, Path]]:
     """Also in subfolders, such as one for each system. Not what is only a step of the build."""
-    return [
-        (path.relative_to(folder).as_posix(), path)
-        for path in sorted(folder.rglob("*"))
-        if path.is_file() and path.relative_to(folder).as_posix() not in (RECORD, SIGNATURE)
-    ]
+    # Windows would sort paths without a look at capital letters, and the list has to be the same everywhere.
+    files = sorted(
+        (path.relative_to(folder).as_posix(), path) for path in folder.rglob("*") if path.is_file()
+    )
+    return [(name, path) for name, path in files if name not in (RECORD, SIGNATURE)]
 
 
 def _digest(path: Path) -> str:

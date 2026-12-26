@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,10 @@ NEEDS_PACK = [
     pytest.mark.skipif(os.environ.get("NX_PACK_TESTS") != "1", reason="set NX_PACK_TESTS=1"),
     pytest.mark.timeout(600),
 ]
+
+PATIENCE = timedelta(minutes=3)
+"""On a Mac each server first compiles its programs for the GPU. That took 5 to 15 seconds on the
+virtual Mac of GitHub, and longer with three servers at once."""
 
 
 class RealPack(FakeCompute):

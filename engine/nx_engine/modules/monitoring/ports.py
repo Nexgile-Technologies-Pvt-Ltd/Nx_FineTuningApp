@@ -64,6 +64,10 @@ class LiveTraces(Protocol):
         """None when it may not be read any more."""
         ...
 
+    def count(self, project_id: str) -> int:
+        """How many requests of this project are stored now."""
+        ...
+
     def note_grade(self, trace_id: str, score: LiveScore) -> None:
         """A bad answer then shows up among the failures of its agent (TRC-7)."""
         ...

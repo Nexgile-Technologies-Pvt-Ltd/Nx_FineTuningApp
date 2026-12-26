@@ -32,15 +32,16 @@ concurrency:
 
 jobs:
   check:
-    name: Everything (${{ matrix.name }})
+    name: Everything (${{ matrix.system.name }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        include:
+        system:
           - { name: Ubuntu, os: ubuntu-latest }
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
-    runs-on: ${{ matrix.os }}
+        part: ["1/4", "2/4", "3/4", "4/4"] # the first one also does the types, the rules, the screens and the window
+    runs-on: ${{ matrix.system.os }}
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
@@ -65,19 +66,24 @@ jobs:
           sudo apt-get install --yes --no-install-recommends gnome-keyring dbus xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run nx setup --ci
-      - run: uv run nx check --all --ci
+      - run: uv run nx check --all --ci --part ${{ matrix.part }}
       - name: Start the app and test its screens
+        if: matrix.part == '1/4'
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run nx e2e --window
       - name: Report unstable tests
         if: always() && hashFiles('.nx/unstable.json') != ''
         run: uv run nx report-unstable
 
   postgres:
-    name: Every engine test on PostgreSQL
+    name: Every engine test on PostgreSQL (${{ matrix.part }})
     # Prepares the team server (#29). Modules may still use SQLite only, so this does not turn the run red.
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/4", "2/4", "3/4", "4/4"]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       NX_TEST_DATABASE: postgres
       NX_TEST_POSTGRES_URL: postgresql+pg8000://postgres:only-for-tests@localhost/postgres
@@ -98,4 +104,4 @@ jobs:
         with:
           enable-cache: true
       - run: uv run nx setup --ci
-      - run: uv run pytest engine -q -n 4 -m "not slow"
+      - run: uv run pytest engine -q -n 4 -m "not slow" --part ${{ matrix.part }}

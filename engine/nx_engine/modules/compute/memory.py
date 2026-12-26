@@ -7,9 +7,11 @@ in docs/decisions/E15.1.md and E15.4.md.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from nx_engine.contracts import training as run_file
 from nx_engine.contracts.compute import EstimatePart, Method, ModelShape, Workload
+from nx_engine.contracts.training import AdapterType
 from nx_engine.modules.compute.shapes import complete
 
 GB = 1024**3
@@ -112,16 +114,44 @@ def training(
     on_processor: bool = False,
     is_known: bool = True,
     has_reference: bool = True,
+    learns: run_file.Method | None = None,
+    trains: AdapterType = AdapterType.LORA,
+    written_rows: int = 0,
 ) -> list[EstimatePart]:
     """The parts of the memory for one training step with the longest rows.
 
     `small_scores` is False where TRL has no Triton, which is so on Windows and without an
     NVIDIA GPU. `is_known` is False for a type of model that the formulas were not checked
-    with. `has_reference` is False for preference tuning without an earlier adapter, because
-    then the model itself is the reference. The numbers were counted on real training steps
-    (docs/decisions/E15.4.md).
+    with. `has_reference` is False for a method that compares, without an earlier adapter,
+    because then the model itself is the reference. `learns` is the method of the run file, and
+    without it `work.method` counts. With reinforcement, the model writes `written_rows` rows at
+    the same time. The numbers were counted on real training steps (docs/decisions/E15.4.md).
     """
     s = _known(work.model)
+    if learns is None:
+        learns = run_file.Method.DPO if work.method is Method.DPO else run_file.Method.SFT
+    # These two send the better and the worse answer through the model together.
+    sides = 2 if learns in (run_file.Method.DPO, run_file.Method.ORPO) else 1
+    step = _activations(work, s, small_scores, sides)
+    if trains is AdapterType.NONE:
+        parts, step = _all_weights(s), _with_table_gradients(step, s)
+    else:
+        parts = _adapter(work, copy=learns.needs_reference and has_reference)
+        if trains is AdapterType.DORA:
+            step = _with_dora(step, s, work.gradient_checkpointing)
+    if written_rows:
+        step = _or_writing(step, s, written_rows, work.longest_tokens)
+    parts.append(step)
+    if work.teacher is not None:
+        parts.append(
+            weights(work.teacher, work.teacher_bits, name="teacher", label="Teacher weights")
+        )
+    parts.append(_overhead(parts, on_processor=on_processor, is_known=is_known))
+    return parts
+
+
+def _adapter(work: Workload, *, copy: bool) -> list[EstimatePart]:
+    """The model as it is, and what trains beside it."""
     rank = work.adapter_rank
     adapter = adapter_parameters(work.model, rank)
     width = adapter_width(work.weight_bits)
@@ -147,29 +177,83 @@ def training(
             bytes=adapter * width * 2,
             formula=f"two {width * 8}-bit values for each adapter parameter (AdamW)",
         ),
-        _activations(work, s, small_scores),
     ]
-    if work.method is Method.DPO and has_reference:
+    if copy:
         parts.append(
             EstimatePart(
                 name="reference",
                 label="Reference adapter",
                 bytes=adapter * width,
-                formula="a frozen copy of the adapter that preference tuning starts from",
+                formula="a frozen copy of the adapter that this method starts from",
             )
         )
-    if work.teacher is not None:
-        parts.append(
-            weights(work.teacher, work.teacher_bits, name="teacher", label="Teacher weights")
-        )
-    parts.append(_overhead(parts, on_processor=on_processor, is_known=is_known))
     return parts
 
 
-def _activations(work: Workload, s: _Shape, small_scores: bool) -> EstimatePart:
+def _all_weights(s: _Shape) -> list[EstimatePart]:
+    """Full tuning: each weight in 32 bits, with a gradient and two numbers of AdamW."""
+    billions = f"{s.parameters / 1e9:.2f} billion parameters"
+    return [
+        EstimatePart(
+            name="weights",
+            label="Model weights",
+            bytes=s.parameters * 4,
+            formula=f"{billions} × 32 bits ÷ 8, because all of them train",
+        ),
+        EstimatePart(
+            name="gradients",
+            label="Gradients",
+            bytes=s.parameters * 4,
+            formula="one 32-bit value for each parameter",
+        ),
+        EstimatePart(
+            name="optimiser",
+            label="Optimiser",
+            bytes=s.parameters * 8,
+            formula="two 32-bit values for each parameter (AdamW)",
+        ),
+    ]
+
+
+def _more(step: EstimatePart, size: int, why: str) -> EstimatePart:
+    return replace(step, bytes=step.bytes + size, formula=f"{step.formula}, and {text(size)} {why}")
+
+
+def _with_table_gradients(step: EstimatePart, s: _Shape) -> EstimatePart:
+    return _more(step, s.parameters, "while the gradients of the word table are added up")
+
+
+def _with_dora(step: EstimatePart, s: _Shape, saves_memory: bool) -> EstimatePart:
+    """DoRA builds the whole changed weight of a layer for a moment, to see how large it is.
+    Both shares were chosen from counted steps (docs/decisions/E15.4.md)."""
+    size = 0.4 * step.bytes + s.parameters / 4 if saves_memory else 0.7 * step.bytes
+    return _more(step, round(size), "for the size of each changed weight (DoRA)")
+
+
+def _or_writing(step: EstimatePart, s: _Shape, rows: int, tokens: int) -> EstimatePart:
+    """Reinforcement writes the answers of a whole step together, before it learns from them. So
+    the higher one of the two counts."""
+    cache = _cache(s, tokens) * rows
+    if cache <= step.bytes:
+        return step
+    return replace(
+        step,
+        bytes=cache,
+        formula=(
+            f"{rows} answers are written at the same time: {rows} × 2 × {s.layers} layers × "
+            f"{s.kv_width} values × {tokens} tokens × 16 bits ÷ 8"
+        ),
+    )
+
+
+def _cache(s: _Shape, tokens: int) -> int:
+    """What a model remembers of one text while it writes it."""
+    return 2 * s.layers * s.kv_width * tokens * 2
+
+
+def _activations(work: Workload, s: _Shape, small_scores: bool, sides: int) -> EstimatePart:
     """What the step itself fills: either the layers or the scores are the highest point."""
-    # DPO sends the chosen and the rejected answer through the model together.
-    rows = work.batch_size * (2 if work.method is Method.DPO else 1)
+    rows = work.batch_size * sides
     length = work.longest_tokens
     tokens = rows * length
     between = 2 * s.hidden
@@ -219,7 +303,7 @@ def _activations(work: Workload, s: _Shape, small_scores: bool) -> EstimatePart:
 def chat(shape: ModelShape, *, tokens: int = CHAT_TOKENS) -> list[EstimatePart]:
     """The memory of the model server with a 4-bit build."""
     s = _known(shape)
-    cache = 2 * s.layers * s.kv_width * tokens * 2
+    cache = _cache(s, tokens)
     parts = [
         EstimatePart(
             name="weights",

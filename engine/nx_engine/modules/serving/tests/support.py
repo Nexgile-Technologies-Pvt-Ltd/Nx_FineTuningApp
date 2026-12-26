@@ -6,13 +6,15 @@ import io
 import json
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import httpx
+import sqlalchemy as sa
 from nx_engine.contracts.compute import Machine, ProbeReport
 from nx_engine.contracts.registry import (
     BaseModel,
@@ -21,7 +23,8 @@ from nx_engine.contracts.registry import (
     Version,
     VersionFile,
 )
-from nx_engine.contracts.serving import Endpoint, Engine
+from nx_engine.contracts.security import UnderHoldError
+from nx_engine.contracts.serving import Endpoint, Engine, StartFailedError
 from nx_engine.core.db import Database
 from nx_engine.core.types import utc_now
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
@@ -39,6 +42,7 @@ from nx_engine.modules.serving.readable import Readable
 from nx_engine.modules.serving.service import SavedProcesses
 from nx_engine.modules.serving.sources import Sources
 from nx_engine.modules.serving.vllm import Vllm
+from sqlalchemy.orm import ORMExecuteState, Session
 
 from .test_conversion import sha
 
@@ -238,7 +242,13 @@ class World:
     # --- what it does ---
 
     def ready(self, endpoint: Endpoint) -> Endpoint:
-        return self.controller.wait_until_ready(endpoint.id, self.patience)
+        try:
+            return self.controller.wait_until_ready(endpoint.id, self.patience)
+        except StartFailedError:
+            print(f"It was at: {self.controller.get(endpoint.id).step}")
+            for log in sorted((self.folder / "logs").glob("*.log"))[-3:]:
+                print(f"{log.name}:\n{log.read_text(encoding='utf-8', errors='replace')[-3000:]}")
+            raise
 
     def ask(self, endpoint: Endpoint, text: str = "Hello") -> httpx.Response:
         now = self.controller.get(endpoint.id)
@@ -278,3 +288,25 @@ def eventually(check: Callable[[], bool], seconds: float = 10) -> None:
     while not check():
         assert time.monotonic() < until, "it did not happen in time"
         time.sleep(0.01)
+
+
+@contextmanager
+def legal_hold(object_id: str) -> Iterator[None]:
+    """Refuses to delete rows of this version or line, as `security/retention/guard.py` does. A
+    statement that names no version or line could touch them, so it is refused as well."""
+
+    def look(state: ORMExecuteState) -> None:
+        if isinstance(state.statement, sa.Delete):
+            named = {
+                value
+                for name, value in state.statement.compile().params.items()
+                if name.startswith(("version_id", "line_id"))
+            }
+            if not named or object_id in named:
+                raise UnderHoldError("A legal hold protects this, so nobody can delete it.")
+
+    sa.event.listen(Session, "do_orm_execute", look)
+    try:
+        yield
+    finally:
+        sa.event.remove(Session, "do_orm_execute", look)

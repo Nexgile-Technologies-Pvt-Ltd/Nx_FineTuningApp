@@ -17,7 +17,7 @@ import {
 } from '@nexgile/ui';
 import { useState } from 'react';
 import { engine } from '../../app/engine';
-import { type Comparison, errorInWords, formatMemory, timeRange } from './words';
+import { type Comparison, errorInWords, formatMemory, howItLearned, timeRange } from './words';
 
 const COLUMNS: Column<Comparison>[] = [
   {
@@ -27,7 +27,7 @@ const COLUMNS: Column<Comparison>[] = [
     grow: 2,
     cell: (run) => (
       <>
-        {run.model_id || 'Unknown model'}, {run.weight_bits} bits
+        {run.model_id || 'Unknown model'}, {howItLearned(run.method)}, {run.weight_bits} bits
         <br />
         <small>
           {run.device}, {formatDateTime(run.created_at)}

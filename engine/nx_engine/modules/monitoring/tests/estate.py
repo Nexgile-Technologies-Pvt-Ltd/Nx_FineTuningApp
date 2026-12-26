@@ -47,6 +47,7 @@ from nx_engine.modules.monitoring.refresh_data import DataParts
 from nx_engine.modules.monitoring.removal_data import RemovalData, Subject
 
 from . import keepers
+from .crowd import StoredRequests
 from .library import cite
 
 PERSON = "Anna Müller"
@@ -98,6 +99,7 @@ class Estate:
         self.security = FakeSecurity()
         keepers.register(self.security, self.sources, self.datasets, self.registry)
         self.training = FakeTraining()
+        self.traces = StoredRequests()
         self.letter = self.document("Letter 4711.pdf", LETTER_LINES)
         self.tariff = self.document("Tariff.pdf", TARIFF_LINES)
         self.handbook = self.document("Handbook.pdf", HANDBOOK_LINES)
@@ -118,7 +120,12 @@ class Estate:
     @property
     def data(self) -> RemovalData:
         return RemovalData(
-            self.parts, self.projects, self.training, self.security.audit, self.security
+            self.parts,
+            self.projects,
+            self.training,
+            self.security.audit,
+            self.security,
+            self.traces,
         )
 
     def subject(self, *documents: Document, spellings: tuple[str, ...] = ()) -> Subject:

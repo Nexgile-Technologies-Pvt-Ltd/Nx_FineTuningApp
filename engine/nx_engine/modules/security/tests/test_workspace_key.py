@@ -42,6 +42,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
 @pytest.fixture
 def engine(settings: Settings, store: MemoryStore) -> Iterator[Engine]:
     """Starts the engine. A second call stops the first engine and starts a new one."""
+    if settings.database_url:
+        pytest.skip("The app encrypts SQLite only. On PostgreSQL the provider does")
     running: list[TestClient] = []
 
     def stop() -> None:
@@ -101,7 +103,8 @@ def files_with(word: str, folder: Path) -> list[str]:
     return [
         str(path)
         for path in folder.rglob("*")
-        if path.is_file() and word.encode() in path.read_bytes()
+        # Windows lets nobody read `workspace.lock` while the app runs. It holds one byte.
+        if path.is_file() and path.suffix != ".lock" and word.encode() in path.read_bytes()
     ]
 
 

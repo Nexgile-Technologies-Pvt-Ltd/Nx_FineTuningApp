@@ -63,6 +63,12 @@ class StoredTraces:
         except (TraceNotFoundError, ModuleNotAvailableError):
             return None
 
+    def count(self, project_id: str) -> int:
+        try:
+            return self._find().counts(TraceFilter(project_id=project_id)).stored
+        except ModuleNotAvailableError:
+            return 0
+
     def note_grade(self, trace_id: str, score: LiveScore) -> None:
         """Without the reason, because it may quote the user."""
         if score.is_good is None:

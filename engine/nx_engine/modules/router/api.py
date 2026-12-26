@@ -32,6 +32,7 @@ from nx_engine.modules.router import (
     share_api,
 )
 from nx_engine.modules.router.agents import AgentValues, KeyInfo
+from nx_engine.modules.router.elsewhere import COPY
 from nx_engine.modules.router.policies import PolicyDraft, PolicyVersion
 from nx_engine.modules.router.policy import RoutingPolicy
 from nx_engine.modules.router.policy_words import PolicyWords
@@ -210,11 +211,14 @@ def list_targets(service: Service) -> list[RoutedModelView]:
 @router.get("/choices")
 def list_choices(service: Service, project_id: str) -> list[AgentModelChoice]:
     """List what an agent or a rule can use: the model lines of the project, each with the
-    version that is live, and the models that the app does not run itself."""
-    lines = [LINE + line.id for line in service.lines(project_id)]
-    outside = [t.id for t in service.list_targets() if t.version_id is None]
+    version that is live, their copies at other places, and the models that the app does not run
+    itself."""
+    lines = [line.id for line in service.lines(project_id)]
+    targets = service.list_targets()
+    outside = [t.id for t in targets if t.version_id is None]
+    copies = [t.id for t in targets if t.id.startswith(COPY) and t.line_id in lines]
     choices = []
-    for model in (*lines, *outside):
+    for model in (*(LINE + line_id for line_id in lines), *copies, *outside):
         found = service.targets.resolve(model).target
         choices.append(
             AgentModelChoice(

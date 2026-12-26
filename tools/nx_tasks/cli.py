@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 
 from .shell import OutsideError, TaskError, say
+
+
+def _part(text: str) -> str:
+    found = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not found or not 1 <= int(found[1]) <= int(found[2]):
+        raise argparse.ArgumentTypeError("write it like 2/4, for the second of four shares")
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,6 +52,11 @@ def main(argv: list[str] | None = None) -> int:
         "--fix", action="store_true", help="format the code and fix simple lint errors first"
     )
 
+    check.add_argument(
+        "--part",
+        type=_part,
+        help="for GitHub: only this share of the Python tests, for example 2/4. The first share does all other checks",
+    )
     check.add_argument(
         "--ci", action="store_true", help="for GitHub: mark failures, run failed tests twice"
     )
@@ -115,7 +128,13 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "check":
         from .check import check
 
-        return check(everything=args.all, base=args.base, fix=args.fix, on_github=args.ci)
+        return check(
+            everything=args.all,
+            base=args.base,
+            fix=args.fix,
+            on_github=args.ci,
+            part=args.part,
+        )
     if args.command == "report-unstable":
         from .ci import report_unstable
 
