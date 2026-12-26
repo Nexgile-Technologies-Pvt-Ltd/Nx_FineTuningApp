@@ -2,7 +2,7 @@ title = "Distillation"
 owner = "dev12"
 # Set to true when the module works. Until then it adds no route, no table and no menu entry.
 # `uv run nx dev --enable distill` starts it on your computer only.
-enabled = false
+enabled = true
 # Modules whose contract this one calls.
 depends_on = [
     "catalogue",
