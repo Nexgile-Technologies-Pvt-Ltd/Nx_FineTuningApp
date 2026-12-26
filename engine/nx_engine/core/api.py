@@ -22,6 +22,7 @@ from . import host, routes, server_routes
 from .errors import AppError, NotAvailableError
 from .host import Host
 from .modules import ModuleInfo, enabled_modules
+from .open_doors import keep_doors_open
 from .settings import ServerSettings, Settings
 from .web import PROBLEM_JSON, Problem, problem, problem_from, route_of
 
@@ -42,6 +43,7 @@ NO_TELEMETRY: TelemetryConfig = {
 
 def create_app(settings: Settings) -> FastAPI:
     """Build the API. The workspace opens when the app starts, not here."""
+    keep_doors_open()
     modules = enabled_modules(settings.enable_modules, settings.disable_modules)
 
     engine = Host(settings, modules)
