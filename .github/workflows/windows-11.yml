@@ -5,7 +5,10 @@ name: windows-11
 # programs that Windows 11 users have: Windows translates them.
 on:
   push:
-    paths: [".github/workflows/windows-11.yml", "tests/acceptance/scenario_12/from_source.mjs"]
+    paths:
+      - ".github/workflows/windows-11.yml"
+      - "apps/desktop/e2e/hello.window.ts"
+      - "tests/acceptance/scenario_12/from_source.mjs"
   schedule:
     - cron: "47 3 * * *"
   workflow_dispatch:
