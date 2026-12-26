@@ -133,6 +133,10 @@ export function aboutModel(model: ModelOption): string {
   ].join(', ');
 }
 
+/** What is left to do before the model can work on this computer. */
+export const toLoad = (model: ModelOption): string | false =>
+  !model.files_here && model.place !== 'connection' && 'Has to be downloaded first';
+
 /** Whether the model runs on this computer, or who answers in its place. */
 export function whereItRuns(model: ModelOption): ReactNode {
   if (model.place === 'connection')

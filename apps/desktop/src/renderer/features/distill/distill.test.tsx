@@ -245,7 +245,12 @@ it('shows a teacher that is paid by the hour without a made-up sum', async () =>
 });
 
 it('offers a server or another teacher when the teacher does not fit', async () => {
-  const other = { ...model('sample-locked-teacher'), blocked_reason: null };
+  const other = {
+    ...model('sample-locked-teacher'),
+    blocked_reason: null,
+    place: 'this_computer' as const,
+    files_here: false,
+  };
   const sent = vi.fn((body: unknown): Answer => {
     const { teacher_id } = body as { teacher_id: string };
     if (teacher_id === other.id) return [200, plan({ teacher: other })];
@@ -279,6 +284,8 @@ it('offers a server or another teacher when the teacher does not fit', async () 
   expect(screen.getByRole('link', { name: /Add a GPU server/ }).getAttribute('href')).toBe(
     '/catalogue/connections',
   );
+  const others = within(screen.getByRole('region', { name: 'Other teachers' }));
+  expect(others.getByText(/Has to be downloaded first/)).toBeTruthy();
   press('Use Sample Locked Teacher');
   await waitFor(() => expect(screen.queryByText(/does not fit on this computer/)).toBeNull());
   expect(sent.mock.calls.at(-1)?.[0]).toMatchObject({ teacher_id: other.id });

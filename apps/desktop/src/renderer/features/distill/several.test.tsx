@@ -186,7 +186,7 @@ it('offers no other teacher for everything when one of several has a problem', a
   });
   press('Show the plan');
   await screen.findByText(/no case about “Sample: Travel”/);
-  expect(screen.queryByText('Teachers that can answer now')).toBeNull();
+  expect(screen.queryByText('Teachers that you can use instead')).toBeNull();
 });
 
 // --- the run ---
