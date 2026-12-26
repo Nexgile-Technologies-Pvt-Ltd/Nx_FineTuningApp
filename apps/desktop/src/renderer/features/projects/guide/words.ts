@@ -102,7 +102,8 @@ export const STEP_WORDS: Record<StepId, StepWords> = {
       'which questions are in the test, and what counts as right',
       'when a version is good enough',
     ],
-    practice: 'Save the practice test. Then create a test set from the file, and start a run.',
+    practice:
+      'Save the practice test. Then create a test set from the file, and start a run. A practice version does not have to pass every rule for a release. When you have looked at its result, you can skip this step.',
     file: { name: 'cases', saveAs: 'sample-cases.csv', label: 'Save the practice test' },
     open: 'Open the tests',
     paths: ['/evaluation'],
@@ -113,6 +114,8 @@ export const STEP_WORDS: Record<StepId, StepWords> = {
       'check the release rules',
     ],
     you: ['whether this version may answer real questions, and why'],
+    practice:
+      'Open the version, and see what stands there for the person who decides. A practice version needs no release, so you can skip this step.',
     open: 'Open the versions',
     paths: ['/registry'],
   },
@@ -122,13 +125,15 @@ export const STEP_WORDS: Record<StepId, StepWords> = {
       'keep the version before it, so that you can go back',
     ],
     you: ['how many of the questions go to the new version', 'when to go back'],
-    practice: 'A practice model is not for real questions. You can leave the guide here.',
+    practice: 'A practice version is not for real questions, so you can skip this step.',
     open: 'Open the model servers',
     paths: ['/serving'],
   },
   monitor: {
     app: ['test the live version again and again, and warn you when it gets worse'],
     you: ['how often it checks', 'what happens after a warning: train again, or go back'],
+    practice:
+      'Nothing answers real questions in the practice project, so there is nothing to check. Skip this step, and you have seen the whole way.',
     open: 'Open the live checks',
     paths: ['/monitoring/lines/:lineId', '/monitoring'],
   },

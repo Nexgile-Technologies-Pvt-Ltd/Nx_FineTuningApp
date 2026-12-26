@@ -396,7 +396,7 @@ def test_the_user_says_what_no_module_answers_for(world: World) -> None:
     world.fit.answer = Verdict.FINE_TUNE
     world.part._stages = tuple(one for one in Stage if one is not Stage.CONNECT)
     connect = world.step("connect")
-    assert (connect["state"], connect["asks_user"]) == ("to_do", True)
+    assert (connect["state"], connect["asks_user"], connect["can_skip"]) == ("to_do", True, False)
 
     guide = say(world, "connect")
     assert (guide["current"], states(guide)["connect"]) == ("curate", "done")
@@ -419,7 +419,7 @@ def test_a_step_that_this_version_does_not_have_can_be_skipped(world: World) -> 
     world.done(Stage.CONNECT)
     world.part._stages = tuple(one for one in Stage if one is not Stage.TRAIN)
     train = world.step("train")
-    assert (train["state"], train["asks_user"]) == ("not_here", True)
+    assert (train["state"], train["asks_user"], train["can_skip"]) == ("not_here", True, True)
     guide = say(world, "train")
     assert states(guide)["train"] == "not_needed"
 
@@ -491,6 +491,46 @@ def test_the_practice_files_say_that_they_are_made_up(world: World) -> None:
     assert {case["category"] for case in cases} == {"travel", "meals", "equipment"}
     assert all(text.startswith("SAMPLE ") for text in questions | {c["question"] for c in cases})
     assert questions.isdisjoint({case["question"] for case in cases})  # nothing is learnt by heart
+
+
+def test_practice_ends_well_without_a_release(world: World) -> None:
+    """A practice version cannot pass every rule: nobody pays for a model to compare it with."""
+    world.line_id = practise(world)["line_id"]
+    world.fit.is_overruled, world.fit.answer = True, Verdict.NOT_YET
+    for stage in Stage:
+        world.say(stage, StageState.NOT_STARTED)
+    assert not any(one["can_skip"] for one in world.guide()["steps"])
+
+    world.done(Stage.BUILD_DATASET, Stage.TRAIN)
+    # The test itself is a part of the practice.
+    assert world.step("evaluate")["can_skip"] is False
+    assert say(world, "evaluate")["code"] == "projects.guide_step_is_seen"
+    world.say(Stage.EVALUATE, StageState.NEEDS_ATTENTION, 7)
+    assert world.step("evaluate")["reason"] == "evaluate is needs_attention."
+
+    for step, after in (
+        ("evaluate", "approve"), ("approve", "serve"), ("serve", "monitor"), ("monitor", None),
+    ):  # fmt: skip
+        guide = say(world, step)
+        assert (states(guide)[step], guide["current"]) == ("not_needed", after)
+    assert "for real questions" in world.step("serve")["reason"]
+
+    assert say(world, "evaluate", is_done=False)["current"] == "evaluate"
+    say(world, "evaluate")
+    world.say(Stage.EVALUATE, StageState.RUNNING, 8)  # one more test
+    assert world.guide()["current"] == "evaluate"
+    world.say(Stage.EVALUATE, StageState.DONE, 9)
+    evaluate = world.step("evaluate")
+    assert (evaluate["state"], evaluate["can_skip"]) == ("done", False)
+
+
+def test_real_work_cannot_skip_the_test_or_the_release(world: World) -> None:
+    world.fit.answer = Verdict.FINE_TUNE
+    world.done(Stage.CONNECT, Stage.CURATE, Stage.BUILD_DATASET, Stage.TRAIN)
+    world.say(Stage.EVALUATE, StageState.NEEDS_ATTENTION, 7)
+    assert not any(one["can_skip"] for one in world.guide()["steps"])
+    for step in ("evaluate", "approve", "serve", "monitor"):
+        assert say(world, step)["code"] == "projects.guide_step_is_seen"
 
 
 def test_a_line_with_real_work_gets_no_practice_file(world: World) -> None:

@@ -30,7 +30,10 @@ class GuideStepView(ContractModel):
     """The screen of this step, when its module names one."""
     changed_at: UtcDatetime | None
     asks_user: bool
-    """The app cannot see whether this step is done, so the user says it."""
+    """The user says here that this step is done, or skips it."""
+    can_skip: bool
+    """With `asks_user`: the user can skip this step. The app does not have it, or practice does
+    not need it."""
     said_at: UtcDatetime | None
 
 
@@ -98,7 +101,8 @@ def change_guide(line_id: Id, body: GuideChange) -> GuideView:
     openapi_extra={"x-right": "build", "x-audit": ["projects.guide_step_said"]},
 )
 def say_guide_step(line_id: Id, step: GuideStepId, body: GuideStepSaid) -> GuideView:
-    """Say that a step is done which the app cannot see by itself, or take that back."""
+    """Say that a step is done which the app cannot see by itself, or skip a step that is not
+    needed. With `is_done` false, take that back."""
     return _view(guides.say(current(), line_id, step, is_done=body.is_done))
 
 
@@ -162,6 +166,7 @@ def _view(found: guides.GuideOfALine) -> GuideView:
                 screen_path=step.screen_path,
                 changed_at=step.changed_at,
                 asks_user=step.asks_user,
+                can_skip=step.can_skip,
                 said_at=step.said_at,
             )
             for number, step in enumerate(guide.steps, 1)
