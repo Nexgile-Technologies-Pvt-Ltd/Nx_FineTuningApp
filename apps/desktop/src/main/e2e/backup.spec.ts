@@ -212,6 +212,7 @@ test('a backup from another system', async ({ launch }) => {
 });
 
 test('a restore beside the workspace that is there, and a damaged file', async ({ launch }) => {
+  test.slow(); // 40 seconds are too few on the Macs of GitHub.
   const { app, page, dataFolder } = await launch(computer('one', false));
   await skipWithoutBackups(page);
   await createFirst(page, 'Claims');

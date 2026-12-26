@@ -37,7 +37,9 @@ export async function finishFolder(context) {
   const engine = path.join(packager.getResourcesDir(appOutDir), 'engine');
   if (platform === 'darwin') await signEngine(engine, packager);
   if (platform === 'linux') await addStartScript(appOutDir, packager.executableName);
-  await refreshFileList(engine, platform !== 'linux' && process.env.NX_SIGN === '1');
+  // On macOS every build signs the engine, also one for a test. Apple Silicon runs nothing without a signature.
+  const signed = platform === 'darwin' || (platform === 'win32' && process.env.NX_SIGN === '1');
+  await refreshFileList(engine, signed);
 }
 
 /**
