@@ -4,7 +4,7 @@ The engine of Nx FineTuningApp on a Kubernetes cluster of your own. One installa
 
 ## What you need
 
-- Kubernetes 1.33 or newer, and Helm 3.
+- Kubernetes 1.33 or newer, and Helm 3 or 4.
 - PostgreSQL 14 or newer, with an empty database and a user who may make tables in it. Connect to it directly, or through a pooler in session mode. A pooler in transaction mode does not work, because the engine holds a lock for as long as it runs.
 - A bucket in a storage that speaks the S3 protocol (Amazon, Google, or a server of your own), or a container in Azure Blob Storage. And keys that may read, write, list and delete in it.
 - Room for all of it: [docs/sizing.md](../docs/sizing.md) says how much memory and disk, from measurements with 50,000 documents and 10 million requests.

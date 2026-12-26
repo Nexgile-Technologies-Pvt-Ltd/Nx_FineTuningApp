@@ -10,6 +10,7 @@
  *
  * README.md in the folder above says how to run it.
  */
+import { type ChildProcess, spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -85,7 +86,7 @@ export const test = base.extend<Acceptance, Shared>({
       await use(await app.firstWindow());
       // Not `close`: with a job at work the app asks what to do, and stays in the background.
       const ended = app.waitForEvent('close');
-      app.process().kill('SIGKILL');
+      end(app.process());
       await ended;
       await rm(settings, { recursive: true, force: true, maxRetries: 5 });
     },
@@ -114,6 +115,12 @@ export const test = base.extend<Acceptance, Shared>({
     });
   },
 });
+
+/** Windows leaves the programs that the app has started, and they keep its output open. So all of them end. */
+function end(app: ChildProcess): void {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(app.pid), '/T', '/F']);
+  else app.kill('SIGKILL');
+}
 
 function needed(name: string): string {
   const value = process.env[name];

@@ -105,8 +105,11 @@ def owner_of(test: str) -> str:
         "gateway": "dev149",
         "workers": "dev111",
         "src/main": "dev39",
+        "sdk": "dev18",
+        "tests/api": "dev18",
+        "tests/acceptance": "dev172",
     }
-    return next((owner for folder, owner in folders.items() if folder in test), "dev209")
+    return next((who for folder, who in folders.items() if f"{folder}/" in test), "dev209")
 
 
 def _gh(path: str, *options: Iterable[str] | str) -> str:

@@ -103,6 +103,38 @@ def test_a_writer_that_waits_too_long_gets_a_clear_error(
         session.add(row())
 
 
+@pytest.mark.parametrize("kind", ["sqlite", "postgres"])
+def test_a_refused_row_is_the_same_error_on_both_databases(
+    kind: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    """The modules catch `IntegrityError`, and go on with the row that was faster."""
+    source: Path | sa.URL = tmp_path / "test.db"
+    if kind == "postgres":
+        source = sa.make_url(request.getfixturevalue("empty_postgres"))
+    database, tables = Database(source), sa.MetaData()
+    parents = sa.Table("parents", tables, sa.Column("id", sa.Integer, primary_key=True))
+    parent: sa.Column[int] = sa.Column("parent", sa.ForeignKey(parents.c.id), nullable=False)
+    positive = sa.CheckConstraint("number > 0", name="positive")
+    children = sa.Table("children", tables, parent, sa.Column("number", sa.Integer), positive)
+    tables.create_all(database.engine)
+    with database.session() as session:
+        session.execute(parents.insert().values(id=1))
+    for refused in (
+        parents.insert().values(id=1),  # there already
+        children.insert().values(parent=2, number=1),  # points to nothing
+        children.insert().values(parent=None, number=1),  # lacks a value
+        children.insert().values(parent=1, number=0),  # breaks a rule
+    ):
+        with pytest.raises(sa.exc.IntegrityError), database.session() as session:
+            session.execute(refused)
+    with pytest.raises(sa.exc.DBAPIError) as other, database.session() as session:
+        session.execute(sa.text("SELECT something FROM nowhere"))
+    assert not isinstance(other.value, sa.exc.IntegrityError)
+    with database.session() as session:
+        session.execute(children.insert().values(parent=1, number=1))
+    database.close()
+
+
 def test_one_writer_at_a_time_on_postgresql_too(empty_postgres: str) -> None:
     """Many services read a row, decide, and write it back. On SQLite nobody comes between, so also not here."""
     # Two of them, as the engine and a job in a process of its own.
