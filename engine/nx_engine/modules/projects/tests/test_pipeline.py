@@ -345,6 +345,10 @@ def test_a_log_with_100_000_runs_opens_at_once(
                 for number in range(count)
             ],
         )
+        if session.get_bind().dialect.name == "postgresql":
+            # The server does this by itself a minute after so many rows came. Before that it does
+            # not know how many there are, and sorts all of them.
+            session.execute(sa.text("ANALYZE projects_runs"))
 
     def timed(**params: Any) -> tuple[dict[str, Any], float]:
         # The best of a few, because other tests run at the same time on the same processor.
