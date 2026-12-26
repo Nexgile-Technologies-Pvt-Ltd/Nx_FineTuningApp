@@ -28,6 +28,10 @@ UNKNOWN_SHARE = 0.25
 """Added for a type of model that the formulas were not checked with (proposed)."""
 SCORE_TOKENS, SCORE_WORDS = 4096, 32_768
 """The size of a block in trl/kernels/chunked_logprob.py (TRL 1.20)."""
+MAC_SCORE_TOKENS = 256
+"""`AT_ONCE` in workers/mlx/nx_mlx/scores.py."""
+MAC_SCORE_BYTES = 40
+"""For each token and word, on the way there and back."""
 CHAT_BITS = 4.89
 """Q4_K_M, from the table in llama.cpp's tools/quantize/README.md."""
 CHAT_TOKENS = 4096
@@ -40,6 +44,7 @@ class _Shape:
     parameters: int
     layers: int
     hidden: int
+    heads: int
     kv_width: int
     query_width: int
     intermediate: int
@@ -58,6 +63,7 @@ def _known(shape: ModelShape) -> _Shape:
         parameters=full.parameters,
         layers=full.layers or 1,
         hidden=hidden,
+        heads=heads,
         kv_width=kv_heads * head,
         query_width=heads * head,
         intermediate=full.intermediate_size or 1,
@@ -73,13 +79,22 @@ def text(size: int) -> str:
     return f"{size / 1024**2:.0f} MB"
 
 
-def weights(shape: ModelShape, bits: int, *, name: str = "weights", label: str) -> EstimatePart:
-    """Parameters × bits ÷ 8. In 8 and 4 bits the word tables stay in 16 bits."""
+def weights(
+    shape: ModelShape,
+    bits: int,
+    *,
+    name: str = "weights",
+    label: str,
+    on_a_mac: bool = False,
+) -> EstimatePart:
+    """Parameters × bits ÷ 8. In 8 and 4 bits the word tables stay in 16 bits, but not with MLX."""
     known = _known(shape)
     billions = known.parameters / 1e9
-    if bits >= 16:
-        size = known.parameters * bits // 8
-        formula = f"{billions:.2f} billion parameters × {bits} bits ÷ 8"
+    if bits >= 16 or on_a_mac:
+        # In 8 and 4 bits, MLX stores two 16-bit numbers for each group of 64 weights.
+        stored = bits if bits >= 16 else bits + 0.5
+        size = int(known.parameters * stored / 8)
+        formula = f"{billions:.2f} billion parameters × {stored:g} bits ÷ 8"
     else:
         # In 4 bits, bitsandbytes stores one 8-bit scale for each block of 64 weights,
         # because the worker switches double quantisation on.
@@ -101,10 +116,71 @@ def adapter_parameters(shape: ModelShape, rank: int) -> int:
     return s.layers * rank * (attention + feed_forward)
 
 
-def adapter_width(bits: int) -> int:
+def adapter_width(bits: int, *, on_a_mac: bool = False) -> int:
     """Bytes for each value of the adapter. TRL keeps it in 16 bits when the model is stored
-    in 8 or 4 bits."""
-    return 4 if bits >= 16 else 2
+    in 8 or 4 bits. MLX-LM never does."""
+    return 4 if bits >= 16 or on_a_mac else 2
+
+
+def training_on_a_mac(
+    work: Workload, *, is_known: bool = True, trains: AdapterType = AdapterType.LORA
+) -> list[EstimatePart]:
+    """The same for the worker with MLX, which stores and calculates in another way. The numbers
+    were counted on real training steps with MLX (docs/decisions/E15.4.md)."""
+    s = _known(work.model)
+    step = _step_on_a_mac(work, s, is_whole=trains is AdapterType.NONE)
+    if trains is AdapterType.NONE:
+        parts = _all_weights(s)
+        # New weights and new numbers of AdamW are made beside the old ones.
+        if (new := 3 * 4 * s.parameters) > step.bytes:
+            step = replace(step, bytes=new, formula="all weights and AdamW twice while they change")
+    else:
+        parts = _adapter(work, copy=False, on_a_mac=True)
+        if trains is AdapterType.DORA:
+            size = 4 * s.parameters if work.gradient_checkpointing else step.bytes // 10
+            step = _more(step, size, "for the size of each changed weight (DoRA)")
+    parts.append(step)
+    parts.append(_overhead(parts, is_known=is_known))
+    return parts
+
+
+def _step_on_a_mac(work: Workload, s: _Shape, *, is_whole: bool) -> EstimatePart:
+    """MLX keeps the scores between the words of a text for each head, which grow with the square
+    of its length."""
+    rows, length = work.batch_size, work.longest_tokens
+    tokens = rows * length
+    between_words = s.heads * length
+    if work.gradient_checkpointing:
+        kept: float = 2 * s.layers * s.hidden
+        layer = (
+            45 * s.hidden
+            + 30 * s.intermediate
+            + 29 * (s.query_width + s.kv_width)
+            + 11.4 * between_words
+        )
+        how = f"{s.layers} saved layer inputs"
+    else:
+        kept = s.layers * (
+            15 * s.hidden + 12 * s.intermediate + 10 * s.kv_width + 6 * between_words
+        )
+        layer = 40 * s.hidden + 10 * s.intermediate + 43 * s.query_width + 3 * between_words
+        how = f"the inside of all {s.layers} layers"
+    # Full tuning calculates with 32 bits, and the rest mostly with 16.
+    width = 1.9 if is_whole else 1.0
+    scores = min(tokens, MAC_SCORE_TOKENS) * s.vocabulary * MAC_SCORE_BYTES
+    highest, what = max(
+        (tokens * layer * width, "the work inside one layer"), (scores, "the scores for the words")
+    )
+    kept = tokens * kept * width
+    return EstimatePart(
+        name="activations",
+        label="Activations",
+        bytes=int(kept + highest),
+        formula=(
+            f"{rows} {'row' if rows == 1 else 'rows'} × {length} tokens: {how} "
+            f"({text(int(kept))}), and {what} ({text(int(highest))})"
+        ),
+    )
 
 
 def training(
@@ -150,13 +226,13 @@ def training(
     return parts
 
 
-def _adapter(work: Workload, *, copy: bool) -> list[EstimatePart]:
+def _adapter(work: Workload, *, copy: bool, on_a_mac: bool = False) -> list[EstimatePart]:
     """The model as it is, and what trains beside it."""
     rank = work.adapter_rank
     adapter = adapter_parameters(work.model, rank)
-    width = adapter_width(work.weight_bits)
+    width = adapter_width(work.weight_bits, on_a_mac=on_a_mac)
     parts = [
-        weights(work.model, work.weight_bits, label="Model weights"),
+        weights(work.model, work.weight_bits, label="Model weights", on_a_mac=on_a_mac),
         EstimatePart(
             name="adapters",
             label="Adapters",
