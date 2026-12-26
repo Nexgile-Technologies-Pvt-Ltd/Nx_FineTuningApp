@@ -28,7 +28,7 @@ UNKNOWN_SHARE = 0.25
 """Added for a type of model that the formulas were not checked with (proposed)."""
 SCORE_TOKENS, SCORE_WORDS = 4096, 32_768
 """The size of a block in trl/kernels/chunked_logprob.py (TRL 1.20)."""
-MAC_SCORES_IN_PARTS = False
+MAC_SCORES_IN_PARTS = True
 """True as soon as the worker for a Mac has `nx_mlx/scores.py` (#127), which takes the scores of
 `MAC_SCORE_TOKENS` tokens at a time. Until then, it takes the scores of all tokens at once."""
 MAC_SCORE_TOKENS = 256
