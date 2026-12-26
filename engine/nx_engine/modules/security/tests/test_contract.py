@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import httpx
 import pytest
@@ -39,6 +39,7 @@ from nx_engine.modules.security.tests.contract_suite import (
     SecretsSuite,
     WorkspaceFilesSuite,
 )
+from nx_engine.modules.security.tests.internet import LocalServer
 
 
 def test_the_fake_is_a_whole_security_module() -> None:
@@ -129,7 +130,7 @@ class TestFakeEgress(EgressSuite):
             def log_message(self, *_: object) -> None:
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
+        server = LocalServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{server.server_port}/"
         server.shutdown()
