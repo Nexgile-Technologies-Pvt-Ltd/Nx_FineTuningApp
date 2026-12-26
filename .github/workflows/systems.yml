@@ -1,7 +1,8 @@
 name: systems
 
 # The full checks on all three systems, and a start of the desktop window. macOS and Windows minutes cost more
-# than Linux ones, so this runs only for parts that behave differently on each system, and every six hours.
+# than Linux ones, so everything runs every six hours. A push to `main` that changes a part which behaves
+# differently on each system starts one job for each of them, with the tests of these parts.
 on:
   push:
     branches: [main, "systems/**"]
@@ -13,6 +14,7 @@ on:
       - "apps/desktop/*"
       - "engine/nx_engine/__main__.py"
       - "engine/nx_engine/core/**"
+      - "engine/nx_engine/modules/desktop/**"
       - "engine/nx_engine/modules/security/secret_store/**"
       - "engine/nx_engine/modules/sources/connectors/local.py"
       - "tools/nx_tasks/**"
@@ -30,9 +32,10 @@ permissions:
   contents: read
   issues: write
 
-# One run at a time, and the newest push waits. A push in between is covered by the run after it.
+# One run at a time, and the newest push waits. A push in between is covered by the run after it. The run of
+# the schedule has a queue of its own, or a push would cancel it while it waits.
 concurrency:
-  group: systems-${{ github.ref }}${{ inputs.tests && github.run_id }}
+  group: systems-${{ github.ref }}-${{ github.event_name }}${{ inputs.tests && github.run_id }}
 
 jobs:
   check:
@@ -45,7 +48,9 @@ jobs:
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
         # 0 is the types, the rules, the screens and the window.
-        part: ${{ fromJSON(inputs.tests && '["some"]' || '["0/4", "1/4", "2/4", "3/4", "4/4"]') }}
+        part: >-
+          ${{ fromJSON(inputs.tests && '["some"]' || github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && '["differs"]' || '["0/4", "1/4", "2/4", "3/4", "4/4"]') }}
     runs-on: ${{ matrix.system.os }}
     timeout-minutes: 60
     env:
@@ -73,21 +78,25 @@ jobs:
       - run: uv run nx setup --ci
         id: setup
       - run: uv run nx check --all --ci --part ${{ matrix.part }}
-        if: matrix.part != 'some'
+        if: contains(matrix.part, '/')
       - name: Only some tests
-        if: matrix.part == 'some'
+        if: ${{ !contains(matrix.part, '/') }}
         env:
-          TESTS: ${{ inputs.tests }}
+          TESTS: >-
+            ${{ inputs.tests || 'engine/tests tools/tests engine/nx_engine/modules/desktop/tests
+            engine/nx_engine/modules/security/tests/test_secrets.py
+            engine/nx_engine/modules/security/tests/test_encryption.py
+            engine/nx_engine/modules/sources/tests/test_local_folder.py' }}
         run: uv run pytest -n auto --dist worksteal --durations 10 $TESTS # several, with spaces in between
       - name: Start the app from its source (`nx dev`)
         # The window is tested even when a check before it failed. The two have nothing to do with each other.
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '0/4' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains('0/4 differs', matrix.part) }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} node tests/acceptance/scenario_12/from_source.mjs
       - name: Test the screens in the window
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '0/4' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains('0/4 differs', matrix.part) }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} uv run nx e2e --window
       - name: Keep what the window showed
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '0/4' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains('0/4 differs', matrix.part) }}
         uses: actions/upload-artifact@v7
         with:
           name: window-${{ runner.os }}
@@ -102,7 +111,7 @@ jobs:
 
   postgres:
     name: Every engine test on PostgreSQL (${{ matrix.part }})
-    if: ${{ !inputs.tests }}
+    if: ${{ !inputs.tests && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     # Prepares the team server (#29). Modules may still use SQLite only, so this does not turn the run red.
     continue-on-error: true
     strategy:
