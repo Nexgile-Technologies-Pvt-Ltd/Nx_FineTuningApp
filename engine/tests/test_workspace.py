@@ -546,3 +546,15 @@ def test_a_folder_is_checked_before_anything_is_created(
     assert not (tmp_path / "new").exists()
     relative = client.post("/api/v1/core/workspaces/check-folder", json={"folder": "somewhere"})
     assert relative.json()["code"] == "core.folder_not_absolute"
+
+
+def test_the_file_of_the_lock_can_be_read_while_it_is_held(tmp_path: Path) -> None:
+    """A backup program or a virus scanner reads every file. Windows would refuse a byte that is locked."""
+    file = tmp_path / "workspace.lock"
+    first, second = workspace.FolderLock(file), workspace.FolderLock(file)
+    assert first.take()
+    assert file.read_bytes() == b""
+    assert not second.take()
+    first.release()
+    assert second.take()
+    second.release()
