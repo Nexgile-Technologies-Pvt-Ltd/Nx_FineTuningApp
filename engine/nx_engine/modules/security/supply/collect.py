@@ -38,17 +38,18 @@ class CollectError(Exception):
     """The list would not be complete."""
 
 
-def notices(root: Path = ROOT, packages: Path | None = None) -> Notices:
+def notices(root: Path = ROOT, packages: Path | None = None, *, window: bool = True) -> Notices:
     """What this source checkout runs, or what the build put into the folder `packages`.
 
     Only a build insists on every file: a computer that never started the window has no Electron.
+    A team server has no window at all, and runs with the Python that calls this.
     """
     texts = _Texts()
     found = [
-        *_python(root, packages, texts),
+        *_python(root, packages, texts, own=not window),
         *_python_packages(root, packages, texts),
-        *_npm_packages(root, packages is not None, texts),
-        *_electron(root, packages is not None, texts),
+        *(_npm_packages(root, packages is not None, texts) if window else ()),
+        *(_electron(root, packages is not None, texts) if window else ()),
         *_built_in(texts),
         *_packs(root),
     ]
@@ -74,9 +75,11 @@ class _Texts:
         return tuple(dict.fromkeys(self.add(text) for text in read if text.strip()))
 
 
-def _python(root: Path, packages: Path | None, texts: _Texts) -> Iterator[Notice]:
+def _python(
+    root: Path, packages: Path | None, texts: _Texts, *, own: bool = False
+) -> Iterator[Notice]:
     # On Windows, the text is beside the program. On the others, it is in the standard library.
-    if packages is None:
+    if packages is None or own:
         places = [Path(sysconfig.get_path("stdlib")), Path(sys.base_prefix)]
         version = ".".join(map(str, sys.version_info[:3]))
     else:
@@ -84,7 +87,7 @@ def _python(root: Path, packages: Path | None, texts: _Texts) -> Iterator[Notice
         version = next(parts.bundled_python(root)).version.removeprefix("v")
     file = next((it / "LICENSE.txt" for it in places if (it / "LICENSE.txt").is_file()), None)
     if file is None and packages is not None:
-        raise CollectError(f"There is no licence of Python near {packages}.")
+        raise CollectError(f"There is no licence of Python in {places[0]} or {places[1]}.")
     yield Notice(
         name="Python",
         version=version,
