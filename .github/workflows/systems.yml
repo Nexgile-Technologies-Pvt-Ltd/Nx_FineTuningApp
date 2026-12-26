@@ -62,15 +62,12 @@ jobs:
           fi
           uv run pytest engine/nx_engine/modules/compute/tests/test_probe.py -q -p no:xdist
       - name: Tests of the engine
-        if: always() && matrix.it.part == 'tests'
-        run: |
-          uv run pytest engine/nx_engine/modules/compute -q -n 2 --maxfail=100 -m "not slow" --durations=15 || bad=1
-          uv run pytest engine/nx_engine/modules/serving -q -n 2 --maxfail=100 -m "not slow" --durations=15 || bad=1
-          exit ${bad:-0}
+        if: always() && contains(fromJSON('["compute", "serving"]'), matrix.it.part)
+        run: uv run pytest engine/nx_engine/modules/${{ matrix.it.part }} -q -n 2 --max-worker-restart=3 --maxfail=100 -m "not slow" --durations=15
       - name: Tests of the screens
-        if: always() && matrix.it.part == 'tests'
+        if: always() && contains(fromJSON('["compute", "serving"]'), matrix.it.part)
         working-directory: apps/desktop
-        run: node node_modules/vitest/vitest.mjs run src/renderer/features/compute src/renderer/features/serving
+        run: node node_modules/vitest/vitest.mjs run src/renderer/features/${{ matrix.it.part }}
       - name: Install the real packs, and train on Windows
         if: always() && matrix.it.part == 'packs'
         env:
