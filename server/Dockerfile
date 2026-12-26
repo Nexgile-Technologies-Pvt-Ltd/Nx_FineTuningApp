@@ -28,6 +28,9 @@ RUN PYTHONPATH=/source/engine:/source/tools /app/bin/python -m nx_engine.modules
     /app/lib/python3.12/site-packages
 
 FROM ${PYTHON_IMAGE}
+# The model server of the add-on pack (llama.cpp) needs this library of GCC, and the image of Python leaves it out.
+RUN if ! ldconfig -p | grep -q libgomp.so.1; then \
+    apt-get update && apt-get install --yes --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*; fi
 COPY --from=build /app /app
 RUN useradd --uid 10001 --user-group --no-create-home --home-dir /data nx && install -d -o nx -g nx /data
 ENV PATH=/app/bin:$PATH HOME=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
