@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import time
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
@@ -284,3 +285,17 @@ def test_a_file_that_cannot_be_used_says_why_and_what_to_do(
     with pytest.raises(MapFileError, match=why) as refused:
         read_file(data, name, language=None)
     assert refused.value.next_step
+
+
+def test_a_text_in_a_million_pieces_does_not_keep_the_engine_busy() -> None:
+    """Each line comes as pieces of its own. Adding them one by one to a string takes minutes."""
+    text = b"a\n" * 1_000_000
+    data = (
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+        b' xmlns:skos="http://www.w3.org/2004/02/skos/core#"><skos:Concept rdf:about="urn:x">'
+        b"<skos:prefLabel>Claim</skos:prefLabel><skos:definition>%s</skos:definition>"
+        b"</skos:Concept></rdf:RDF>" % text
+    )
+    began = time.monotonic()
+    read_file(data, "long.rdf", language=None)
+    assert time.monotonic() - began < 20
