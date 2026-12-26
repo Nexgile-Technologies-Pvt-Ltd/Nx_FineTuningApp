@@ -22,6 +22,7 @@ from nx_engine.contracts.evaluation import GateStatus, Subject
 from nx_engine.contracts.router import DecisionFilter, GatewayState, Result, Verdict
 from nx_engine.contracts.serving import (
     ENDPOINT_CHANGED_TOPIC,
+    OUTSIDE_CHANGED_TOPIC,
     ROUTE_CHANGED_TOPIC,
     RequestOutcome,
 )
@@ -274,7 +275,7 @@ def test_a_switch_in_serving_reaches_the_gateway_at_once(
     time.sleep(0.3)
     assert link.raw_status()["settings_revision"] == before
     began = time.monotonic()
-    for topic in (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC):
+    for topic in (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC, OUTSIDE_CHANGED_TOPIC):
         world.listeners[topic]([])
     until(lambda: link.raw_status()["settings_revision"] > before)
     assert time.monotonic() - began < 5

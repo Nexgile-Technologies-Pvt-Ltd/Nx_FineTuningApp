@@ -65,6 +65,7 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.serving import (
     ENDPOINT_CHANGED_TOPIC,
+    OUTSIDE_CHANGED_TOPIC,
     ROUTE_CHANGED_TOPIC,
     RequestOutcome,
     RequestRecord,
@@ -303,7 +304,8 @@ class RouterService:
                 threading.Thread(target=self._score, name="router_scores", daemon=True).start()
                 # ``serving`` has switched a line, or one of its endpoints is ready or gone.
                 self._stop_listening = self._parts.listen(
-                    (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC), self._serving_changed
+                    (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC, OUTSIDE_CHANGED_TOPIC),
+                    self._serving_changed,
                 )
             self._link.start()
 

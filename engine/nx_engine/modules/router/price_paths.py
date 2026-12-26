@@ -23,6 +23,7 @@ from nx_engine.contracts.pricing import (
 )
 from nx_engine.contracts.router import DecisionFilter, ModelKind, RouterError, Target
 from nx_engine.modules.router.decision_log import FREE_CURRENCY, DecisionLog
+from nx_engine.modules.router.elsewhere import COPY
 from nx_engine.modules.router.own_gpus import THIS_COMPUTERS_GPUS, OwnGpuPrice, is_own_gpu
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.routing import Routing
@@ -166,7 +167,8 @@ class PricePaths:
         )
 
     def _path_of(self, target: Target, task: str | None, at: datetime, size: Size) -> PricedPath:
-        path = THIS_COMPUTER if target.version_id is not None else target.price_path
+        # A version that runs here has no way of buying. A copy at another place has one.
+        path = target.price_path or (THIS_COMPUTER if target.version_id is not None else None)
         found = PricedPath(
             name=target.name,
             model_id=target.model_id,
@@ -196,7 +198,8 @@ class PricePaths:
             return target.not_ready_reason or "It cannot answer now."
         if task is None:
             return None
-        name = target.id if target.version_id is None else f"{VERSION}{target.version_id}"
+        is_here = target.version_id is not None and not target.id.startswith(COPY)
+        name = f"{VERSION}{target.version_id}" if is_here else target.id
         proofs = self._routing.may_get(name, task).target.proofs
         if any(proof.task == task for proof in proofs):
             return None

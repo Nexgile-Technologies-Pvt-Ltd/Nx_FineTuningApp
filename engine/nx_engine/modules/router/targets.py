@@ -34,9 +34,10 @@ from nx_engine.contracts.security import (
     SecretNotFoundError,
     SecurityError,
 )
-from nx_engine.contracts.serving import Endpoint, EndpointState, Purpose
+from nx_engine.contracts.serving import Endpoint, EndpointState, OutsideCopy, Purpose
 from nx_engine.core.ids import new_id
 from nx_engine.core.registry import ModuleNotAvailableError
+from nx_engine.modules.router.elsewhere import COPY, copies, region_of
 from nx_engine.modules.router.models import TargetRow
 from nx_engine.modules.router.own_gpus import (
     THIS_COMPUTERS_GPUS,
@@ -168,6 +169,10 @@ class Targets:
             for endpoint in self._production_endpoints()
             if line_id in (None, endpoint.line_id)
         ]
+        tuned += [
+            _as_target(self._copy(name, copy).target, copy.price_path)
+            for name, copy in copies(self._parts, line_id).items()
+        ]
         if line_id is not None:
             return tuned
         return [self._outside_target(row) for row in self.rows()] + tuned
@@ -207,6 +212,8 @@ class Targets:
             return self._live_version(model.removeprefix(LINE))
         if model.startswith(VERSION):
             return self.version(model.removeprefix(VERSION))
+        if model.startswith(COPY):
+            return self._copy_named(model)
         with self._parts.read_session() as session:
             row = session.get(TargetRow, model)
         if row is None or row.removed_at is not None:
@@ -218,6 +225,9 @@ class Targets:
         """Raises when there is no such model or model line. It may be stopped."""
         if model.startswith(LINE):
             self._parts.projects.get_line(model.removeprefix(LINE))
+        elif model.startswith(COPY):
+            if not self.has_copy(model):
+                raise RouterNotFoundError("This copy of a version is not there any more.")
         else:
             with self._parts.read_session() as session:
                 self._row(session, model)
@@ -290,6 +300,48 @@ class Targets:
         )
         return Resolved(target, SecretStr(endpoint.api_key))
 
+    def has_copy(self, name: str) -> bool:
+        return name in copies(self._parts)
+
+    def _copy_named(self, name: str) -> Resolved:
+        try:
+            copy = copies(self._parts).get(name)
+        except Exception:
+            log.exception("The copies of versions at other places are not known")
+            code, reason = NOT_RUNNING, "The app could not ask whether this copy is there."
+        else:
+            if copy is not None:
+                return self._copy(name, copy)
+            code, reason = "router.model_removed", "This copy of a version was removed."
+        return _absent(name, "A copy at another place", code, reason, kind=ModelKind.TUNED)
+
+    def _copy(self, name: str, copy: OutsideCopy) -> Resolved:
+        """It answers like our own model servers, and `serving` checks and guards it. But it is
+        not on this computer."""
+        endpoint, version_id = copy.endpoint, copy.endpoint.model.version_id
+        assert version_id is not None
+        version, line_id, model_id = self._version_name(version_id)
+        secret = f"serving/{endpoint.id}"
+        target = gateway.Target(
+            id=name,
+            name=f"{version} at “{copy.place_name}”",
+            kind=gateway.ModelKind.TUNED,
+            base_url=endpoint.base_url,
+            upstream_model=endpoint.model_name,
+            model_id=model_id,
+            line_id=endpoint.line_id or line_id,
+            version_id=version_id,
+            endpoint_id=endpoint.id,
+            region=region_of(copy),
+            paid_by_the_hour=True,
+            prices=self._own_gpu_prices(name, copy.price_path) or (),
+            refusal=self._no_release(version_id) or _not_ready(endpoint),
+            secret=secret,
+            context_tokens=endpoint.context_tokens,
+            familiar=self.profiles.of(version_id),
+        )
+        return Resolved(target, SecretStr(endpoint.api_key))
+
     def _version_name(self, version_id: str) -> tuple[str, str | None, str | None]:
         def look_up() -> tuple[str, str | None, str | None]:
             try:
@@ -306,6 +358,8 @@ class Targets:
         """The name of a model line or a model, also of one that was removed."""
         if model.startswith(LINE):
             return self.line_name(model.removeprefix(LINE))
+        if model.startswith(COPY):
+            return self._copy_named(model).target.name
         with self._parts.read_session() as session:
             row = session.get(TargetRow, model)
         return row.name if row is not None else model

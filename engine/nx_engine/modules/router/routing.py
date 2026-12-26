@@ -26,6 +26,7 @@ from nx_engine.modules.router.agents import Agents
 from nx_engine.modules.router.budgets import GatewayBudgets
 from nx_engine.modules.router.copies import capture_of
 from nx_engine.modules.router.decision_log import as_candidate
+from nx_engine.modules.router.elsewhere import COPY
 from nx_engine.modules.router.learned_store import LearnedStore
 from nx_engine.modules.router.models import AgentRow
 from nx_engine.modules.router.parts import Parts
@@ -390,6 +391,8 @@ class Routing:
     def _is_there(self, model: str) -> bool:
         if model.startswith(LINE):
             return self._has_line(model.removeprefix(LINE))
+        if model.startswith(COPY):
+            return self._targets.has_copy(model)
         return self._targets.row(model) is not None
 
     def _has_line(self, line_id: str) -> bool:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -26,6 +26,7 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.pricing import Money, PricingError, TokenUsage
+from nx_engine.modules.router.elsewhere import paths_of
 from nx_engine.modules.router.log_sums import put_back, take_out
 from nx_engine.modules.router.models import (
     GATEWAY_ROW,
@@ -40,6 +41,13 @@ from nx_engine.modules.router.shadow_store import job_of
 log = logging.getLogger(__name__)
 
 GROUP = 200
+
+
+class _Ways(NamedTuple):
+    """How the models of some entries are paid, also of those that were removed since then."""
+
+    outside: dict[str, TargetRow]
+    copies: dict[str, str]
 
 
 class LedgerLink:
@@ -99,12 +107,12 @@ class LedgerLink:
                 .order_by(DecisionRow.position)
                 .limit(GROUP)
             ).all()
-            models = _models_of(session, rows)
+            ways = self._ways_of(session, rows)
         done: list[dict[str, Any]] = []
         failure: Exception | None = None
         for row in rows:
             try:
-                known = self._record(row, models)
+                known = self._record(row, ways)
             except Exception as error:
                 failure = error
                 break
@@ -120,25 +128,26 @@ class LedgerLink:
             raise failure
         return len(rows) == GROUP
 
-    def _record(self, row: DecisionRow, models: dict[str, TargetRow]) -> LedgerEntry | None:
+    def _record(self, row: DecisionRow, ways: _Ways) -> LedgerEntry | None:
         scope = CostScope(
             activity=Activity.SERVING,
             project_id=row.project_id or None,
             line_id=row.line_id,
             agent_id=row.agent_id,
         )
-        return self._book(row, models, scope, CostSource(SourceKind.REQUEST, row.id))
+        return self._book(row, ways, scope, CostSource(SourceKind.REQUEST, row.id))
 
     def _book(
         self,
         row: DecisionRow | ShadowAnswerRow,
-        models: dict[str, TargetRow],
+        ways: _Ways,
         scope: CostScope,
         source: CostSource,
     ) -> LedgerEntry | None:
         if row.target_id is None or row.input_tokens is None or row.output_tokens is None:
             return None  # no model used anything, or nobody knows how much
-        item, path = what_and_how(row.target_id, row.version_id, models.get(row.target_id))
+        model, elsewhere = ways.outside.get(row.target_id), ways.copies.get(row.target_id)
+        item, path = what_and_how(row.target_id, row.version_id, model, elsewhere)
         cached = row.cached_input_tokens
         try:
             entry = CostEntry(
@@ -171,7 +180,7 @@ class LedgerLink:
                 .order_by(ShadowAnswerRow.at)
                 .limit(GROUP)
             ).all()
-            models = _models_of(session, rows)
+            ways = self._ways_of(session, rows)
             wanted = [row.request_id for row in rows]
             found = session.scalars(select(DecisionRow).where(DecisionRow.id.in_(wanted)))
             real = {row.id: row for row in found}
@@ -179,7 +188,7 @@ class LedgerLink:
         failure: Exception | None = None
         for row in rows:
             try:
-                known = self._record_shadow(row, models)
+                known = self._record_shadow(row, ways)
             except Exception as error:
                 failure = error
                 break
@@ -198,9 +207,7 @@ class LedgerLink:
             raise failure
         return len(rows) == GROUP
 
-    def _record_shadow(
-        self, row: ShadowAnswerRow, models: dict[str, TargetRow]
-    ) -> LedgerEntry | None:
+    def _record_shadow(self, row: ShadowAnswerRow, ways: _Ways) -> LedgerEntry | None:
         """No work for an agent, so it is a cost of testing, and no saving counts it."""
         scope = CostScope(
             activity=Activity.EVALUATION,
@@ -208,7 +215,14 @@ class LedgerLink:
             line_id=row.line_id,
             job_id=job_of(row.shadow_id),
         )
-        return self._book(row, models, scope, CostSource(SourceKind.JOB, job_of(row.shadow_id)))
+        return self._book(row, ways, scope, CostSource(SourceKind.JOB, job_of(row.shadow_id)))
+
+    def _ways_of(
+        self, session: Session, rows: Sequence[DecisionRow] | Sequence[ShadowAnswerRow]
+    ) -> _Ways:
+        wanted = {row.target_id for row in rows if row.target_id is not None}
+        found = session.scalars(select(TargetRow).where(TargetRow.id.in_(wanted)))
+        return _Ways({row.id: row for row in found}, paths_of(self._parts, wanted))
 
     # From the ledger
 
@@ -234,23 +248,15 @@ class LedgerLink:
         return page.next_cursor is not None
 
 
-def _models_of(
-    session: Session, rows: Sequence[DecisionRow] | Sequence[ShadowAnswerRow]
-) -> dict[str, TargetRow]:
-    """Also those that were removed since then."""
-    wanted = {row.target_id for row in rows if row.target_id is not None}
-    found = session.scalars(select(TargetRow).where(TargetRow.id.in_(wanted)))
-    return {row.id: row for row in found}
-
-
 def what_and_how(
-    target_id: str, version_id: str | None, model: TargetRow | None
+    target_id: str, version_id: str | None, model: TargetRow | None, elsewhere: str | None
 ) -> tuple[str | None, str | None]:
     """The model and the way of paying, as in the price book. Without a way, the ledger
-    keeps the entry as one whose price is unknown."""
+    keeps the entry as one whose price is unknown. ``elsewhere`` is the way of a copy, see
+    ``elsewhere.paths_of``."""
     if version_id is not None:
-        # A tuned version. The app runs it itself, so its GPU hours are what costs money.
-        return version_id, THIS_COMPUTER
+        # A tuned version. Its GPU hours are what costs money, and `serving` writes them down.
+        return version_id, elsewhere or THIS_COMPUTER
     return (model.model_id, model.price_path) if model is not None else (target_id, None)
 
 
