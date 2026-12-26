@@ -43,6 +43,10 @@ try {
 async function useAndClose(browser) {
   const [context] = browser.contexts();
   const page = context.pages()[0] ?? (await context.waitForEvent('page'));
+  // Live reload: a developer sees a change of a screen without a new start.
+  const live = page.waitForEvent('console', (message) => message.text() === '[vite] connected.');
+  await page.reload();
+  await live;
   await page.getByRole('link', { name: 'Hello', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Hello' })).toBeVisible();
   await page.getByLabel('Name').fill(NAME);
