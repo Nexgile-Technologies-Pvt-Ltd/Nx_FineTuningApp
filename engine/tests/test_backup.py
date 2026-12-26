@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import os
 import random
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from nx_engine import restored_files
 from nx_engine.__main__ import main
 from nx_engine.core import artifacts, backup_watch, db, host, jobs, registry, server
 from nx_engine.core.api import create_app
@@ -46,6 +48,7 @@ from nx_engine.core.modules import ModuleInfo, all_modules, enabled_modules
 from nx_engine.core.object_storage import ObjectStore, StorageFullError
 from nx_engine.core.restore import DatabaseNotEmptyError, NoRoomToTryError, restore, try_out
 from nx_engine.core.settings import BackupSettings, Settings
+from nx_engine.modules.security.encryption.server_key import ServerKeyError
 from nx_engine.modules.security.identity import separation
 from nx_engine.modules.security.tests.team_server import with_a_user_of_its_own
 from nx_engine.testing import new_postgres
@@ -270,6 +273,48 @@ def test_a_restore_brings_everything_back(
                 session.execute(sa.text("UPDATE cost_entries SET id = id"))
 
 
+@pytest.fixture
+def encryption_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The secret of a server that encrypts its files."""
+    monkeypatch.setenv("NX_SECRETS_DIR", str(tmp_path))
+    file = tmp_path / "encryption-key"
+    file.write_text(base64.b64encode(random.randbytes(32)).decode())
+    return file
+
+
+def test_encrypted_files_can_be_read_after_a_restore(
+    encryption_key: Path, settings: Settings, client: TestClient, tmp_path: Path
+) -> None:
+    """The key of a server lies locked in its database, and each project has a key made from it."""
+    assert settings.server
+    word, project = b"a word from a document", str(uuid.uuid4())
+    of_all = store(word, "for everybody")
+    with artifacts.working_for(project):
+        of_one = store(word * 2, "for a project")
+    make(settings.server, place_of(settings, tmp_path))
+    old_place = settings.server.bucket.prefix
+    with another_cluster(settings, tmp_path) as other:
+        assert other.server
+        right = encryption_key.read_text()
+        encryption_key.write_text(base64.b64encode(random.randbytes(32)).decode())
+        with pytest.raises(ServerKeyError, match="none of those in the secret of this server"):
+            restore(other, modules(other), "latest", prefix=old_place, key=restored_files.KEY)
+        assert digests(other) == {}
+        there = server.storage_of(other.server)
+        assert there.size(of_all) is None
+
+        encryption_key.write_text(right)
+        assert restore(other, modules(other), "latest", prefix=old_place, key=restored_files.KEY)
+        for name in (of_all, artifacts.name_of(of_one, project)):
+            with there.open(name) as raw:
+                assert word not in raw.read()
+        with running(other):
+            with artifacts.open(of_all) as file:
+                assert file.read() == word
+            with artifacts.open(of_one, project_id=project) as file:
+                assert file.read() == word * 2
+
+
 def test_the_command_prints_the_report_and_the_list(
     settings: Settings,
     client: TestClient,
@@ -294,10 +339,11 @@ def test_the_command_prints_the_report_and_the_list(
         assert capsys.readouterr().out == ""
 
 
-def test_a_database_with_content_is_never_touched(
-    settings: Settings, client: TestClient, tmp_path: Path
-) -> None:
+def test_a_database_with_content_is_never_touched(settings: Settings, tmp_path: Path) -> None:
     assert settings.server
+    server.migrate(settings, modules(settings))
+    with running(settings):
+        pass  # It fills some tables. From here on nobody else writes, so the digests can be compared.
     make(settings.server, place_of(settings, tmp_path))
     before = digests(settings)
     with pytest.raises(DatabaseNotEmptyError):

@@ -121,6 +121,9 @@ addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-r
 pythonpath = ["engine", "gateway", "workers/trainer", "workers/mlx", "tools"]
 timeout = 120
 cache_dir = ".nx/pytest"
+# A run of all tests makes 13,000 workspaces, 9 GB together. Those of tests that passed go away at once.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 markers = [
     "needs_gpu: needs an NVIDIA or Apple GPU. Skipped unless NX_GPU_TESTS=1.",
     "needs_postgres: needs PostgreSQL. Skipped unless NX_TEST_POSTGRES_URL is set.",

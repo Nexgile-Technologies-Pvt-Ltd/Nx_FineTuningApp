@@ -35,6 +35,16 @@ NAMES = [
 ]  # fmt: skip
 
 
+class LocalServer(ThreadingHTTPServer):
+    """Without a look for the name of this computer, which takes 35 seconds on the Macs of GitHub (#24)."""
+
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", int(self.server_address[1])
+
+
 def _ok(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json={"path": request.url.path})
 
@@ -101,9 +111,7 @@ class Internet:
             def log_message(self, *_: object) -> None:
                 pass
 
-        class Server(ThreadingHTTPServer):
-            daemon_threads = True
-
+        class Server(LocalServer):
             def handle_error(self, *_: object) -> None:
                 pass
 

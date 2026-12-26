@@ -543,6 +543,11 @@ def move(workspace: Workspace, target: Path, sqlite: SqliteFiles = PLAIN) -> Wor
 # --- One engine at a time ------------------------------------------------------------------------------------
 
 
+_LOCKED_BYTE = 1 << 30
+"""Windows lets nobody read a byte that is locked. This one is far behind the end of the file, so a backup program,
+a virus scanner or a search can still read the file. SQLite does the same."""
+
+
 class FolderLock:
     """A lock on a file, which the operating system takes back when the process ends, however it ends."""
 
@@ -557,7 +562,7 @@ class FolderLock:
             if sys.platform == "win32":
                 import msvcrt
 
-                handle.seek(0)
+                handle.seek(_LOCKED_BYTE)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl

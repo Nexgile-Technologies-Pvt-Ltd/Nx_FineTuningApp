@@ -1,4 +1,5 @@
-"""Estimates beside real training runs on the processor of this computer. #136.
+"""Estimates beside real training runs on this computer: on its GPU, or on its processor when it
+has none that can train. #136.
 
 It trains a real model for a few steps, so it runs only when somebody asks for it:
 
@@ -12,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -51,6 +54,15 @@ pytestmark = [
     pytest.mark.skipif(not (PYTHON and MODEL), reason="set NX_TRAINER_PYTHON and NX_TRAINER_MODEL"),
     pytest.mark.timeout(1800),
 ]
+IS_MAC = sys.platform == "darwin"
+HAS_NVIDIA = shutil.which("nvidia-smi") is not None
+TARGET = (
+    TargetKind.LOCAL_APPLE
+    if IS_MAC
+    else TargetKind.LOCAL_NVIDIA
+    if HAS_NVIDIA
+    else TargetKind.LOCAL_CPU
+)
 WORDS = "The insured reports water damage in the kitchen after a pipe has burst at night. " * 200
 RUNS: dict[str, dict[str, Any]] = {
     "short": {"batch_size": 1, "max_length": 512},
@@ -63,8 +75,9 @@ RUNS: dict[str, dict[str, Any]] = {
 @pytest.fixture
 def app(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Iterator[ComputeService]:
     python = Path(PYTHON or "")
+    kind = PackKind.TRAINER_MLX if IS_MAC else PackKind.TRAINER
     pack = InstalledPack(
-        kind=PackKind.TRAINER, version="1.0.0", root=python.parent, programs={"python": python}
+        kind=kind, version="1.0.0", root=python.parent, programs={"python": python}
     )
     monkeypatch.setattr(Packs, "require", lambda self, kind, version=None: pack)
     found = module.create()
@@ -98,7 +111,7 @@ def _start(app: ComputeService, folder: Path, name: str, settings: dict[str, Any
     spec = RunSpec(
         name=f"Sample {name}",
         base_model=BaseModelRef(id="sample/real", commit="0" * 40),
-        target=Target(kind=TargetKind.LOCAL_CPU),
+        target=Target(kind=TARGET),
         stages=(
             Stage(
                 method=Method.SFT,
@@ -147,7 +160,7 @@ def test_estimates_beside_real_runs(app: ComputeService, tmp_path: Path) -> None
     for name, settings in RUNS.items():
         _start(app, tmp_path, name, settings)
     report = {run.run_id: run for run in app.comparisons()}
-    print()
+    print(f"\nOn {TARGET.value}:")
     for name in RUNS:
         run = report[name]
         assert run.measured_bytes and run.error is not None and run.tokens_per_second

@@ -334,8 +334,9 @@ class Kind:
 
 
 QUICK, SLOW = Kind(0.10, 0.15), Kind(0.50, 0.60)
-SPARE = 0.12
-"""What this computer may add to a delay while other tests run."""
+SPARE = 0.3
+"""What this computer may add to a delay while other tests run. The Mac of GitHub added 0.19. It
+stays below the distance between the two kinds, so that nobody can mix them up."""
 
 
 def test_a_load_test_with_known_delays(workspace: Database, tmp_path: Path) -> None:

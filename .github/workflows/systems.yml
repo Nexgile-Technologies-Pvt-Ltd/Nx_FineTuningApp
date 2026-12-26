@@ -1,7 +1,6 @@
 name: systems
 
-# A trial on the branch of dev172, started by hand: the tests of `evaluation` and the scenarios 1 and 9 on Windows
-# and macOS. It never goes to `main`.
+# A trial on the branch of dev172, started by hand: the acceptance scenarios on Windows and macOS. It never goes to `main`.
 on:
   workflow_dispatch:
 
@@ -13,7 +12,7 @@ concurrency:
 
 jobs:
   evaluation:
-    name: evaluation (${{ matrix.system.name }})
+    name: scenarios (${{ matrix.system.name }})
     strategy:
       fail-fast: false
       matrix:
@@ -21,7 +20,7 @@ jobs:
           - { name: Windows, os: windows-latest }
           - { name: macOS on Apple Silicon, os: macos-latest }
     runs-on: ${{ matrix.system.os }}
-    timeout-minutes: 80
+    timeout-minutes: 95
     defaults:
       run:
         shell: bash
@@ -36,27 +35,21 @@ jobs:
         with:
           enable-cache: true
       - run: uv run nx setup --ci
-      - name: Graders and own graders (what the issue 147 waits for)
-        timeout-minutes: 12
-        run: >-
-          uv run pytest engine/nx_engine/modules/evaluation/tests/test_graders.py
-          engine/nx_engine/modules/evaluation/tests/test_packages.py -v -p no:xdist --durations=10
-      - name: All tests of evaluation
-        if: always()
-        timeout-minutes: 30
-        run: uv run pytest engine/nx_engine/modules/evaluation tests/acceptance/setup -q -n 3 --durations=15
-      - name: The check for a pipeline
-        if: always()
-        timeout-minutes: 8
-        run: uv run pytest tests/acceptance/pipeline -v -p no:xdist
       - name: The honest no, in the desktop window
-        if: always()
         timeout-minutes: 12
         run: uv run python tests/acceptance/run.py 9 --window
       - name: From a folder to a dataset, in the desktop window
         if: always()
-        timeout-minutes: 15
+        timeout-minutes: 12
         run: uv run python tests/acceptance/run.py 1 --window
+      - name: The guide, with an engine that also reads its input
+        if: always()
+        timeout-minutes: 8
+        run: uv run nx e2e guide.browser
+      - name: All other scenarios, in the desktop window
+        if: always()
+        timeout-minutes: 50
+        run: uv run python tests/acceptance/run.py 2 3 4 5 6 7 8 10 11 12 --window
       - name: Show the results of the scenarios
         if: always()
         run: cat .nx/acceptance/*.md || true

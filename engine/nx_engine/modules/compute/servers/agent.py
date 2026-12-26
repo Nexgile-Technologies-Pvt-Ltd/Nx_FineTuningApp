@@ -19,7 +19,7 @@ import struct
 import sys
 import threading
 from collections.abc import Callable
-from multiprocessing.connection import Listener
+from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -161,7 +161,7 @@ class Agent:
             self.address = rf"\\.\pipe\nx-ssh-{new_id()}"
             pipes: Any = Listener(self.address, "AF_PIPE")
             self._accept = lambda: _Pipe(pipes.accept())
-            self._stop = pipes.close
+            self._stop = lambda: _close_pipes(pipes, self.address)
         else:
             self.address = "agent"  # `ssh` runs in this folder.
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -180,6 +180,9 @@ class Agent:
             try:
                 caller = self._accept()
             except OSError:
+                return
+            if self._closed:
+                caller.close()
                 return
             threading.Thread(target=self._talk, args=(caller,), daemon=True).start()
 
@@ -251,6 +254,13 @@ def _shut(listener: socket.socket) -> None:
     with contextlib.suppress(OSError):
         listener.shutdown(socket.SHUT_RDWR)
     listener.close()
+
+
+def _close_pipes(pipes: Any, address: str) -> None:
+    pipes.close()
+    # The pipe that waits for the next caller stays open, and its thread too. A last caller wakes it.
+    with contextlib.suppress(OSError):
+        Client(address, "AF_PIPE").close()
 
 
 def _text(data: bytes) -> bytes:

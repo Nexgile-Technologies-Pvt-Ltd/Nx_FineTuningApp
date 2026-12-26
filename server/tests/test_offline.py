@@ -224,7 +224,8 @@ def test_every_file_that_is_wrong_is_named(folder: Path, keys: dict[str, str]) -
         opened(folder, keys)
     said = str(error.value)
     assert (
-        f"“{weights.relative_to(folder)}” (small-base: model.safetensors) is not the file" in said
+        f"“{weights.relative_to(folder).as_posix()}” (small-base: model.safetensors) is not the file"
+        in said
     )
     assert "“chart/nx-server-1.2.3.tgz” is missing" in said
     assert "“chart/more.tgz” does not belong" in said

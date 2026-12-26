@@ -435,7 +435,7 @@ def send(job: jobs.Running, payload: dict[str, Any]) -> dict[str, Any]:
             continue
         except ServerAwayError:
             waiting_since = waiting_since or time.monotonic()
-            if time.monotonic() - waiting_since > patience:
+            if time.monotonic() - waiting_since >= patience:
                 raise
             job.progress(0, total, "Waiting for the server")
             _wait(job, pause)

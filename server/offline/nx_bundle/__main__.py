@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import io
 import json
 import re
 import sys
@@ -61,6 +62,10 @@ def size_of(text: str) -> int:
 
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run a command. Returns 0 when it worked."""
+    for stream in (sys.stdout, sys.stderr):
+        # Windows writes to a file or a pipe in an old code page, which lacks many letters.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     given = _parser().parse_args(arguments)
     try:
         given.run(given)

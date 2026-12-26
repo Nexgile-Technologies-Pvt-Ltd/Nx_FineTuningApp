@@ -125,6 +125,12 @@ class SampleServer:
             "AllowTcpForwarding yes",
             f"SetEnv NX_SAMPLE_GREETING={self.greeting or '-'} PATH={self.programs}:{PATH}",
         ]
+        if PRETENDS:
+            # The shell of a user can put its own programs first, as on the Mac of GitHub. Then the
+            # real Python of the Mac would answer, and not the one that plays Linux.
+            path = f"{self.programs}:{PATH}"
+            again = f'PATH="{path}" exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"'
+            settings.append(f"ForceCommand {again}")
         (self.folder / "sshd_config").write_text("\n".join(settings) + "\n")
         if sys.platform != "win32" and os.geteuid() == 0:
             Path("/run/sshd").mkdir(exist_ok=True)

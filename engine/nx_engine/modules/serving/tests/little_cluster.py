@@ -36,12 +36,13 @@ class Pod:
         self.ports: dict[int, int] = {}
         """Of its containers, and what they are here."""
         self._running: list[subprocess.Popen[bytes]] = []
-        self._ends = threading.Event()
+        self._ends, self._lock = threading.Event(), threading.Lock()
         self.folder = cluster.folder / thing["metadata"]["name"]
         shutil.rmtree(self.folder, ignore_errors=True)
         self.folder.mkdir()
         thing["status"] = {}
-        threading.Thread(target=self._live, daemon=True).start()
+        self.life = threading.Thread(target=self._live, daemon=True)
+        self.life.start()
 
     def _live(self) -> None:
         spec, status = self.thing["spec"], self.thing["status"]
@@ -55,7 +56,9 @@ class Pod:
             status.pop("conditions")
         self._mount(spec)
         for container in spec.get("initContainers", ()):
-            code = self._start(container).wait()
+            if (process := self._start(container)) is None:
+                return
+            code = process.wait()
             told = self.folder / "said"
             said = told.read_text(encoding="utf-8") if told.is_file() else ""
             ended = {"terminated": {"exitCode": code, "message": said}}
@@ -69,7 +72,7 @@ class Pod:
         while not self._ends.is_set() and not all(
             self._answers(container) for container in spec["containers"]
         ):
-            time.sleep(0.02)
+            time.sleep(0.05)
         status["conditions"] = [{"type": "Ready", "status": "True"}]
 
     def _mount(self, spec: Thing) -> None:
@@ -93,7 +96,8 @@ class Pod:
     def _port(self, port: int) -> int:
         return self.ports.setdefault(port, free_port())
 
-    def _start(self, container: Thing) -> subprocess.Popen[bytes]:
+    def _start(self, container: Thing) -> subprocess.Popen[bytes] | None:
+        """None when the pod has ended in the meantime."""
         paths = {it["mountPath"]: it["name"] for it in container["volumeMounts"]}
         claims = {
             volume["name"]: volume["persistentVolumeClaim"]["claimName"]
@@ -123,22 +127,26 @@ class Pod:
                 ]
             else:
                 env[it["name"]] = here(it["value"])
-        process = subprocess.Popen([sys.executable, *words[1:]], env=env)
-        self._running.append(process)
+        with self._lock:
+            if self._ends.is_set():
+                return None
+            process = subprocess.Popen([sys.executable, *words[1:]], env=env)
+            self._running.append(process)
         return process
 
     def _answers(self, container: Thing) -> bool:
         probe = container["readinessProbe"]["httpGet"]
         try:
-            answer = httpx.get(
-                f"http://127.0.0.1:{self.ports[probe['port']]}{probe['path']}", trust_env=False
+            answer = self._cluster.http.get(
+                f"http://127.0.0.1:{self.ports[probe['port']]}{probe['path']}"
             )
         except httpx.HTTPError:
             return False
         return answer.status_code == 200
 
     def end(self) -> None:
-        self._ends.set()
+        with self._lock:
+            self._ends.set()
         for process in self._running:
             process.kill()
             process.wait()
@@ -178,6 +186,8 @@ class LittleCluster:
     def end(self) -> None:
         for pod in self.pods.values():
             pod.end()
+        for pod in self.pods.values():
+            pod.life.join(30)
         self.http.close()
 
     # --- what the app calls ---

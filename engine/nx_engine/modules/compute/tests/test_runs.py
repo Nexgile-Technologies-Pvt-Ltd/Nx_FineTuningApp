@@ -47,6 +47,9 @@ PACK = InstalledPack(
 )
 
 Command = Callable[[InstalledPack, Job], list[str]]
+SLOW = 100
+"""With this speed the made-up run is at work for several seconds, so that a test can stop it before
+it ends. With 2,000 it once ended first, on a computer with much other work."""
 
 
 def fake_worker(scenario: Scenario = Scenario.HEALTHY, speed: float = 1_000_000) -> Command:
@@ -207,7 +210,7 @@ def test_a_run_that_is_not_there(bench: Bench) -> None:
 
 
 def test_pause_and_resume(bench: Bench) -> None:
-    bench.command = fake_worker(speed=2_000)
+    bench.command = fake_worker(speed=SLOW)
     runs = bench.start()
     bench.submit(runs)
     wait_for(lambda: len(runs.events("run-1")) > 10)
@@ -224,7 +227,7 @@ def test_pause_and_resume(bench: Bench) -> None:
 
 
 def test_cancel_a_running_and_a_waiting_run(bench: Bench) -> None:
-    bench.command = fake_worker(speed=500)
+    bench.command = fake_worker(speed=SLOW)
     runs = bench.start()
     bench.submit(runs, "run-1")
     bench.submit(runs, "run-2")
@@ -240,7 +243,7 @@ def test_cancel_a_running_and_a_waiting_run(bench: Bench) -> None:
 
 
 def test_a_waiting_run_can_be_paused(bench: Bench) -> None:
-    bench.command = fake_worker(speed=2_000)
+    bench.command = fake_worker(speed=SLOW)
     runs = bench.start()
     bench.submit(runs, "run-1")
     bench.submit(runs, "run-2")
@@ -277,7 +280,7 @@ def test_a_crash_gets_a_reason_and_a_resume_goes_on(bench: Bench) -> None:
 
 
 def test_an_old_end_event_says_nothing_about_a_new_worker(bench: Bench) -> None:
-    bench.command = fake_worker(speed=2_000)
+    bench.command = fake_worker(speed=SLOW)
     runs = bench.start()
     bench.submit(runs)
     wait_for(lambda: len(runs.events("run-1")) > 10)
@@ -387,7 +390,7 @@ def test_known_endings_are_explained(tmp_path: Path, log: bytes, code: int, word
 
 
 def test_a_run_goes_on_while_the_app_is_closed_and_is_picked_up_again(bench: Bench) -> None:
-    bench.command = fake_worker(speed=1_000)
+    bench.command = fake_worker(speed=SLOW)
     first = bench.start()
     bench.submit(first)
     wait_for(lambda: len(first.events("run-1")) > 5)
@@ -419,7 +422,7 @@ def test_a_run_that_ended_while_the_app_was_closed(bench: Bench) -> None:
 
 
 def test_after_a_power_cut_the_run_goes_on_from_its_checkpoint(bench: Bench) -> None:
-    bench.command = fake_worker(speed=1_000)
+    bench.command = fake_worker(speed=SLOW)
     first = bench.start()
     bench.submit(first)
     wait_for(lambda: len(first.events("run-1")) > 10)

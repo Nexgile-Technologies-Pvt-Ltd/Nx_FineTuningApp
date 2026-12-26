@@ -38,7 +38,7 @@ from nx_engine.fakes.registry import (
 from nx_engine.fakes.router import FRONTIER_TARGET_ID, OPEN_TARGET_ID
 
 from .road import NO_ROOM, Road, take_back_in_registry
-from .support import GOOD, Part, World
+from .support import GOOD, Part, World, lose_first_alert
 
 BROKEN = (1.0, "router.model_failed")
 
@@ -414,6 +414,18 @@ def test_a_crash_in_the_middle_of_a_step(world: World, road: Road) -> None:
     world.new_service()
     road.drive(1)
     assert ways(opened(road)) == [("v3", StepBackTo.LAST_GOOD_VERSION, BackStepState.DONE)]
+
+
+def test_a_crash_before_the_alert(world: World, road: Road) -> None:
+    """The app says once that nothing else can answer. A stop at that moment must not hide it."""
+    world.registry.disallow(ROLLBACK_VERSION_ID)
+    world.router.next_models = []
+    lost = lose_first_alert(world.service.alert_book, AlertKind.STEPPED_BACK)
+    road.bad[LIVE_VERSION_ID] = BROKEN
+    road.drive(30, until=lambda: road.watch().open)
+    assert lost
+    assert ways(opened(road)) == [("v3", StepBackTo.NOTHING, BackStepState.FAILED)]
+    assert len(world.alerts(AlertKind.STEPPED_BACK)) == 1
 
 
 # Held back, and let go by a person

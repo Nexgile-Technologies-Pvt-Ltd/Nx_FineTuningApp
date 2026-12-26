@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -295,8 +296,10 @@ def _output(*command: str) -> str:
 
 
 def last_line(output: str | None) -> str:
+    """Return the line that names the error. Node.js writes its version and more after it."""
     lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
-    return lines[-1] if lines else "it ended without a message"
+    named = [line for line in lines if re.match(r"(\w+\.)*\w*(Error|Exception)\b.*: ", line)]
+    return (named or lines or ["it ended without a message"])[-1][:500]
 
 
 if __name__ == "__main__":

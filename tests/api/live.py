@@ -100,7 +100,12 @@ class QuickCompute(FakeCompute):
         command = [sys.executable, "-m", "nx_engine.fakes.training", "--run-dir", str(run_dir)]
         there = str(Path(nx_engine.__file__).parent.parent)
         done = subprocess.run(
-            [*command, "--speed", "100000"], env=os.environ | {"PYTHONPATH": there}, check=False
+            [*command, "--speed", "100000"],
+            env=os.environ | {"PYTHONPATH": there},
+            # On Windows, a Python program does not start while another thread reads the same input:
+            # https://bugs.python.org/issue34780
+            stdin=subprocess.DEVNULL,
+            check=False,
         )
         if done.returncode == 0:
             _leave_adapter(RunFolder(run_dir), run_id)
