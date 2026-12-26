@@ -6,23 +6,25 @@ import io
 import json
 import logging
 import socket
+import ssl
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
-from nx_engine.core import server
+from nx_engine.core import own_certificate, server
 from nx_engine.core.api import create_app
 from nx_engine.core.ids import new_id
 from nx_engine.core.modules import enabled_modules
 from nx_engine.core.server_log import JsonLines, use_json
 from nx_engine.core.settings import Settings, TelemetrySettings
 from nx_engine.core.telemetry import MAX_WAITING, Telemetry, read_traceparent, trace_of
-from nx_engine.testing import BASE_URL
+from nx_engine.testing import BASE_URL, write_certificate
 
 SECRET = "Zoë earns 4,200 a month"
 """Made up. It stands for the content of a document."""
@@ -44,9 +46,13 @@ def eventually[T](look: Callable[[], T], *, seconds: float = 15) -> T:
     return found
 
 
-def told(**settings: Any) -> Telemetry:
+def told(certificate: Path | None = None, **settings: Any) -> Telemetry:
     return Telemetry(
-        TelemetrySettings(**settings), installation="made/up", version="1", address="127.0.0.1"
+        TelemetrySettings(**settings),
+        installation="made/up",
+        version="1",
+        address="127.0.0.1",
+        certificate=certificate,
     )
 
 
@@ -130,6 +136,31 @@ def test_a_collector_that_is_gone_slows_nothing_and_what_waits_has_a_limit(
 
 
 # --- Metrics ---------------------------------------------------------------------------------------------------------
+
+
+def test_with_a_certificate_prometheus_asks_with_https(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(own_certificate, "LOOK_EVERY", 0.05)
+    public, _ = write_certificate(tmp_path / "tls")
+    old, port = public.read_text(), free_port()
+    its = told(public.parent, metrics_port=port)
+    its.start()
+    try:
+        # Somebody who connects and says nothing keeps nobody waiting.
+        with socket.create_connection(("127.0.0.1", port)):
+            trusting = ssl.create_default_context(cafile=str(public))
+            address = f"127.0.0.1:{port}/metrics"
+            assert "nx_requests" in httpx.get(f"https://{address}", verify=trusting).text
+            with pytest.raises(httpx.TransportError):
+                httpx.get(f"http://{address}")
+        write_certificate(tmp_path / "tls")
+        eventually(
+            lambda: ssl.get_server_certificate(("127.0.0.1", port), timeout=10) not in ("", old)
+        )
+    finally:
+        its.stop()
+    assert "Traceback" not in capfd.readouterr().err
 
 
 def test_prometheus_reads_what_happened_and_each_entry_counts_once() -> None:

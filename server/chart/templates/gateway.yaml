@@ -62,13 +62,13 @@ spec:
             - name: health
               containerPort: 17862
           livenessProbe:
-            httpGet: {path: /live, port: health}
+            httpGet: {path: /live, port: health, scheme: {{ include "nx.scheme" . }}}
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6
           # It says yes when it has its settings from the engine.
           readinessProbe:
-            httpGet: {path: /ready, port: health}
+            httpGet: {path: /ready, port: health, scheme: {{ include "nx.scheme" . }}}
             periodSeconds: 1
             timeoutSeconds: 5
             failureThreshold: 2

@@ -39,6 +39,7 @@ from typing import Any
 from . import pipes
 from .errors import InvalidError
 from .gateways import CONTROL_PORT, MODEL_PORT
+from .own_certificate import OwnCertificate
 from .server_settings import SettingsMissingError, certificate_in, trust_more
 
 log = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ class PodSettings:
     quiet_seconds: float = QUIET_SECONDS
     address: str = pipes.EVERYWHERE
     certificate: Path | None = None
-    """The folder with the certificate for the port that agents call."""
+    """The folder with the certificate for the port that agents call, and for the one of Kubernetes."""
 
 
 def read(environment: Mapping[str, str]) -> PodSettings:
@@ -114,7 +115,12 @@ class GatewayPod:
         s = self._settings
         context = s.key.context(listens=True)
         control = await pipes.listen(s.address, CONTROL_PORT, context, self._take)
-        health = await asyncio.start_server(self._say_health, s.address, HEALTH_PORT)
+        own = OwnCertificate(s.certificate) if s.certificate else None
+        if own:
+            own.keep_looking()
+        health = await asyncio.start_server(
+            self._say_health, s.address, HEALTH_PORT, ssl=own.context if own else None
+        )
         running = asyncio.create_task(self._keep_running())
         await self._stopping.wait()
         log.info("The gateway stops. It ends its open answers first")
@@ -127,6 +133,8 @@ class GatewayPod:
         await self._hand_over()
         for server in (control, health, *self._ports.values()):
             server.close()
+        if own:
+            own.stop()
 
     def stop(self) -> None:
         """Kubernetes wants the pod to end."""

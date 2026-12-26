@@ -62,7 +62,7 @@ kubectl -n nx logs job/nx-nx-server-migrate --all-containers
 | Way | How it is encrypted |
 | --- | --- |
 | People and agents to the ingress | `ingress.tlsSecretName` names the certificate |
-| The ingress to the server and its gateway | `tls.secretName` names a certificate for the pods themselves, see below |
+| The ingress to the server and its gateway, Prometheus to the metrics, and Kubernetes to its questions whether a pod is ready | `tls.secretName` names a certificate for the pods themselves, see below |
 | The server to the database and the storage | On by default, and their certificates are checked. `ca.configMap` adds the authority of your company |
 | Between the server, its gateway and training runs | Always, with keys that they make themselves |
 
@@ -133,7 +133,7 @@ The server tells nobody anything until you say where. None of this holds a word 
 | Setting | What you get |
 | --- | --- |
 | `telemetry.traces.endpoint=http://collector.monitoring.svc:4318` | Traces for your OpenTelemetry collector, over OTLP/HTTP. One trace shows a request of an agent from its caller to the model. When the collector wants a key, put it into the secret as `traces-headers`, with one `name: value` on each line |
-| `telemetry.metrics.enabled=true` | `/metrics` for Prometheus, at port 17864 of the service `nx-nx-server-metrics`. The ingress does not lead there |
+| `telemetry.metrics.enabled=true` | `/metrics` for Prometheus, at port 17864 of the service `nx-nx-server-metrics`. The ingress does not lead there. With `tls.secretName` it speaks HTTPS, which the annotation `prometheus.io/scheme` says |
 | always | Logs at the output of the pods, one JSON object on each line. `logs.content=true` adds the text of unexpected errors, which can hold a part of a document |
 
 - **Find a request:** each answer of the gateway carries `x-nx-request-id`, and each answer of the API `x-trace-id`. A caller that sends `traceparent` gets its own trace continued.
