@@ -49,13 +49,16 @@ class Target:
     library: str
     """The standard library, inside `python/`."""
 
+    program: str = "bin/python3.12"
+    """The Python itself, inside `python/`."""
+
     @property
     def packages(self) -> str:
         return f"{self.library}/site-packages"
 
 
 TARGETS = {
-    "win-x64": Target("windows-x86_64-none", "x86_64-pc-windows-msvc", "Lib"),
+    "win-x64": Target("windows-x86_64-none", "x86_64-pc-windows-msvc", "Lib", "python.exe"),
     # PyTorch and MLX need macOS 14 too, so an older macOS could not train anyway.
     "mac-arm64": Target("macos-aarch64-none", "aarch64-apple-darwin", "lib/python3.12"),
     # RHEL 9 has glibc 2.34. Newer systems run the same files.
@@ -81,7 +84,7 @@ UNUSED = (
     "lib/itcl*",
     "lib/tcl*",
     "lib/tk*",
-    "lib/thread*",
+    "lib/thread[0-9]*",  # a part of Tcl. On Windows, `lib/thread*` is also Python's own `Lib/threading.py`
     "lib/libpython3.12.*",
     "lib/libpython3.so",
     "lib/libtcl*",
@@ -157,6 +160,9 @@ def build(target: Target, name: str, out: Path) -> None:
         copy_workers(packages / "nx_engine" / "workers")
         write_licences(packages)
         compile_all(work, python / target.library)
+        if name == this_computer():
+            say("Starting it once ...")
+            run(str(python / target.program), "-I", "-B", "-c", "import nx_engine.__main__")
         write_records(name, new, app_version())
         if out.exists():
             shutil.rmtree(out)
