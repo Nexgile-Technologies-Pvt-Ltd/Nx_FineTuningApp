@@ -177,7 +177,7 @@ Put it into the secret of the installation under the name `licence`, then restar
 
 ## Remove
 
-`helm uninstall nx -n nx` leaves the database, the bucket and the volume with unfinished files. To remove the volume too, set `data.deleteOnUninstall=true` before, or delete the claim afterwards. The chart never deletes the database or the bucket.
+`helm uninstall nx -n nx` leaves the database, the bucket and the volume with unfinished files. To remove the volume too, set `data.deleteOnUninstall=true` before, or delete the claim afterwards. The chart never deletes the database or the bucket. Uninstall before you delete the namespace: Kubernetes allows a gateway ten minutes for its open answers, and with `kubectl delete namespace` alone it looks again only after five.
 
 ## When it is not ready
 
