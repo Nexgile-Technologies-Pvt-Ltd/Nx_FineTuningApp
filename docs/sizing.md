@@ -69,6 +69,8 @@ The two rows with a time over the target are open. Export and check run inside t
 | 1,000,000 (2 billion tokens) | 2.8 s, over the target of 2 s |
 | 10,000,000 (20 billion tokens, the planned month) | 16.5 s |
 
-So it becomes too slow **between 500,000 and 1 million requests**, about a tenth of a planned month. With running sums it takes 1.0 s at 10 million. These sums are written and measured, but they are not in the app yet: they wait for dev149 ([#19](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/19)) and dev6 ([#7](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/7)). The same is true for the large dataset and dev24 ([#11](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/11)). The times for reading documents and pairs come from the code that is in the app today. **All other times on this page are with these changes.**
+So it became too slow **between 500,000 and 1 million requests**, about a tenth of a planned month. Since 25 December 2026 the router keeps running sums ([#19](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/19)), and it takes 1.0 s at 10 million.
+
+**Not in the app yet** are the same kind of sums for the ledger of costs, which wait for dev6 ([#7](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/7)), and the faster pages of a dataset with millions of rows, which wait for dev24 ([#11](https://github.com/Nexgile-Technologies-Pvt-Ltd/Nx_FineTuningApp/issues/11)). Until then the overview, the mix and the search of a dataset with 5 million pairs take 9 to 15 s. The times for reading documents and pairs come from the code that is in the app today. **All other times on this page are with these changes.**
 
 After that, the next limit is the memory of the server while it compares millions of pairs, see above.
