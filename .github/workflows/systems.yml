@@ -62,17 +62,18 @@ jobs:
           fi
           uv run pytest engine/nx_engine/modules/compute/tests/test_probe.py -q -p no:xdist
       - name: Tests of the engine
+        timeout-minutes: 60
         if: always() && contains(fromJSON('["compute", "serving"]'), matrix.it.part)
         run: uv run pytest engine/nx_engine/modules/${{ matrix.it.part }} -q -n 2 --max-worker-restart=3 --maxfail=100 -m "not slow" --durations=15
       - name: Tests of the screens
         if: always() && contains(fromJSON('["compute", "serving"]'), matrix.it.part)
         working-directory: apps/desktop
         run: node node_modules/vitest/vitest.mjs run src/renderer/features/${{ matrix.it.part }}
-      - name: Install the real packs, and train on Windows
+      - name: Install the real packs, and train
         if: always() && matrix.it.part == 'packs'
         env:
           NX_PACK_TESTS: "1"
-        run: uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py -q -rA -p no:xdist ${{ runner.os == 'macOS' && '--deselect engine/nx_engine/modules/compute/tests/test_real_pack.py::test_install_train_and_remove' || '' }}
+        run: uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py -q -rA -p no:xdist
       - name: Read documents with the installed pack
         if: always() && matrix.it.part == 'packs'
         run: |
@@ -91,3 +92,34 @@ jobs:
           NX_PACK_TESTS: "1"
           NX_LOUD: "1"
         run: uv run pytest engine/nx_engine/modules/serving -q -rA -p no:xdist -k real --durations=15
+      - name: A Linux inside Windows, with an SSH server
+        if: matrix.it.part == 'ssh'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SYSTEMROOT\System32\OpenSSH\ssh.exe" -V
+          Invoke-WebRequest -OutFile rootfs.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz
+          wsl --set-default-version 1
+          wsl --import server C:\wsl-server rootfs.tar.gz --version 1
+          if ($LASTEXITCODE) { throw "import: $LASTEXITCODE" }
+          wsl -d server -u root -- bash -c "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends openssh-server python3 && mkdir -p /run/sshd && useradd -m -s /bin/bash nx && mkdir /home/nx/.ssh"
+          if ($LASTEXITCODE) { throw "packages: $LASTEXITCODE" }
+          ssh-keygen -q -t ed25519 -N '' -C sample -f sample_key
+          Get-Content sample_key.pub | wsl -d server -u root -- bash -c "tr -d '\r' > /home/nx/.ssh/authorized_keys && chown -R nx /home/nx/.ssh && chmod -R go= /home/nx/.ssh && cat /home/nx/.ssh/authorized_keys && uname -a"
+          Start-Process -WindowStyle Hidden wsl -ArgumentList '-d','server','-u','root','--','/usr/sbin/sshd','-D','-e','-p','2222','-E','/var/log/sshd.log'
+          Start-Sleep 5
+          Test-NetConnection 127.0.0.1 -Port 2222 | Format-List TcpTestSucceeded
+      - name: The app on Windows and a real Linux server
+        if: matrix.it.part == 'ssh'
+        env:
+          NX_PACK_TESTS: "1"
+          NX_SERVER: nx@127.0.0.1:2222
+          NX_SERVER_KEY: ${{ github.workspace }}\sample_key
+        run: |
+          uv run pytest engine/nx_engine/modules/compute/tests/test_agent.py engine/nx_engine/modules/compute/tests/test_real_server.py -q -rA -p no:xdist -k "ends or jump"
+          uv run pytest engine/nx_engine/modules/compute/tests/test_real_pack.py -q -rA -p no:xdist -k train
+          uv run pytest engine/nx_engine/modules/compute/tests/test_real_server.py -q -rA -p no:xdist -k another --durations=5
+      - name: What the server says
+        if: always() && matrix.it.part == 'ssh'
+        shell: pwsh
+        run: wsl -d server -u root -- tail -60 /var/log/sshd.log
