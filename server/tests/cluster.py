@@ -95,6 +95,9 @@ class Cluster:
 
     def remove_namespace(self, name: str) -> None:
         """Remove a namespace with everything in it."""
+        # The pods go first. Otherwise Kubernetes looks at the namespace again only after half of the time that a pod
+        # may take to end. For a gateway with its open answers these are five minutes.
+        self.kubectl("-n", name, "delete", "deployments,jobs,pods", "--all", "--wait")
         self.kubectl("delete", "namespace", name, "--ignore-not-found", "--wait")
 
 
