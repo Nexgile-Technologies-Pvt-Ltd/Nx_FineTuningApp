@@ -9,7 +9,7 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -49,7 +49,6 @@ from nx_engine.core.object_storage import ObjectStore, StorageFullError
 from nx_engine.core.restore import DatabaseNotEmptyError, NoRoomToTryError, restore, try_out
 from nx_engine.core.settings import BackupSettings, Settings
 from nx_engine.modules.security.encryption.server_key import ServerKeyError
-from nx_engine.modules.security.identity import separation
 from nx_engine.modules.security.tests.team_server import with_a_user_of_its_own
 from nx_engine.testing import new_postgres
 
@@ -59,17 +58,19 @@ API = "/api/v1/core/server"
 
 
 @pytest.fixture
-def settings(server_settings: Settings) -> Settings:
+def settings(server_settings: Settings, with_tables: Callable[..., None]) -> Settings:
     """A server that makes backups when a test says so, and not by itself. It has every module."""
     assert server_settings.server
     there = replace(server_settings.server.bucket, name="backups")
     backup = BackupSettings(there, keys=(KEY,))
-    return replace(
+    settings = replace(
         server_settings,
         enable_modules=frozenset(module.name for module in all_modules()),
         disable_modules=frozenset(),
         server=replace(server_settings.server, backup=backup, secrets=("database-password", "old")),
     )
+    with_tables(settings, separated=True)
+    return settings
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +84,9 @@ def modules(settings: Settings) -> list[ModuleInfo]:
 
 @contextmanager
 def running(settings: Settings) -> Iterator[TestClient]:
+    """Starts this server. One that runs already stops first, because a process holds one server."""
+    if host._current:
+        host._current.stop()
     headers = {"Authorization": f"Bearer {settings.token}"}
     with TestClient(create_app(settings), "http://nx.example.com", headers=headers) as client:
         assert client.get("/health/ready").json()["status"] == "ready", client.get(
@@ -96,7 +100,6 @@ def client(settings: Settings) -> Iterator[TestClient]:
     """A server whose database hides the rows of a project, as it does when each person signs in."""
     server.migrate(settings, modules(settings))
     with running(settings) as client:
-        separation.set_up(db.current(), all_modules())
         yield client
 
 
@@ -210,11 +213,33 @@ def store(content: bytes, name: str) -> str:
     return digest
 
 
+@pytest.fixture
+def locks() -> Iterator[list[int]]:
+    """How many things each transaction had locked at its end."""
+    seen: list[int] = []
+
+    def count(connection: sa.Connection) -> None:
+        cursor = connection.connection.cursor()
+        cursor.execute(
+            "SELECT count(DISTINCT (locktype, relation, classid, objid)) FROM pg_locks "
+            "WHERE pid = pg_backend_pid() AND NOT fastpath"
+        )
+        seen.append(cursor.fetchone()[0])  # type: ignore[index]
+
+    sa.event.listen(sa.Engine, "commit", count)
+    yield seen
+    sa.event.remove(sa.Engine, "commit", count)
+
+
 # --- There and back ------------------------------------------------------------------------------------------------
 
 
 def test_a_restore_brings_everything_back(
-    settings: Settings, client: TestClient, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    settings: Settings,
+    client: TestClient,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    locks: list[int],
 ) -> None:
     client.post("/api/v1/hello/greetings", json={"name": "Zoë \\N\t\\."})
     filled = fill_every_table()
@@ -238,6 +263,8 @@ def test_a_restore_brings_everything_back(
         report = restore(other, modules(other), "latest", prefix=old_place, failed_at=failed_at)
         assert report
         assert report.is_complete
+        # When this fails, raise `server.LOCKS`, and `max_locks_per_transaction` in server/README.md with it.
+        assert 1_000 < max(locks) < server.LOCKS * 0.9
         after = digests(other)
         assert report.rows_by_part["registry"] == sum(
             rows for name, (rows, _) in after.items() if name.startswith("registry_")

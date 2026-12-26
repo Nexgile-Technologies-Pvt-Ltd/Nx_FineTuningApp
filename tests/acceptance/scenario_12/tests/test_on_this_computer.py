@@ -13,6 +13,10 @@ from tests.acceptance.scenario_12.on_this_computer import last_line
             "AssertionError [ERR_ASSERTION]: the engine stopped\n{\n  code: 'x'\n}\n\nNode.js v22.24.0\n",
             "AssertionError [ERR_ASSERTION]: the engine stopped",
         ),
+        (
+            "Error: the project is not there\nError Context: a/b.md\n",
+            "Error: the project is not there",
+        ),
         ("one\ntwo\n\n", "two"),
         ("", "it ended without a message"),
     ],

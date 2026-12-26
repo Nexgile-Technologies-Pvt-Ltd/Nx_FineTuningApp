@@ -43,6 +43,9 @@ log = logging.getLogger(__name__)
 NAME = "Team server"
 CONNECT_WITHIN = 5.0
 OLDEST_POSTGRES = 16
+LOCKS = 5_000
+"""So many things (tables, indexes, links) PostgreSQL has to be able to lock at once. A restore, and the regular test
+of a backup, make all tables in one transaction, which takes about 3,500. See docs/decisions/E02.1.md."""
 """The oldest version that the tests run on."""
 LOOK_EVERY = 5.0
 SILENT_AFTER = 30.0
@@ -185,6 +188,8 @@ def explained() -> Iterator[None]:
 def _reason(error: BaseException | None) -> str:
     # https://www.postgresql.org/docs/current/protocol-error-fields.html: M is the message, C the code.
     if error and error.args and isinstance(error.args[0], dict):
+        if error.args[0].get("C") == "53200" and "locks" in error.args[0].get("H", ""):
+            return "it cannot lock enough tables at once. Raise `max_locks_per_transaction` of PostgreSQL."
         return f"it answers “{error.args[0].get('M', 'an error')}”."
     if isinstance(error, ssl.SSLCertVerificationError):
         return "its certificate is not trusted. Give the certificate of your company in `ca`."
@@ -440,9 +445,23 @@ def _check_database(server: ServerSettings) -> None:
                 raise DatabaseUnreachableError(
                     f"the user {server.database.user} may not make tables."
                 )
+            _check_locks(connection)
             _look_at_owner(connection, server)
     finally:
         database.close()
+
+
+def _check_locks(connection: sa.Connection) -> None:
+    # https://www.postgresql.org/docs/current/runtime-config-locks.html
+    each, users, prepared = (
+        int(connection.scalar(sa.text(f"SHOW {name}")) or 0)
+        for name in ("max_locks_per_transaction", "max_connections", "max_prepared_transactions")
+    )
+    if each * (users + prepared) < LOCKS:
+        raise DatabaseUnreachableError(
+            f"it can lock {each * (users + prepared):,} things at once, and this app needs {LOCKS:,}. Set "
+            f"`max_locks_per_transaction` to {-(-LOCKS // (users + prepared))} or more, and start PostgreSQL again."
+        )
 
 
 def _check_storage(server: ServerSettings) -> None:

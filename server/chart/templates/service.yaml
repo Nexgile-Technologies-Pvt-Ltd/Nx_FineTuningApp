@@ -48,6 +48,7 @@ metadata:
     prometheus.io/scrape: "true"
     prometheus.io/port: "17864"
     prometheus.io/path: /metrics
+    prometheus.io/scheme: {{ include "nx.scheme" . | lower }}
 spec:
   clusterIP: None
   selector:

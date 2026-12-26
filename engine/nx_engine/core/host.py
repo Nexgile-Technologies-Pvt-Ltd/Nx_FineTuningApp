@@ -528,7 +528,12 @@ def _telemetry(host: Host, settings: ServerSettings) -> Telemetry:
     from .server_figures import of
     from .telemetry import Telemetry
 
-    made = Telemetry(settings.telemetry, installation=settings.installation, version=__version__)
+    made = Telemetry(
+        settings.telemetry,
+        installation=settings.installation,
+        version=__version__,
+        certificate=settings.tls_dir,
+    )
     made.watch(*of(host))
     return made
 

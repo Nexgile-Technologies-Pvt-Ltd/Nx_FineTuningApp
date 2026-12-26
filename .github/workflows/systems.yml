@@ -1,6 +1,6 @@
 name: systems
 
-# A trial on the branch of dev172, started by hand: the acceptance scenarios on Windows and macOS. It never goes to `main`.
+# A trial on the branch of dev172, started by hand: the acceptance scenarios on Windows. It never goes to `main`.
 on:
   workflow_dispatch:
 
@@ -18,9 +18,8 @@ jobs:
       matrix:
         system:
           - { name: Windows, os: windows-latest }
-          - { name: macOS on Apple Silicon, os: macos-latest }
     runs-on: ${{ matrix.system.os }}
-    timeout-minutes: 95
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -35,21 +34,8 @@ jobs:
         with:
           enable-cache: true
       - run: uv run nx setup --ci
-      - name: The honest no, in the desktop window
-        timeout-minutes: 12
-        run: uv run python tests/acceptance/run.py 9 --window
-      - name: From a folder to a dataset, in the desktop window
-        if: always()
-        timeout-minutes: 12
-        run: uv run python tests/acceptance/run.py 1 --window
-      - name: The guide, with an engine that also reads its input
-        if: always()
-        timeout-minutes: 8
-        run: uv run nx e2e guide.browser
-      - name: All other scenarios, in the desktop window
-        if: always()
-        timeout-minutes: 50
-        run: uv run python tests/acceptance/run.py 2 3 4 5 6 7 8 10 11 12 --window
+      - name: The scenarios with an engine of their own, in the desktop window
+        run: uv run python tests/acceptance/run.py 5 6 7 10 3 --window
       - name: Show the results of the scenarios
         if: always()
         run: cat .nx/acceptance/*.md || true

@@ -442,9 +442,11 @@ def _running_pod(folder: Path, certificate: Path | None = None) -> Iterator[Simp
     assert not thread.is_alive()
 
 
-def is_ready() -> bool:
+def is_ready(scheme: str = "http") -> bool:
     try:
-        return httpx.get(f"http://{ONE}:{gateway_pod.HEALTH_PORT}/ready").is_success
+        # Kubernetes looks at no certificate either.
+        address = f"{scheme}://{ONE}:{gateway_pod.HEALTH_PORT}/ready"
+        return httpx.get(address, verify=False, trust_env=False).is_success
     except httpx.HTTPError:
         return False
 
@@ -554,7 +556,8 @@ def test_agents_call_the_pod_with_https(tmp_path: Path, monkeypatch: pytest.Monk
         engine.start()
         try:
             eventually(lambda: _taken(engine, settings()))
-            eventually(is_ready)
+            eventually(lambda: is_ready("https"))
+            assert not is_ready("http")
             trusting = ssl.create_default_context(cafile=str(public))
             path = f"127.0.0.1:{port}/agents/claims/v1/models"
             assert httpx.get(f"https://{path}", verify=trusting).status_code == 401  # No key.
