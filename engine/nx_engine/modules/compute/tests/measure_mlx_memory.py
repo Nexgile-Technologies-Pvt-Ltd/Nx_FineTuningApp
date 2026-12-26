@@ -2,12 +2,15 @@
 """Measures the memory of a training step with MLX, with the code of the worker for a Mac.
 
     cd workers/mlx
-    uv run python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py <result.json>
+    uv run python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py real <file>
+    uv run python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py small <file>
 
-On a Mac it trains on the GPU, and elsewhere on the processor (`uv sync --extra cpu`). The models
-have the sizes of real ones and random weights, because the content of a weight changes nothing
-about its size. Each case runs in a process of its own. `test_estimates_for_a_mac.py` compares the
-formulas with the result. It says nothing about speed or quality."""
+"real" takes the sizes of real models and needs the GPU of a Mac. "small" takes 200 small models of
+many forms, and also runs on a processor (`uv sync --extra cpu`), because the work inside the
+layers fills the same memory there. Only the scores for the words differ, so these models know few
+words. All weights are random, because their content changes nothing about their size. Each case
+runs in a process of its own. `test_estimates_for_a_mac.py` compares the formulas with the results
+in `measured_on_a_mac.json` and `counted_with_mlx.json`. It says nothing about speed or quality."""
 
 from __future__ import annotations
 
@@ -15,9 +18,11 @@ import contextlib
 import json
 import os
 import platform
+import random
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +93,39 @@ CASES: list[dict[str, Any]] = [
 ]
 
 
+def small_cases() -> list[dict[str, Any]]:
+    """The same ones each time."""
+    dice = random.Random(136)
+    cases = []
+    for kind, bits, saves, count in [
+        ("lora", 16, True, 40),
+        ("lora", 16, False, 40),
+        ("lora", 4, True, 10),
+        ("lora", 4, False, 10),
+        ("dora", 16, True, 25),
+        ("dora", 16, False, 25),
+        ("none", 16, True, 25),
+        ("none", 16, False, 25),
+    ]:
+        for _ in range(count):
+            heads = dice.choice([4, 8, 16])
+            shape = {
+                "model_type": dice.choice(["llama", "qwen3"]),
+                "hidden_size": dice.choice([128, 256, 384, 512]),
+                "intermediate_size": dice.choice([256, 512, 1024, 1536]),
+                "num_attention_heads": heads,
+                "num_key_value_heads": dice.choice([heads // 4, heads // 2, heads]),
+                "head_dim": dice.choice([16, 32, 64]),
+                "num_hidden_layers": dice.choice([2, 4, 8, 12] if saves else [2, 3, 4, 6]),
+                "vocab_size": 256,
+                "tie_word_embeddings": True,
+            }
+            work = {"rows": dice.choice([1, 1, 2]), "tokens": dice.choice([128, 256, 384])}
+            how = {"type": kind, "bits": bits, "saves": saves, "rank": dice.choice([2, 8, 16, 32])}
+            cases.append({"shape": shape} | work | how)
+    return cases
+
+
 def measure(case: dict[str, Any]) -> dict[str, Any]:
     import importlib
 
@@ -101,7 +139,7 @@ def measure(case: dict[str, Any]) -> dict[str, Any]:
 
     if not mx.metal.is_available():
         mx.set_default_device(mx.cpu)
-    config = SHAPES[case["model"]] | COMMON
+    config = (case.get("shape") or SHAPES[case["model"]]) | COMMON
     module = importlib.import_module(f"mlx_lm.models.{config['model_type']}")
     model = module.Model(module.ModelArgs.from_dict(config))
     kind = AdapterType(case.get("type", "lora"))
@@ -138,7 +176,10 @@ def measure(case: dict[str, Any]) -> dict[str, Any]:
         del gradients
     seconds = (time.perf_counter() - started) / 2
     parts = memory_parts(model, optimizer, whole=whole)
-    return case | {"seconds": round(seconds, 2), "bytes": parts, "process": whole_process()}
+    found = {"bytes": {name: size for name, size in parts.items() if size}}
+    if process := whole_process():
+        found |= {"seconds": round(seconds, 2), "process": process}
+    return case | found
 
 
 def whole_process() -> str | None:
@@ -149,20 +190,24 @@ def whole_process() -> str | None:
     return " ".join(line.strip() for line in said.splitlines() if "phys_footprint" in line)
 
 
-def main(result: Path) -> None:
+def _alone(case: dict[str, Any]) -> dict[str, Any]:
+    done = subprocess.run(
+        [sys.executable, __file__, "--case", json.dumps(case)], capture_output=True, text=True
+    )
+    said = done.stdout.strip().splitlines()
+    one = json.loads(said[-1]) if done.returncode == 0 else case | {"problem": done.stderr[-300:]}
+    print(json.dumps(one), flush=True)
+    return one
+
+
+def main(which: str, result: Path) -> None:
     import mlx.core as mx
 
-    found = []
-    for case in CASES:
-        done = subprocess.run(
-            [sys.executable, __file__, "--case", json.dumps(case)], capture_output=True, text=True
-        )
-        said = done.stdout.strip().splitlines()
-        one = (
-            json.loads(said[-1]) if done.returncode == 0 else case | {"problem": done.stderr[-300:]}
-        )
-        print(json.dumps(one), flush=True)
-        found.append(one)
+    if which == "real":
+        found = [_alone(case) for case in CASES]
+    else:
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            found = list(pool.map(_alone, small_cases()))
     info = mx.device_info() if mx.metal.is_available() else {}
     computer = {
         "device": info.get("device_name", f"processor, {platform.machine()}"),
@@ -171,11 +216,16 @@ def main(result: Path) -> None:
         "limit_bytes": info.get("max_recommended_working_set_size"),
         "mlx": mx.__version__,
     }
-    result.write_text(json.dumps({"computer": computer, "cases": found}, indent=1) + "\n", "utf-8")
+    lines = ",\n".join(json.dumps(one) for one in found)
+    head = f'"computer": {json.dumps(computer)}'
+    if which == "real":
+        head += f',\n"shapes": {json.dumps(SHAPES)}'
+    text = f'{{{head},\n"cases": [\n{lines}\n]}}\n'
+    result.write_text(text, "utf-8")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--case":
         print(json.dumps(measure(json.loads(sys.argv[2]))))
     else:
-        main(Path(sys.argv[1]))
+        main(sys.argv[1], Path(sys.argv[2]))
