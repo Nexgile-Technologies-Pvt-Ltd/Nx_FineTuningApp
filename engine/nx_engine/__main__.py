@@ -197,6 +197,8 @@ def _server(args: argparse.Namespace) -> int:
             server_settings.trust_more(settings.server.ca_file, settings.data_dir)
         availability.use_source(agent_requests.counted)
         app = create_app(settings)
+        if settings.server.sign_in:
+            app.openapi()  # Who may do what is read from it. It takes seconds, and the first person would wait.
     except AppError as error:
         log.error("%s %s", error.detail, error.next_step)
         return 1
