@@ -452,10 +452,16 @@ def test_the_author_of_a_row_does_not_decide_about_it(office: Office) -> None:
 
 def simulate(office: Office, version: str, rate: float, good: float = 0.6) -> None:
     """Experts who say with this rate what is true of a row, and guess otherwise."""
-    rng = random.Random(16)
-    truth = {row_id: rng.random() < good for row_id in sorted(office.judges(version))}
+    # What is said follows from the place of the row alone. The ids are new in each run, and they decide who
+    # judges which row and in which order.
+    chance = {
+        row.row_id: random.Random(f"row {place}")
+        for place, row in enumerate(office.world.service.iter_rows(version))
+    }
+    truth = {row_id: rng.random() < good for row_id, rng in chance.items()}
 
     def say(name: str, row_id: str) -> NewSharedAnswer:
+        rng = chance[row_id]
         said = truth[row_id] if rng.random() < rate else rng.random() < good
         return GOOD if said else BAD
 
