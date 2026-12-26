@@ -18,7 +18,7 @@ from nx_engine.core.db import Database
 from nx_engine.fakes.registry import sample_new_version
 from tokenizers import Tokenizer
 
-from .real_pack import NEEDS_PACK, RealPack, make_models
+from .real_pack import NEEDS_PACK, PATIENCE, RealPack, make_models
 from .support import BASE, World
 
 pytestmark = NEEDS_PACK
@@ -38,6 +38,7 @@ def models(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture
 def world(workspace: Database, tmp_path: Path, models: Path) -> Iterator[World]:
     made = World(workspace, tmp_path, compute=RealPack())
+    made.patience = PATIENCE
     made.catalogue.put_local_files(BASE, models / "base")
     yield made
     made.close()
