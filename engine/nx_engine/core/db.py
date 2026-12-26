@@ -203,6 +203,20 @@ class PlainFiles:
 PLAIN = PlainFiles()
 
 
+def _name_refused_rows(context: sa.engine.ExceptionContext) -> sa.exc.IntegrityError | None:
+    """The driver calls each error of PostgreSQL a `ProgrammingError`. With SQLite, a row that breaks a rule of its
+    table is an `IntegrityError`, and that is what the modules catch.
+    """
+    # Class 23 of https://www.postgresql.org/docs/current/errcodes-appendix.html: a row that is there already, points
+    # to nothing, or lacks a value.
+    error = context.original_exception
+    said = error.args[0] if error.args else None
+    if not isinstance(said, dict) or not str(said.get("C")).startswith("23"):
+        return None
+    hides = bool(context.engine and context.engine.hide_parameters)
+    return sa.exc.IntegrityError(context.statement, context.parameters, error, hides)
+
+
 class Database:
     """One open workspace database: a SQLite file, or a PostgreSQL database for the team server."""
 
@@ -237,6 +251,7 @@ class Database:
             # The driver sends the rows of an INSERT one after the other, and each waits for its answer. SQLAlchemy can
             # put up to 1,000 rows into one statement instead (E02.6).
             self.engine.dialect.use_insertmanyvalues_wo_returning = True
+            sa.event.listen(self.engine, "handle_error", _name_refused_rows)
         self.slow = SlowQueries(self.engine)
         self._queue = _WriteQueue()
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
