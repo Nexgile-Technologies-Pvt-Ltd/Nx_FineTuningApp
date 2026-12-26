@@ -113,7 +113,7 @@ def test_a_refused_row_is_the_same_error_on_both_databases(
         source = sa.make_url(request.getfixturevalue("empty_postgres"))
     database, tables = Database(source), sa.MetaData()
     parents = sa.Table("parents", tables, sa.Column("id", sa.Integer, primary_key=True))
-    parent = sa.Column("parent", sa.ForeignKey(parents.c.id), nullable=False)
+    parent: sa.Column[int] = sa.Column("parent", sa.ForeignKey(parents.c.id), nullable=False)
     positive = sa.CheckConstraint("number > 0", name="positive")
     children = sa.Table("children", tables, parent, sa.Column("number", sa.Integer), positive)
     tables.create_all(database.engine)
