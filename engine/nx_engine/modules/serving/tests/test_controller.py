@@ -249,6 +249,8 @@ def test_a_server_that_stops_by_itself_starts_again(world: World) -> None:
     version = world.adapter("I am the first")
     endpoint = world.ready(world.controller.start(ModelRef.version(version.id), TEST))
     assert world.ask(endpoint, "fall over").status_code == 502
+    # A server that falls over can still take a question for a moment, and that one is lost too.
+    eventually(lambda: world.controller.get(endpoint.id).restarts == 1)
     assert world.said(endpoint) == "I am the first"  # It waited for the new server.
     again = world.ready(endpoint)
     assert (again.restarts, again.base_url) == (1, endpoint.base_url)
