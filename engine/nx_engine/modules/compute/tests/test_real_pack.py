@@ -8,8 +8,8 @@ They load about 0.4 GB each, so they run only when somebody asks for them:
 With NX_PACK_FOLDER=<folder> the pack for running models stays there, for the tests of
 `serving`, and so does the trained adapter with its base model, in the folder `trained`.
 
-The training pack is the one without GPU support. On a Mac it is the one with MLX, which
-trains on the GPU."""
+The app chooses the training pack for this computer: with CUDA beside an NVIDIA GPU that can train,
+with MLX on a Mac, else the one for the processor. The training then runs there too."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from nx_engine.contracts.compute import (
     LOCAL_TARGET_ID,
+    GpuVendor,
     PackKind,
     PackState,
     RunState,
@@ -112,14 +113,23 @@ def test_the_pack_for_reading_documents(packs: Packs) -> None:
 
 
 def test_install_train_and_remove(
-    packs: Packs, folder: Path, tmp_path: Path, workspace: Database, security: Security
+    packs: Packs,
+    folder: Path,
+    tmp_path: Path,
+    workspace: Database,
+    security: Security,
+    probe: Probe,
 ) -> None:
     kind = PackKind.TRAINER_MLX if IS_MAC else PackKind.TRAINER
     packs.install(kind)
     status = packs.wait(kind, 1500)
     assert status.state is PackState.READY, status.reason
     pack = packs.require(kind)
-    assert IS_MAC or pack.version.endswith("-cpu")
+    gpu = probe.report().chosen_gpu
+    has_nvidia = gpu is not None and gpu.vendor is GpuVendor.NVIDIA and gpu.can_train
+    assert IS_MAC or pack.version.endswith("-cpu") is not has_nvidia
+    target = TargetKind.LOCAL_NVIDIA if has_nvidia else TargetKind.LOCAL_CPU
+    target = TargetKind.LOCAL_APPLE if IS_MAC else target
 
     model = tmp_path / "Mini model ä"
     script = Path(__file__).with_name("make_mini_model.py")
@@ -127,8 +137,8 @@ def test_install_train_and_remove(
     subprocess.run([python, "-I", str(script), str(model)], check=True, timeout=300)
 
     run_dir = tmp_path / "Lauf 1"
-    spec = prepare(run_dir, kind=TargetKind.LOCAL_APPLE if IS_MAC else TargetKind.LOCAL_CPU)
-    here = ThisComputer(packs.require, security.egress.worker_environment, lambda: None)
+    spec = prepare(run_dir, kind=target)
+    here = ThisComputer(packs.require, security.egress.worker_environment, lambda: gpu)
     runs = Runs(workspace.session, workspace.read_session, lambda target: here, lambda: security)
     runs.submit(
         run_id="run-1",
