@@ -29,7 +29,6 @@ from nx_gateway.conversations import ConversationsFile
 from nx_gateway.journal import Journal
 from nx_gateway.listener import Listener, make_server, open_socket
 from nx_gateway.masking import MaskingFormatter
-from nx_gateway.open_doors import keep_doors_open
 from nx_gateway.public import PublicApp
 from nx_gateway.runtime import Runtime, SettingsFile
 from nx_gateway.settings import version
@@ -114,7 +113,6 @@ def main() -> int:
         return 2
     folder.mkdir(parents=True, exist_ok=True)
     certificate = Certificate(Path(given)) if (given := start.get("certificate")) else None
-    keep_doors_open()
     asyncio.run(serve(token, folder, certificate))
     return 0
 
