@@ -28,10 +28,14 @@ UNKNOWN_SHARE = 0.25
 """Added for a type of model that the formulas were not checked with (proposed)."""
 SCORE_TOKENS, SCORE_WORDS = 4096, 32_768
 """The size of a block in trl/kernels/chunked_logprob.py (TRL 1.20)."""
+MAC_SCORES_IN_PARTS = False
+"""True as soon as the worker for a Mac has `nx_mlx/scores.py` (#127), which takes the scores of
+`MAC_SCORE_TOKENS` tokens at a time. Until then, it takes the scores of all tokens at once."""
 MAC_SCORE_TOKENS = 256
-"""`AT_ONCE` in workers/mlx/nx_mlx/scores.py."""
 MAC_SCORE_BYTES = 32
-"""For each token and word, on the way there and back."""
+"""For each token and word of a part, on the way there and back."""
+MAC_ALL_SCORES_BYTES, MAC_ALL_SCORES_AHEAD = 12, 5
+"""The same for all tokens at once, and what the GPU begins in advance."""
 MAC_AHEAD_BYTES = GB
 """MLX gives the GPU the next steps before the last ones have ended, and keeps the memory of all of
 them. When less is free, it waits instead. MLX 0.33.0 has at most 11 pieces of work under way, with
@@ -137,6 +141,7 @@ def training_on_a_mac(
     is_known: bool = True,
     trains: AdapterType = AdapterType.LORA,
     on_processor: bool = False,
+    scores_in_parts: bool = MAC_SCORES_IN_PARTS,
 ) -> list[EstimatePart]:
     """The same for the worker with MLX, which stores and calculates in another way.
     docs/decisions/E15.4.md has the steps that this was compared with. Some of them ran on a
@@ -144,13 +149,13 @@ def training_on_a_mac(
     s = _known(work.model)
     is_whole = trains is AdapterType.NONE
     parts = _all_weights(s) if is_whole else _adapter(work, copy=False, on_a_mac=True)
-    parts.append(_step_on_a_mac(work, s, trains, on_processor))
+    parts.append(_step_on_a_mac(work, s, trains, on_processor, scores_in_parts))
     parts.append(_overhead(parts, fixed=MAC_SOFTWARE_BYTES, is_software=True, is_known=is_known))
     return parts
 
 
 def _step_on_a_mac(
-    work: Workload, s: _Shape, trains: AdapterType, on_processor: bool
+    work: Workload, s: _Shape, trains: AdapterType, on_processor: bool, scores_in_parts: bool
 ) -> EstimatePart:
     rows, length = work.batch_size, work.longest_tokens
     tokens = rows * length
@@ -175,7 +180,12 @@ def _step_on_a_mac(
     if is_dora and work.gradient_checkpointing:
         # The whole changed weight of each layer in 32 bits, to see how large it is.
         ahead = max(ahead, 4 * s.parameters)
-    scores = min(tokens, MAC_SCORE_TOKENS) * s.vocabulary * MAC_SCORE_BYTES
+    if scores_in_parts:
+        scores = min(tokens, MAC_SCORE_TOKENS) * s.vocabulary * MAC_SCORE_BYTES
+    else:
+        each = tokens * s.vocabulary
+        begun = 0 if on_processor else min(each * MAC_ALL_SCORES_AHEAD, MAC_AHEAD_BYTES)
+        scores = each * MAC_ALL_SCORES_BYTES + begun
     highest, what = max(
         (inside + ahead, "the work inside one layer and what the GPU has begun after it"),
         (scores, "the scores for the words"),

@@ -73,9 +73,32 @@ SHAPES: dict[str, dict[str, Any]] = {
         "vocab_size": 8192,
         "tie_word_embeddings": True,
     },
+    "Llama-3.1-8B, 8 layers": {
+        "model_type": "llama",
+        "hidden_size": 4096,
+        "intermediate_size": 14_336,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "head_dim": 128,
+        "num_hidden_layers": 8,
+        "vocab_size": 8192,
+        "tie_word_embeddings": True,
+    },
+    # The sizes of Gemma 3 1B in the layers of Llama, for its heads of 256 numbers.
+    "Heads of 256 numbers": {
+        "model_type": "llama",
+        "hidden_size": 1152,
+        "intermediate_size": 6912,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 1,
+        "head_dim": 256,
+        "num_hidden_layers": 26,
+        "vocab_size": 8192,
+        "tie_word_embeddings": True,
+    },
 }
 COMMON = {"rms_norm_eps": 1e-6, "rope_theta": 1e6, "max_position_embeddings": 32_768}
-SMOL, SMALL, WIDE, LARGE = SHAPES
+SMOL, SMALL, WIDE, LARGE, DEEP, HEADS = SHAPES
 CASES: list[dict[str, Any]] = [
     {"model": SMOL, "rows": 1, "tokens": 512},
     {"model": SMOL, "rows": 4, "tokens": 512},
@@ -109,6 +132,16 @@ CASES: list[dict[str, Any]] = [
     {"model": LARGE, "rows": 1, "tokens": 4096, "bits": 4},
     {"model": LARGE, "rows": 1, "tokens": 1024, "saves": False},
     {"model": LARGE, "rows": 1, "tokens": 2048, "bits": 4, "saves": False},
+    {"model": DEEP, "rows": 1, "tokens": 512, "bits": 4},
+    {"model": DEEP, "rows": 1, "tokens": 1024, "bits": 4},
+    {"model": DEEP, "rows": 1, "tokens": 2048, "bits": 4},
+    {"model": DEEP, "rows": 1, "tokens": 512, "bits": 4, "saves": False},
+    {"model": DEEP, "rows": 1, "tokens": 1024, "bits": 4, "saves": False},
+    {"model": HEADS, "rows": 1, "tokens": 512},
+    {"model": HEADS, "rows": 1, "tokens": 1024},
+    {"model": HEADS, "rows": 1, "tokens": 2048},
+    {"model": HEADS, "rows": 1, "tokens": 3072},
+    {"model": HEADS, "rows": 1, "tokens": 1024, "saves": False},
 ]
 
 
