@@ -1,7 +1,8 @@
 """Installs, uses and updates the server in a network with no way out, and looks at what tried to leave it.
 
 They run when `NX_TEST_CLOSED_NETWORK=1`. They need docker, `helm`, `kubectl` and the images of `build.py`.
-The list of the connections goes to `NX_CONNECTION_LOG`, when that names a file.
+The list of the connections goes to `NX_CONNECTION_LOG`, when that names a file. `NX_PACK_FOLDER` names a folder that
+keeps the software for training and for running models, 0.8 GB, so that a second start does not load it again.
 """
 
 from __future__ import annotations
@@ -11,16 +12,16 @@ import os
 import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from nx_engine.modules.catalogue.tests.sample_hub import sample_model, write
 from nx_engine.modules.security.supply import release, signing
 
 from server.offline import make as maker
 
-from . import closed_network
+from . import closed_network, packs
 from .cluster import NAMESPACE, Cluster, Failed, Installation, Site, eventually, run
 from .test_cluster import GREETINGS, state_of
 
@@ -29,12 +30,13 @@ pytestmark = [
         os.environ.get("NX_TEST_CLOSED_NETWORK") != "1", reason="NX_TEST_CLOSED_NETWORK is not 1"
     ),
     pytest.mark.slow,
-    pytest.mark.timeout(900),
+    pytest.mark.timeout(1800),
 ]
 
 PASSWORD = "a made-up password for the key"
 OUTSIDE = "192.0.2.77"
 """An address that belongs to nobody (RFC 5737)."""
+EXAMPLES = closed_network.ROOT / "docs/api/examples/sample-claims.jsonl"
 
 
 class Customer:
@@ -45,13 +47,13 @@ class Customer:
         self.bundles: dict[str, Path] = {}
         self.tool = folder / maker.TOOL
 
-    def receive(self, version: str, image: str, key: bytes) -> None:
-        """Make the bundle of a version, as our release build does. Its model is made up and can answer nothing."""
-        write(self.folder / "made-up-model", sample_model(LICENSE=b"Made up for tests.\n"))
+    def receive(self, version: str, image: str, key: bytes, software: list[Path]) -> None:
+        """Make the bundle of a version, as our release build does. Its model is tiny and knows nothing."""
         plan = self.folder / f"{version}.toml"
         plan.write_text(
-            f'version = "{version}"\nserver = "{image}"\n\n[[models]]\n'
-            'id = "made-up-base"\nrole = "base model"\nfolder = "made-up-model"\n',
+            f'version = "{version}"\nserver = "{image}"\n'
+            f"packs = {json.dumps([str(file) for file in software])}\n\n[[models]]\n"
+            'id = "tiny-base"\nrole = "base model"\nfolder = "tiny-model"\n',
             encoding="utf-8",
         )
         build = release.Build("0" * 40, "https://example.com/made-up-run")
@@ -69,6 +71,20 @@ class Customer:
         where = ("--registry", f"{closed_network.HOST}/ai", "--ca", self.folder / "network/ca.crt")
         return self.use("load", bundle, *where)
 
+    def script(self, nx: Installation, *arguments: str | Path) -> Any:
+        """Run `a_customer.py` with the SDK in the closed network. Returns what it found out."""
+        own = self.folder / "server.crt"
+        own.write_text(nx.authority, encoding="utf-8")
+        settings = {
+            "NX_API_URL": f"https://{nx.object}:80",
+            "NX_API_KEY": nx.token,
+            "PYTHONPATH": str(closed_network.ROOT / "sdk"),
+            "SSL_CERT_FILE": str(own),
+        }
+        script = Path(__file__).with_name("a_customer.py")
+        said = run(*("python3", script, *arguments), env=settings, folder=self.folder, seconds=1500)
+        return json.loads(said)
+
 
 @pytest.fixture(scope="module")
 def customer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Customer]:
@@ -85,8 +101,11 @@ def customer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Customer]:
         patch.setattr(signing, "read_keys", lambda: known)
         patch.setenv("NX_RELEASE_KEY_PASSWORD", PASSWORD)
         there = Customer(folder)
-        there.receive("0.1.0", "nx-server:dev", made["current"][0])
-        there.receive("0.2.0", "nx-server:next", made["current"][0])
+        kept = Path(os.environ.get("NX_PACK_FOLDER") or folder / "packs")
+        software = packs.prepare(kept, folder / "software", folder / "tiny-model")
+        for version, image in {"0.1.0": "nx-server:dev", "0.2.0": "nx-server:next"}.items():
+            signed = packs.build_image(image, software.lists)
+            there.receive(version, signed, made["current"][0], software.files)
         maker.make_tool(there.tool, keys)
 
         # From here on, everything happens in the closed network.
@@ -114,16 +133,20 @@ def follow(nx: Installation, customer: Customer, version: str) -> None:
 def test_the_whole_way_without_internet(customer: Customer, tmp_path: Path) -> None:
     site = Site(Cluster())
     site.cluster.new_namespace(NAMESPACE)
-    nx = Installation(site, NAMESPACE, tmp_path)
+    nx = Installation(site, NAMESPACE, customer.folder)
+    settings = (nx.encrypt(), "data.size=10Gi")
 
     customer.load(customer.bundles["0.1.0"])
     follow(nx, customer, "0.1.0")
-    nx.install()
+    nx.install(*settings)
     nx.helm("test", nx.name)
     pod = nx.pod()
     used = {it["image"] for it in pod["spec"]["initContainers"] + pod["spec"]["containers"]}
     assert all(image.startswith(f"{closed_network.HOST}/ai/nx-") for image in used)
     assert len(used) == 2
+    for name in (nx.object, f"{nx.object}-gateway"):
+        address = site.cluster.get(NAMESPACE, "service", name)["spec"]["clusterIP"]
+        closed_network.give_name(address, name, f"{name}.{NAMESPACE}.svc")
 
     # People work with it.
     assert nx.call(GREETINGS, {"name": "Zoë"})[0] == 201
@@ -136,15 +159,31 @@ def test_the_whole_way_without_internet(customer: Customer, tmp_path: Path) -> N
     _, job = nx.call(f"{place}/finish", method="POST")
     eventually(lambda: state_of(nx, job["job_id"]), lambda it: it == "succeeded")
 
-    # The model of the bundle joins the catalogue.
+    # The software and the model of the bundle.
     _, brought = nx.call("/api/v1/core/server/bundle")
+    assert {it["kind"] for it in brought["packs"]} == {"trainer", "model_server"}
+    for pack in brought["packs"]:
+        install = f"/api/v1/compute/packs/{pack['kind']}/install-from-file"
+        status, answer = nx.call(install, {"path": pack["file"]})
+        assert status == 202, answer
+        # One after the other. Two at the same time can take each other's files away (#15).
+        there = partial(state_of_pack, nx, pack["kind"])
+        eventually(there, lambda it: it == "ready", seconds=300)
     [model] = brought["models"]
-    assert (model["id"], model["role"]) == ("made-up-base", "base model")
-    taken = {"folder": model["folder"], "name": "Made-up base", "approved_by": "Zoë"}
+    assert (model["id"], model["role"]) == ("tiny-base", "base model")
+    taken = {"folder": model["folder"], "name": "Tiny base", "approved_by": "Zoë"}
     status, load = nx.call("/api/v1/catalogue/import", taken)
     assert status == 202, load
     files = f"/api/v1/catalogue/models/{load['model_id']}/files"
     eventually(lambda: nx.call(files)[1].get("state"), lambda it: it == "here")
+
+    # From a file with examples to an agent that gets answers.
+    found = customer.script(nx, "train", EXAMPLES, load["model_id"])
+    assert found["run"] == "succeeded", found
+    assert set(found["tests"].values()) == {"succeeded"}
+    assert len(found["tests"]) == 2
+    assert found["gate"] == "not_passed", "The model knows nothing."
+    assert found["answer"]["choices"], found
 
     # What is not in the bundle cannot be loaded. The answer names it, and nothing leaves the network.
     status, answer = nx.call("/api/v1/catalogue/import/look", {"repository": "made-up/other"})
@@ -154,12 +193,22 @@ def test_the_whole_way_without_internet(customer: Customer, tmp_path: Path) -> N
     # The next version, from the next bundle.
     customer.load(customer.bundles["0.2.0"])
     follow(nx, customer, "0.2.0")
-    nx.install()
+    nx.install(*settings)
     assert nx.status() == "deployed"
     assert [it["name"] for it in nx.call(GREETINGS)[1]["items"]] == ["Zoë"]
     assert nx.call(files)[1]["state"] == "here"
+    eventually(lambda: customer.script(nx, "ask"), lambda it: bool(it["choices"]), seconds=300)
 
     assert closed_network.packets() == []
+
+
+def state_of_pack(nx: Installation, kind: str) -> str:
+    """How far the installation of an add-on pack is."""
+    status, found = nx.call("/api/v1/compute/packs")
+    assert status == 200, found
+    [pack] = [it for it in found["items"] if it["kind"] == kind]
+    assert not pack["reason"], pack
+    return str(pack["state"])
 
 
 def test_the_wall_sees_what_a_pod_tries(customer: Customer) -> None:
@@ -187,11 +236,11 @@ def test_a_changed_file_never_reaches_the_registry(customer: Customer) -> None:
     shutil.copytree(customer.bundles["0.1.0"], bundle, copy_function=os.link)
     listed: dict[str, Any] = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
     [weights] = [
-        it["path"] for it in listed["files"] if it.get("about") == "made-up-base: model.safetensors"
+        it["path"] for it in listed["files"] if it.get("about") == "tiny-base: model.safetensors"
     ]
     content = bytearray((bundle / weights).read_bytes())
     content[-1500] ^= 1
     (bundle / weights).unlink()
     (bundle / weights).write_bytes(content)
-    with pytest.raises(Failed, match=r"made-up-base: model\.safetensors"):
+    with pytest.raises(Failed, match=r"tiny-base: model\.safetensors"):
         customer.load(bundle)
