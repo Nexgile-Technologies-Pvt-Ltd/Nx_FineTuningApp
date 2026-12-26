@@ -1,0 +1,57 @@
+name: windows-11
+
+# `nx setup` and `nx dev` on a clean Windows 11, as a new developer does it (E01.1). The Windows of the other
+# checks is Windows Server. GitHub has Windows 11 on ARM processors only, so everything runs there as the x64
+# programs that Windows 11 users have: Windows translates them.
+on:
+  push:
+    paths: [".github/workflows/windows-11.yml", "tests/acceptance/scenario_12/from_source.mjs"]
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-11-${{ github.ref }}
+
+jobs:
+  clean-start:
+    name: A clean start on Windows 11
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    env:
+      UV_PYTHON_ARCH: x86_64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          architecture: x64
+      - uses: astral-sh/setup-uv@v7
+      - run: uv run nx setup --ci
+      - name: Which Windows and which programs
+        run: |
+          powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption + ' ' + [Environment]::OSVersion.Version"
+          uv run python -c "import platform, sysconfig; print(platform.python_version(), sysconfig.get_platform())"
+          node -p "process.version + ' ' + process.arch"
+      - name: Start the app from its source (`nx dev`)
+        run: node tests/acceptance/scenario_12/from_source.mjs
+      - name: Test the hello window
+        if: ${{ !cancelled() }}
+        run: uv run nx e2e --window hello
+      - name: Keep what the window showed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-windows-11
+          path: |
+            .nx/acceptance/*.png
+            apps/desktop/test-results/**
+          if-no-files-found: ignore
+          retention-days: 7
