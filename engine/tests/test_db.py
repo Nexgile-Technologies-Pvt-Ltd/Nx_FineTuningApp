@@ -16,6 +16,7 @@ from nx_engine.core.disks import DiskFullError
 from nx_engine.core.ids import new_id
 from nx_engine.core.types import utc_now
 from nx_engine.modules.hello.models import GreetingRow
+from nx_engine.testing import only_on_sqlite
 
 
 def row(name: str = "Ada") -> GreetingRow:
@@ -186,6 +187,7 @@ def full_disk(workspace: Database) -> Iterator[Database]:
     sa.event.remove(workspace.engine, "checkout", limit)
 
 
+@only_on_sqlite
 def test_a_full_disk_undoes_the_write_and_reading_goes_on(full_disk: Database) -> None:
     with full_disk.session() as session:
         session.add(row("before"))
@@ -199,6 +201,7 @@ def test_a_full_disk_undoes_the_write_and_reading_goes_on(full_disk: Database) -
     assert names(full_disk) == ["before", "after"]
 
 
+@only_on_sqlite
 def test_a_log_that_cannot_shrink_is_reported(
     workspace: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, client
 ) -> None:

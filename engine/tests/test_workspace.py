@@ -21,7 +21,7 @@ from nx_engine.core.api import create_app
 from nx_engine.core.modules import ModuleInfo, all_modules
 from nx_engine.core.settings import Settings
 from nx_engine.core.types import utc_now
-from nx_engine.testing import BASE_URL
+from nx_engine.testing import BASE_URL, only_on_sqlite
 
 HELLO = next(module for module in all_modules() if module.name == "hello")
 
@@ -415,6 +415,7 @@ def test_the_first_start_makes_a_workspace_and_the_next_one_opens_it(start) -> N
     assert len(client.get("/api/v1/hello/greetings").json()["items"]) == 1
 
 
+@only_on_sqlite
 def test_workspaces_are_separate_and_can_be_switched(client: TestClient) -> None:
     [first] = client.get("/api/v1/core/workspaces").json()
     client.post("/api/v1/hello/greetings", json={"name": "Ada"})
@@ -431,6 +432,7 @@ def test_workspaces_are_separate_and_can_be_switched(client: TestClient) -> None
     ]
 
 
+@only_on_sqlite
 def test_a_damaged_workspace_is_explained_and_the_app_can_restore_it(start, settings) -> None:
     client = start()
     client.post("/api/v1/hello/greetings", json={"name": "Ada"})

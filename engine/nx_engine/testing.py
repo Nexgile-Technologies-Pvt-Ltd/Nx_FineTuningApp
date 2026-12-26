@@ -43,6 +43,13 @@ BASE_URL = "http://127.0.0.1:8000"
 """The engine answers only to this name, so give it to every `TestClient`."""
 
 
+only_on_sqlite = pytest.mark.skipif(
+    os.environ.get("NX_TEST_DATABASE") == "postgres",
+    reason="It is about the database file on one computer. PostgreSQL has none",
+)
+"""For tests of what only the desktop has. Each other test also has to pass with `NX_TEST_DATABASE=postgres`."""
+
+
 class JobInTest:
     """The `job` that a handler gets from `run_job()`. It keeps what the handler said."""
 
