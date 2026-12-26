@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.server
+import socketserver
 import urllib.request
 import zlib
 from collections.abc import Iterator
@@ -45,6 +47,23 @@ def _no_proxy() -> Iterator[None]:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(urllib.request, "getproxies", of_the_test)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_search_for_the_own_name() -> Iterator[None]:
+    """A small server of a test opens at once.
+
+    Python asks for the name of the computer each time one opens. On the Mac of GitHub this takes 35 seconds, and
+    nobody reads the name. See `HTTPServer.server_bind` in https://github.com/python/cpython/blob/3.12/Lib/http/server.py
+    """
+
+    def bind(server: http.server.HTTPServer) -> None:
+        socketserver.TCPServer.server_bind(server)
+        server.server_name, server.server_port = "localhost", server.server_address[1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(http.server.HTTPServer, "server_bind", bind)
         yield
 
 
