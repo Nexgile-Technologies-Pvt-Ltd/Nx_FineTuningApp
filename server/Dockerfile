@@ -23,8 +23,14 @@ RUN --mount=type=secret,id=ca,target=/run/ca.pem --mount=type=cache,target=/root
 # engine, so the engine carries it and gives each run a copy. The second line fails when the engine does not find it.
 RUN cp -r workers /app/lib/python3.12/site-packages/nx_engine/workers \
     && /app/bin/python -I -c "from nx_engine.contracts.compute import PackKind; from nx_engine.modules.compute.runs.code import worker_code; worker_code(PackKind.TRAINER)"
+# The list of everything in this image with its licences, for "About".
+RUN PYTHONPATH=/source/engine:/source/tools /app/bin/python -m nx_engine.modules.security.supply licences --server \
+    /app/lib/python3.12/site-packages
 
 FROM ${PYTHON_IMAGE}
+# The model server of the add-on pack (llama.cpp) needs this library of GCC, and the image of Python leaves it out.
+RUN if ! ldconfig -p | grep -q libgomp.so.1; then \
+    apt-get update && apt-get install --yes --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*; fi
 COPY --from=build /app /app
 RUN useradd --uid 10001 --user-group --no-create-home --home-dir /data nx && install -d -o nx -g nx /data
 ENV PATH=/app/bin:$PATH HOME=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

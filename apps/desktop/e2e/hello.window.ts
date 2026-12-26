@@ -1,21 +1,32 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron, expect, test } from '@playwright/test';
+
+// The error then names the step. The test as a whole has a minute.
+const WITHIN = { timeout: 25_000 };
 
 // With data of its own, no other copy of the app can answer in its place.
 let data: string;
 test.beforeEach(() => {
   data = mkdtempSync(path.join(tmpdir(), 'nx hello '));
 });
-test.afterEach(() => rmSync(data, { recursive: true, force: true, maxRetries: 10 }));
+test.afterEach(() => {
+  const { status, expectedStatus } = test.info();
+  const log = path.join(data, 'logs', 'desktop.log');
+  if (status !== expectedStatus && existsSync(log)) console.log(readFileSync(log, 'utf8'));
+  rmSync(data, { recursive: true, force: true, maxRetries: 10 });
+});
 
 test('the desktop window opens and shows the hello screen', async () => {
   const folder = fileURLToPath(new URL('..', import.meta.url));
-  const app = await test.step('the app starts', () =>
-    _electron.launch({ args: [folder, `--data-dir=${data}`] }));
-  const window = await test.step('its window opens', () => app.firstWindow());
+  const app = await test.step(
+    'the app starts',
+    () => _electron.launch({ args: [folder, `--data-dir=${data}`] }),
+    WITHIN,
+  );
+  const window = await test.step('its window opens', () => app.firstWindow(), WITHIN);
   await window.getByRole('link', { name: 'Hello' }).click();
   await expect(window.getByRole('heading', { name: 'Hello' })).toBeVisible();
   await window.getByLabel('Name').fill('Ada');
@@ -24,5 +35,5 @@ test('the desktop window opens and shows the hello screen', async () => {
   expect(await window.evaluate(() => typeof (globalThis as { require?: unknown }).require)).toBe(
     'undefined',
   );
-  await test.step('the app closes', () => app.close());
+  await test.step('the app closes', () => app.close(), WITHIN);
 });
