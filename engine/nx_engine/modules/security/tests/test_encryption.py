@@ -647,6 +647,16 @@ def test_pieces_of_any_size_give_the_same_file() -> None:
     assert target.getvalue() != sealed(content), "each file has its own salt"
 
 
+def test_a_file_that_cannot_be_read_is_not_left_open(tmp_path: Path) -> None:
+    """Windows neither replaces nor deletes an open file, and a readable one of an early version is replaced."""
+    source = (tmp_path / "plain").open("wb+")
+    source.write(b"not encrypted" * 10)
+    source.seek(0)
+    with pytest.raises(FileDamagedError):
+        open_file(source, key=bytes(32), name="plain")
+    assert source.closed
+
+
 def test_every_changed_byte_is_found() -> None:
     data = sealed(b"x" * 150)
     for place in range(len(data)):
