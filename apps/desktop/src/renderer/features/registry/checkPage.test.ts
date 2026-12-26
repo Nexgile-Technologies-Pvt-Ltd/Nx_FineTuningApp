@@ -19,8 +19,8 @@ afterEach(() => {
 
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
 
-async function check(bytes: Uint8Array, key = '') {
-  const file = { name: 'pack.zip', arrayBuffer: async () => bytes.slice().buffer };
+async function check(bytes: Uint8Array, key = '', read = async () => bytes.slice().buffer) {
+  const file = { name: 'pack.zip', arrayBuffer: read };
   Object.defineProperty(field('file'), 'files', { value: [file], configurable: true });
   field('key').value = key;
   const result = field('result');
@@ -70,4 +70,15 @@ it('never calls a file good when the browser cannot check it', async () => {
   expect(good).toBe(false);
   expect(text).toContain('This browser cannot check it');
   expect(text).toContain('Nothing was checked.');
+});
+
+it('says that nothing was checked when the browser cannot read the file', async () => {
+  // Seen in Safari, when a file lies where the page may not read it.
+  const { good, text } = await check(PACK, '', () =>
+    Promise.reject(new DOMException('The I/O read operation failed.', 'NotReadableError')),
+  );
+  expect(good).toBe(false);
+  expect(text).toContain('The browser could not read the file');
+  expect(text).toContain('Nothing was checked.');
+  expect(text).not.toContain('Do not trust it');
 });
