@@ -137,10 +137,12 @@ cluster:
   enabled: false
   # Has to be set then: a namespace that holds nothing but these runs.
   namespace: ""
-  # More settings, such as `gpus: 8`. See engine/nx_engine/modules/compute/cluster/settings.py.
+  # More settings, such as `gpus: 8`, or `region: eu-central-1` when the servers have no label for it.
+  # See engine/nx_engine/modules/compute/cluster/settings.py.
   settings: {}
 
-# Memory and processors of the server. (proposed)
+# Memory and processors of the server. (proposed) A dataset with millions of pairs needs more memory for its checks,
+# see docs/sizing.md.
 resources:
   requests:
     cpu: 500m

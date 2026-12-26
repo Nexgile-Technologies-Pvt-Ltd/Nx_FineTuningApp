@@ -65,6 +65,7 @@ from nx_engine.contracts.security import (
 )
 from nx_engine.contracts.serving import (
     ENDPOINT_CHANGED_TOPIC,
+    OUTSIDE_CHANGED_TOPIC,
     ROUTE_CHANGED_TOPIC,
     RequestOutcome,
     RequestRecord,
@@ -95,6 +96,7 @@ from nx_engine.modules.router.link import (
 from nx_engine.modules.router.log_history import DEFAULT_DAYS, LogHistory
 from nx_engine.modules.router.log_keeper import LogKeeper
 from nx_engine.modules.router.log_queries import KeyUse
+from nx_engine.modules.router.log_sums import LogSums
 from nx_engine.modules.router.model_results import ModelResults
 from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.models import GATEWAY_ROW, GatewayRow
@@ -247,6 +249,7 @@ class RouterService:
         )
         self.price_paths = PricePaths(parts, self.targets, self.routing, self.log)
         self.history = LogHistory(parts)
+        self.sums = LogSums(parts)
         self.log_keeper = LogKeeper(parts)
         self.asking = Asking(parts, self.targets, self._ask)
         self.confidence = ConfidenceChecks(parts, self.routing, self.asking)
@@ -301,7 +304,8 @@ class RouterService:
                 threading.Thread(target=self._score, name="router_scores", daemon=True).start()
                 # ``serving`` has switched a line, or one of its endpoints is ready or gone.
                 self._stop_listening = self._parts.listen(
-                    (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC), self._serving_changed
+                    (ROUTE_CHANGED_TOPIC, ENDPOINT_CHANGED_TOPIC, OUTSIDE_CHANGED_TOPIC),
+                    self._serving_changed,
                 )
             self._link.start()
 
@@ -361,6 +365,10 @@ class RouterService:
                     log.exception("The ledger does not take the costs of the requests")
                 self.ledger_problem = getattr(error, "detail", None) or "Look at the log file."
                 stopping.wait(LEDGER_RETRY_SECONDS)
+            try:
+                self.sums.catch_up(may_go_on=lambda: not stopping.is_set())
+            except Exception:
+                log.exception("The log has no new running sums. Its totals are right, and slower")
             self._new_entries.wait(LOOK_SECONDS)
 
     def _keep_profiles(self) -> None:

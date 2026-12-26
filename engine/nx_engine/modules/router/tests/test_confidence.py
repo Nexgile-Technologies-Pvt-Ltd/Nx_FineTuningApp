@@ -396,8 +396,11 @@ def told(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Iterator[Told]:
     yield told
 
 
-def test_a_test_from_the_screen_to_its_result(client: TestClient, told: Told) -> None:
+def test_a_test_from_the_screen_to_its_result(
+    client: TestClient, told: Told, monkeypatch: pytest.MonkeyPatch
+) -> None:
     egress = registry.get(Security).egress
+    monkeypatch.setattr(egress, "_look_up", lambda host, port: ["93.184.215.14"])
     egress.allow("models.example", 443, EgressPurpose.MODEL_CALL)
     body = {"name": "Sample: Small", "kind": "open", "model_id": "sample-open-student"}
     body |= {"base_url": "https://models.example/v1", "upstream_model": "sample", "region": "eu"}

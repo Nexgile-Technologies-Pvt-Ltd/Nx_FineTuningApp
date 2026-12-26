@@ -219,9 +219,13 @@ def test_a_restore_brings_everything_back(
         assert any(name.startswith(f"{part}_") for name in filled), part
     # One small file, one of several pieces, and one that is empty.
     files = {store(it, str(len(it))): it for it in (b"small", random.randbytes(20_000_000), b"")}
+    earlier = digests(settings)
     done = jobs.wait(jobs.submit(BACKUP), seconds=120)
     assert done.state is JobState.SUCCEEDED, done.reason
     before = digests(settings)
+    # The app goes on working while it makes a backup. Nobody can say what such a table held in that moment.
+    moving = {name for name, content in before.items() if content != earlier[name]}
+    assert len(moving) < 8, moving
     failed_at = datetime.now(UTC) + timedelta(minutes=20)
 
     with another_cluster(settings, tmp_path) as other:
@@ -232,15 +236,16 @@ def test_a_restore_brings_everything_back(
         assert report
         assert report.is_complete
         after = digests(other)
+        assert report.rows_by_part["registry"] == sum(
+            rows for name, (rows, _) in after.items() if name.startswith("registry_")
+        )
         # These are the ones that a restore changes, the backup that was still running, and what goes on meanwhile.
-        for name in ("core_server", "core_jobs", "core_events", "projects_message_heard"):
+        for name in {"core_server", "core_jobs", "core_events", "projects_message_heard"} | moving:
             del before[name], after[name]
         # The old server goes on sending its messages, and notes each attempt.
-        assert after.pop("projects_deliveries")[0] == before.pop("projects_deliveries")[0]
+        if "projects_deliveries" in before:
+            assert after.pop("projects_deliveries")[0] == before.pop("projects_deliveries")[0]
         assert after == before
-        assert report.rows_by_part["registry"] == sum(
-            rows for name, (rows, _) in before.items() if name.startswith("registry_")
-        )
         assert report.files == 3
         assert report.secrets == ["old"]
         assert 20 * 60 <= (report.lost_seconds or 0) < 25 * 60

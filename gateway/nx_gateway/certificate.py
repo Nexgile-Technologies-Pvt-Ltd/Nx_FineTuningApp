@@ -17,13 +17,19 @@ CHAIN, KEY = "tls.crt", "tls.key"
 
 
 class Certificate:
-    """Keeps one TLS context up to date with the files."""
+    """Gives each new connection the certificate that is in the files now.
+
+    The server keeps `context`. A renewed certificate comes in a context of its own, and each connection takes the
+    newest one at its first message. Changing `context` itself would refuse whoever connects between the new
+    certificate and the new key.
+    """
 
     def __init__(self, folder: Path) -> None:
         """Raise OSError or ssl.SSLError when the files are missing or do not fit together."""
         self._folder = folder
         self._loaded = self._read()
-        self.context = self._with_files()
+        self._newest = self.context = self._with_files()
+        self.context.sni_callback = self._take_newest
 
     def _read(self) -> tuple[bytes, ...]:
         return tuple((self._folder / name).read_bytes() for name in (CHAIN, KEY))
@@ -34,14 +40,18 @@ class Certificate:
         context.load_cert_chain(self._folder / CHAIN, self._folder / KEY, "")
         return context
 
+    def _take_newest(
+        self, connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
+    ) -> None:
+        connection.context = self._newest
+
     def look_again(self) -> None:
         """Take a renewed certificate. When it cannot be used, the old one stays and the log says so."""
         try:
             found = self._read()
             if found == self._loaded:
                 return
-            self._with_files()  # In a context of its own first: a failure could leave half of it behind.
-            self.context.load_cert_chain(self._folder / CHAIN, self._folder / KEY, "")
+            self._newest = self._with_files()
         except (OSError, ssl.SSLError) as error:
             logger.error(
                 "The new certificate cannot be used, so the old one stays: %s", type(error).__name__

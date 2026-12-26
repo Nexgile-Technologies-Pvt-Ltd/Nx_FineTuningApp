@@ -22,6 +22,7 @@ from nx_engine.contracts.cost import (
     SourceKind,
 )
 from nx_engine.contracts.pricing import Money, TokenUsage
+from nx_engine.modules.router.elsewhere import paths_of
 from nx_engine.modules.router.ledger import what_and_how
 from nx_engine.modules.router.parts import Parts
 from nx_engine.modules.router.targets import Resolved, Targets
@@ -87,7 +88,9 @@ class Asking:
         if told["input_tokens"] is None or told["output_tokens"] is None:
             cost.release(held.id)
         else:
-            item, path = what_and_how(target.id, target.version_id, self._targets.row(target.id))
+            own_row = self._targets.row(target.id)
+            elsewhere = paths_of(self._parts, [target.id]).get(target.id)
+            item, path = what_and_how(target.id, target.version_id, own_row, elsewhere)
             usage = TokenUsage(told["input_tokens"], told["output_tokens"])
             entry = CostEntry(
                 key=key,

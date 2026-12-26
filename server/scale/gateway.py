@@ -197,11 +197,11 @@ def _rates(model_port: int, port: int, control: httpx2.Client, seconds: float) -
 
 def _burst(port: int, control: httpx2.Client, requests: int, what: str) -> None:
     """Everybody asks at the same moment, and each of them has to get an answer or a reason."""
-    before = len(entries_of(control))
+    entries_of(control)  # The gateway forgets what somebody has read.
     began = time.monotonic()
     took, results = ask(f"http://127.0.0.1:{port}/agents/claims/v1{ASK}", requests, 0)
     seconds = time.monotonic() - began
-    logged = len(entries_of(control)) - before
+    logged = len(entries_of(control))
     counts = ", ".join(f"{count:,} {result}" for result, count in sorted(results.items()))
     print(
         f"- **{what}:** {requests:,} requests at once: {counts}. The last answer came after {seconds:.0f} s, half of "
@@ -244,20 +244,21 @@ def main() -> None:
                 control.put("/control/settings", json=body).raise_for_status()
                 wait_until_it_runs(control)
 
-            if given.only != "burst":
-                use(1, fast)
-                _rates(int(fast), port, control, given.seconds)
             if given.only != "rates":
-                print("\nA burst after a quiet time:\n")
-                # First the one with a limit, because the limit counts everything of the last minute.
-                use(2, small, per_minute=given.burst // 4)
+                print("A burst after a quiet time:\n")
+                # This comes first, because the limit of the key counts everything of the last minute.
+                use(1, small, per_minute=given.burst // 4)
                 _burst(
                     port, control, given.burst, f"The key may ask {given.burst // 4} times a minute"
                 )
-                use(3, small)
+                use(2, small)
                 _burst(
                     port, control, given.burst, "A model with 32 places, each answer takes 0.5 s"
                 )
+            if given.only != "burst":
+                use(3, fast)
+                print()
+                _rates(int(fast), port, control, given.seconds)
     return None
 
 

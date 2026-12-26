@@ -38,6 +38,7 @@ from nx_engine.modules.router.approval import Approval
 from nx_engine.modules.router.job_budgets import is_free, set_job_budget
 from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.policy_checks import STARTING
 from nx_engine.modules.router.rollout_limits import (
     LimitAction,
     LimitKind,
@@ -51,7 +52,6 @@ from nx_engine.modules.router.routing import Routing
 from nx_engine.modules.router.scoring import why_not_scored
 from nx_engine.modules.router.targets import (
     LINE,
-    STARTING,
     VERSION,
     Resolved,
     Targets,
