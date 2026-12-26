@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.telemetry import TelemetryConfig
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -107,6 +107,19 @@ def _router_of(module: ModuleInfo) -> APIRouter:
     if not isinstance(router, APIRouter):
         raise TypeError(f"{module.package}.api.router must be a fastapi.APIRouter")
     return router
+
+
+def routes_of(app: FastAPI) -> dict[str, dict[str, dict[str, Any]]]:
+    """What each route carries besides its data, such as `x-right`, by path and method.
+
+    The whole description of the API has it too, but takes seconds to make."""
+    paths: dict[str, dict[str, dict[str, Any]]] = {}
+    for route in iter_route_contexts(app.routes):
+        if isinstance(route.original_route, APIRoute) and route.include_in_schema:
+            assert route.path_format is not None
+            for method in route.methods or ():
+                paths.setdefault(route.path_format, {})[method.lower()] = route.openapi_extra or {}
+    return paths
 
 
 def _operation_id(route: APIRoute) -> str:

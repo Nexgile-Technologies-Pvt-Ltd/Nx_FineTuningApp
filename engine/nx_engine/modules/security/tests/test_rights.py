@@ -20,7 +20,7 @@ from nx_engine.core.api import create_app
 from nx_engine.core.modules import all_modules
 from nx_engine.core.settings import Settings
 from nx_engine.modules.security.audit.reads import SHOWS_TEXTS
-from nx_engine.modules.security.identity import places, roles_page, service_accounts, who
+from nx_engine.modules.security.identity import gate, places, roles_page, service_accounts, who
 from nx_engine.modules.security.identity.gate import OPEN_PAGES
 from nx_engine.modules.security.identity.rights import (
     API,
@@ -235,8 +235,7 @@ def test_nobody_gets_to_a_route_that_does_not_say_who_may_call_it(
 ) -> None:
     server = behind_the_gate
     server.everywhere("ana", *Role)
-    described: Any = {"paths": {f"{API}x/things": {"get": {}}}}
-    monkeypatch.setattr(server.client.app, "openapi", lambda: described)
+    monkeypatch.setattr(gate, "routes_of", lambda _: {f"{API}x/things": {"get": {}}})
     answer = server.ask("ana", "GET", "x/things")
     assert (answer.status_code, answer.json()["code"]) == (403, "security.route_not_allowed")
     answer = server.ask("ana", "GET", "x/others")

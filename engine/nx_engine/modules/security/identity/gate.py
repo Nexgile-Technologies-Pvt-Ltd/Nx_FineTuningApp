@@ -27,6 +27,7 @@ from nx_engine.contracts.security import (
     RightRequiredError,
     SecurityError,
 )
+from nx_engine.core.api import routes_of
 from nx_engine.core.errors import NotFoundError
 from nx_engine.core.web import problem_from
 from nx_engine.modules.security.identity import (
@@ -178,7 +179,7 @@ class Gate:
     def _routes_of(self, app: FastAPI) -> rights.Routes:
         with self._lock:
             if self._routes is None:
-                self._routes = rights.Routes(app.openapi()["paths"])
+                self._routes = rights.Routes(routes_of(app))
             return self._routes
 
     def _find(self, token: str, counts_as_use: bool) -> who.Caller:
