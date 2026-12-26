@@ -57,8 +57,12 @@ class Computer:
         if not libraries:
             tag, steps = f"{tag}-bare", ""
         run("docker", "build", "--quiet", "--tag", tag, "-", text=f"FROM {system}\n{steps}\n{USER}")
-        # What a real computer has and a container hides: user namespaces, and mounts by a user.
-        rights = ("--security-opt", "seccomp=unconfined", "--cap-add", "SYS_ADMIN")
+        # What a real computer has and a container hides: user namespaces, and mounts by a user. On a computer with
+        # AppArmor, the profile of Docker forbids each mount (https://docs.docker.com/engine/security/apparmor/).
+        rights = (
+            *("--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined"),
+            *("--cap-add", "SYS_ADMIN"),
+        )
         self.id = run(
             *("docker", "run", "--detach", "--rm", "--network", "none", "--shm-size", "1g"),
             *(rights if sandbox else ()),
