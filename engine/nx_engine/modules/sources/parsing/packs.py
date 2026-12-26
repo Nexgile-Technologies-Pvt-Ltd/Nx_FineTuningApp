@@ -89,7 +89,8 @@ class DeveloperReader:
                     *(argument.format(models=self._folder / MODELS) for argument in arguments),
                 ],
                 cwd=folder,
-                env=kept | ENVIRONMENT | {"HOME": str(folder)},
+                # Windows takes the home folder from the second one.
+                env=kept | ENVIRONMENT | {"HOME": str(folder), "USERPROFILE": str(folder)},
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
