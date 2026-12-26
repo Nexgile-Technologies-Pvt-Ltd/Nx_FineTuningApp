@@ -128,13 +128,10 @@ jobs:
         working-directory: workers/mlx
         run: |
           uv sync --locked
-          git fetch -q --depth 1 origin main && mkdir ../old && git -C ../.. archive FETCH_HEAD workers/mlx/nx_mlx | tar x -C ../old
-          for code in $PWD/../old/workers/mlx $PWD; do
-            echo "##### $code"
-            export PYTHONPATH=$code:$PWD/../trainer:$PWD/../../engine
-            uv run --no-sync python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py real result.json
-            cat result.json
-          done
+          export PYTHONPATH=$PWD:$PWD/../trainer:$PWD/../../engine
+          uv run --no-sync python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py real result.json
+          echo "##### result"; cat result.json; echo "##### end"
+          unset PYTHONPATH
           NX_GPU_TESTS=1 uv run --no-sync pytest -q -x tests/on_mlx/test_scores.py
           NX_GPU_TESTS=1 uv run --no-sync pytest -q
       - name: What only a GPU can show
