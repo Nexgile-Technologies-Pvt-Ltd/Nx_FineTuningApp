@@ -42,7 +42,7 @@ test('a cheaper model already passes', async ({ screens, goTo, engine, evidence 
 - A module that is not ready is played by its stand-in with made-up data. The set-up notices this itself, and the result is "passed with stand-ins". That does not count as a pass of the scenario.
 - Look for things by their role and their words, as a user does. If you cannot, the screen is missing a label: tell its owner.
 - Put made-up files in `fixtures/` or in your folder, and label them as made up.
-- An engine of your own that reads orders from its input gives `stdin=subprocess.DEVNULL` to each program it starts. On Windows, a Python program [does not start](https://bugs.python.org/issue34780) while another one waits for the same input.
+- An engine of your own that reads orders from its input gives `stdin=subprocess.DEVNULL` to each program it starts, or takes its orders as `own_input` in scenario 9 does. On Windows, a Python program [does not start](https://bugs.python.org/issue34780) while another one waits for the same input.
 
 `setup/setup.scenario.ts` tests this set-up, and is a small example that works.
 

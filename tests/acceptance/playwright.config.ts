@@ -8,7 +8,8 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 export default defineConfig({
   testDir: '.',
   testMatch: '**/*.scenario.ts',
-  outputDir: `${root}/.nx/acceptance/files`,
+  // Playwright empties this folder first, so each scenario has one of its own.
+  outputDir: `${root}/.nx/acceptance/files/${process.env.NX_SCENARIO ?? ''}`,
   timeout: 5 * 60_000,
   expect: { timeout: 15_000 },
   // The tests of one scenario share a workspace and follow each other, as a user's steps do.
