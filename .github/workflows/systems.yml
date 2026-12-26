@@ -131,3 +131,15 @@ jobs:
           export PYTHONPATH=$PWD:$PWD/../trainer:$PWD/../../engine
           uv run --no-sync python ../../engine/nx_engine/modules/compute/tests/measure_mlx_memory.py result.json
           cat result.json
+      - name: One file of serving after the other, with a limit
+        if: matrix.it.part == 'files'
+        timeout-minutes: 70
+        run: |
+          look() { powershell -Command "Get-Process python*,node* -ErrorAction SilentlyContinue | Sort-Object WS -Descending | Select-Object -First 6 Id,ProcessName,@{n='MB';e={[int](\$_.WS/1MB)}},CPU,StartTime | Format-Table; [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1KB)"; }
+          for name in guard_find vllm serving_routes chats door copies scaling outside_cluster; do
+            file=engine/nx_engine/modules/serving/tests/test_$name.py
+            echo "##### $file $(date -u)"
+            timeout -k 10 400 uv run pytest $file -v -p no:xdist -m "not slow" --timeout 100 --durations=5 2>&1 | tail -90 || true
+            echo "ended with ${PIPESTATUS[0]}"
+            look
+          done

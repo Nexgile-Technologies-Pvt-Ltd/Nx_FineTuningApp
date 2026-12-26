@@ -62,6 +62,7 @@ from nx_mlx.adapter import (
     write_arrays,
 )
 from nx_mlx.mac import Pressure, memory_pressure
+from nx_mlx.scores import loss_of_answers, places_that_count
 from nx_mlx.plan import Batch, filled, learning_rate, steps_of_epoch
 
 METHODS = (Method.SFT, Method.CONTINUED_PRETRAINING)
@@ -360,9 +361,11 @@ class MlxStage(StageRun):
         mx.clear_cache()
         return total / _counted(batches)
 
-    def _arrays(self, batch: Batch) -> tuple[Any, Any]:
+    def _arrays(self, batch: Batch) -> tuple[Any, Any, Any]:
         ids, labels = filled(batch, self.padding, self.stage.settings.max_length)
-        return mx.array(ids, dtype=mx.int32), mx.array(labels, dtype=mx.int32)
+        numbers = (ids, labels, places_that_count(labels))
+        ids, labels, places = (mx.array(one, dtype=mx.int32) for one in numbers)
+        return ids, labels, places
 
     # Checkpoints
 
@@ -471,8 +474,8 @@ class Steps:
         gradients_of = nn.value_and_grad(model, loss_of_answers)
 
         @compiled
-        def add(ids: Any, labels: Any, share: Any, before: Any) -> Any:
-            loss, gradients = gradients_of(model, ids, labels, share)
+        def add(ids: Any, labels: Any, places: Any, share: Any, before: Any) -> Any:
+            loss, gradients = gradients_of(model, ids, labels, share, places)
             if before is not None:
                 gradients = tree_map(lambda one, other: one + other, gradients, before)
             return loss, gradients
@@ -484,14 +487,16 @@ class Steps:
             return size
 
         @compiled
-        def loss(ids: Any, labels: Any) -> Any:
-            return loss_of_answers(model, ids, labels, 1.0)
+        def loss(ids: Any, labels: Any, places: Any) -> Any:
+            return loss_of_answers(model, ids, labels, 1.0, places)
 
         self._add, self._apply, self._loss = add, apply, loss
 
-    def add(self, ids: Any, labels: Any, share: float, before: Any) -> tuple[float, Any]:
+    def add(
+        self, ids: Any, labels: Any, places: Any, share: float, before: Any
+    ) -> tuple[float, Any]:
         """The gradients of one batch, added to those before it."""
-        loss, gradients = self._add(ids, labels, mx.array(share, mx.float32), before)
+        loss, gradients = self._add(ids, labels, places, mx.array(share, mx.float32), before)
         mx.eval(loss, gradients)
         return loss.item(), gradients
 
@@ -504,18 +509,9 @@ class Steps:
         mx.clear_cache()
         return float(size.item())
 
-    def loss(self, ids: Any, labels: Any) -> float:
+    def loss(self, ids: Any, labels: Any, places: Any) -> float:
         """The sum over the answer tokens."""
-        return float(self._loss(ids, labels).item())
-
-
-def loss_of_answers(model: Any, ids: Any, labels: Any, share: Any) -> Any:
-    """`share` is the part of the whole step that one token makes up."""
-    wanted = labels[:, 1:]
-    counts = wanted != IGNORED
-    guesses = model(ids[:, :-1]).astype(mx.float32)
-    losses = nn.losses.cross_entropy(guesses, mx.where(counts, wanted, 0))
-    return (losses * counts).sum() * share
+        return float(self._loss(ids, labels, places).item())
 
 
 def save_memory(model: Any) -> None:

@@ -11,6 +11,7 @@ formulas with the result. It says nothing about speed or quality."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import platform
 import subprocess
@@ -115,11 +116,16 @@ def measure(case: dict[str, Any]) -> dict[str, Any]:
     model.train()
     steps = Steps(model, optimizer, 1.0)
     ids = mx.random.randint(0, config["vocab_size"], (case["rows"], case["tokens"]))
-    mx.eval(ids)
+    arrays = (ids, ids)  # Every token counts, as in continued pretraining. Nothing needs more.
+    with contextlib.suppress(ImportError):  # Until the worker takes the scores in parts.
+        from nx_mlx.scores import places_that_count
+
+        arrays += (mx.array(places_that_count(ids.tolist())),)
+    mx.eval(arrays)
     mx.reset_peak_memory()
     started = time.perf_counter()
     for _ in range(2):
-        _, gradients = steps.add(ids, ids, 1 / ids.size, None)
+        _, gradients = steps.add(*arrays, 1 / ids.size, None)
         steps.apply(gradients, 1e-4)
         del gradients
     seconds = (time.perf_counter() - started) / 2
