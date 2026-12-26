@@ -14,6 +14,7 @@ of scenario 2 in the folder NX_OFFLINE_FILES, its long path runs too (`../scenar
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import platform
@@ -79,6 +80,9 @@ def main() -> int:
     parser.add_argument("--make", type=Path, metavar="FOLDER", help="make a workspace there")
     parser.add_argument("--open", type=Path, metavar="FOLDER", help="open the workspaces there")
     options = parser.parse_args()
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # The screen of Windows does not know every character. The files keep them all.
+        sys.stdout.reconfigure(errors="replace")
     steps: list[Step]
     if options.make:
         name, steps = "make", [(MADE, partial(make_workspace, options.make.resolve()))]
