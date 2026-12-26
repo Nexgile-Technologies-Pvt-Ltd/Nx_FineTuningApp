@@ -20,7 +20,7 @@ from nx_engine.contracts.router import (
 from nx_engine.contracts.security import AuditUnavailableError
 from nx_engine.contracts.serving import ModelRef, Purpose
 from nx_engine.core.types import utc_now
-from nx_engine.fakes.catalogue import UNKNOWN_TERMS_ID
+from nx_engine.fakes.catalogue import LOCKED_TEACHER_ID, UNKNOWN_TERMS_ID
 from nx_engine.fakes.pricing import SAMPLE_DIRECT
 from nx_engine.fakes.projects import CLAIMS_LINE_ID, CLAIMS_PROJECT_ID, SERVICE_PROJECT_ID
 from nx_engine.fakes.registry import LIVE_VERSION_ID, PASSED_VERSION_ID
@@ -280,3 +280,12 @@ def test_a_model_brings_its_price(world: World) -> None:
     answer = world.pricing.price("sample-large", SAMPLE_DIRECT, utc_now()).require()
     assert price.id == answer.id
     assert price.rates[0].input_micros == answer.rates[0].input_micros
+
+
+def test_a_hosted_model_is_no_general_open_model(world: World) -> None:
+    """Else the licence gate refuses each request to it, and nobody sees that in time."""
+    with pytest.raises(TargetNotAllowedError, match="runs only at its provider") as refused:
+        world.add_model(model_id=LOCKED_TEACHER_ID)
+    assert "Frontier" in refused.value.next_step
+    model = world.add_model(model_id=LOCKED_TEACHER_ID, kind=ModelKind.FRONTIER)
+    assert world.router.get_target(model).kind is ModelKind.FRONTIER

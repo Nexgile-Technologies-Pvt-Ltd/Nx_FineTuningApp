@@ -46,6 +46,7 @@ from nx_engine.modules.router.own_gpus import (
     is_own_gpu,
 )
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.policy_checks import STARTING
 from nx_engine.modules.router.profiles import Profiles
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,6 @@ VERSION = "version:"
 """``version:<ID>`` names one version, live or not. Only a move in steps uses it."""
 
 #: The version loads, so a move waits for it. Any other refusal is a problem.
-STARTING = "router.starting"
 NOT_RUNNING = "router.not_running"
 
 #: How long an answer about a licence, an address or a key counts (proposed). A change on
@@ -94,6 +94,7 @@ class Targets:
 
     def register(self, spec: TargetSpec, target_id: str | None = None) -> Target:
         spec = checked_spec(spec)
+        self._check_kind(spec)
         now = self._parts.clock()
         with self._parts.session() as session:
             if target_id is None:
@@ -109,6 +110,21 @@ class Targets:
             self._record(session, action, row)
         self.forget_checks()
         return self._outside_target(row)
+
+    def _check_kind(self, spec: TargetSpec) -> None:
+        """The licence gate would refuse each request to it, and nobody would see that before the
+        first failure of the others."""
+        if spec.kind is not ModelKind.OPEN:
+            return
+        try:
+            entry = self._parts.catalogue.get_model(spec.model_id)
+        except (catalogue.CatalogueError, ModuleNotAvailableError):
+            return  # The gate says what is wrong, and the list of models shows it.
+        if entry.kind is catalogue.ModelKind.HOSTED:
+            raise TargetNotAllowedError(
+                f"“{entry.name}” runs only at its provider, so it is not a general open model.",
+                next_step="Choose “Frontier” as the kind of model.",
+            )
 
     def remove(self, target_id: str) -> None:
         with self._parts.session() as session:

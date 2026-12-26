@@ -36,11 +36,12 @@ from nx_engine.modules.router.log_queries import IS_REQUEST, narrow
 from nx_engine.modules.router.model_servers import ModelServers
 from nx_engine.modules.router.models import DecisionRow
 from nx_engine.modules.router.parts import Parts
+from nx_engine.modules.router.policy_checks import STARTING
 from nx_engine.modules.router.rollouts import ModelChoice, Rollouts, checked_reason
 from nx_engine.modules.router.routing import Routing
 from nx_engine.modules.router.scoring import why_not_scored
 from nx_engine.modules.router.shadow_store import NewShadow, Shadow, ShadowStore, job_of
-from nx_engine.modules.router.targets import STARTING, VERSION, Resolved
+from nx_engine.modules.router.targets import VERSION, Resolved
 
 log = logging.getLogger(__name__)
 

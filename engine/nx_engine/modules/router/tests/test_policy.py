@@ -34,6 +34,7 @@ from nx_engine.modules.router.policies import (
 from nx_engine.modules.router.policy import (
     RoutingChoice,
     RoutingFallback,
+    RoutingHardCase,
     RoutingLimit,
     RoutingMatch,
     RoutingPolicy,
@@ -452,6 +453,21 @@ def test_warnings_say_what_will_not_work(world: World, agent: str) -> None:
         "router.not_passed": warning,
         "router.policy_agent_archived": warning,
     }
+    assert activate(world, document).number == 2
+
+
+def test_a_way_out_that_is_none_is_named_before_it_is_needed(world: World) -> None:
+    good, bad = world.add_model(), world.add_model(name="Sample: No terms", model_id="nope")
+    hard = RoutingHardCase(id="h", name="Hard", model=bad, least_confidence=0.5)
+    document = policy(rule("All", good, bad), hard_cases=(hard,), tasks=())
+    code = "router.policy_model_cannot_answer"
+    found = [f for f in world.router.routing.check(document) if f.code == code]
+    assert [(f.level, f.part_id) for f in found] == [
+        (FindingLevel.WARNING, "all"),
+        (FindingLevel.WARNING, "h"),
+    ]
+    assert found[0].text.startswith("The rule “All” names “Sample: No terms”, which cannot")
+    # It is a warning, because a person may prepare a policy before the model is there.
     assert activate(world, document).number == 2
 
 
