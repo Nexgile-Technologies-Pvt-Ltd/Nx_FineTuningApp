@@ -23,6 +23,9 @@ RUN --mount=type=secret,id=ca,target=/run/ca.pem --mount=type=cache,target=/root
 # engine, so the engine carries it and gives each run a copy. The second line fails when the engine does not find it.
 RUN cp -r workers /app/lib/python3.12/site-packages/nx_engine/workers \
     && /app/bin/python -I -c "from nx_engine.contracts.compute import PackKind; from nx_engine.modules.compute.runs.code import worker_code; worker_code(PackKind.TRAINER)"
+# The list of everything in this image with its licences, for "About".
+RUN PYTHONPATH=/source/engine:/source/tools /app/bin/python -m nx_engine.modules.security.supply licences --server \
+    /app/lib/python3.12/site-packages
 
 FROM ${PYTHON_IMAGE}
 COPY --from=build /app /app
