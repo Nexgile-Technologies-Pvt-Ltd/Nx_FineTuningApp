@@ -400,12 +400,12 @@ class Chats:
             use_cache=False,  # A person who asks again wants a new answer.
             local_only=True,
         )
-        started = time.monotonic()
+        started = time.perf_counter()  # On Windows the other clock has steps of 16 ms.
         for piece in self._llm().stream(request, models.Purpose.BASE, cancel=cancel):
             with self._lock:
                 if piece.text:
                     if answer.first_word_ms is None:
-                        answer.first_word_ms = (time.monotonic() - started) * 1000
+                        answer.first_word_ms = (time.perf_counter() - started) * 1000
                     answer.state = AnswerState.WRITING
                     answer.text += piece.text
                 if piece.result is not None:
