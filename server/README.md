@@ -185,7 +185,7 @@ Put it into the secret of the installation under the name `licence`, then restar
 
 ## Without a GPU
 
-Everything works except training and serving a model inside the cluster. Set `gpu.enabled=true` to run the server on a node with a GPU.
+Everything works except training: its software needs an NVIDIA GPU. A small model can take its tests and give answers on the processor of the server, but slowly. Set `gpu.enabled=true` to run the server on a node with a GPU.
 
 ## Training in the cluster
 

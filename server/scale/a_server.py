@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,20 +61,18 @@ class Running:
 
 
 @contextmanager
-def running(
-    storage: Storage, modules: Sequence[str], *, keep: Path | None = None
-) -> Iterator[Running]:
+def running(storage: Storage, *, keep: Path | None = None) -> Iterator[Running]:
     """A new, empty server. `NX_TEST_POSTGRES_URL` names a PostgreSQL where databases can be made.
 
     With the folder `keep` its data stays, and the next call with this folder finds it again."""
     if keep is not None:
-        with _started(kept_database(keep), storage, modules, keep) as server:
+        with _started(kept_database(keep), storage, keep) as server:
             yield server
         return
     with (
         new_postgres() as address,
         tempfile.TemporaryDirectory(prefix="nx-scale-") as folder,
-        _started(address, storage, modules, Path(folder)) as server,
+        _started(address, storage, Path(folder)) as server,
     ):
         yield server
 
@@ -95,7 +93,7 @@ def kept_database(folder: Path) -> str:
 
 
 def environment(
-    database: str, storage: Storage, modules: Sequence[str], folder: Path, *, backups: str = ""
+    database: str, storage: Storage, folder: Path, *, backups: str = ""
 ) -> dict[str, str]:
     """What a server on this database needs to know. Its secrets go into `folder`. `backups` names a bucket."""
     url = sa.make_url(with_a_user_of_its_own(database))
@@ -130,16 +128,13 @@ def environment(
         "NX_BACKUP_ENDPOINT": storage.address,
         "NX_DATA_DIR": str(folder / "data"),
         "NX_PORT": str(port),
-        "NX_ENABLE_MODULES": ",".join(modules),
     }
 
 
 @contextmanager
-def _started(
-    database: str, storage: Storage, modules: Sequence[str], folder: Path
-) -> Iterator[Running]:
+def _started(database: str, storage: Storage, folder: Path) -> Iterator[Running]:
     """A server on this empty database."""
-    its = environment(database, storage, modules, folder)
+    its = environment(database, storage, folder)
     env = {**os.environ, **its}
     command = [sys.executable, "-m", "nx_engine", "--mode", "server"]
     log = folder / "server.log"

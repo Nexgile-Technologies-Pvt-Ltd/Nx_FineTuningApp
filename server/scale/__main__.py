@@ -35,8 +35,6 @@ TOKENS = 20_000_000_000
 TOKENS_OF_A_REQUEST = 2_000
 """1,600 in and 400 out (proposed): 80% and 20%, as in the cost examples of the requirements. Shorter requests mean more
 of them, and so more rows."""
-MODULES = ("datasets", "distill", "evaluation", "router", "serving", "traces", "training")
-"""The ones that are not switched on by themselves yet."""
 
 
 def main() -> None:
@@ -73,7 +71,7 @@ def main() -> None:
         with times.of("put the documents into the source"):
             fill.put_documents(storage, documents)
             fill.put_documents(storage, fill.SMALL_DOCUMENTS)
-    with running(storage, MODULES, keep=given.keep) as server, server.client() as client:
+    with running(storage, keep=given.keep) as server, server.client() as client:
         try:
             _measure(server, client, storage, times, (documents, pairs, requests), given.skip)
         finally:

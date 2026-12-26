@@ -104,7 +104,7 @@ def server() -> Iterator[Running]:
         aws_access_key_id=storage.key,
         aws_secret_access_key=storage.secret,
     ).create_bucket(Bucket=storage.bucket)
-    with running(storage, [*MODULES, "serving"]) as started:
+    with running(storage) as started:
         yield started
     store.stop()
 
