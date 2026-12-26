@@ -282,7 +282,7 @@ it('sends a correction with only what was changed', async () => {
   open();
   fireEvent.click(await screen.findByRole('button', { name: 'Correct the text' }));
   expect(screen.queryByRole('button', { name: 'Accept the text' })).toBeNull();
-  const second = screen.getByLabelText('Passage 2, Paragraph');
+  const second = await screen.findByLabelText('Passage 2, Paragraph'); // the page can come after the button
   fireEvent.change(second, { target: { value: 'The pipe burst at night.' } });
   // Words that are the same again are not a correction.
   const first = screen.getByLabelText('Passage 1, Heading');
@@ -317,7 +317,7 @@ it('keeps what was typed when another person was faster', async () => {
   });
   open();
   fireEvent.click(await screen.findByRole('button', { name: 'Correct the text' }));
-  fireEvent.change(screen.getByLabelText('Passage 2, Paragraph'), {
+  fireEvent.change(await screen.findByLabelText('Passage 2, Paragraph'), {
     target: { value: 'The pipe burst at night.' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Save 1 correction' }));
