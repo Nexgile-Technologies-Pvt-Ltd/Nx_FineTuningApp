@@ -50,7 +50,8 @@ def says(request: GenerateRequest) -> str:
 
 def about(engine: Any, full_disk: Path) -> dict[str, Any]:
     signed_in = {"Authorization": f"Bearer {engine.token}"}
-    api = httpx.get(f"{engine.url}/api/v1/openapi.json", headers=signed_in).json()
+    # The engine needs several seconds to describe its 900 routes for the first time.
+    api = httpx.get(f"{engine.url}/api/v1/openapi.json", headers=signed_in, timeout=60).json()
     return {
         "url": engine.url,
         "token": engine.token,
