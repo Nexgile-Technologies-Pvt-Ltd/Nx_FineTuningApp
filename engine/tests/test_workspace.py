@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import replace
@@ -595,4 +596,16 @@ def test_the_file_of_the_lock_can_be_read_while_it_is_held(tmp_path: Path) -> No
     assert not second.take()
     first.release()
     assert second.take()
+    second.release()
+
+
+def test_a_lock_that_the_system_takes_back_late(tmp_path: Path) -> None:
+    """On Windows, the lock of an engine that was killed is there for a moment after its end."""
+    first, second = (workspace.FolderLock(tmp_path / "workspace.lock") for _ in range(2))
+    assert first.take()
+    assert not second.take(patience=0.2)
+    late = threading.Timer(0.3, first.release)
+    late.start()
+    assert second.take(patience=20)
+    late.join()
     second.release()
