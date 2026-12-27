@@ -335,7 +335,7 @@ def test_a_role_is_taken_and_taken_again(amazon: Amazon) -> None:
     assert {address.host for address in addresses("s3", settings)} == {HOST, STS}
     assert amazon.sync(source).counts["added"] == 1
     assert len(times) > 1
-    assert sts_backends["123456789012"]["aws"].assumed_roles[0].role_arn == role
+    assert sts_backends["123456789012"]["aws"].assumed_roles[-1].role_arn == role
 
 
 def test_a_role_that_does_not_let_the_app_in_is_explained(amazon: Amazon) -> None:
