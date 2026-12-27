@@ -179,20 +179,21 @@ def test_not_enough_cases_and_a_second_test_with_more(bench: Bench, choices: Mak
 
 
 @pytest.mark.parametrize(
-    ("change", "code"),
+    ("change", "days", "code"),
     [
-        ({"approver": "  "}, "distill.override_name_needed"),
-        ({"reason": " "}, "distill.override_reason_needed"),
-        ({"ends_on": in_days(-1)}, "distill.override_end_invalid"),
-        ({"ends_on": in_days(91)}, "distill.override_end_invalid"),
+        ({"approver": "  "}, 30, "distill.override_name_needed"),
+        ({"reason": " "}, 30, "distill.override_reason_needed"),
+        ({}, -1, "distill.override_end_invalid"),
+        ({}, 91, "distill.override_end_invalid"),
     ],
 )
 def test_an_override_needs_a_name_a_reason_and_a_day(
-    bench: Bench, choices: Make, change: dict[str, str], code: str
+    bench: Bench, choices: Make, change: dict[str, str], days: int, code: str
 ) -> None:
     too_small(bench)
     run = bench.start(choices())
-    body = DECISION | {"ends_on": in_days(30)} | change
+    # The date is made here and not in the list above: the tests can run over midnight.
+    body = DECISION | {"ends_on": in_days(days)} | change
     assert bench.post(f"/runs/{run['id']}/overrule", body, status=422)["code"] == code
     assert bench.get(f"/runs/{run['id']}")["state"] == "paused"
     assert bench.get("/overrides", line_id=CLAIMS_LINE_ID) == []
