@@ -17,6 +17,7 @@ import logging
 import shutil
 import sqlite3
 import sys
+import time
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -49,6 +50,8 @@ FORMAT = 1
 """Goes up when the layout of the folder changes in a way that an older app cannot read."""
 KEEP_BACKUPS = 5
 BACKUP_EVERY = timedelta(days=1)
+# Windows takes a lock back some time after the process has ended, and the app starts the engine again at once.
+LET_GO_WITHIN = 5.0 if sys.platform == "win32" else 0.0  # seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,8 +558,16 @@ class FolderLock:
         self._file = file
         self._handle: IO[bytes] | None = None
 
-    def take(self) -> bool:
-        """Return whether nobody else had the lock."""
+    def take(self, patience: float | None = None) -> bool:
+        """Return whether nobody else had the lock, or whoever had it let go within `patience` seconds."""
+        until = time.monotonic() + (LET_GO_WITHIN if patience is None else patience)
+        while not self._try():
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def _try(self) -> bool:
         handle = self._file.open("ab")
         try:
             if sys.platform == "win32":
