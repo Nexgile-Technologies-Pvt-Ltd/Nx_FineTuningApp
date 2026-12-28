@@ -48,10 +48,12 @@ export async function prepare(engine: EngineClient, own: OwnEngine): Promise<Pre
   await own.order(`live ${live}`);
   const newest = await train(engine, line);
   const runId = await testVersion(engine, newest, sets.quality, true);
-  const { models } = await unwrap(
-    engine.GET('/api/v1/evaluation/lines/{line_id}', { params: { path: { line_id: line.id } } }),
+  const { base } = await unwrap(
+    engine.GET('/api/v1/registry/versions/{version_id}', {
+      params: { path: { version_id: newest } },
+    }),
   );
-  return { line, folder, runId, modelId: models[0]?.model_id ?? '' };
+  return { line, folder, runId, modelId: base.model_id };
 }
 
 // --- From the files to the dataset ------------------------------------------------------------------
@@ -230,6 +232,21 @@ const runIsDone = (engine: EngineClient, run_id: string) =>
     return now.state === 'succeeded';
   });
 
+/** A person decides before a model writes or judges training data. Then the step is asked for again. */
+async function decided<Result>(
+  engine: EngineClient,
+  project_id: string,
+  step: () => Promise<Result>,
+): Promise<Result> {
+  return step().catch(async (error) => {
+    if (error.code !== 'registry.gate_open') throw error;
+    const query = { project_id, state: ['open' as const], kind: ['teacher' as const] };
+    const gates = await unwrap(engine.GET('/api/v1/registry/gates', { params: { query } }));
+    for (const gate of gates.items) await approve(engine, gate.id, 'Sample: the terms allow it');
+    return step();
+  });
+}
+
 async function makeDataset(
   engine: EngineClient,
   project_id: string,
@@ -240,25 +257,29 @@ async function makeDataset(
     engine.POST('/api/v1/datasets/versions', { body: { project_id, line_id, name } }),
   );
   const at = { params: { path: { version_id } } };
-  const run = await unwrap(
-    engine.POST('/api/v1/datasets/versions/{version_id}/pairs', {
-      ...at,
-      body: {
-        model_id: TEACHER,
-        per_passage: 10,
-        kinds: ['fact'],
-        category_ids: [],
-        document_ids: [],
-        skip_used: true,
-      },
-    }),
+  const run = await decided(engine, project_id, () =>
+    unwrap(
+      engine.POST('/api/v1/datasets/versions/{version_id}/pairs', {
+        ...at,
+        body: {
+          model_id: TEACHER,
+          per_passage: 10,
+          kinds: ['fact'],
+          category_ids: [],
+          document_ids: [],
+          skip_used: true,
+        },
+      }),
+    ),
   );
   await runIsDone(engine, run.id);
-  const check = await unwrap(
-    engine.POST('/api/v1/datasets/versions/{version_id}/support', {
-      ...at,
-      body: { again: false },
-    }),
+  const check = await decided(engine, project_id, () =>
+    unwrap(
+      engine.POST('/api/v1/datasets/versions/{version_id}/support', {
+        ...at,
+        body: { again: false },
+      }),
+    ),
   );
   await runIsDone(engine, check.id);
   await unwrap(
