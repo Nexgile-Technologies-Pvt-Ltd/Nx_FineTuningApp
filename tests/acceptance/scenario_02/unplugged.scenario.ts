@@ -315,6 +315,7 @@ async function versionsOf(engine: EngineClient, line_id: string) {
 }
 
 async function theProject(engine: EngineClient) {
+  test.skip(!FILES, NO_FILES);
   const { items } = await unwrap(engine.GET('/api/v1/projects', {}));
   const project = items.find((it) => it.name === NAME);
   if (!project) throw new Error('the project is not there');

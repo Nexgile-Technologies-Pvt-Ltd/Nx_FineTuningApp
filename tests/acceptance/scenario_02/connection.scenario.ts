@@ -264,7 +264,10 @@ test('a part that is not installed is named, with the place to get it', async ({
   screens,
   goTo,
   engine,
+  outside,
 }) => {
+  // The tests before have made the line, and loaded this model.
+  const [, loaded = ''] = outside.repository.split('/');
   const line = await theLine(engine);
   await test.step('the document reader', async () => {
     await goTo(`/sources?project=${line.project_id}`);
@@ -305,8 +308,7 @@ test('a part that is not installed is named, with the place to get it', async ({
       await expect(screens.getByText(files)).toBeVisible();
       await expect(missing).toContainText('The add-on pack “Model server” is not installed.');
       await expect(missing).toContainText('Open the model in the catalogue and download it.');
-      // The files of this one arrived in the test before.
-      await choose.selectOption({ label: 'large' });
+      await choose.selectOption({ label: loaded });
       await expect(screens.getByText(server)).toBeVisible();
       await expect(missing).toHaveCount(0);
     });
@@ -314,7 +316,7 @@ test('a part that is not installed is named, with the place to get it', async ({
 
   await test.step('the training software', async () => {
     const ready = await lineToTrain(engine, 'SAMPLE without the training pack');
-    await planFor(screens, goTo, ready, 'SAMPLE training', ['large']);
+    await planFor(screens, goTo, ready, 'SAMPLE training', [loaded]);
     await expect(screens.getByText('The add-on pack for training is not installed')).toBeVisible();
     await expect(
       screens.getByText(/^The add-on pack “Training on .*” is not installed\.$/),

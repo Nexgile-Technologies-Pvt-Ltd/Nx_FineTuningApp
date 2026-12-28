@@ -23,7 +23,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from nx_engine.modules.catalogue.tests.sample_hub import SampleHub, safetensors, sample_model
+from nx_engine.modules import catalogue
+
+# The engine of an installer carries no tests. Then the stand-in comes from this repository.
+catalogue.__path__.append(str(Path(__file__).parents[3] / "engine/nx_engine/modules/catalogue"))
+
+from nx_engine.modules.catalogue.tests.sample_hub import (  # noqa: E402
+    SampleHub,
+    safetensors,
+    sample_model,
+)
 
 ADDRESS = "198.51.100.7"
 REPOSITORY = "sample/large"

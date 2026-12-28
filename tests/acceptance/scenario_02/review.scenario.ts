@@ -75,7 +75,8 @@ test('one hundred pairs are reviewed with the keyboard alone', async ({
     } else if (place % 10 === 5) {
       await keyboard.press('e');
       await expect(screens.getByLabel('Answer', { exact: true })).toBeFocused();
-      await keyboard.press('ControlOrMeta+End');
+      // To the end of the text. A Mac has another key for that.
+      await keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
       await keyboard.type(' With one more sentence.');
       await keyboard.press('Tab');
       await keyboard.press('4');
