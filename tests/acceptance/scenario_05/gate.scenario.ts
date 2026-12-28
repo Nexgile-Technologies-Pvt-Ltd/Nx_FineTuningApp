@@ -51,9 +51,12 @@ const IN_CHART: Partial<Record<Schemas['RuleStatus'], string>> = {
   not_enough_cases: 'undecided, because there are not enough cases',
 };
 
-/** The rules that stop a release. A warning does not, such as the one about general skills that nobody tested. */
+/** A warning stops no release, such as the one about general skills that nobody tested. */
+const STOPS_NOTHING: Schemas['RuleStatus'][] = ['passed', 'skipped', 'warning'];
+
+/** The rules that stop a release. */
 const notMet = (gate: Schemas['GateResult']) =>
-  (gate.rules ?? []).filter((rule) => !['passed', 'skipped', 'warning'].includes(rule.status));
+  (gate.rules ?? []).filter((rule) => !STOPS_NOTHING.includes(rule.status));
 
 /** The row of a rule on the page “Release check”. */
 const ruleRow = (screens: Page, title: string) =>
