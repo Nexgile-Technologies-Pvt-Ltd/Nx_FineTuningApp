@@ -76,6 +76,8 @@ def main() -> int:
         if name in DESKTOP_ONLY:
             say(f"{name} is for the desktop only: {DESKTOP_ONLY[name]}")
     chosen = [name for name in chosen if name not in DESKTOP_ONLY]
+    if not chosen:
+        return 0  # Without a name, `run.py` would run all of them.
     with storage() as bucket, tempfile.TemporaryDirectory(prefix="nx-python-") as folder:
 
         @contextmanager
