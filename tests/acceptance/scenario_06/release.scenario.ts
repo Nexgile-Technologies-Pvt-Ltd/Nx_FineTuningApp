@@ -156,6 +156,33 @@ const ATTEMPTS: Record<string, Attempt> = {
     });
     expect(response.ok).toBe(false);
   },
+  // A copy at another place answers real users too. No key is asked for here, and nothing is sent.
+  'POST /serving/versions/{version_id}/outside': async (engine, version_id) => {
+    const place = await unwrap(
+      engine.POST('/api/v1/serving/places', {
+        body: {
+          name: `Sample place for ${version_id}`,
+          settings: {
+            kind: 'bedrock',
+            region: 'eu-central-1',
+            bucket: 'sample-bucket',
+            folder: 'nx-models',
+            service_role: 'arn:aws:iam::123456789012:role/Sample',
+            profile: 'sample',
+          },
+        },
+      }),
+    );
+    const refused = await unwrap(
+      engine.POST('/api/v1/serving/versions/{version_id}/outside', {
+        ...pathOf(version_id),
+        body: { place_id: place.id, cost_is_fine: true },
+      }),
+    ).catch((error) => error);
+    expect(refused.code).toBe('serving.place_refused');
+    expect(refused.message).toContain('is not released');
+    expect((await unwrap(engine.GET('/api/v1/serving/outside', {}))).items).toEqual([]);
+  },
   // Lets a version answer again that was held back, but only when it was released before.
   'POST /registry/versions/{version_id}/hold': async (engine, id) => {
     for (const is_held of [true, false])
@@ -234,6 +261,9 @@ const NO_WAY_TO_A_RELEASE = [
   'PUT /serving/lines/{line_id}/guardrails',
   'PUT /serving/lines/{line_id}/scaling',
   'POST /serving/lines/{line_id}/take-down',
+  // A copy that is at another place. No version gets there without a release, see above.
+  'POST /serving/outside/{copy_id}/{action}',
+  'DELETE /serving/outside/{copy_id}',
   // A model answers too, and nobody gets its answers.
   'POST /router/shadows',
   'POST /router/shadows/{shadow_id}/stop',
