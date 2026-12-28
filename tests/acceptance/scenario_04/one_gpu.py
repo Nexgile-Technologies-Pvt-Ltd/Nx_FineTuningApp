@@ -11,12 +11,12 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import patch
 
 from nx_engine import fakes
-from nx_engine.contracts.compute import InstalledPack, PackKind
+from nx_engine.contracts.compute import InstalledPack, PackKind, PackState, PackStatus
 from nx_engine.fakes.catalogue import FakeCatalogue, make_model
 from nx_engine.fakes.compute import workstation
 from nx_engine.modules.compute import probe
@@ -52,6 +52,12 @@ def one_gpu(folder: Path, plan: Plan) -> Iterator[None]:
             kind=kind, version="sample", root=folder, programs={"python": Path(sys.executable)}
         )
 
+    status = Packs.status
+
+    def installed(packs: Packs, kind: PackKind) -> PackStatus:
+        ready = replace(status(packs, kind), state=PackState.READY, reason=None, next_step=None)
+        return replace(ready, installed_versions=("sample",))
+
     def command(_: InstalledPack, job: places.Job) -> Sequence[str]:
         python = [sys.executable, "-X", "utf8", str(WORKER), "--run-dir", str(job.run_dir)]
         planned = ["--speed", str(plan.speed), "--crashes", plan.crashes, "--slow", plan.slow]
@@ -61,6 +67,7 @@ def one_gpu(folder: Path, plan: Plan) -> Iterator[None]:
     with (
         patch.object(probe, "detect", lambda *_: Found(workstation())),
         patch.object(Packs, "require", pack),
+        patch.object(Packs, "status", installed),
         patch.object(places, "_command", command),
         patch.object(fakes.catalogue, "FakeCatalogue", lambda: catalogue),
     ):
