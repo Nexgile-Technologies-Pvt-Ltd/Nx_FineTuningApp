@@ -36,7 +36,8 @@ WORK = DESKTOP / "dist" / "update-check"
 def main() -> None:
     if sys.platform != "win32":
         raise SystemExit("This is for Windows. For Linux there is check_update.py.")
-    build_versions()
+    if "--built" not in sys.argv[1:]:
+        build_versions()
     computer = check_here.Windows()
     try:
         update(computer)
@@ -54,6 +55,13 @@ def update(computer: Any) -> None:
     # The key goes into the Windows Credential Manager. Nothing uses it, so nothing connects to the service.
     connection = {"name": "Made-up service", "kind": "anthropic", "key": "made-up"}
     request("POST", "/api/v1/llm/connections", connection)
+
+    (workspace,) = request("GET", "/api/v1/core/workspaces")
+    folder = json.dumps(workspace["folder"])
+    # `in_page` asks again until it is there.
+    in_page(
+        f"location.hash = '#/desktop/workspaces'; return document.body.innerText.includes({folder});"
+    )
 
     check_here.say(f"Updating to {NEW} from a file ...")
     state = in_page(

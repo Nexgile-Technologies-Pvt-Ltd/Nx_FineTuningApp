@@ -71,6 +71,9 @@ jobs:
         run: >-
           ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }}
           uv run python tests/acceptance/scenario_12/on_this_computer.py --make .nx/workspace
+      - name: As a new user without rights, with special letters in the name and a virus scanner
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: uv run python tests/acceptance/scenario_12/on_this_computer.py --another-user
       - uses: actions/upload-artifact@v7
         if: always()
         with:
