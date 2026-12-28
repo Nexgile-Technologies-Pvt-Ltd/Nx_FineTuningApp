@@ -6,7 +6,15 @@
  * packages themselves are tried by `build/check_update.py`.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -227,4 +235,51 @@ test('with updates off nobody is asked, and a file works without a network', asy
 
   await app.close();
   expect(readFileSync(path.join(installed, NAME)).equals(PROGRAM)).toBe(true);
+});
+
+test('closing the app while it checks the workspaces does not bring the old version back', async ({
+  launch,
+}) => {
+  test.slow(); // It starts the app three times.
+  const { env } = realApp();
+  const first = await launch({ env });
+  await createFirst(first.page, 'Claims');
+  // The app asks for the second one after the engine has begun to stop.
+  await first.page.evaluate(() =>
+    window.nx.api.request({
+      method: 'POST',
+      path: '/api/v1/core/workspaces',
+      json: { name: 'Invoices' },
+    }),
+  );
+  await first.app.close();
+
+  // As if an update had just put this version in the place of 0.0.1.
+  const { dataFolder } = first;
+  const updates = path.join(dataFolder, 'updates');
+  const memory = () => JSON.parse(readFileSync(path.join(updates, 'updates.json'), 'utf8'));
+  writeFileSync(
+    path.join(updates, 'updates.json'),
+    JSON.stringify({ ...memory(), version: '0.0.1' }),
+  );
+  mkdirSync(path.join(updates, '0.0.1'));
+  writeFileSync(path.join(updates, '0.0.1', '0.0.1.test-installer'), 'the old program');
+
+  const opening = path.join(place, 'opening');
+  const slow = [python, '-X', 'utf8', path.join(appFolder, 'src/main/e2e/slow_to_open.py')];
+  const second = await launch({
+    env: { ...env, NX_ENGINE_COMMAND: JSON.stringify(slow), NX_TEST_OPENING: opening },
+    dataFolder,
+    waitForScreen: false,
+  });
+  await expect.poll(() => existsSync(opening), { timeout: 60_000 }).toBe(true);
+  await second.app.close();
+  expect(readdirSync(installed)).toEqual([]);
+  expect(memory()).toMatchObject({ toCheck: true, wentBack: null });
+
+  const third = await launch({ env, dataFolder });
+  await expect.poll(() => memory().toCheck, { timeout: 60_000 }).toBe(false);
+  await third.app.close();
+  expect(readdirSync(installed)).toEqual([]);
+  expect(memory()).toMatchObject({ wentBack: null, news: { kind: 'updated', from: '0.0.1' } });
 });

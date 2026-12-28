@@ -841,6 +841,8 @@ async function lookAfterWorkspaces(
     const broken = works
       ? await workspaces.tryAll(progress)
       : (realEngine.state().problem?.code ?? 'engine_not_started');
+    // Whoever closes the app during the check says nothing about the version. The next start checks again.
+    if (['stopping', 'stopped'].includes(realEngine.state().status)) return;
     if (broken !== null && (await updater.returnByItself(broken))) return;
     updater.accept();
   } else if (works) {
