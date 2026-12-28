@@ -12,27 +12,27 @@ on:
       scenarios:
         description: "Only these scenarios, for example `5 7`. Empty: everything"
         type: string
+      installer:
+        description: "Only the installer on this system, for example `windows-latest`. Empty: everything"
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: daily-${{ github.ref }}${{ inputs.scenarios && github.run_id }}
+  group: daily-${{ github.ref }}${{ (inputs.scenarios || inputs.installer) && github.run_id }}
 
 env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
   installers:
-    name: Installer (${{ matrix.name }})
+    name: Installer (${{ matrix.os }})
     if: ${{ !inputs.scenarios }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Linux, os: ubuntu-latest }
-          - { name: Windows, os: windows-latest }
-          - { name: macOS on Apple Silicon, os: macos-latest }
+        os: ${{ fromJSON(inputs.installer && format('["{0}"]', inputs.installer) || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -108,6 +108,7 @@ jobs:
 
   scenarios:
     name: Acceptance scenarios (${{ matrix.name }})
+    if: ${{ !inputs.installer }}
     strategy:
       fail-fast: false
       matrix:
@@ -155,7 +156,7 @@ jobs:
   moved:
     name: Workspaces of the three systems (${{ matrix.name }})
     needs: installers
-    if: ${{ always() && !inputs.scenarios }}
+    if: ${{ always() && !inputs.scenarios && !inputs.installer }}
     strategy:
       fail-fast: false
       matrix:
@@ -211,7 +212,7 @@ jobs:
   side-by-side:
     name: The three systems side by side
     needs: [installers, scenarios, moved]
-    if: ${{ always() && !inputs.scenarios }}
+    if: ${{ always() && !inputs.scenarios && !inputs.installer }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -224,7 +225,7 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   packages:
-    if: ${{ !inputs.scenarios }}
+    if: ${{ !inputs.scenarios && !inputs.installer }}
     name: Known holes and licences of all packages
     runs-on: ubuntu-latest
     timeout-minutes: 15

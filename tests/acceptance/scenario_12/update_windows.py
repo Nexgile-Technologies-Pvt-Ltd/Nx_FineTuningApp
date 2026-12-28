@@ -38,6 +38,14 @@ def main() -> None:
         raise SystemExit("This is for Windows. For Linux there is check_update.py.")
     build_versions()
     computer = check_here.Windows()
+    try:
+        update(computer)
+    except SystemExit:
+        show_what_the_app_said(computer)
+        raise
+
+
+def update(computer: Any) -> None:
     check_here.say(f"Installing {OLD} ...")
     check_here.run(str(installer(OLD)), "/S")
     start(computer, OLD)
@@ -58,6 +66,8 @@ def main() -> None:
     in_page("return void nx.updates.install();")
     log = computer.data / "logs" / "desktop.log"
     until(lambda: f"Started version {NEW} " in log.read_text("utf-8"), f"{NEW} did not start.")
+    # It opens each workspace once, and goes back to the version before when it cannot.
+    until(lambda: has_checked(computer), f"{NEW} did not finish the check of the workspaces.")
 
     # An app that has started by itself has no port for this check.
     check_here.stop(computer.program)
@@ -78,6 +88,22 @@ def main() -> None:
     check_here.wait_for_the_end(computer)
     computer.remove()
     check_here.say("The update from a file works on this computer.")
+
+
+def has_checked(computer: Any) -> bool:
+    memory = json.loads((computer.data / "updates" / "updates.json").read_text("utf-8"))
+    return memory["version"] == NEW and not memory["toCheck"]
+
+
+def show_what_the_app_said(computer: Any) -> None:
+    for file in (
+        computer.data / "updates" / "updates.json",
+        computer.data / "logs" / "desktop.log",
+    ):
+        lines = (
+            file.read_text("utf-8", "replace").splitlines() if file.exists() else ["(no such file)"]
+        )
+        check_here.say("\n".join([f"--- {file.name}", *lines[-40:]]))
 
 
 def build_versions() -> None:
