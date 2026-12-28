@@ -40,7 +40,7 @@ def main() -> None:
     computer = check_here.Windows()
     try:
         update(computer)
-    except SystemExit:
+    except (Exception, SystemExit):
         show_what_the_app_said(computer)
         raise
 
@@ -155,7 +155,17 @@ def start(computer: Any, version: str) -> None:
 
 def in_page(code: str) -> Any:
     script = str(check_here.BUILD / "in_page.mjs")
-    return json.loads(check_here.run("node", script, check_here.PORT, code).splitlines()[-1])
+    # Node.js writes UTF-8, which is not what Windows expects from a program.
+    done = subprocess.run(
+        ["node", script, check_here.PORT, code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    check_here.expect(done.returncode == 0, f"The window did not answer: {done.stdout}")
+    return json.loads(done.stdout.splitlines()[-1])
 
 
 def request(method: str, path: str, body: object = None) -> Any:
