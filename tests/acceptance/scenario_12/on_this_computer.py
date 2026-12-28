@@ -3,6 +3,8 @@
 uv run python apps/desktop/build/package.py                          makes the installers, or put those of a release
                                                                      into apps/desktop/dist/installers/<target>
 uv run python tests/acceptance/scenario_12/on_this_computer.py       tries them
+... on_this_computer.py --another-user                               tries them again on Windows, as a new user without
+                                                                     rights, after the line above (`another_user.py`)
 ... on_this_computer.py --make <folder>                              makes a workspace, for the other systems
 ... on_this_computer.py --open <folder>                              opens all workspaces in it and its subfolders
 uv run python tests/acceptance/scenario_12/side_by_side.py <folder>  shows the results of several computers
@@ -14,6 +16,7 @@ of scenario 2 in the folder NX_OFFLINE_FILES, its long path runs too (`../scenar
 from __future__ import annotations
 
 import argparse
+import importlib
 import io
 import json
 import os
@@ -39,6 +42,8 @@ BUILD = DESKTOP / "build"
 INSTALLERS = DESKTOP / "dist" / "installers"
 ENGINES = DESKTOP / "dist" / "engine"
 RESULTS = ROOT / ".nx" / "acceptance"
+sys.path.insert(0, str(HERE))
+another_user = importlib.import_module("another_user")
 SYSTEMS = {"linux": "Linux", "win32": "Windows", "darwin": "macOS"}
 """As Python and Node.js call them, and as people do."""
 SLOW = ("--timeout", "120000")
@@ -79,7 +84,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--make", type=Path, metavar="FOLDER", help="make a workspace there")
     parser.add_argument("--open", type=Path, metavar="FOLDER", help="open the workspaces there")
+    parser.add_argument("--another-user", action="store_true", help="as a new user, on Windows")
+    parser.add_argument("--rights", action="store_true", help="only say what this user may do")
     options = parser.parse_args()
+    if options.rights:
+        print(rights())
+        return 0
     if isinstance(sys.stdout, io.TextIOWrapper):
         # The screen of Windows does not know every character. The files keep them all.
         sys.stdout.reconfigure(errors="replace")
@@ -88,6 +98,8 @@ def main() -> int:
         name, steps = "make", [(MADE, partial(make_workspace, options.make.resolve()))]
     elif options.open:
         name, steps = "open", open_steps(options.open.resolve())
+    elif options.another_user:
+        name, steps = "another_user", another_user_steps()
     else:
         name, steps = "install", install_steps()
     entries = [try_step(what, step) for what, step in steps]
@@ -96,7 +108,7 @@ def main() -> int:
         "scenario": "scenario_12",
         "result": "passed" if passed else "failed",
         "at": datetime.now(UTC).isoformat(),
-        "app": "installed app" if name == "install" else "app from the source code",
+        "app": "app from the source code" if name in ("make", "open") else "installed app",
         "commit": _output("git", "rev-parse", "--short", "HEAD") or "unknown",
         "system": system(),
         "tests": [asdict(entry) for entry in entries],
@@ -127,6 +139,32 @@ def install_steps() -> list[Step]:
         ("Scenario 2 with the engine of the installer", scenario_2),
         ("Update from the version before", update),
     ]
+
+
+def another_user_steps() -> list[Step]:
+    """They use the installers of the steps above, also the two versions of the update."""
+    who = f"as “{another_user.NAME}”, a new user without rights"
+    return [
+        (
+            f"Install, first start, uninstall: {who}",
+            partial(as_another_user, BUILD / "check_here.py"),
+        ),
+        (
+            f"Update from the version before: {who}",
+            partial(as_another_user, HERE / "update_windows.py", "--built"),
+        ),
+    ]
+
+
+def as_another_user(script: Path, *options: str) -> list[str]:
+    if sys.platform != "win32":
+        raise NotRun("this is for Windows. On Linux, every step runs as such a user")
+    another_user.scan_everything()
+    with another_user.another_user() as user:
+        python = (sys.executable, "-X", "utf8")
+        who = user.run(*python, str(HERE / "on_this_computer.py"), "--rights").strip()
+        user.run(*python, str(script), *options)
+    return [who, defender()]
 
 
 def try_step(name: str, step: Callable[[], list[str]]) -> Entry:

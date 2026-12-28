@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.acceptance.scenario_12 import on_this_computer
+from tests.acceptance.scenario_12 import another_user, on_this_computer
 from tests.acceptance.scenario_12.on_this_computer import last_line
 
 
@@ -61,3 +61,31 @@ def test_a_screen_that_does_not_know_a_character_stops_nothing(
     assert on_this_computer.main() == 1
     assert "✘ the user" in (tmp_path / "scenario_12_scenario_2.log").read_text(encoding="utf-8")
     assert "Error: 李" in (tmp_path / "scenario_12_install.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="it would add a user to this computer")
+def test_only_windows_tries_it_as_a_new_user() -> None:
+    entries = [on_this_computer.try_step(*step) for step in on_this_computer.another_user_steps()]
+    assert [entry.outcome for entry in entries] == ["not run", "not run"]
+    assert all("Zoë Müller 李" in entry.test for entry in entries)
+
+
+def test_a_program_of_another_user_fails_with_what_it_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user, codes = another_user.User("made-up", tmp_path), [0, 1]
+
+    def run_as(name: str, password: str, command: str, folder: Path) -> int:
+        assert (name, password, folder) == (another_user.NAME, "made-up", tmp_path)
+        assert command.endswith(f'"{tmp_path / "start.cmd"}"')
+        (tmp_path / "said.txt").write_text("the folder of Zoë Müller 李\n", encoding="utf-8")
+        return codes.pop(0)
+
+    monkeypatch.setattr(another_user, "_run_as", run_as)
+    assert user.run("python", "a script.py", "--built") == "the folder of Zoë Müller 李\n"
+    lines = (tmp_path / "start.cmd").read_text(encoding="utf-8").splitlines()
+    assert lines[1].startswith("chcp 65001")
+    assert lines[-1].startswith('python "a script.py" --built > ')
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        user.run("python", "a script.py")
+    assert caught.value.output == "the folder of Zoë Müller 李\n"
