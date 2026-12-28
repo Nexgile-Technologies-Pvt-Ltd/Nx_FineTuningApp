@@ -224,12 +224,16 @@ export async function train(engine: EngineClient, line: Line): Promise<string> {
     );
     return run.state === 'succeeded';
   });
-  const versions = await unwrap(
-    engine.GET('/api/v1/registry/versions', { params: { query: { line_id: line.id } } }),
-  );
-  const newest = versions.items.toSorted((a, b) => b.number - a.number)[0];
-  if (!newest) throw new Error('The run left no version.');
-  return newest.id;
+  // The registry hears of the end of the run a moment later, and makes the version then.
+  let version_id = '';
+  await until(async () => {
+    const { items } = await unwrap(
+      engine.GET('/api/v1/registry/versions', { params: { query: { line_id: line.id, run_id } } }),
+    );
+    version_id = items[0]?.id ?? '';
+    return version_id !== '';
+  });
+  return version_id;
 }
 
 const KINDS = [
