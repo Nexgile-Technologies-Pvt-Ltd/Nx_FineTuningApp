@@ -8,6 +8,7 @@ import type { Locator, Page } from '../support/playwright.mjs';
 import { type Outside, test } from './connected';
 import {
   addFiles,
+  choose,
   connections,
   documents,
   expect,
@@ -207,11 +208,18 @@ test('a download stops when the network goes off, and goes on later', async ({
   const kept = (await load())?.done_bytes ?? 0;
 
   await own.order('plug in');
-  const continued = screens.waitForResponse(/\/loads\/[^/]+\/continue$/);
   await screens.getByRole('button', { name: /^Continue “/ }).click();
-  const answer = (await (await continued).json()) as { done_bytes: number };
-  expect(answer.done_bytes).toBeGreaterThanOrEqual(kept);
-  await expect(screens.getByText(/ is in the catalogue now$/)).toBeVisible({ timeout: MINUTE });
+  // The desktop window has no traffic that a test can see, so this asks the engine until the download has ended.
+  const sizes: number[] = [];
+  const size = async () => {
+    const now = await load();
+    if (now) sizes.push(now.done_bytes);
+    return now;
+  };
+  await expect.poll(size, { timeout: MINUTE, intervals: [200] }).toBeUndefined();
+  expect(sizes.length).toBeGreaterThan(1);
+  expect(Math.min(...sizes)).toBeGreaterThanOrEqual(kept);
+  await expect(screens.getByText(/ is in the catalogue now$/)).toBeVisible();
   evidence.note(`the download went on from ${Math.round(kept / 1e6)} of 24 MB`);
 });
 
@@ -271,12 +279,9 @@ test('a part that is not installed is named, with the place to get it', async ({
   const line = await theLine(engine);
   await test.step('the document reader', async () => {
     await goTo(`/sources?project=${line.project_id}`);
-    const chooser = screens.waitForEvent('filechooser');
-    await screens.getByRole('button', { name: 'Choose files' }).click();
     const buffer = Buffer.from('# SAMPLE minutes\n\nThe garage closes at eight.');
-    await (await chooser).setFiles([
-      { name: 'SAMPLE minutes.md', mimeType: 'text/markdown', buffer },
-    ]);
+    const minutes = { name: 'SAMPLE minutes.md', mimeType: 'text/markdown', buffer };
+    await choose(screens, screens, [minutes]);
     await expect(screens.getByText(/^“Read the documents of .*: done\.$/)).toBeAttached();
     await goTo(`/sources/review?project=${line.project_id}`);
     await screens.getByRole('row', { name: /SAMPLE minutes\.md/ }).dblclick();

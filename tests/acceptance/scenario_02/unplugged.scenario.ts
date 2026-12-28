@@ -9,6 +9,7 @@ import {
   addFiles,
   askedByScreens,
   connections,
+  choose,
   decide,
   documents,
   expect,
@@ -265,9 +266,7 @@ test('the tuned model takes a test, and the user sees the result', async ({
   await screens.getByRole('button', { name: 'New test set' }).first().click();
   const dialog = screens.getByRole('dialog');
   await dialog.getByLabel('Name', { exact: true }).fill('SAMPLE questions');
-  const chooser = screens.waitForEvent('filechooser');
-  await dialog.getByRole('button', { name: 'Choose files' }).click();
-  await (await chooser).setFiles(QUESTIONS);
+  await choose(screens, dialog, QUESTIONS);
   await dialog.getByRole('button', { name: 'Create test set' }).click();
   await screens.getByRole('button', { name: 'Start a run' }).click();
   await expect(dialog.getByLabel('Version', { exact: true })).toContainText('v1');

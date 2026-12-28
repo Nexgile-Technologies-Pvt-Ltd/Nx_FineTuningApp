@@ -46,7 +46,11 @@ export const askedByScreens = new Set<string>();
 
 export const test = inside.extend({
   screens: async ({ screens }, use) => {
-    screens.on('request', (request) => askedByScreens.add(new URL(request.url()).host));
+    screens.on('request', (request) => {
+      const { protocol, host } = new URL(request.url());
+      // The desktop window reads its own files through this one, and not from an address.
+      if (protocol !== 'nx-app:') askedByScreens.add(host);
+    });
     await screens.addInitScript(() => {
       Object.defineProperty(Navigator.prototype, 'onLine', { get: () => false });
     });
@@ -85,6 +89,23 @@ interface App {
   goTo: (path: string) => Promise<void>;
 }
 
+/**
+ * Gives files to the place in `where` that takes them. The desktop window opens the file dialog of the system, which no
+ * test can use, so its files arrive like files that the user drops there.
+ */
+export async function choose(
+  screens: Page,
+  where: Page | Locator,
+  files: Parameters<Locator['setInputFiles']>[0],
+): Promise<void> {
+  if (process.env.NX_E2E_WINDOW === '1') {
+    return where.locator('.nx-drop input[type=file]').setInputFiles(files);
+  }
+  const chooser = screens.waitForEvent('filechooser');
+  await where.getByRole('button', { name: 'Choose files' }).click();
+  await (await chooser).setFiles(files);
+}
+
 /** Adds the first files of a project, and waits until the app has read them. */
 export async function addFiles(
   { screens, goTo }: App,
@@ -93,9 +114,7 @@ export async function addFiles(
 ): Promise<void> {
   await goTo(`/sources?project=${projectId}`);
   await expect(screens.getByText('No sources yet')).toBeVisible();
-  const chooser = screens.waitForEvent('filechooser');
-  await screens.getByRole('button', { name: 'Choose files' }).click();
-  await (await chooser).setFiles(files);
+  await choose(screens, screens, files);
   const ready = `${files.length} of ${files.length}`;
   await expect(screens.getByRole('gridcell', { name: ready, exact: true })).toBeVisible();
 }
