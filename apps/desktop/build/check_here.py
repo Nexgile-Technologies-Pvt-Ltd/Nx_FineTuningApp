@@ -40,8 +40,9 @@ class Windows:
         run(str(self.installer), "/S")
 
     def remove(self) -> None:
-        # `_?=` keeps the uninstaller in its place, so that its end can be awaited.
-        run(str(self.folder / f"Uninstall {NAME}.exe"), "/S", f"_?={self.folder}")
+        # `_?=` keeps the uninstaller in its place, so that its end can be awaited. It comes last, and without quotes
+        # even when the folder has a space in its name: https://nsis.sourceforge.io/Docs/Chapter3.html
+        run(str(self.folder / f"Uninstall {NAME}.exe"), "/S", last=f"_?={self.folder}")
         left = [
             file.name for file in self.folder.glob("*") if not file.name.startswith("Uninstall")
         ]
@@ -212,9 +213,11 @@ def expect(good: bool, problem: str) -> None:
         raise SystemExit(f"::error::{problem}" if os.environ.get("GITHUB_ACTIONS") else problem)
 
 
-def run(*command: str) -> str:
+def run(*command: str, last: str = "") -> str:
+    """`last` is an option for Windows that must not get quotes."""
+    line = f"{subprocess.list2cmdline(command)} {last}" if last else command
     done = subprocess.run(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
+        line, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
     )
     text = done.stdout.replace("\n", "%0A" if os.environ.get("GITHUB_ACTIONS") else "\n")
     expect(done.returncode == 0, f"`{' '.join(command)}` ended with {done.returncode}: {text}")
