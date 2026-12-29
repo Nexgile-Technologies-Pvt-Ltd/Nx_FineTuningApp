@@ -50,18 +50,19 @@ def update(computer: Any) -> None:
     check_here.say(f"Installing {OLD} ...")
     check_here.run(str(installer(OLD)), "/S")
     start(computer, OLD)
-    request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
+    # The install step has left a workspace as well, so the new version may have two to check.
+    workspace = request("POST", "/api/v1/core/workspaces", {"name": "Claims"})
     request("POST", "/api/v1/hello/greetings", {"name": "Before"})
     # The key goes into the Windows Credential Manager. Nothing uses it, so nothing connects to the service.
     connection = {"name": "Made-up service", "kind": "anthropic", "key": "made-up"}
     request("POST", "/api/v1/llm/connections", connection)
 
-    (workspace,) = request("GET", "/api/v1/core/workspaces")
-    folder = json.dumps(workspace["folder"])
-    # `in_page` asks again until it is there.
+    # The window does not know yet that this script has made a workspace. `in_page` asks again until the folder is there.
     in_page(
-        f"location.hash = '#/desktop/workspaces'; return document.body.innerText.includes({folder});"
+        "location.hash = '#/desktop/workspaces'; setTimeout(() => location.reload(), 100); return true;"
     )
+    folder = json.dumps(workspace["folder"])
+    in_page(f"return document.body.innerText.includes({folder});")
 
     check_here.say(f"Updating to {NEW} from a file ...")
     state = in_page(
@@ -88,7 +89,7 @@ def update(computer: Any) -> None:
     check_here.expect(names == ["Before"], f"The workspace holds {names}.")
     (secret,) = request("GET", "/api/v1/security/secrets")["secrets"]
     check_here.expect(secret["state"] == "saved", f"The secret is {secret['state']}.")
-    request("DELETE", f"/api/v1/security/secrets?name={secret['name']}")
+    request("DELETE", "/api/v1/security/secrets", query={"name": secret["name"]})
     left = request("GET", "/api/v1/security/secrets")["secrets"]
     check_here.expect(left == [], f"These secrets are still there: {left}.")
 
@@ -176,9 +177,11 @@ def in_page(code: str) -> Any:
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def request(method: str, path: str, body: object = None) -> Any:
+def request(
+    method: str, path: str, body: object = None, query: dict[str, str] | None = None
+) -> Any:
     """Ask the engine the way the screens do."""
-    wanted = json.dumps({"method": method, "path": path, "json": body})
+    wanted = json.dumps({"method": method, "path": path, "json": body, "query": query or {}})
     code = f"""
         const answer = await nx.api.request({wanted});
         const text = new TextDecoder().decode(answer.body);

@@ -163,8 +163,10 @@ def as_another_user(script: Path, *options: str) -> list[str]:
     with another_user.another_user() as user:
         python = (sys.executable, "-X", "utf8")
         who = user.run(*python, str(HERE / "on_this_computer.py"), "--rights").strip()
+        notes = [who, defender()]
+        print(*notes, sep="\n")  # The result has no notes when the step fails.
         user.run(*python, str(script), *options)
-    return [who, defender()]
+    return notes
 
 
 def try_step(name: str, step: Callable[[], list[str]]) -> Entry:
@@ -179,7 +181,15 @@ def try_step(name: str, step: Callable[[], list[str]]) -> Entry:
         said = str(error.output or "").replace("%0A", "\n")
         outcome, reason = "failed", last_line(said)
         keep(name, said)
+        close_the_app()
     return Entry(name, outcome, round(time.monotonic() - began, 1), reason, notes=notes)
+
+
+def close_the_app() -> None:
+    """A step that failed may leave the app open, and the next step would talk to that one: both use the same port."""
+    if sys.platform == "win32":
+        app = "Nx FineTuningApp.exe"
+        subprocess.run(["taskkill", "/IM", app, "/T", "/F"], check=False, capture_output=True)
 
 
 def keep(name: str, output: str) -> None:
@@ -247,6 +257,8 @@ def update() -> list[str]:
 
 def give_back() -> None:
     """What `sudo` has built belongs to root. The next steps build in the same folders."""
+    if sys.platform == "win32":
+        return
     owner = f"{os.getuid()}:{os.getgid()}"
     folders = [str(folder) for folder in (ROOT / "apps", ROOT / "packages", ROOT / ".nx")]
     _run(["sudo", "chown", "--recursive", "--no-dereference", "--from=0", owner, *folders])
