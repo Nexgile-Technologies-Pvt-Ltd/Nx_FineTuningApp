@@ -31,6 +31,28 @@ def test_the_reason_is_the_line_that_names_the_error(output: str, line: str) -> 
     assert last_line(output) == line
 
 
+@pytest.fixture(autouse=True)
+def closed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """No test closes the real app of this computer."""
+    calls: list[str] = []
+    monkeypatch.setattr(on_this_computer, "close_the_app", lambda: calls.append("closed"))
+    return calls
+
+
+def test_only_a_failed_step_closes_the_app_that_it_may_have_left_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed: list[str]
+) -> None:
+    monkeypatch.setattr(on_this_computer, "RESULTS", tmp_path)
+    on_this_computer.try_step("Passed", list)
+    assert closed == []
+
+    def step() -> list[str]:
+        raise subprocess.CalledProcessError(1, "update_windows.py", "Error: no")
+
+    on_this_computer.try_step("Failed", step)
+    assert closed == ["closed"]
+
+
 def test_a_failed_step_keeps_everything_that_it_said(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
